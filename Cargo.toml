@@ -25,6 +25,7 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
+unicode-normalization = "0.1"
 rune = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f", features = ["markdown"] }
 

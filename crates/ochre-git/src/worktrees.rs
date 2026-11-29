@@ -775,3 +775,254 @@ fn parse_worktree_list(raw: &[u8]) -> Vec<WorktreeInfo> {
     record.finish(&mut entries);
     entries
 }
+
+/// A ref T3's branch picker lists (`VcsRef`): a local or remote-tracking branch.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GitRef {
+    /// `main`, or `origin/main` for a remote-tracking branch.
+    pub name: String,
+    pub remote: bool,
+    /// Checked out in the folder the refs were listed from.
+    pub current: bool,
+    /// The repository's default branch (or its remote-tracking twin).
+    pub default: bool,
+    /// Checked out in another worktree of the repository.
+    pub worktree_path: Option<String>,
+}
+
+/// The refs of the repository at `cwd`, most recently committed first, with the current branch
+/// and then the default branch on top. Remote `HEAD` aliases are left out.
+pub fn list_refs(cwd: &Path) -> Result<Vec<GitRef>, WorktreeError> {
+    let out = git(
+        cwd,
+        &os_args(&[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)%00%(HEAD)%00%(worktreepath)",
+            "refs/heads",
+            "refs/remotes",
+        ]),
+        &[],
+        None,
+        false,
+    )?;
+    let here = repository_root(cwd).ok();
+    let remote = primary_remote_name(cwd)?;
+    let default = match &remote {
+        Some(r) => resolve_default_branch_name(cwd, r)?,
+        None => None,
+    }
+    .or_else(|| {
+        let locals = local_branches(cwd).ok()?;
+        CONVENTIONAL_DEFAULT_BRANCHES
+            .iter()
+            .find(|b| locals.iter().any(|l| l == *b))
+            .map(|b| (*b).to_owned())
+    });
+    let mut refs: Vec<GitRef> = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = line.split('\0');
+        let (Some(full), Some(head), worktree) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let (name, is_remote) = if let Some(n) = full.strip_prefix("refs/heads/") {
+            (n, false)
+        } else if let Some(n) = full.strip_prefix("refs/remotes/") {
+            if n.ends_with("/HEAD") {
+                continue;
+            }
+            (n, true)
+        } else {
+            continue;
+        };
+        let worktree_path = worktree
+            .filter(|w| !w.is_empty())
+            .filter(|w| here.as_ref().is_none_or(|h| !same_dir(h, Path::new(w))))
+            .map(str::to_owned);
+        let is_default = default.as_deref().is_some_and(|d| {
+            if is_remote {
+                remote
+                    .as_deref()
+                    .is_some_and(|r| name == format!("{r}/{d}"))
+            } else {
+                name == d
+            }
+        });
+        refs.push(GitRef {
+            name: name.to_owned(),
+            remote: is_remote,
+            current: head == "*",
+            default: is_default,
+            worktree_path,
+        });
+    }
+    refs.sort_by_key(|r| (!r.current, !(r.default && !r.remote)));
+    Ok(refs)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// Checks out `name` in `cwd`. A remote-tracking ref (`origin/x`) checks out its local branch,
+/// creating it to track the remote when missing, as T3's `deriveLocalBranchNameFromRemoteRef`
+/// does. Returns the branch now checked out.
+pub fn switch_ref(cwd: &Path, name: &str) -> Result<String, WorktreeError> {
+    refuse_option_like_branch(name)?;
+    let remote_ref = list_refs(cwd)?
+        .into_iter()
+        .find(|r| r.remote && r.name == name);
+    let (args, local) = match remote_ref {
+        Some(r) => {
+            let local = r
+                .name
+                .split_once('/')
+                .map_or(r.name.as_str(), |(_, b)| b)
+                .to_owned();
+            if ref_exists(cwd, &format!("refs/heads/{local}"))? {
+                (
+                    vec!["switch".to_owned(), "--".to_owned(), local.clone()],
+                    local,
+                )
+            } else {
+                (
+                    vec![
+                        "switch".to_owned(),
+                        "-c".to_owned(),
+                        local.clone(),
+                        "--track".to_owned(),
+                        r.name.clone(),
+                    ],
+                    local,
+                )
+            }
+        }
+        None => (vec!["switch".to_owned(), name.to_owned()], name.to_owned()),
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = git(cwd, &os_args(&args), &[], None, true)?;
+    if out.code != 0 {
+        return Err(git_failure("git switch", &out));
+    }
+    Ok(local)
+}
+
+/// Creates branch `name` at HEAD in `cwd` and checks it out (T3's "Create new ref").
+pub fn create_ref(cwd: &Path, name: &str) -> Result<String, WorktreeError> {
+    let name = sanitize_new_ref_name(name);
+    refuse_option_like_branch(&name)?;
+    let out = git(cwd, &os_args(&["switch", "-c", &name]), &[], None, true)?;
+    if out.code != 0 {
+        return Err(git_failure("git switch -c", &out));
+    }
+    Ok(name)
+}
+
+/// T3's `sanitizeNewRefName`: trimmed, runs of ASCII whitespace become `-` (a no-break space
+/// is a valid ref character and stays).
+pub fn sanitize_new_ref_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for c in name.trim().chars() {
+        if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
+            gap = true;
+            continue;
+        }
+        if gap {
+            out.push('-');
+            gap = false;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// T3's `sanitizeBranchFragment`: lowercase, quotes dropped, anything outside `[a-z0-9/_-]`
+/// as `-`, runs of separators collapsed, edges trimmed, at most 64 characters, `update` when
+/// nothing is left.
+pub fn sanitize_branch_fragment(raw: &str) -> String {
+    let lowered = fold_latin_diacritics(raw).trim().to_lowercase();
+    let mut out = String::new();
+    for c in lowered.chars().filter(|c| !matches!(c, '\'' | '"' | '`')) {
+        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '_' | '-') {
+            c
+        } else {
+            '-'
+        };
+        let last = out.chars().last();
+        if (c == '-' || c == '/') && last == Some(c) {
+            continue;
+        }
+        out.push(c);
+    }
+    let trim = |s: &str| s.trim_matches(['.', '/', '_', '-']).to_owned();
+    let mut slug = trim(&out);
+    if slug.chars().count() > 64 {
+        slug = trim(&slug.chars().take(64).collect::<String>());
+    }
+    if slug.is_empty() {
+        "update".to_owned()
+    } else {
+        slug
+    }
+}
+
+/// A generated worktree branch name under Ochre's prefix (T3's static mode): `ochre/<slug>`.
+pub fn generated_branch_name(raw: &str) -> String {
+    let slug = sanitize_branch_fragment(raw);
+    let slug = slug
+        .strip_prefix(&format!("{WORKTREE_BRANCH_PREFIX}/"))
+        .unwrap_or(&slug);
+    format!("{WORKTREE_BRANCH_PREFIX}/{slug}")
+}
+
+/// T3's `foldLatinDiacritics`: letters NFKD cannot split are mapped by hand, then combining
+/// marks are dropped ("tìm" -> "tim"); other scripts pass through.
+fn fold_latin_diacritics(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let mut mapped = String::with_capacity(text.len());
+    for c in text.chars() {
+        let fold = match c {
+            'Ŀ' => "L",
+            'ŀ' => "l",
+            'ŉ' => "n",
+            'Đ' | 'Ð' => "D",
+            'đ' | 'ð' => "d",
+            'ß' => "ss",
+            'ẞ' => "SS",
+            'Ł' => "L",
+            'ł' => "l",
+            'Ø' => "O",
+            'ø' => "o",
+            'Æ' => "AE",
+            'æ' => "ae",
+            'Œ' => "OE",
+            'œ' => "oe",
+            'Þ' => "TH",
+            'þ' => "th",
+            'Ħ' => "H",
+            'ħ' => "h",
+            'ı' => "i",
+            'ĸ' => "q",
+            'Ŋ' => "N",
+            'ŋ' => "n",
+            'Ŧ' => "T",
+            'ŧ' => "t",
+            _ => {
+                mapped.push(c);
+                continue;
+            }
+        };
+        mapped.push_str(fold);
+    }
+    mapped
+        .nfkd()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .collect()
+}

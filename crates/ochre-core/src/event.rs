@@ -78,6 +78,11 @@ pub enum Command {
         #[serde(default)]
         model_options: std::collections::BTreeMap<String, String>,
     },
+    /// The branch checked out in the thread's worktree changed (a generated name, or a switch).
+    SetWorktreeBranch {
+        thread_id: ThreadId,
+        branch: String,
+    },
     /// Pin, settle or snooze a thread (T3's sidebar shelves).
     SetThreadShelf {
         thread_id: ThreadId,

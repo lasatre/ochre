@@ -47,9 +47,10 @@ pub use projects::{clone_repo, init_repo, repo_name_from_url};
 pub use refs::{delete_refs, is_repo};
 pub use restore::restore;
 pub use worktrees::{
-    Worktree, WorktreeInfo, build_temporary_branch_name, check_base, create_worktree, default_base,
-    flatten_temporary_branch_name, is_temporary_branch, list_worktrees, remove_worktree,
-    rename_branch,
+    GitRef, Worktree, WorktreeInfo, build_temporary_branch_name, check_base, create_ref,
+    create_worktree, default_base, flatten_temporary_branch_name, generated_branch_name,
+    is_temporary_branch, list_refs, list_worktrees, remove_worktree, rename_branch,
+    sanitize_branch_fragment, sanitize_new_ref_name, switch_ref,
 };
 
 /// The hidden ref for one checkpoint: `refs/ochre/checkpoints/<thread>/<turn>`.

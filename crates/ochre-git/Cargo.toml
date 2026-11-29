@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

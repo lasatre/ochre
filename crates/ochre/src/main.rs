@@ -52,6 +52,28 @@ enum Cmd {
     Thread(ThreadCmd),
     #[command(subcommand)]
     Request(RequestCmd),
+    #[command(subcommand)]
+    Git(GitCmd),
+}
+
+#[derive(Subcommand)]
+enum GitCmd {
+    /// Branches of a project's folder, or of a thread's worktree or folder.
+    Refs {
+        project: String,
+        #[arg(long)]
+        thread: Option<String>,
+    },
+    /// Check out a branch (a remote branch checks out its local twin); `--create` makes it first.
+    Switch {
+        project: String,
+        #[arg(name = "ref")]
+        name: String,
+        #[arg(long)]
+        thread: Option<String>,
+        #[arg(long)]
+        create: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -366,6 +388,27 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             call(
                 "thread_diff",
                 json!({ "thread_id": thread, "turn_id": turn, "patch": patch }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Git(GitCmd::Refs { project, thread }) => (
+            call(
+                "git_refs",
+                json!({ "project_id": project, "thread_id": thread }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Git(GitCmd::Switch {
+            project,
+            name,
+            thread,
+            create,
+        }) => (
+            call(
+                "git_switch_ref",
+                json!({ "project_id": project, "thread_id": thread, "ref": name, "create": create }),
             )
             .await?,
             None,

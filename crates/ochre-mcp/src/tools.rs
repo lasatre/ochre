@@ -129,6 +129,25 @@ pub fn definitions() -> Vec<Value> {
             &["thread_id", "action"],
         ),
         tool(
+            "git_refs",
+            "List the branches of a project's folder, or of a thread's worktree or folder: name, remote, current, default, and the other worktree a branch is checked out in.",
+            true,
+            json!({ "project_id": { "type": "string" }, "thread_id": thread }),
+            &["project_id"],
+        ),
+        tool(
+            "git_switch_ref",
+            "Check out a branch in a project's folder or a thread's worktree or folder (a remote branch checks out its local twin). With `create`, make the branch at HEAD first. Refused while the thread is working.",
+            false,
+            json!({
+                "project_id": { "type": "string" },
+                "thread_id": thread,
+                "ref": { "type": "string" },
+                "create": { "type": "boolean", "default": false }
+            }),
+            &["project_id", "ref"],
+        ),
+        tool(
             "thread_resume_queue",
             "Run a thread's queued messages again after an interrupt or failure held them.",
             false,
@@ -363,6 +382,25 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .shelve(&str_arg(args, "thread_id")?.into(), action)
                 .await?;
             serde_json::to_value(shelf).unwrap_or_default()
+        }
+        "git_refs" => {
+            let thread = args["thread_id"].as_str().map(ThreadId::from);
+            let refs = ochre
+                .refs(&str_arg(args, "project_id")?.into(), thread.as_ref())
+                .await?;
+            json!({ "refs": refs })
+        }
+        "git_switch_ref" => {
+            let thread = args["thread_id"].as_str().map(ThreadId::from);
+            let branch = ochre
+                .switch_ref(
+                    &str_arg(args, "project_id")?.into(),
+                    thread.as_ref(),
+                    str_arg(args, "ref")?,
+                    args["create"].as_bool().unwrap_or(false),
+                )
+                .await?;
+            json!({ "branch": branch })
         }
         "thread_resume_queue" => {
             ochre

@@ -132,6 +132,16 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             });
             d.events.push(Event::ThreadUpserted { thread: t });
         }
+        Command::SetWorktreeBranch { thread_id, branch } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let Some(w) = t.worktree.as_mut() else {
+                return Err(CommandError::Invalid("the thread has no worktree".into()));
+            };
+            if w.branch != *branch {
+                w.branch = branch.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
         Command::SetThreadShelf { thread_id, shelf } => {
             let mut t = thread(state, thread_id)?.clone();
             if &t.shelf != shelf {

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ochre_git::{
-    CheckpointError, FileStatus, WorktreeError, capture, check_base, checkpoint_ref,
-    create_worktree, default_base, diff, is_temporary_branch, list_worktrees, remove_worktree,
-    rename_branch, restore,
+    CheckpointError, FileStatus, WorktreeError, capture, check_base, checkpoint_ref, create_ref,
+    create_worktree, default_base, diff, generated_branch_name, is_temporary_branch, list_refs,
+    list_worktrees, remove_worktree, rename_branch, restore, sanitize_branch_fragment, switch_ref,
 };
 
 fn run_git(ws: &Path, args: &[&str]) -> String {
@@ -647,4 +647,79 @@ fn temporary_branch_name_helpers_match_t3_shapes() {
         flatten_temporary_branch_name(" ochre-abcdef12 "),
         "ochre-abcdef12"
     );
+}
+
+#[test]
+fn refs_carry_t3s_badges_and_switch_and_create_like_its_picker() {
+    let (_upstream_dir, upstream) = repo();
+    write_file(&upstream, "a.txt", "a");
+    commit_all(&upstream);
+    run_git(&upstream, &["branch", "feature"]);
+    let (_clone_dir, ws) = repo();
+    fs::remove_dir_all(ws.join(".git")).expect("reset clone dir");
+    run_git(
+        &ws,
+        &["clone", "-q", upstream.to_str().expect("utf-8 path"), "."],
+    );
+    let (_wt_dir, wt_root) = repo();
+    let other = wt_root.join("other");
+    run_git(
+        &ws,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            other.to_str().expect("utf-8"),
+        ],
+    );
+
+    let refs = list_refs(&ws).expect("list refs");
+    let find = |name: &str| refs.iter().find(|r| r.name == name).cloned();
+    let main = find("main").expect("main");
+    assert!(main.current && main.default && !main.remote);
+    assert_eq!(refs[0].name, "main", "current branch first");
+    assert!(find("origin/main").is_some_and(|r| r.remote && r.default));
+    assert!(find("origin/feature").is_some_and(|r| r.remote && !r.default));
+    assert!(refs.iter().all(|r| !r.name.ends_with("/HEAD")));
+    assert!(find("side").is_some_and(|r| r.worktree_path.is_some()));
+    assert!(
+        main.worktree_path.is_none(),
+        "this folder is not another worktree"
+    );
+
+    assert_eq!(
+        switch_ref(&ws, "origin/feature").expect("switch"),
+        "feature"
+    );
+    assert!(
+        list_refs(&ws)
+            .expect("refs")
+            .iter()
+            .any(|r| r.name == "feature" && r.current)
+    );
+    assert_eq!(
+        create_ref(&ws, "my new  idea").expect("create"),
+        "my-new-idea"
+    );
+    assert!(branches(&ws).contains(&"my-new-idea".to_owned()));
+    assert!(switch_ref(&ws, "no-such-branch").is_err());
+}
+
+#[test]
+fn generated_branch_names_follow_t3s_slug_rules() {
+    assert_eq!(
+        sanitize_branch_fragment("  Add \"Search\" Bar!! "),
+        "add-search-bar"
+    );
+    assert_eq!(
+        sanitize_branch_fragment("feat//login--timeout"),
+        "feat/login-timeout"
+    );
+    assert_eq!(sanitize_branch_fragment("..."), "update");
+    assert_eq!(sanitize_branch_fragment("Café Straße"), "cafe-strasse");
+    assert_eq!(sanitize_branch_fragment(&"x".repeat(80)).len(), 64);
+    assert_eq!(generated_branch_name("fix-login"), "ochre/fix-login");
+    assert_eq!(generated_branch_name("ochre/fix-login"), "ochre/fix-login");
 }

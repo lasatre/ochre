@@ -690,3 +690,46 @@ fn shelves_follow_t3_and_a_new_message_brings_a_thread_back() {
     );
     assert!(s.threads[&t].updated_at >= before);
 }
+
+#[test]
+fn worktree_branch_follows_renames_and_needs_a_worktree() {
+    let (mut s, local) = setup();
+    let set = |t: &ThreadId, b: &str| Command::SetWorktreeBranch {
+        thread_id: t.clone(),
+        branch: b.into(),
+    };
+    assert!(matches!(
+        decide(&s, &set(&local, "x"), 1),
+        Err(CommandError::Invalid(_))
+    ));
+    let t = ThreadId::new();
+    let project_id = s.threads[&local].project_id.clone();
+    run(
+        &mut s,
+        Command::CreateThread {
+            thread_id: t.clone(),
+            project_id,
+            title: "".into(),
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            permission_mode: PermissionMode::Supervised,
+            worktree: Some(WorktreeRef {
+                path: "C:/wt/a".into(),
+                branch: "ochre/1a2b3c4d".into(),
+                base_ref: "main".into(),
+            }),
+            model_options: Default::default(),
+        },
+    );
+    let d = run(&mut s, set(&t, "ochre/fix-login"));
+    assert_eq!(d.events.len(), 1);
+    let w = s.threads[&t].worktree.as_ref().unwrap();
+    assert_eq!(
+        (w.branch.as_str(), w.base_ref.as_str()),
+        ("ochre/fix-login", "main")
+    );
+    assert!(
+        run(&mut s, set(&t, "ochre/fix-login")).events.is_empty(),
+        "no-op"
+    );
+}

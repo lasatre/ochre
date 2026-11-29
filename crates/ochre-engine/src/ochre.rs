@@ -633,6 +633,19 @@ impl Ochre {
                     .await;
             });
         }
+        // T3 names the worktree's branch from the first message once the agent is under way;
+        // until then it works on a temporary `ochre/<hex>` branch.
+        if let (Some(w), Some(prompt)) = (&worktree, &args.prompt)
+            && ochre_git::is_temporary_branch(&w.branch)
+        {
+            let (ochre, id, path, prompt) = (
+                self.clone(),
+                thread_id.clone(),
+                w.path.clone(),
+                prompt.clone(),
+            );
+            tokio::spawn(async move { ochre.name_worktree_branch(&id, &path, &prompt).await });
+        }
         self.dispatch(Command::CreateThread {
             thread_id: thread_id.clone(),
             project_id: args.project_id,
@@ -649,6 +662,107 @@ impl Ochre {
             None => None,
         };
         Ok((thread_id, turn))
+    }
+
+    /// Renames a new worktree's temporary branch to one generated from the first message. On
+    /// any failure the temporary name stays, as in T3.
+    async fn name_worktree_branch(&self, thread_id: &ThreadId, path: &str, message: &str) {
+        let spec = self.launch_spec(ProviderKind::ClaudeCode);
+        if !spec.enabled {
+            return;
+        }
+        let prompt = crate::textgen::branch_name_prompt(message);
+        let cwd = std::path::PathBuf::from(path);
+        let Some(fragment) =
+            crate::textgen::branch_name(&spec.binary, &spec.env, &cwd, &prompt).await
+        else {
+            return;
+        };
+        let wanted = ochre_git::generated_branch_name(&fragment);
+        let renamed =
+            tokio::task::spawn_blocking(move || ochre_git::rename_branch(&cwd, &wanted)).await;
+        match renamed {
+            Ok(Ok(branch)) => {
+                let _ = self
+                    .dispatch(Command::SetWorktreeBranch {
+                        thread_id: thread_id.clone(),
+                        branch,
+                    })
+                    .await;
+            }
+            other => tracing::debug!(?other, "worktree branch not renamed"),
+        }
+    }
+
+    /// The folder branch actions run in: the thread's worktree or folder, else the project's.
+    fn ref_scope(
+        &self,
+        project_id: &ProjectId,
+        thread_id: Option<&ThreadId>,
+    ) -> Result<std::path::PathBuf, OchreError> {
+        let cwd = self.read(|s| match thread_id {
+            Some(t) => s.thread_cwd(t),
+            None => s.projects.get(project_id).map(|p| p.root.clone()),
+        });
+        cwd.map(std::path::PathBuf::from)
+            .ok_or_else(|| CommandError::NotFound("project or thread".into()).into())
+    }
+
+    /// T3's branch picker list (`vcs.listRefs`): the refs of the thread's or project's folder.
+    /// An error when the folder is not a git repository.
+    pub async fn refs(
+        &self,
+        project_id: &ProjectId,
+        thread_id: Option<&ThreadId>,
+    ) -> Result<Vec<ochre_git::GitRef>, OchreError> {
+        let cwd = self.ref_scope(project_id, thread_id)?;
+        if !ochre_git::is_repo(&cwd) {
+            return Err(CommandError::Invalid("not a git repository".into()).into());
+        }
+        tokio::task::spawn_blocking(move || ochre_git::list_refs(&cwd))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+            .map_err(|e| CommandError::Invalid(e.to_string()).into())
+    }
+
+    /// T3's branch pick (`vcs.switchRef`) or "Create new ref" (`vcs.createRef`) in the thread's
+    /// or project's folder. Refused while the thread works. Returns the branch checked out.
+    pub async fn switch_ref(
+        &self,
+        project_id: &ProjectId,
+        thread_id: Option<&ThreadId>,
+        name: &str,
+        create: bool,
+    ) -> Result<String, OchreError> {
+        if let Some(t) = thread_id
+            && self.read(|s| s.open_turn(t).is_some())
+        {
+            return Err(
+                CommandError::Conflict("Stop the current turn to switch branches.".into()).into(),
+            );
+        }
+        let cwd = self.ref_scope(project_id, thread_id)?;
+        let name = name.to_owned();
+        let branch = tokio::task::spawn_blocking(move || {
+            if create {
+                ochre_git::create_ref(&cwd, &name)
+            } else {
+                ochre_git::switch_ref(&cwd, &name)
+            }
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+        .map_err(|e| CommandError::Invalid(e.to_string()))?;
+        if let Some(t) = thread_id
+            && self.read(|s| s.threads.get(t).is_some_and(|t| t.worktree.is_some()))
+        {
+            self.dispatch(Command::SetWorktreeBranch {
+                thread_id: t.clone(),
+                branch: branch.clone(),
+            })
+            .await?;
+        }
+        Ok(branch)
     }
 
     /// Runs a title prompt and renames the thread, unless someone renamed it meanwhile.
