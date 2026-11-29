@@ -84,7 +84,12 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit) -> El {
     let model = current_model(state);
     let name = match (&model, state.picker_model_value()) {
         (Some(m), _) => short_name(&m.name).to_owned(),
-        (None, Some(typed)) => typed,
+        (None, Some(typed)) => state
+            .ochre
+            .model_names(kind)
+            .iter()
+            .find(|m| m.slug == typed)
+            .map_or(typed, |m| m.name.clone()),
         (None, None) => kind.label().to_owned(),
     };
     let effort = option(&model, EFFORT).and_then(|o| {

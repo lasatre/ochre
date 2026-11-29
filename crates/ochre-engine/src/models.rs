@@ -238,3 +238,46 @@ mod tests {
         assert_eq!(fast, ["--settings", r#"{"fastMode":true}"#]);
     }
 }
+
+/// A model's display name as its provider reports it, as T3's picker labels it: OpenCode's
+/// "opencode-go/GLM-5.3-Flash" is "GLM-5.3-Flash" from the "opencode-go" provider.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ModelName {
+    pub slug: String,
+    pub name: String,
+    /// The upstream provider, unless it is the agent's own (T3's `subProviderLabelFor`).
+    pub sub_provider: Option<String>,
+}
+
+impl ModelName {
+    /// From an OpenCode model id (`provider/model`) and the name its ACP server gives it.
+    pub fn opencode(slug: &str, reported: &str) -> ModelName {
+        let provider = slug.split_once('/').map(|(p, _)| p);
+        let name = provider
+            .and_then(|p| reported.strip_prefix(p)?.strip_prefix('/'))
+            .unwrap_or(reported)
+            .trim();
+        ModelName {
+            slug: slug.to_owned(),
+            name: if name.is_empty() { slug } else { name }.to_owned(),
+            sub_provider: provider
+                .filter(|p| !p.eq_ignore_ascii_case("opencode"))
+                .map(str::to_owned),
+        }
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::ModelName;
+
+    #[test]
+    fn opencode_names_drop_the_provider_prefix_like_t3() {
+        let go = ModelName::opencode("opencode-go/glm-5.3-flash", "opencode-go/GLM-5.3-Flash");
+        assert_eq!(go.name, "GLM-5.3-Flash");
+        assert_eq!(go.sub_provider.as_deref(), Some("opencode-go"));
+        let zen = ModelName::opencode("opencode/kimi-k3", "opencode/Kimi K3");
+        assert_eq!((zen.name.as_str(), zen.sub_provider), ("Kimi K3", None));
+        assert_eq!(ModelName::opencode("x/y", "").name, "x/y");
+    }
+}

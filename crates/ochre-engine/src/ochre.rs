@@ -164,6 +164,9 @@ struct Inner {
     /// Claude Code's commands and skills, from a probe or the latest session's `init`.
     catalog: Mutex<Option<provider::Catalog>>,
     catalog_probing: std::sync::atomic::AtomicBool,
+    /// OpenCode's model display names, once probed.
+    model_names: Mutex<Option<std::sync::Arc<Vec<crate::models::ModelName>>>>,
+    model_names_probing: std::sync::atomic::AtomicBool,
     /// The runtime the engine was opened on, for work started from a UI thread.
     runtime: tokio::runtime::Handle,
 }
@@ -197,6 +200,8 @@ impl Ochre {
                 outputs,
                 catalog: Mutex::new(None),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
+                model_names: Mutex::new(None),
+                model_names_probing: std::sync::atomic::AtomicBool::new(false),
                 runtime: tokio::runtime::Handle::current(),
             }),
         };
@@ -916,6 +921,52 @@ impl Ochre {
             });
         }
         known
+    }
+
+    /// A provider's model display names: Claude's from its catalog, OpenCode's from a probe of
+    /// its ACP server (the first call starts it; until it answers, the list is empty).
+    pub fn model_names(&self, kind: ProviderKind) -> std::sync::Arc<Vec<crate::models::ModelName>> {
+        if kind != ProviderKind::OpenCode {
+            return std::sync::Arc::new(
+                crate::models::catalog(kind)
+                    .into_iter()
+                    .map(|m| crate::models::ModelName {
+                        slug: m.slug,
+                        name: m.name,
+                        sub_provider: None,
+                    })
+                    .collect(),
+            );
+        }
+        let known = self
+            .inner
+            .model_names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if known.is_none()
+            && !self
+                .inner
+                .model_names_probing
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let ochre = self.clone();
+            self.inner.runtime.spawn(async move {
+                let spec = ochre.launch_spec(ProviderKind::OpenCode);
+                let cwd = ochre.config().home.clone();
+                if let Some(names) =
+                    crate::textgen::probe_acp_models(&spec.binary, &spec.env, &cwd).await
+                {
+                    *ochre
+                        .inner
+                        .model_names
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(names));
+                    let _ = ochre.inner.updates.send(Update::Catalog);
+                }
+            });
+        }
+        known.unwrap_or_default()
     }
 
     /// T3's `/clear`: the thread's next message starts a fresh provider session; earlier

@@ -243,6 +243,70 @@ pub async fn probe_catalog(
     tokio::time::timeout(TIMEOUT, run).await.ok().flatten()
 }
 
+/// OpenCode's models and their display names, from a bare ACP session: `session/new` lists them
+/// in its `model` config option. No prompt is sent, so no model runs.
+pub async fn probe_acp_models(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+) -> Option<Vec<crate::models::ModelName>> {
+    use tokio::io::AsyncBufReadExt;
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.arg("acp")
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let run = async {
+        let mut child = cmd.spawn().ok()?;
+        let mut stdin = child.stdin.take()?;
+        let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
+        let requests = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": { "protocolVersion": 1, "clientCapabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new",
+                    "params": { "cwd": cwd, "mcpServers": [] } }),
+        ];
+        let mut result = Value::Null;
+        for request in requests {
+            stdin
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .ok()?;
+            loop {
+                let line = lines.next_line().await.ok()??;
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if v["id"] == request["id"] {
+                    result = v["result"].clone();
+                    break;
+                }
+            }
+        }
+        let options = result["configOptions"].as_array()?;
+        let model = options.iter().find(|o| o["id"] == "model")?;
+        Some(
+            model["options"]
+                .as_array()?
+                .iter()
+                .filter_map(|o| {
+                    let slug = o["value"].as_str()?;
+                    Some(crate::models::ModelName::opencode(
+                        slug,
+                        o["name"].as_str().unwrap_or(slug),
+                    ))
+                })
+                .collect(),
+        )
+    };
+    tokio::time::timeout(TIMEOUT, run).await.ok().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

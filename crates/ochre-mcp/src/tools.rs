@@ -497,7 +497,10 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         "provider_models" => {
             let kind: ProviderKind = serde_json::from_value(args["provider"].clone())
                 .map_err(|e| ToolError(format!("`provider`: {e}")))?;
-            json!({ "models": ochre_engine::models::catalog(kind) })
+            json!({
+                "models": ochre_engine::models::catalog(kind),
+                "names": *ochre.model_names(kind),
+            })
         }
         "thread_delete" => {
             ochre
