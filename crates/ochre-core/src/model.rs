@@ -161,6 +161,12 @@ pub struct Turn {
     /// Ochre started this turn itself to resume work a restart cut short.
     #[serde(default)]
     pub continuation: bool,
+    /// Queued behind another turn and not yet handed to the provider (T3's queued message).
+    #[serde(default)]
+    pub waiting: bool,
+    /// A waiting turn that stays put until the user resumes the queue (after Stop or a failure).
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

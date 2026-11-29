@@ -97,8 +97,8 @@ fn interrupt_before_start_never_starts() {
         },
     );
     assert!(
-        d.effects.is_empty(),
-        "nothing to interrupt in the provider yet"
+        matches!(&d.effects[..], [Effect::InterruptTurn { .. }]),
+        "the session drops the turn it was handed"
     );
     assert_eq!(s.turns[&turn].status, TurnStatus::Interrupted);
     run(
@@ -416,6 +416,8 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             checkpoint_after: None,
             provider_cursor: None,
             continuation: false,
+            waiting: false,
+            held: false,
         }],
         items: vec![Item {
             id: ItemId::new(),
@@ -504,5 +506,139 @@ fn recovery_does_not_continue_a_conversation_that_never_started() {
     assert!(
         matches!(&recovery(&s, 1)[..], [Command::FinishTurn { .. }]),
         "no session id to resume"
+    );
+}
+
+#[test]
+fn follow_ups_queue_behind_the_running_turn_and_start_in_order() {
+    let (mut s, t) = setup();
+    let (first, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: first.clone(),
+        },
+    );
+    let (second, d) = send(&mut s, &t);
+    assert!(d.effects.is_empty(), "a follow-up waits");
+    assert!(s.turns[&second].waiting);
+    let (third, _) = send(&mut s, &t);
+    let d = run(
+        &mut s,
+        Command::FinishTurn {
+            turn_id: first,
+            status: TurnStatus::Completed,
+        },
+    );
+    assert!(
+        matches!(&d.effects[..], [Effect::StartTurn { turn_id, .. }] if turn_id == &second),
+        "the next queued message starts: {:?}",
+        d.effects
+    );
+    assert!(!s.turns[&second].waiting);
+    assert!(s.turns[&third].waiting);
+}
+
+#[test]
+fn stop_holds_the_queue_until_resumed() {
+    let (mut s, t) = setup();
+    let (first, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: first.clone(),
+        },
+    );
+    let (queued, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::Interrupt {
+            thread_id: t.clone(),
+        },
+    );
+    run(
+        &mut s,
+        Command::FinishTurn {
+            turn_id: first.clone(),
+            status: TurnStatus::Interrupted,
+        },
+    );
+    assert_eq!(s.turns[&first].status, TurnStatus::Interrupted);
+    assert!(s.turns[&queued].held, "the queue is held, not dropped");
+    assert_eq!(s.turns[&queued].status, TurnStatus::Queued);
+    let (later, d) = send(&mut s, &t);
+    assert!(
+        d.effects.is_empty() && s.turns[&later].held,
+        "it joins the held queue"
+    );
+    let d = run(
+        &mut s,
+        Command::ResumeQueue {
+            thread_id: t.clone(),
+        },
+    );
+    assert!(matches!(&d.effects[..], [Effect::StartTurn { turn_id, .. }] if turn_id == &queued));
+    assert!(!s.turns[&later].held && s.turns[&later].waiting);
+}
+
+#[test]
+fn queued_messages_steer_start_or_cancel() {
+    let (mut s, t) = setup();
+    let (first, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: first.clone(),
+        },
+    );
+    let (queued, _) = send(&mut s, &t);
+    let d = run(
+        &mut s,
+        Command::SteerQueuedTurn {
+            turn_id: queued.clone(),
+        },
+    );
+    assert!(matches!(&d.effects[..], [Effect::SteerTurn { turn_id, .. }] if turn_id == &first));
+    assert!(!s.turns.contains_key(&queued));
+    assert_eq!(
+        s.items.values().filter(|i| i.turn_id == first).count(),
+        2,
+        "the message joined the running turn"
+    );
+    let (other, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::CancelQueuedTurn {
+            turn_id: other.clone(),
+        },
+    );
+    assert!(!s.turns.contains_key(&other));
+    let d = run(
+        &mut s,
+        Command::SteerMessage {
+            thread_id: t.clone(),
+            item_id: ItemId::new(),
+            text: "also".into(),
+        },
+    );
+    assert!(matches!(&d.effects[..], [Effect::SteerTurn { .. }]));
+    run(
+        &mut s,
+        Command::FinishTurn {
+            turn_id: first,
+            status: TurnStatus::Completed,
+        },
+    );
+    assert!(
+        decide(
+            &s,
+            &Command::SteerMessage {
+                thread_id: t.clone(),
+                item_id: ItemId::new(),
+                text: "late".into()
+            },
+            0
+        )
+        .is_err()
     );
 }

@@ -753,34 +753,62 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
         kit,
         "Chat",
         "How threads read.",
-        vec![settings_row(
-            kit,
-            "Tool calls in chat",
-            Some(
-                "Hide the commands, edits, and searches agents run. Hide successful keeps failures.                  Zen shows only final answers. Approvals, questions, and errors always show.",
-            ),
-            menu_select(
+        vec![
+            settings_row(
                 kit,
-                "settings-tool-calls",
-                "Tool calls in chat",
-                &[
-                    ("show-all", "Show all"),
-                    ("hide-successful", "Hide successful"),
-                    ("hide-all", "Hide all"),
-                    ("zen", "Zen"),
-                ],
-                current,
-                |state, id| {
-                    state.settings.tool_calls = match id {
-                        "hide-successful" => ToolCalls::HideSuccessful,
-                        "hide-all" => ToolCalls::HideAll,
-                        "zen" => ToolCalls::Zen,
-                        _ => ToolCalls::ShowAll,
-                    };
-                    state.save_settings();
-                },
+                "Follow-up behavior",
+                Some(
+                    "Queue follow-ups while the agent runs or steer the current run. \
+                     Press Ctrl + Enter to do the opposite for one message.",
+                ),
+                menu_select(
+                    kit,
+                    "settings-follow-up",
+                    "Follow-up behavior",
+                    &[("steer", "Steer"), ("queue", "Queue")],
+                    match state.settings.follow_up {
+                        ochre_engine::settings::FollowUp::Steer => "steer",
+                        ochre_engine::settings::FollowUp::Queue => "queue",
+                    },
+                    |state, id| {
+                        state.settings.follow_up = if id == "queue" {
+                            ochre_engine::settings::FollowUp::Queue
+                        } else {
+                            ochre_engine::settings::FollowUp::Steer
+                        };
+                        state.save_settings();
+                    },
+                ),
             ),
-        )],
+            settings_row(
+                kit,
+                "Tool calls in chat",
+                Some(
+                    "Hide the commands, edits, and searches agents run. Hide successful keeps failures.                  Zen shows only final answers. Approvals, questions, and errors always show.",
+                ),
+                menu_select(
+                    kit,
+                    "settings-tool-calls",
+                    "Tool calls in chat",
+                    &[
+                        ("show-all", "Show all"),
+                        ("hide-successful", "Hide successful"),
+                        ("hide-all", "Hide all"),
+                        ("zen", "Zen"),
+                    ],
+                    current,
+                    |state, id| {
+                        state.settings.tool_calls = match id {
+                            "hide-successful" => ToolCalls::HideSuccessful,
+                            "hide-all" => ToolCalls::HideAll,
+                            "zen" => ToolCalls::Zen,
+                            _ => ToolCalls::ShowAll,
+                        };
+                        state.save_settings();
+                    },
+                ),
+            ),
+        ],
     )
 }
 

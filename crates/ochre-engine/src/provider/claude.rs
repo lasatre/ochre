@@ -22,6 +22,7 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     interrupt: true,
     resume: true,
     rollback: true,
+    steer: true,
 };
 
 pub fn args(config: &SessionConfig) -> Vec<String> {
@@ -33,6 +34,8 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        // Echoes each consumed user message, so a steer is known to have landed.
+        "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
         "--permission-mode",
@@ -81,6 +84,8 @@ pub struct Translator {
     approvals: HashMap<String, Value>,
     /// The last top-level assistant message of the current turn (`--resume-session-at` target).
     cursor: Option<String>,
+    /// Steering messages written into the turn and not yet echoed back by Claude Code.
+    steers: std::collections::HashSet<String>,
 }
 
 /// Something the translator wants done: report to the engine or write to Claude's stdin.
@@ -99,6 +104,7 @@ impl Translator {
             tools: HashMap::new(),
             approvals: HashMap::new(),
             cursor: None,
+            steers: Default::default(),
         }
     }
 
@@ -227,6 +233,9 @@ impl Translator {
                 }
             }
             "user" if v["parent_tool_use_id"].is_null() => {
+                if let Some(uuid) = v["uuid"].as_str() {
+                    self.steers.remove(uuid);
+                }
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] != "tool_result" {
                         continue;
@@ -249,6 +258,11 @@ impl Translator {
                         created_at: created,
                     })));
                 }
+            }
+            // A result before a steer landed is not the end: Claude Code takes the steer as its
+            // next turn, which stays part of this one.
+            "result" if !self.steers.is_empty() => {
+                self.text_item = None;
             }
             "result" => {
                 let status =
@@ -419,6 +433,30 @@ pub fn answer(native_id: &str, decision: &RequestDecision, input: Value) -> Valu
         "type": "control_response",
         "response": { "subtype": "success", "request_id": native_id, "response": response }
     })
+}
+
+/// T3's steer: `priority: "next"` lands at the next model call; "now" would cancel running
+/// tools and report them as refused.
+pub fn steer_message(text: &str, uuid: &str) -> Value {
+    json!({
+        "type": "user",
+        "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+        "parent_tool_use_id": null,
+        "priority": "next",
+        "uuid": uuid,
+        "session_id": "",
+    })
+}
+
+impl Translator {
+    /// Records a steer written into the current turn; `false` when no turn is running.
+    pub fn begin_steer(&mut self, turn_id: &TurnId, uuid: &str) -> bool {
+        if self.turn.as_ref() != Some(turn_id) {
+            return false;
+        }
+        self.steers.insert(uuid.to_owned());
+        true
+    }
 }
 
 fn user_message(text: &str) -> Value {
@@ -593,6 +631,15 @@ async fn run(
                         if write(&mut p.stdin, &req).await.is_err() {
                             proc = None;
                         }
+                    }
+                }
+                Some(SessionInput::Steer { turn_id, text }) => {
+                    let uuid = uuid::Uuid::new_v4().to_string();
+                    if tr.begin_steer(&turn_id, &uuid)
+                        && let Some(p) = proc.as_mut()
+                        && write(&mut p.stdin, &steer_message(&text, &uuid)).await.is_err()
+                    {
+                        proc = None;
                     }
                 }
                 Some(SessionInput::Answer { native_id, decision }) => {
@@ -787,6 +834,32 @@ mod tests {
                 .iter()
                 .any(|a| matches!(a, Action::Out(SessionOutput::Request(_))))
         );
+    }
+
+    #[test]
+    fn a_result_waits_for_a_steer_to_land() {
+        let mut tr = Translator::new(ThreadId::new());
+        let turn = TurnId::new();
+        tr.begin_turn(turn.clone());
+        assert!(tr.begin_steer(&turn, "s1"));
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#;
+        let finished = |acts: &[Action]| {
+            acts.iter()
+                .any(|a| matches!(a, Action::Out(SessionOutput::TurnFinished { .. })))
+        };
+        assert!(
+            !finished(&tr.on_line(result, 1)),
+            "the steer has not landed"
+        );
+        tr.on_line(
+            r#"{"type":"user","uuid":"s1","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":"also"}]}}"#,
+            2,
+        );
+        assert!(
+            finished(&tr.on_line(result, 3)),
+            "the steer's turn ends the turn"
+        );
+        assert!(!tr.begin_steer(&turn, "s2"), "no turn is running");
     }
 
     #[test]

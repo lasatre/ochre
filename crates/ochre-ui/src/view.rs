@@ -606,7 +606,8 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
     }
     let now = now_millis();
     let mut rows = Vec::new();
-    for turn in &thread.turns {
+    // Queued messages show above the composer (T3's queue), not in the timeline.
+    for turn in thread.turns.iter().filter(|t| !t.waiting) {
         let mut entries = by_turn.remove(&turn.id).unwrap_or_default();
         if turn.status.is_open() {
             entries.append(&mut streaming);
@@ -1458,6 +1459,121 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 ),
         );
     }
+    let queued = state.queued();
+    if !queued.is_empty() {
+        let all = state.expanded.contains("queued-all");
+        let shown = if queued.len() > 3 && !all {
+            2
+        } else {
+            queued.len()
+        };
+        let mut list = col().w_full().items_end().gap(12.0).pb(8.0);
+        for (turn_id, message, _) in queued.iter().take(shown) {
+            let (send_id, edit_id, remove_id) = (turn_id.clone(), turn_id.clone(), turn_id.clone());
+            let edit_text = message.clone();
+            let tool = |icon: &'static Icon, label: &'static str| {
+                el().role("button")
+                    .label(label)
+                    .help(label)
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(kit.radius.sm)
+                    .hover(kit.c.hover)
+                    .focusable(true)
+                    .child(glyph(icon, 13.0, kit.c.icon_muted))
+            };
+            list = list.child(
+                col()
+                    .key(format!("queued-{turn_id}"))
+                    .w_full()
+                    .items_end()
+                    .gap(4.0)
+                    .child(
+                        col()
+                            .max_w(560.0)
+                            .px(12.0)
+                            .py(8.0)
+                            .radius(16.0)
+                            .border(1.0, kit.c.text_muted.alpha(0.4))
+                            .border_dash(4.0, 3.0)
+                            .child(
+                                text(message.clone())
+                                    .font(kit.ty.ui)
+                                    .color(kit.c.text_muted)
+                                    .wrap(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .gap(2.0)
+                            .pr(4.0)
+                            .center_y()
+                            .child(
+                                row()
+                                    .role("button")
+                                    .label("Send now")
+                                    .help(if state.is_running() && state.steers(false) {
+                                        "Send into the current turn"
+                                    } else {
+                                        "Start a turn with this message"
+                                    })
+                                    .focusable(true)
+                                    .h(22.0)
+                                    .px(6.0)
+                                    .gap(4.0)
+                                    .center_y()
+                                    .radius(kit.radius.sm)
+                                    .hover(kit.c.hover)
+                                    .on_press(move |state: &mut AppState| {
+                                        state.send_queued_now(send_id.clone())
+                                    })
+                                    .child(glyph(&icons::ARROW_UP, 12.0, kit.c.icon_muted))
+                                    .child(
+                                        text("Send now").font(kit.ty.small).color(kit.c.text_muted),
+                                    ),
+                            )
+                            .child(tool(&icons::PENCIL, "Edit in the composer").on_press_tx(
+                                move |state: &mut AppState, tx: &mut Tx| {
+                                    state.edit_queued(edit_id.clone(), edit_text.clone(), tx)
+                                },
+                            ))
+                            .child(tool(&icons::CLOSE, "Remove from queue").on_press(
+                                move |state: &mut AppState| state.remove_queued(remove_id.clone()),
+                            )),
+                    ),
+            );
+        }
+        if queued.len() > 3 {
+            list = list.child(
+                row()
+                    .role("button")
+                    .label(if all { "Show fewer" } else { "Show all queued" })
+                    .focusable(true)
+                    .gap(4.0)
+                    .center_y()
+                    .on_press(|state: &mut AppState| state.toggle_expanded("queued-all".into()))
+                    .child(
+                        text(if all {
+                            "Show fewer".to_owned()
+                        } else {
+                            format!("Show all {} queued", queued.len())
+                        })
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                    )
+                    .child(glyph(
+                        if all {
+                            &icons::CHEVRON_UP
+                        } else {
+                            &icons::CHEVRON_DOWN
+                        },
+                        12.0,
+                        kit.c.icon_faint,
+                    )),
+            );
+        }
+        panel = panel.child(list);
+    }
     let plan = state.ready_plan();
     if let Some(markdown) = &plan {
         panel = panel.child(
@@ -1503,8 +1619,10 @@ fn composer(state: &AppState, kit: &Kit) -> El {
             if matches!(event.key, Key::Enter) && !event.mods.shift {
                 if state.ready_plan().is_some() && state.composer.text.trim().is_empty() {
                     state.implement_plan();
+                } else if state.can_resume() {
+                    state.resume_thread();
                 } else {
-                    state.send_composer();
+                    state.send_composer_as(event.mods.ctrl || event.mods.cmd);
                 }
                 true
             } else {
@@ -1574,6 +1692,37 @@ fn composer(state: &AppState, kit: &Kit) -> El {
 }
 
 fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
+    let round = |label: String, icon: &'static Icon, help: String| {
+        el().role("button")
+            .label(label)
+            .help(help)
+            .size(32.0, 32.0)
+            .center()
+            .radius(16.0)
+            .fill(kit.c.bg_accent)
+            .focusable(true)
+            .child(glyph(icon, 15.0, kit.c.submit_icon))
+    };
+    if state.is_running() && !state.composer.text.trim().is_empty() {
+        let steer = state.steers(false);
+        let (label, icon, other) = if steer {
+            ("Steer message", &icons::CORNER_UP_RIGHT, "queue")
+        } else {
+            ("Queue message", &icons::LIST_PLUS, "steer")
+        };
+        return round(
+            label.into(),
+            icon,
+            format!("{label}; Ctrl+Enter to {other} instead"),
+        )
+        .key("composer-send")
+        .on_press(|state: &mut AppState| state.send_composer());
+    }
+    if state.can_resume() {
+        return round("Resume thread".into(), &icons::PLAY, "Resume thread".into())
+            .key("composer-resume")
+            .on_press(|state: &mut AppState| state.resume_thread());
+    }
     if state.is_running() {
         return el()
             .role("button")

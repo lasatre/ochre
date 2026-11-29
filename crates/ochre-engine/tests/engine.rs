@@ -214,6 +214,93 @@ async fn a_proposed_plan_waits_and_implement_builds_it() {
     ));
 }
 
+async fn until_running(e: &Env, thread: &ThreadId) {
+    for _ in 0..200 {
+        if e.ochre.read_thread(thread).unwrap().summary.activity == ThreadActivity::Running
+            && e.ochre
+                .read_thread(thread)
+                .unwrap()
+                .turns
+                .iter()
+                .any(|t| t.status == TurnStatus::Running)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the turn never started");
+}
+
+#[tokio::test]
+async fn a_steer_joins_the_running_turn() {
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::FullAccess,
+            prompt: Some("slow".into()),
+        })
+        .await
+        .unwrap();
+    until_running(&e, &thread).await;
+    e.ochre.steer(&thread, "also this").await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    let view = e.ochre.read_thread(&thread).unwrap();
+    assert_eq!(view.turns.len(), 1, "the steer is part of the one turn");
+    assert_eq!(view.turns[0].status, TurnStatus::Completed);
+    assert_eq!(e.last_text(&thread), "steered: also this");
+}
+
+#[tokio::test]
+async fn stop_holds_follow_ups_and_resume_runs_them() {
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::FullAccess,
+            prompt: Some("hang".into()),
+        })
+        .await
+        .unwrap();
+    until_running(&e, &thread).await;
+    let queued = e.ochre.send(&thread, "after").await.unwrap();
+    e.ochre.interrupt(&thread).await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    let turn = |id: &TurnId| {
+        e.ochre
+            .read_thread(&thread)
+            .unwrap()
+            .turns
+            .into_iter()
+            .find(|t| &t.id == id)
+            .unwrap()
+    };
+    assert!(turn(&queued).held, "Stop holds the queue");
+    e.ochre.resume_queue(&thread).await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(turn(&queued).status, TurnStatus::Completed);
+    assert!(e.last_text(&thread).starts_with("echo: after"));
+}
+
 #[tokio::test]
 async fn a_turn_streams_completes_and_records_the_session() {
     let e = env().await;

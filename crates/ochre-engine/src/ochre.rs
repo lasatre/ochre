@@ -277,6 +277,15 @@ impl Ochre {
                 };
                 let _ = tx.send(SessionInput::Turn { turn_id, text });
             }
+            Effect::SteerTurn {
+                thread_id,
+                turn_id,
+                text,
+            } => {
+                if let Some(tx) = sessions.get(&thread_id) {
+                    let _ = tx.send(SessionInput::Steer { turn_id, text });
+                }
+            }
             Effect::InterruptTurn { thread_id, turn_id } => {
                 if let Some(tx) = sessions.get(&thread_id) {
                     let _ = tx.send(SessionInput::Interrupt { turn_id });
@@ -692,6 +701,68 @@ impl Ochre {
         })
         .await?;
         Ok(turn_id)
+    }
+
+    /// T3's steer: the message joins the running turn when the provider can take it there;
+    /// otherwise (or with nothing running) it is sent as a follow-up.
+    pub async fn steer(&self, thread_id: &ThreadId, text: &str) -> Result<(), OchreError> {
+        let (provider, running) = self
+            .read(|s| {
+                let t = s.threads.get(thread_id)?;
+                let running = s
+                    .turns_of(thread_id)
+                    .any(|t| t.status == TurnStatus::Running);
+                Some((t.provider, running))
+            })
+            .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        if running && crate::provider::capabilities(provider).steer {
+            self.dispatch(Command::SteerMessage {
+                thread_id: thread_id.clone(),
+                item_id: ItemId::new(),
+                text: text.into(),
+            })
+            .await
+        } else {
+            self.send(thread_id, text).await.map(|_| ())
+        }
+    }
+
+    /// T3's "Send now" on a queued message: into the running turn, or started at once.
+    pub async fn send_queued_now(&self, turn_id: &TurnId) -> Result<(), OchreError> {
+        let (provider, running) = self
+            .read(|s| {
+                let turn = s.turns.get(turn_id)?;
+                let t = s.threads.get(&turn.thread_id)?;
+                let running = s
+                    .turns_of(&turn.thread_id)
+                    .any(|t| t.status == TurnStatus::Running);
+                Some((t.provider, running))
+            })
+            .ok_or_else(|| CommandError::NotFound(format!("turn {turn_id}")))?;
+        let turn_id = turn_id.clone();
+        self.dispatch(
+            if running && crate::provider::capabilities(provider).steer {
+                Command::SteerQueuedTurn { turn_id }
+            } else {
+                Command::StartQueuedTurn { turn_id }
+            },
+        )
+        .await
+    }
+
+    pub async fn cancel_queued(&self, turn_id: &TurnId) -> Result<(), OchreError> {
+        self.dispatch(Command::CancelQueuedTurn {
+            turn_id: turn_id.clone(),
+        })
+        .await
+    }
+
+    /// T3's "Resume thread": a held queue runs again.
+    pub async fn resume_queue(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+        self.dispatch(Command::ResumeQueue {
+            thread_id: thread_id.clone(),
+        })
+        .await
     }
 
     pub async fn interrupt(&self, thread_id: &ThreadId) -> Result<(), OchreError> {

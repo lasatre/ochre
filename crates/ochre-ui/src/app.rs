@@ -898,6 +898,20 @@ impl AppState {
     }
 
     pub(crate) fn send_composer(&mut self) {
+        self.send_composer_as(false);
+    }
+
+    /// Whether a send while the turn runs steers (else queues); `opposite` is Ctrl+Enter.
+    pub(crate) fn steers(&self, opposite: bool) -> bool {
+        let steer = self.settings.follow_up == ochre_engine::settings::FollowUp::Steer;
+        let capable = self
+            .thread
+            .as_ref()
+            .is_some_and(|t| ochre_engine::provider::capabilities(t.summary.thread.provider).steer);
+        capable && (steer != opposite)
+    }
+
+    pub(crate) fn send_composer_as(&mut self, opposite: bool) {
         let prompt = self.composer.text.clone();
         if prompt.trim().is_empty() || self.launching {
             return;
@@ -906,12 +920,14 @@ impl AppState {
         self.error = None;
         if let Some(thread_id) = self.selected.clone() {
             let ochre = self.ochre.clone();
+            let steer = self.is_running() && self.steers(opposite);
             self.spawn_unit(async move {
-                ochre
-                    .send(&thread_id, &prompt)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                if steer {
+                    ochre.steer(&thread_id, &prompt).await
+                } else {
+                    ochre.send(&thread_id, &prompt).await.map(|_| ())
+                }
+                .map_err(|error| error.to_string())
             });
             return;
         }
@@ -2092,6 +2108,99 @@ impl AppState {
             .is_some_and(|thread| thread.summary.activity != ThreadActivity::Idle)
     }
 
+    /// Queued messages waiting on the open thread, oldest first.
+    pub(crate) fn queued(&self) -> Vec<(TurnId, String, bool)> {
+        let Some(thread) = &self.thread else {
+            return Vec::new();
+        };
+        thread
+            .turns
+            .iter()
+            .filter(|t| t.status == ochre_core::TurnStatus::Queued && t.waiting)
+            .filter_map(|t| {
+                let text = thread.items.iter().find_map(|i| match &i.kind {
+                    ochre_core::ItemKind::UserMessage { text } if i.turn_id == t.id => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })?;
+                Some((t.id.clone(), text, t.held))
+            })
+            .collect()
+    }
+
+    /// T3's "Resume thread": an idle thread with a held queue or a stopped last turn.
+    pub(crate) fn can_resume(&self) -> bool {
+        let Some(thread) = &self.thread else {
+            return false;
+        };
+        if self.is_running() || !self.composer.text.trim().is_empty() {
+            return false;
+        }
+        thread.turns.iter().any(|t| t.waiting && t.held)
+            || thread
+                .turns
+                .iter()
+                .filter(|t| !t.waiting)
+                .max_by_key(|t| t.created_at)
+                .is_some_and(|t| t.status == ochre_core::TurnStatus::Interrupted)
+    }
+
+    pub(crate) fn resume_thread(&mut self) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        let held = self
+            .thread
+            .as_ref()
+            .is_some_and(|t| t.turns.iter().any(|t| t.waiting && t.held));
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            if held {
+                ochre.resume_queue(&thread_id).await
+            } else {
+                // T3's continuation text.
+                ochre
+                    .send(&thread_id, "Continue where you left off.")
+                    .await
+                    .map(|_| ())
+            }
+            .map_err(|e| e.to_string())
+        });
+    }
+
+    pub(crate) fn send_queued_now(&mut self, turn_id: TurnId) {
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            ochre
+                .send_queued_now(&turn_id)
+                .await
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    pub(crate) fn remove_queued(&mut self, turn_id: TurnId) {
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            ochre
+                .cancel_queued(&turn_id)
+                .await
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    /// T3's Edit: the message goes back to the composer (and leaves the queue).
+    pub(crate) fn edit_queued(&mut self, turn_id: TurnId, text: String, tx: &mut Tx) {
+        let current = self.composer.text.trim().to_owned();
+        self.composer.replace_text(&if current.is_empty() {
+            text
+        } else {
+            format!("{current}\n\n{text}")
+        });
+        self.remove_queued(turn_id);
+        tx.focus("composer", false);
+    }
+
     pub(crate) fn can_send(&self) -> bool {
         !self.launching
             && !self.composer.text.trim().is_empty()
@@ -2229,6 +2338,8 @@ mod tests {
             checkpoint_after: None,
             provider_cursor: None,
             continuation: false,
+            waiting: false,
+            held: false,
         };
         assert_eq!(
             turn_signature(&turn).as_deref(),

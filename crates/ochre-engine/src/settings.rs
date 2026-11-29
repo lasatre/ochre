@@ -26,6 +26,18 @@ pub struct Settings {
     pub appearance: Appearance,
     /// T3's "Tool calls in chat".
     pub tool_calls: ToolCalls,
+    /// What sending does while a turn runs (T3's follow-up behavior; Ctrl+Enter does the other).
+    pub follow_up: FollowUp,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FollowUp {
+    /// Join the running turn.
+    #[default]
+    Steer,
+    /// Wait for it to finish.
+    Queue,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +135,7 @@ impl Default for Settings {
             auto_titles: true,
             appearance: Appearance::default(),
             tool_calls: ToolCalls::ShowAll,
+            follow_up: FollowUp::Steer,
         }
     }
 }

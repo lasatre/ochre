@@ -20,6 +20,8 @@ pub struct Capabilities {
     pub resume: bool,
     /// The conversation can be rewound to the end of an earlier turn, or branched from it.
     pub rollback: bool,
+    /// A message can join the running turn (T3's steer).
+    pub steer: bool,
 }
 
 pub fn capabilities(kind: ProviderKind) -> Capabilities {
@@ -31,6 +33,7 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
             interrupt: false,
             resume: false,
             rollback: false,
+            steer: false,
         },
     }
 }
@@ -67,6 +70,11 @@ pub enum SessionInput {
     Answer {
         native_id: String,
         decision: RequestDecision,
+    },
+    /// A message for the running turn.
+    Steer {
+        turn_id: TurnId,
+        text: String,
     },
     Stop,
 }

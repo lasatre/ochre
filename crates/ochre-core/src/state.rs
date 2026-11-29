@@ -95,8 +95,11 @@ impl State {
     }
 
     /// The oldest turn of the thread that is queued or running.
+    /// The turn the thread is working on: running, or handed to the provider. Queued messages
+    /// waiting behind it (or held) are not work in progress.
     pub fn open_turn(&self, thread_id: &ThreadId) -> Option<&Turn> {
-        self.turns_of(thread_id).find(|t| t.status.is_open())
+        self.turns_of(thread_id)
+            .find(|t| t.status.is_open() && !t.waiting)
     }
 
     pub fn activity(&self, thread_id: &ThreadId) -> ThreadActivity {

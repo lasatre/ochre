@@ -134,6 +134,22 @@ impl Fake {
                 "plan approved"
             });
             self.result(None);
+        } else if prompt.trim() == "slow" {
+            // Waits mid-turn for a steered message, echoes it as --replay-user-messages does,
+            // then answers it inside the same turn.
+            while let Some(Ok(line)) = self.lines.next() {
+                let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                if v["type"] == "user" {
+                    emit(&v);
+                    let text = v["message"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
+                    self.text(&format!("steered: {text}"));
+                    break;
+                }
+            }
+            self.result(None);
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
         } else if prompt.trim() == "hang" {

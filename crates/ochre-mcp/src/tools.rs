@@ -100,10 +100,21 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_send",
-            "Send a message to a thread. It queues behind a running turn.",
+            "Send a message to a thread. It queues behind a running turn, or with `steer` joins it (Claude Code).",
             false,
-            json!({ "thread_id": thread, "text": { "type": "string" } }),
+            json!({
+                "thread_id": thread,
+                "text": { "type": "string" },
+                "steer": { "type": "boolean", "default": false, "description": "Join the running turn instead of queueing" }
+            }),
             &["thread_id", "text"],
+        ),
+        tool(
+            "thread_resume_queue",
+            "Run a thread's queued messages again after an interrupt or failure held them.",
+            false,
+            json!({ "thread_id": thread }),
+            &["thread_id"],
         ),
         tool(
             "thread_wait",
@@ -300,10 +311,19 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "thread_id": thread_id, "turn_id": turn_id })
         }
         "thread_send" => {
-            let turn = ochre
-                .send(&str_arg(args, "thread_id")?.into(), str_arg(args, "text")?)
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            if args["steer"].as_bool().unwrap_or(false) {
+                ochre.steer(&thread, str_arg(args, "text")?).await?;
+                json!({ "steered": true })
+            } else {
+                json!({ "turn_id": ochre.send(&thread, str_arg(args, "text")?).await? })
+            }
+        }
+        "thread_resume_queue" => {
+            ochre
+                .resume_queue(&str_arg(args, "thread_id")?.into())
                 .await?;
-            json!({ "turn_id": turn })
+            json!({ "resumed": true })
         }
         "thread_wait" => {
             let secs = args["timeout_seconds"]

@@ -31,6 +31,7 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     interrupt: true,
     resume: true,
     rollback: false,
+    steer: false,
 };
 
 /// Something the translator wants done: report to the engine or write to the agent's stdin.
@@ -779,6 +780,8 @@ async fn run(
                         }
                     }
                 }
+                // CAPABILITIES says no steering, so the engine never sends one.
+                Some(SessionInput::Steer { .. }) => {}
                 Some(SessionInput::Answer { native_id, decision }) => {
                     for action in tr.answer(&native_id, &decision) {
                         if let Action::Write(v) = action

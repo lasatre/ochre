@@ -6,6 +6,28 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Command {
+    /// A message that joins the thread's running turn (T3's steer).
+    SteerMessage {
+        thread_id: ThreadId,
+        item_id: ItemId,
+        text: String,
+    },
+    /// Moves a queued message into the running turn.
+    SteerQueuedTurn {
+        turn_id: TurnId,
+    },
+    /// Starts a queued message now, ahead of the queue, when the thread is free.
+    StartQueuedTurn {
+        turn_id: TurnId,
+    },
+    /// Drops a queued message that has not started.
+    CancelQueuedTurn {
+        turn_id: TurnId,
+    },
+    /// Lets a held queue run again (T3's "Resume thread").
+    ResumeQueue {
+        thread_id: ThreadId,
+    },
     CreateProject {
         project_id: ProjectId,
         name: String,
@@ -156,6 +178,12 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Effect {
+    /// Writes a message into the provider's running turn.
+    SteerTurn {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        text: String,
+    },
     StartTurn {
         thread_id: ThreadId,
         turn_id: TurnId,

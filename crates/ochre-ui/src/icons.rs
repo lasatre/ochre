@@ -159,3 +159,12 @@ icon!(
     BRAIN,
     r#"<path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8A4 4 0 0 0 6 18a4 4 0 0 0 6 1Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8A4 4 0 0 1 18 18a4 4 0 0 1-6 1Z"/><path d="M12 5v14"/>"#
 );
+icon!(
+    CORNER_UP_RIGHT,
+    r#"<path d="m15 14 5-5-5-5"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/>"#
+);
+icon!(
+    LIST_PLUS,
+    r#"<path d="M11 12H3M16 6H3M16 18H3M18 9v6M21 12h-6"/>"#
+);
+icon!(PLAY, r#"<path d="M6 4l14 8-14 8Z" fill="currentColor"/>"#);

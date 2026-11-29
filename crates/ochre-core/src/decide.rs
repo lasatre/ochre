@@ -182,6 +182,12 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             t.updated_at = now;
             t.archived = false;
             d.events.push(Event::ThreadUpserted { thread: t });
+            // Behind a running turn or other queued messages, a message waits its turn; it
+            // joins a held queue held.
+            let waiting = busy(state, thread_id, None)
+                || next_waiting(state, thread_id).is_some()
+                || state.turns_of(thread_id).any(|t| t.waiting && t.held);
+            let held = state.turns_of(thread_id).any(|t| t.waiting && t.held);
             d.events.push(Event::TurnUpserted {
                 turn: Turn {
                     id: turn_id.clone(),
@@ -194,6 +200,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     checkpoint_after: None,
                     provider_cursor: None,
                     continuation: false,
+                    waiting,
+                    held: waiting && held,
                 },
             });
             d.events.push(Event::ItemUpserted {
@@ -205,11 +213,98 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     created_at: now,
                 },
             });
-            d.effects.push(Effect::StartTurn {
+            if !waiting {
+                d.effects.push(Effect::StartTurn {
+                    thread_id: thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                    text: text.clone(),
+                });
+            }
+        }
+        Command::SteerMessage {
+            thread_id,
+            item_id,
+            text,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if text.trim().is_empty() {
+                return Err(CommandError::Invalid("message is empty".into()));
+            }
+            let running = state
+                .turns_of(thread_id)
+                .find(|t| t.status == TurnStatus::Running)
+                .ok_or_else(|| CommandError::Conflict("no turn is running to steer".into()))?;
+            t.updated_at = now;
+            d.events.push(Event::ThreadUpserted { thread: t });
+            d.events.push(Event::ItemUpserted {
+                item: Item {
+                    id: item_id.clone(),
+                    thread_id: thread_id.clone(),
+                    turn_id: running.id.clone(),
+                    kind: ItemKind::UserMessage { text: text.clone() },
+                    created_at: now,
+                },
+            });
+            d.effects.push(Effect::SteerTurn {
                 thread_id: thread_id.clone(),
-                turn_id: turn_id.clone(),
+                turn_id: running.id.clone(),
                 text: text.clone(),
             });
+        }
+        Command::SteerQueuedTurn { turn_id } => {
+            let queued = waiting_turn(state, turn_id)?;
+            let (item, text) = turn_message(state, turn_id)?;
+            let running = state
+                .turns_of(&queued.thread_id)
+                .find(|t| t.status == TurnStatus::Running)
+                .ok_or_else(|| CommandError::Conflict("no turn is running to steer".into()))?;
+            d.events.push(Event::TurnsRemoved {
+                thread_id: queued.thread_id.clone(),
+                turn_ids: vec![turn_id.clone()],
+            });
+            d.events.push(Event::ItemUpserted {
+                item: Item {
+                    turn_id: running.id.clone(),
+                    created_at: now,
+                    ..item
+                },
+            });
+            d.effects.push(Effect::SteerTurn {
+                thread_id: queued.thread_id.clone(),
+                turn_id: running.id.clone(),
+                text,
+            });
+        }
+        Command::StartQueuedTurn { turn_id } => {
+            let queued = waiting_turn(state, turn_id)?;
+            if busy(state, &queued.thread_id, None) {
+                return Err(CommandError::Conflict(
+                    "the thread is busy; steer the message instead".into(),
+                ));
+            }
+            dispatch(state, queued, &mut d)?;
+        }
+        Command::CancelQueuedTurn { turn_id } => {
+            let queued = waiting_turn(state, turn_id)?;
+            d.events.push(Event::TurnsRemoved {
+                thread_id: queued.thread_id.clone(),
+                turn_ids: vec![turn_id.clone()],
+            });
+        }
+        Command::ResumeQueue { thread_id } => {
+            thread(state, thread_id)?;
+            let mut first = None;
+            for t in state.turns_of(thread_id).filter(|t| t.waiting && t.held) {
+                let mut t = t.clone();
+                t.held = false;
+                first.get_or_insert_with(|| t.clone());
+                d.events.push(Event::TurnUpserted { turn: t });
+            }
+            if !busy(state, thread_id, None)
+                && let Some(t) = first.or_else(|| next_waiting(state, thread_id).cloned())
+            {
+                dispatch(state, &t, &mut d)?;
+            }
         }
         Command::ContinueAfterRestart {
             thread_id,
@@ -240,6 +335,14 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     "turn {turn_id} is not queued"
                 )));
             }
+            if turn.waiting {
+                if !busy(state, &turn.thread_id, None)
+                    && next_waiting(state, &turn.thread_id).is_some_and(|t| t.id == turn.id)
+                {
+                    dispatch(state, turn, &mut d)?;
+                }
+                return Ok(d);
+            }
             let text = state
                 .items
                 .values()
@@ -256,15 +359,22 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
         }
         Command::Interrupt { thread_id } => {
             thread(state, thread_id)?;
-            // Every open turn of the thread ends; queued ones never start.
+            // The running turn stops; queued messages stay, held until the user resumes them
+            // (T3's Stop holds the queue).
             for turn in state.turns_of(thread_id).filter(|t| t.status.is_open()) {
-                if turn.status == TurnStatus::Running {
+                if !turn.waiting {
+                    // The active turn, running or handed to the provider: stop it there too.
                     d.effects.push(Effect::InterruptTurn {
                         thread_id: thread_id.clone(),
                         turn_id: turn.id.clone(),
                     });
+                    finish(state, turn, TurnStatus::Interrupted, now, &mut d);
+                    continue;
                 }
-                finish(state, turn, TurnStatus::Interrupted, now, &mut d);
+                let mut turn = turn.clone();
+                turn.waiting = true;
+                turn.held = true;
+                d.events.push(Event::TurnUpserted { turn });
             }
         }
         Command::RespondRequest {
@@ -369,6 +479,21 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             }
             if turn.status.is_open() {
                 finish(state, turn, status.clone(), now, &mut d);
+                if !busy(state, &turn.thread_id, Some(turn_id)) {
+                    if matches!(status, TurnStatus::Failed { .. }) {
+                        // T3 holds the queue when the run before it failed.
+                        for t in state
+                            .turns_of(&turn.thread_id)
+                            .filter(|t| t.waiting && !t.held)
+                        {
+                            let mut t = t.clone();
+                            t.held = true;
+                            d.events.push(Event::TurnUpserted { turn: t });
+                        }
+                    } else if let Some(next) = next_waiting(state, &turn.thread_id) {
+                        dispatch(state, next, &mut d)?;
+                    }
+                }
             }
         }
         Command::RecordTurnCursor { turn_id, cursor } => {
@@ -620,6 +745,60 @@ pub fn recovery(state: &State, now: Millis) -> Vec<Command> {
 
 /// Ends a turn and settles everything it left open: pending requests are declined and tool
 /// calls without output are marked failed.
+/// The thread has a turn the provider has or is about to take, `except` aside.
+fn busy(state: &State, thread_id: &ThreadId, except: Option<&TurnId>) -> bool {
+    state.turns_of(thread_id).any(|t| {
+        Some(&t.id) != except
+            && (t.status == TurnStatus::Running || (t.status == TurnStatus::Queued && !t.waiting))
+    })
+}
+
+/// The first queued message that may start (waiting, not held).
+fn next_waiting<'s>(state: &'s State, thread_id: &ThreadId) -> Option<&'s Turn> {
+    state
+        .turns_of(thread_id)
+        .find(|t| t.status == TurnStatus::Queued && t.waiting && !t.held)
+}
+
+fn waiting_turn<'s>(state: &'s State, turn_id: &TurnId) -> Result<&'s Turn, CommandError> {
+    let t = turn(state, turn_id)?;
+    if t.status != TurnStatus::Queued || !t.waiting {
+        return Err(CommandError::Conflict(format!(
+            "turn {turn_id} is not a queued message"
+        )));
+    }
+    Ok(t)
+}
+
+/// A turn's user message.
+fn turn_message(state: &State, turn_id: &TurnId) -> Result<(Item, String), CommandError> {
+    state
+        .items
+        .values()
+        .find_map(|i| match &i.kind {
+            ItemKind::UserMessage { text } if &i.turn_id == turn_id => {
+                Some((i.clone(), text.clone()))
+            }
+            _ => None,
+        })
+        .ok_or_else(|| CommandError::Invalid(format!("turn {turn_id} has no message")))
+}
+
+/// Hands a queued message to the provider.
+fn dispatch(state: &State, turn: &Turn, d: &mut Decision) -> Result<(), CommandError> {
+    let (_, text) = turn_message(state, &turn.id)?;
+    let mut t = turn.clone();
+    t.waiting = false;
+    t.held = false;
+    d.events.push(Event::TurnUpserted { turn: t });
+    d.effects.push(Effect::StartTurn {
+        thread_id: turn.thread_id.clone(),
+        turn_id: turn.id.clone(),
+        text,
+    });
+    Ok(())
+}
+
 fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut Decision) {
     for r in state
         .requests

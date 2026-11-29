@@ -442,6 +442,8 @@ impl Import<'_> {
                 checkpoint_after: None,
                 provider_cursor: None,
                 continuation: false,
+                waiting: false,
+                held: false,
             });
             self.stats().turns_imported += 1;
         }
