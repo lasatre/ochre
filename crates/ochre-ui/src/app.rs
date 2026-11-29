@@ -1649,6 +1649,39 @@ impl AppState {
         self.picker_tab = None;
     }
 
+    /// The plan waiting on the open thread (plan mode, idle, proposed by the latest turn).
+    pub(crate) fn ready_plan(&self) -> Option<String> {
+        let thread = self.thread.as_ref()?;
+        if !thread.summary.plan_ready {
+            return None;
+        }
+        let latest = thread.turns.iter().max_by_key(|t| t.created_at)?;
+        thread
+            .items
+            .iter()
+            .filter(|i| i.turn_id == latest.id)
+            .find_map(|i| match &i.kind {
+                ochre_core::ItemKind::ProposedPlan { markdown } => Some(markdown.clone()),
+                _ => None,
+            })
+    }
+
+    /// T3's Implement: leave plan mode for the default permission mode and build the plan.
+    pub(crate) fn implement_plan(&mut self) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        let mode = self.settings.default_permission_mode;
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            ochre
+                .implement_plan(&thread_id, mode)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    }
+
     pub(crate) fn pick_permission(&mut self, mode: PermissionMode) {
         if self.thread.is_some() {
             self.apply_thread_settings(Some(mode));

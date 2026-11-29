@@ -638,7 +638,11 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
             match entry {
                 TimelineEntry::Item(item) => {
                     let position = items.iter().position(|i| i.id == item.id);
-                    if matches!(item.kind, ItemKind::UserMessage { .. }) || position == answer {
+                    if matches!(
+                        item.kind,
+                        ItemKind::UserMessage { .. } | ItemKind::ProposedPlan { .. }
+                    ) || position == answer
+                    {
                         continue;
                     }
                     if crate::work_log::hidden(&item, mode) {
@@ -678,6 +682,12 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
         }
         if let Some(index) = answer {
             rows.push(TimelineRow::Item(items[index].clone()));
+        }
+        for plan in items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::ProposedPlan { .. }))
+        {
+            rows.push(TimelineRow::Item(plan.clone()));
         }
     }
     for turn in thread.turns.iter().filter(|turn| {
@@ -825,6 +835,12 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => {
             render_work_entry(item, false, expanded.contains(&item.id.to_string()), kit)
         }
+        ItemKind::ProposedPlan { markdown } => crate::plan_card::card(
+            item.id.to_string(),
+            markdown,
+            state.expanded.contains(&format!("{}-expanded", item.id)),
+            kit,
+        ),
         ItemKind::Error { message } => col()
             .key(item.id.to_string())
             .w_full()
@@ -1442,9 +1458,41 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 ),
         );
     }
+    let plan = state.ready_plan();
+    if let Some(markdown) = &plan {
+        panel = panel.child(
+            row()
+                .w_full()
+                .px(12.0)
+                .h(30.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.lg)
+                .fill(kit.c.layer_01)
+                .border(1.0, kit.c.border_muted)
+                .child(
+                    text("Plan ready")
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_muted),
+                )
+                .child(
+                    text(crate::plan_card::title(markdown))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_base.alpha(0.85 * kit.c.text_base.a))
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
     let input = TextArea::new(&state.composer)
         .label("Message")
-        .placeholder("Ask anything. @ files, $ skills, / commands")
+        .placeholder(if plan.is_some() {
+            "Add feedback to refine the plan, or leave this blank to implement it"
+        } else {
+            "Ask anything. @ files, $ skills, / commands"
+        })
         .plain()
         .width(None)
         .auto_grow(2, 8)
@@ -1453,7 +1501,11 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .on_edit(|state: &mut AppState| &mut state.composer)
         .on_key(|state: &mut AppState, event, _| {
             if matches!(event.key, Key::Enter) && !event.mods.shift {
-                state.send_composer();
+                if state.ready_plan().is_some() && state.composer.text.trim().is_empty() {
+                    state.implement_plan();
+                } else {
+                    state.send_composer();
+                }
                 true
             } else {
                 false
@@ -1534,6 +1586,32 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
             .focusable(true)
             .on_press(|state: &mut AppState| state.interrupt())
             .child(glyph(&icons::STOP, 12.0, Color::WHITE));
+    }
+    if state.ready_plan().is_some() {
+        // T3's plan follow-up: Refine sends feedback, Implement (empty composer) builds it.
+        let refine = !state.composer.text.trim().is_empty();
+        return row()
+            .key("plan-action")
+            .role("button")
+            .label(if refine { "Refine" } else { "Implement" })
+            .focusable(true)
+            .h(32.0)
+            .px(16.0)
+            .center_y()
+            .radius(16.0)
+            .fill(kit.c.bg_accent)
+            .on_press(move |state: &mut AppState| {
+                if refine {
+                    state.send_composer();
+                } else {
+                    state.implement_plan();
+                }
+            })
+            .child(
+                text(if refine { "Refine" } else { "Implement" })
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.submit_fg),
+            );
     }
     let enabled = state.can_send();
     let mut button = el()

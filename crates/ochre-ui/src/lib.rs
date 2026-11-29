@@ -8,6 +8,7 @@ mod icons;
 mod labels;
 mod model_picker;
 mod palette;
+mod plan_card;
 mod settings_view;
 mod sidebar;
 mod terminal_view;

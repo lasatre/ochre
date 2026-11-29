@@ -173,6 +173,48 @@ async fn new_projects_are_fresh_repositories_and_clones_add_the_clone() {
 }
 
 #[tokio::test]
+async fn a_proposed_plan_waits_and_implement_builds_it() {
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Plan,
+            prompt: Some("plan".into()),
+        })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let view = e.ochre.read_thread(&thread).unwrap();
+    assert!(view.summary.plan_ready, "the plan waits for the user");
+    assert_eq!(e.last_text(&thread), "waiting for feedback");
+    assert!(view.items.iter().any(|i| matches!(
+        &i.kind,
+        ItemKind::ProposedPlan { markdown } if markdown.starts_with("# Paint the fence")
+    )));
+
+    e.ochre
+        .implement_plan(&thread, PermissionMode::AcceptEdits)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let view = e.ochre.read_thread(&thread).unwrap();
+    assert_eq!(
+        view.summary.thread.permission_mode,
+        PermissionMode::AcceptEdits
+    );
+    assert!(!view.summary.plan_ready);
+    assert!(e.last_text(&thread).starts_with(
+        "echo: PLEASE IMPLEMENT THIS PLAN:
+# Paint the fence"
+    ));
+}
+
+#[tokio::test]
 async fn a_turn_streams_completes_and_records_the_session() {
     let e = env().await;
     let (thread, activity) = e.launch("hello there").await;

@@ -64,6 +64,16 @@ pub fn definitions() -> Vec<Value> {
             &["url", "parent"],
         ),
         tool(
+            "thread_implement_plan",
+            "Implement the plan a thread proposed in plan mode: switch it to `permission_mode` (default supervised) and ask the agent to carry the plan out.",
+            false,
+            json!({
+                "thread_id": { "type": "string" },
+                "permission_mode": { "type": "string", "enum": ["supervised", "accept-edits", "full-access"] }
+            }),
+            &["thread_id"],
+        ),
+        tool(
             "thread_list",
             "List threads, newest activity first, with activity (idle, running, waiting-on-request).",
             true,
@@ -222,6 +232,15 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .clone_project(str_arg(args, "url")?, str_arg(args, "parent")?)
                 .await?
         }),
+        "thread_implement_plan" => {
+            let thread = ThreadId::from(str_arg(args, "thread_id")?);
+            let mode: PermissionMode = match args.get("permission_mode") {
+                Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                    .map_err(|e| ToolError(format!("`permission_mode`: {e}")))?,
+                _ => PermissionMode::Supervised,
+            };
+            json!({ "turn_id": ochre.implement_plan(&thread, mode).await? })
+        }
         "thread_list" => {
             let project = args["project_id"].as_str().map(ProjectId::from);
             let include = args["include_archived"].as_bool().unwrap_or(false);

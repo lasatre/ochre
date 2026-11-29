@@ -580,6 +580,7 @@ fn item_kind_name(kind: &ItemKind) -> &'static str {
         ItemKind::Reasoning { .. } => "reasoning",
         ItemKind::ToolCall { .. } => "tool-call",
         ItemKind::Error { .. } => "error",
+        ItemKind::ProposedPlan { .. } => "proposed-plan",
     }
 }
 

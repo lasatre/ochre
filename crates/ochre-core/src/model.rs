@@ -186,6 +186,10 @@ pub enum ItemKind {
     Error {
         message: String,
     },
+    /// A plan the agent proposed in plan mode (Claude's `ExitPlanMode`), as Markdown.
+    ProposedPlan {
+        markdown: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

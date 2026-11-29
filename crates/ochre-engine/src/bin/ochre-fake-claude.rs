@@ -120,6 +120,20 @@ impl Fake {
                 .to_owned();
             self.text(&format!("you picked {picked}"));
             self.result(None);
+        } else if prompt.trim() == "plan" {
+            // Plan mode: propose a plan the way Claude does, through ExitPlanMode.
+            let plan = "# Paint the fence
+
+1. Sand it
+2. Paint it";
+            let answer = self.ask_host(json!({ "subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": { "plan": plan } }));
+            let denied = answer.as_ref().is_some_and(|a| a["behavior"] == "deny");
+            self.text(if denied {
+                "waiting for feedback"
+            } else {
+                "plan approved"
+            });
+            self.result(None);
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
         } else if prompt.trim() == "hang" {

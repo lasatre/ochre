@@ -128,6 +128,9 @@ pub struct ThreadSummary {
     pub pending_requests: usize,
     /// Pending requests that ask the user questions (T3's "Input" status, not "Approval").
     pub pending_questions: usize,
+    /// The thread is in plan mode, idle, and its latest turn proposed a plan (T3's "Plan Ready").
+    #[serde(default)]
+    pub plan_ready: bool,
 }
 
 /// A thread with its history, for reading.
@@ -738,6 +741,35 @@ impl Ochre {
         .await
     }
 
+    /// T3's "Implement": leaves plan mode for `mode` and asks the agent to carry out the plan
+    /// its latest turn proposed.
+    pub async fn implement_plan(
+        &self,
+        thread_id: &ThreadId,
+        mode: PermissionMode,
+    ) -> Result<TurnId, OchreError> {
+        let (thread, plan) = self
+            .read(|s| {
+                let t = s.threads.get(thread_id)?;
+                Some((t.clone(), ready_plan(s, t)?))
+            })
+            .ok_or_else(|| {
+                CommandError::Conflict(format!("thread {thread_id} has no plan ready"))
+            })?;
+        let mode = if mode == PermissionMode::Plan {
+            PermissionMode::Supervised
+        } else {
+            mode
+        };
+        self.set_thread_settings(thread_id, thread.model, thread.model_options, mode)
+            .await?;
+        self.send(
+            thread_id,
+            &format!("{IMPLEMENT_PLAN_PREFIX}{}", plan.trim()),
+        )
+        .await
+    }
+
     pub async fn set_archived(
         &self,
         thread_id: &ThreadId,
@@ -1168,8 +1200,32 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
             .pending_requests(Some(&t.id))
             .filter(|r| matches!(r.kind, RequestKind::Questions { .. }))
             .count(),
+        plan_ready: ready_plan(s, t).is_some(),
     }
 }
+
+/// The plan the thread's latest turn proposed, while the thread is in plan mode and idle.
+pub fn ready_plan(s: &State, t: &Thread) -> Option<String> {
+    if t.permission_mode != PermissionMode::Plan || s.activity(&t.id) != ThreadActivity::Idle {
+        return None;
+    }
+    let latest = s
+        .turns
+        .values()
+        .filter(|turn| turn.thread_id == t.id)
+        .max_by_key(|turn| (turn.created_at, turn.id.clone()))?;
+    s.items
+        .values()
+        .filter(|i| i.turn_id == latest.id)
+        .filter_map(|i| match &i.kind {
+            ItemKind::ProposedPlan { markdown } => Some(markdown.clone()),
+            _ => None,
+        })
+        .last()
+}
+
+/// T3's implementation prompt (`PLAN_IMPLEMENTATION_PROMPT_PREFIX`).
+pub const IMPLEMENT_PLAN_PREFIX: &str = "PLEASE IMPLEMENT THIS PLAN:\n";
 
 fn title_from_prompt(prompt: &str) -> String {
     let line = prompt

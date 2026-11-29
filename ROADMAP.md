@@ -39,7 +39,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 | 1.1 | ✅ done 2026-11-29 (one instance per provider; multiple accounts via `CLAUDE_CONFIG_DIR` env) — Provider instances: binary path, env vars, `CLAUDE_CONFIG_DIR`, launch args, install/login status + Refresh | M | — | `provider/ProviderInstanceRegistry*.ts`, `ProviderRegistry.ts`, `ProviderInstallationGate.ts` |
 | 1.2 | ✅ done 2026-11-29 (Claude; OpenCode stays free text) — Model catalog + effort/speed picker (replaces free-text model); switch model mid-thread | M | 1.1 | `provider/ClaudeModelCatalog.ts`, `model-manifest.json`, `orchestration-v2/modelSwitch.ts` |
 | 1.3 | ✅ done 2026-11-29 — Auto thread titles + Regenerate (one-shot cheap-model run); reused later for branch and commit text | M | — | `server/textGeneration`, `ThreadTitleRegenerationService.ts` |
-| 1.4 | Plan mode: proposed-plan card with Implement / Refine | M | 0.1 | `chat/ProposedPlanCard.tsx` |
+| 1.4 | ✅ done 2026-11-29 (ExitPlanMode captured and denied as T3 does; Implement/Refine in the composer, MCP `thread_implement_plan`) — Plan mode: proposed-plan card with Implement / Refine | M | 0.1 | `chat/ProposedPlanCard.tsx` |
 | 1.5 | Steering (message joins the running turn) + queued-message actions (send now, edit, remove, Resume) | M | 0.3 | `ProviderTurnControlService.ts`, `chat/QueuedRunsControl.tsx` |
 | 1.6 | Composer basics: per-thread drafts, prompt history (↑/↓), stash (Ctrl+S), large paste → attachment | S | — | `composerDraftStore.ts`, `composerPromptHistory.ts`, `useComposerStash.ts` |
 | 1.7 | Slash commands (`/compact`, `/clear`, `/model`) + `$` skills menu; Claude compaction incl. auto/idle | M | 1.1 | `chat/ComposerCommandMenu.tsx`, `provider/Drivers/ClaudeSkills.ts`, `IdleCompaction*.ts` |

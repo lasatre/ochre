@@ -538,6 +538,15 @@ fn status(summary: &ThreadSummary, now: Millis, look: &Look) -> (String, Color) 
             ("Input".into(), input_color())
         }
         ThreadActivity::WaitingOnRequest => ("Approval".into(), c.warning.fg),
+        // T3's violet "Plan Ready" (`text-violet-300/90` dark, `text-violet-600` light).
+        ThreadActivity::Idle if summary.plan_ready => (
+            "Plan Ready".into(),
+            crate::theme::color(if look.kit.c.text_base.luminance() > 0.5 {
+                "#c4b5fde6"
+            } else {
+                "#7c3aed"
+            }),
+        ),
         ThreadActivity::Idle => (
             compact_elapsed(now.saturating_sub(summary.thread.updated_at)),
             look.secondary_label,
@@ -559,7 +568,8 @@ fn thread_row(
     let thread_id = summary.thread.id.clone();
     let is_selected = selected == Some(&thread_id);
     // `shouldRecedeSidebarThread`: rows that need nothing from the user step back.
-    let receded = !is_selected && summary.activity != ThreadActivity::WaitingOnRequest;
+    let receded =
+        !is_selected && summary.activity != ThreadActivity::WaitingOnRequest && !summary.plan_ready;
     let (status_text, status_color) = status(summary, now, look);
     let title = non_empty_title(summary);
 

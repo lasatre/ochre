@@ -198,6 +198,8 @@ impl Translator {
                                 ));
                             }
                         }
+                        // The plan itself arrives through the permission prompt (below).
+                        "tool_use" if block["name"] == "ExitPlanMode" => {}
                         "tool_use" => {
                             let call_id = block["id"].as_str().unwrap_or_default().to_owned();
                             let name = block["name"].as_str().unwrap_or_default().to_owned();
@@ -292,6 +294,25 @@ impl Translator {
         let native_id = v["request_id"].as_str().unwrap_or_default().to_owned();
         let req = &v["request"];
         match (req["subtype"].as_str(), &self.turn) {
+            (Some("can_use_tool"), Some(turn_id)) if req["tool_name"] == "ExitPlanMode" => {
+                // As T3 does: keep the plan and stop the turn here; the user implements or
+                // refines it in a later turn.
+                if let Some(markdown) = proposed_plan(&req["input"]) {
+                    out.push(self.item(
+                        turn_id,
+                        ItemId::new(),
+                        ItemKind::ProposedPlan { markdown },
+                        now,
+                    ));
+                }
+                out.push(Action::Write(answer(
+                    &native_id,
+                    &RequestDecision::Deny {
+                        message: Some(PLAN_CAPTURED.into()),
+                    },
+                    Value::Null,
+                )));
+            }
             (Some("can_use_tool"), Some(turn_id)) => {
                 let input = req["input"].clone();
                 self.approvals.insert(native_id.clone(), input.clone());
@@ -338,6 +359,16 @@ fn tool_result_text(content: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
+}
+
+/// T3's answer to `ExitPlanMode`: the plan is kept and the agent waits for the user.
+pub const PLAN_CAPTURED: &str = "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation request in a later turn.";
+
+/// `ExitPlanMode`'s plan, trimmed; `None` when it is empty.
+fn proposed_plan(input: &Value) -> Option<String> {
+    let plan = input.get("plan")?;
+    let plan = plan.get("value").unwrap_or(plan).as_str()?.trim();
+    (!plan.is_empty()).then(|| plan.to_owned())
 }
 
 /// `AskUserQuestion`'s questions, or `None` for any other tool.
@@ -728,6 +759,34 @@ mod tests {
         assert_eq!(v["response"]["response"]["behavior"], "allow");
         assert_eq!(updated["answers"]["Which color?"], "Blue");
         assert_eq!(updated["questions"][0]["question"], "Which color?");
+    }
+
+    #[test]
+    fn exit_plan_mode_becomes_a_plan_and_is_denied() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let line = r##"{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"  # Ship it\n\n1. Do the thing  "}}}"##;
+        let outs = tr.on_line(line, 0);
+        let plan = outs.iter().find_map(|a| match a {
+            Action::Out(SessionOutput::Item(Item {
+                kind: ItemKind::ProposedPlan { markdown },
+                ..
+            })) => Some(markdown.clone()),
+            _ => None,
+        });
+        assert_eq!(plan.as_deref(), Some("# Ship it\n\n1. Do the thing"));
+        let denied = outs.iter().find_map(|a| match a {
+            Action::Write(v) => Some(v.clone()),
+            _ => None,
+        });
+        let denied = denied.expect("a control response");
+        assert_eq!(denied["response"]["response"]["behavior"], "deny");
+        assert_eq!(denied["response"]["response"]["message"], PLAN_CAPTURED);
+        assert!(
+            !outs
+                .iter()
+                .any(|a| matches!(a, Action::Out(SessionOutput::Request(_))))
+        );
     }
 
     #[test]
