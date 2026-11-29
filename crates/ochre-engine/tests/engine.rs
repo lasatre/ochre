@@ -629,3 +629,43 @@ async fn titles_are_generated_and_regenerated_but_never_over_a_rename() {
         .await;
     assert_eq!(held, "Mine");
 }
+
+#[tokio::test]
+async fn a_new_worktree_branch_is_named_from_the_first_message() {
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread_in(
+            LaunchThread {
+                project_id: e.project.clone(),
+                title: String::new(),
+                provider: ProviderKind::ClaudeCode,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: Some("fix the login timeout".into()),
+            },
+            Some(ochre_engine::NewWorktree::default()),
+        )
+        .await
+        .unwrap();
+    let want = "ochre/fake-fix-the-login";
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut rx = e.ochre.subscribe();
+    let branch = loop {
+        let w = e
+            .ochre
+            .read_thread(&thread)
+            .unwrap()
+            .summary
+            .thread
+            .worktree;
+        let branch = w.map(|w| w.branch).unwrap_or_default();
+        if branch == want || tokio::time::Instant::now() > deadline {
+            break branch;
+        }
+        let _ = tokio::time::timeout_at(deadline, rx.recv()).await;
+    };
+    assert_eq!(branch, want);
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+}

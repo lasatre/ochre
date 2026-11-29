@@ -193,20 +193,30 @@ impl Fake {
 }
 
 fn main() {
-    // One-shot structured calls (title generation): prompt on stdin, one JSON result out.
+    // One-shot structured calls (titles, branch names): prompt on stdin, one JSON result out.
     if std::env::args().any(|a| a == "--json-schema") {
         let mut prompt = String::new();
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt);
-        let title = if prompt.contains("Regenerate") {
-            "Regenerated Fake Title"
+        // Branch names: the first message's first three words, so seeded names are readable.
+        let structured = if prompt.contains("git branch names") {
+            let message = prompt
+                .split_once("The first message of the task:")
+                .map_or("", |(_, m)| m);
+            let words: Vec<&str> = message.split_whitespace().take(3).collect();
+            json!({ "branch": format!("fake-{}", words.join("-")) })
         } else {
-            "Fake Generated Title"
+            let title = if prompt.contains("Regenerate") {
+                "Regenerated Fake Title"
+            } else {
+                "Fake Generated Title"
+            };
+            json!({ "title": title, "needsRefinement": false })
         };
         emit(&json!({
             "type": "result",
             "is_error": false,
             "result": "",
-            "structured_output": { "title": title, "needsRefinement": false },
+            "structured_output": structured,
         }));
         return;
     }

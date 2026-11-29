@@ -42,11 +42,43 @@ fn read_endpoint() -> Option<Endpoint> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
+/// Refuses an owner whose `OCHRE_*_BIN` overrides differ from this process's: commands from a
+/// shell that points Claude at a fake must never run turns on an owner using the real CLI.
+fn refuse_other_binaries(endpoint: &Endpoint, mine: &Config) -> anyhow::Result<()> {
+    let show = |p: &Option<std::path::PathBuf>| {
+        p.as_ref()
+            .map_or_else(|| "unset".to_owned(), |p| p.display().to_string())
+    };
+    for (var, theirs, ours) in [
+        (
+            "OCHRE_CLAUDE_BIN",
+            &endpoint.claude_bin,
+            &mine.claude_binary,
+        ),
+        (
+            "OCHRE_OPENCODE_BIN",
+            &endpoint.opencode_bin,
+            &mine.opencode_binary,
+        ),
+    ] {
+        if theirs != ours {
+            bail!(
+                "the running Ochre (pid {}) has {var} {}, but this command has {}; stop it or                  run with the same {var}",
+                endpoint.pid,
+                show(theirs),
+                show(ours)
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Finds the running owner, or starts `ochre serve` in the background and waits for it.
 pub async fn connect() -> anyhow::Result<Endpoint> {
     if let Some(e) = read_endpoint()
         && alive(&e).await
     {
+        refuse_other_binaries(&e, &Config::from_env())?;
         return Ok(e);
     }
     let exe = std::env::current_exe()?;
@@ -117,4 +149,32 @@ pub async fn stdio_bridge() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_owner_with_other_provider_binaries_is_refused() {
+        let fake = Some(std::path::PathBuf::from("C:/bin/ochre-fake-claude.exe"));
+        let endpoint = |claude_bin| Endpoint {
+            port: 1,
+            token: String::new(),
+            pid: 7,
+            claude_bin,
+            opencode_bin: None,
+        };
+        let mine = |claude_binary| Config {
+            home: std::path::PathBuf::new(),
+            claude_binary,
+            opencode_binary: None,
+        };
+        assert!(refuse_other_binaries(&endpoint(None), &mine(None)).is_ok());
+        assert!(refuse_other_binaries(&endpoint(fake.clone()), &mine(fake.clone())).is_ok());
+        let err = refuse_other_binaries(&endpoint(None), &mine(fake.clone()))
+            .expect_err("a fake-binary client refuses a real-binary owner");
+        assert!(err.to_string().contains("OCHRE_CLAUDE_BIN unset"), "{err}");
+        assert!(refuse_other_binaries(&endpoint(fake), &mine(None)).is_err());
+    }
 }

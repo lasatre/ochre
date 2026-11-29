@@ -25,3 +25,20 @@ later run.
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;
 prefer this over driving a real window: it needs no focus, no cursor and is repeatable.
+
+## Seeding threads without a model
+
+Point Claude Code at the scripted fake before the first command that touches the home, and keep
+it set for every later command: the CLI starts a background `ochre serve` on first use, and that
+owner keeps the binaries it started with. The CLI refuses an owner whose `OCHRE_CLAUDE_BIN`
+differs from its own, so a forgotten variable fails instead of spending model usage.
+
+```sh
+export OCHRE_HOME="$(cygpath -w "$TEMP/ochre-ui-check")"
+export OCHRE_CLAUDE_BIN="$(cygpath -w "$PWD/target/debug/ochre-fake-claude.exe")"
+ochre thread launch --project <id> --worktree --wait "fix the login timeout"
+```
+
+The fake echoes prompts, titles every thread "Fake Generated Title" and names a worktree branch
+`ochre/fake-<first three words>`. Stop the background owner (pid in `endpoint.json`) before a
+headless `ochre ui` run on the same home.

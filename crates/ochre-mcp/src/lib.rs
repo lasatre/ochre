@@ -29,6 +29,12 @@ pub struct Endpoint {
     pub port: u16,
     pub token: String,
     pub pid: u32,
+    /// The owner's `OCHRE_CLAUDE_BIN` / `OCHRE_OPENCODE_BIN` overrides, so a client started with
+    /// different ones (a fake provider for tests) refuses it instead of silently using it.
+    #[serde(default)]
+    pub claude_bin: Option<PathBuf>,
+    #[serde(default)]
+    pub opencode_bin: Option<PathBuf>,
 }
 
 impl Endpoint {
@@ -128,6 +134,8 @@ pub async fn serve(ochre: Ochre, port: u16) -> std::io::Result<Endpoint> {
         port: listener.local_addr()?.port(),
         token: token.clone(),
         pid: std::process::id(),
+        claude_bin: ochre.config().claude_binary.clone(),
+        opencode_bin: ochre.config().opencode_binary.clone(),
     };
     std::fs::write(Endpoint::path(&home), serde_json::to_vec_pretty(&endpoint)?)?;
     let app = axum::Router::new()
