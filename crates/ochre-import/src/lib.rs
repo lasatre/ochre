@@ -101,6 +101,7 @@ fn import_from(conn: &Connection) -> Result<ImportPlan, ImportError> {
         project_ids: BTreeMap::new(),
         thread_ids: BTreeMap::new(),
         fork_parents: BTreeMap::new(),
+        pins: Vec::new(),
         turns: BTreeMap::new(),
     };
     import.projects()?;
@@ -117,6 +118,8 @@ struct Import<'a> {
     thread_ids: BTreeMap<String, ThreadId>,
     /// T3 child thread id -> T3 parent thread id, for `Thread::forked_from`.
     fork_parents: BTreeMap<String, String>,
+    /// Pinned threads: id, T3's `pinOrderKey`, and when it was pinned.
+    pins: Vec<(ThreadId, Option<String>, Millis)>,
     /// run_id -> (fresh turn id, fresh thread id).
     turns: BTreeMap<String, (TurnId, ThreadId)>,
 }
@@ -275,6 +278,18 @@ impl Import<'_> {
             if let Some(parent) = &parent_thread_id {
                 self.fork_parents.insert(t3_id.clone(), parent.clone());
             }
+            if payload.get("pinnedAt").is_some_and(|v| !v.is_null()) {
+                let key = payload
+                    .get("pinOrderKey")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let pinned_at = payload
+                    .get("pinnedAt")
+                    .and_then(Value::as_str)
+                    .and_then(parse_millis)
+                    .unwrap_or_default();
+                self.pins.push((thread_id.clone(), key, pinned_at));
+            }
             self.plan.threads.push(Thread {
                 id: thread_id,
                 project_id: project_id_new,
@@ -290,12 +305,21 @@ impl Import<'_> {
                 worktree: None,
                 context: None,
                 usage_limit: None,
-                shelf: Default::default(),
+                shelf: t3_shelf(&payload),
                 archived: archived_at.is_some(),
                 created_at: parse_millis(&created_at).unwrap_or_default(),
                 updated_at: parse_millis(&updated_at).unwrap_or_default(),
             });
             self.stats().threads_imported += 1;
+        }
+
+        // T3 orders pins by fractional string keys; keyless pins follow, oldest first.
+        let mut pins = std::mem::take(&mut self.pins);
+        pins.sort_by(|a, b| (a.1.is_none(), &a.1, a.2).cmp(&(b.1.is_none(), &b.1, b.2)));
+        for (order, (id, _, _)) in pins.iter().enumerate() {
+            if let Some(thread) = self.plan.threads.iter_mut().find(|t| &t.id == id) {
+                thread.shelf.pin = Some(order as i64 * 1024);
+            }
         }
 
         // Resolve fork parents now that every imported thread id is known.
@@ -780,6 +804,32 @@ fn normalize_model(model: &str) -> Option<String> {
 
 /// Millis since the epoch from an ISO 8601 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH[:MM]]`).
 /// Hand-rolled so the importer needs no extra dependency.
+/// T3's settle and snooze state (`settledOverride`, `settledAt`, `unsettledAt`,
+/// `snoozedUntil`); pins are ordered once every thread is read.
+fn t3_shelf(payload: &Value) -> ochre_core::Shelf {
+    let at = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(parse_millis)
+    };
+    let mut shelf = ochre_core::Shelf::default();
+    match payload.get("settledOverride").and_then(Value::as_str) {
+        Some("settled") => shelf.settled_at = at("settledAt").or(Some(0)),
+        Some("active") => shelf.unsettled_at = at("unsettledAt"),
+        _ => {}
+    }
+    if let Some(until) = payload.get("snoozedUntil").and_then(Value::as_str) {
+        // T3's indefinite snooze is the year 9999.
+        let until = (!until.starts_with("9999"))
+            .then(|| parse_millis(until))
+            .flatten();
+        shelf.snooze = Some(ochre_core::Snooze { until });
+        shelf.settled_at = None;
+    }
+    shelf
+}
+
 fn parse_millis(s: &str) -> Option<Millis> {
     let b = s.as_bytes();
     if b.len() < 19 {

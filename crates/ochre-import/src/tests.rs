@@ -5,7 +5,7 @@
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::read_t3;
+use crate::{parse_millis, read_t3, t3_shelf};
 use ochre_core::ItemKind;
 use ochre_core::PermissionMode;
 use ochre_core::ProviderKind;
@@ -637,4 +637,25 @@ fn composer_references_link_to_their_attachment_files() {
         linked,
         "see ![image.png](attachment:thread-abc.png) and [x](t3-context://v1/image/gone)"
     );
+}
+
+#[test]
+fn t3_settle_and_snooze_state_comes_across() {
+    let shelf = |json: &str| t3_shelf(&serde_json::from_str(json).expect("json"));
+    let settled = shelf(r#"{"settledOverride":"settled","settledAt":"2026-02-02T00:00:00.000Z"}"#);
+    assert_eq!(settled.settled_at, parse_millis("2026-02-02T00:00:00.000Z"));
+    let active = shelf(r#"{"settledOverride":"active","unsettledAt":"2026-02-03T00:00:00.000Z"}"#);
+    assert_eq!(active.settled_at, None);
+    assert_eq!(
+        active.unsettled_at,
+        parse_millis("2026-02-03T00:00:00.000Z")
+    );
+    let forever = shelf(r#"{"snoozedUntil":"9999-12-31T23:59:59.000Z"}"#);
+    assert_eq!(forever.snooze, Some(ochre_core::Snooze { until: None }));
+    let until = shelf(r#"{"snoozedUntil":"2026-03-01T09:00:00.000Z"}"#);
+    assert_eq!(
+        until.snooze.and_then(|s| s.until),
+        parse_millis("2026-03-01T09:00:00.000Z")
+    );
+    assert_eq!(shelf("{}"), ochre_core::Shelf::default());
 }

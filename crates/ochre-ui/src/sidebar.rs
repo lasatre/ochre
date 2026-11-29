@@ -47,6 +47,48 @@ pub(crate) enum Hit {
     Nothing,
 }
 
+/// T3's sortable list while dragging into Pinned: the rows between the dragged row and where
+/// it would land step aside by its height, opening a gap there.
+fn drag_shifts(
+    state: &AppState,
+    rows: &[SidebarRow],
+    drop: Option<Drop>,
+) -> std::collections::HashMap<String, f32> {
+    let mut out = std::collections::HashMap::new();
+    let (Some(drag), Some(Drop::Pinned(target))) = (state.drag.as_ref(), drop) else {
+        return out;
+    };
+    let dragged = format!("thread-{}", drag.thread);
+    let Some(from) = rows.iter().position(|r| r.key() == dragged) else {
+        return out;
+    };
+    let height = state.row_rects.get(&dragged).map_or(62.0, |r| r[3]);
+    let pinned: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, SidebarRow::Thread(t) if t.pin_index.is_some()))
+        .map(|(i, _)| i)
+        .collect();
+    let to = match (pinned.get(target), pinned.last()) {
+        (Some(&i), _) => i,
+        (None, Some(&last)) => last + 1,
+        (None, None) => rows
+            .iter()
+            .position(|r| matches!(r, SidebarRow::Marker(Marker::Pinned)))
+            .map_or(0, |i| i + 1),
+    };
+    if from + 1 < to {
+        for row in &rows[from + 1..to] {
+            out.insert(row.key(), -height);
+        }
+    } else if to < from {
+        for row in &rows[to..from] {
+            out.insert(row.key(), height);
+        }
+    }
+    out
+}
+
 /// The drop under the pointer: the nearest row shown in the list decides.
 pub(crate) fn drop_target(state: &AppState, pointer_y: f32) -> Option<Drop> {
     let viewport = state.row_rects.get("sidebar-scroll")?;
@@ -229,6 +271,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         .drag
         .as_ref()
         .and_then(|d| drop_target(state, d.pointer_y));
+    let shifts = drag_shifts(state, &rows, drop);
     let rows = Rc::new(rows);
     let key_rows = rows.clone();
     let selected = state.selected.clone();
@@ -242,6 +285,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             let key = rows[index].key();
             rows[index]
                 .render(state, selected.as_ref(), &expanded, now, drop, &row_look)
+                .offset(0.0, shifts.get(&key).copied().unwrap_or(0.0))
                 .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
                     state.row_rects.insert(key.clone(), rect);
                     tx.live_only();
@@ -627,7 +671,7 @@ impl SidebarRow {
                 look,
             ),
             Self::Marker(marker) => marker_row(*marker, drop, look),
-            Self::Thread(thread) => thread_row(state, thread, selected, now, drop, look),
+            Self::Thread(thread) => thread_row(state, thread, selected, now, look),
         }
     }
 }
@@ -751,7 +795,6 @@ fn thread_row(
     thread: &SidebarThread,
     selected: Option<&ThreadId>,
     now: Millis,
-    drop: Option<Drop>,
     look: &Look,
 ) -> El {
     let kit = &look.kit;
@@ -928,28 +971,33 @@ fn thread_row(
                 .offset(0.0, drag.pointer_y - drag.grab_y - laid_out)
                 .fill(side.row_active)
                 .shadow(4.0, 12.0, Color::BLACK.alpha(0.25))
+                .offset_motion(rune::Anim::INSTANT)
                 .raise();
         }
         surface = surface.on_drag({
             let thread_id = thread_id.clone();
-            move |state: &mut AppState, drag: &mut rune::Drag, _: &mut Tx| match drag.phase {
+            move |state: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| match drag.phase {
                 rune::Phase::Down => {}
-                rune::Phase::Move => match &mut state.drag {
-                    Some(d) => d.pointer_y = d.start_y + drag.dy,
-                    None if drag.dy.abs() > 4.0 => {
-                        let top = state
-                            .row_rects
-                            .get(&format!("thread-{thread_id}"))
-                            .map_or(0.0, |r| r[1]);
-                        state.drag = Some(Drag {
-                            thread: thread_id.clone(),
-                            grab_y: drag.start_y,
-                            start_y: top + drag.start_y,
-                            pointer_y: top + drag.start_y + drag.dy,
-                        });
+                // Rows the dragged one passes slide aside on their springs.
+                rune::Phase::Move => {
+                    tx.animated();
+                    match &mut state.drag {
+                        Some(d) => d.pointer_y = d.start_y + drag.dy,
+                        None if drag.dy.abs() > 4.0 => {
+                            let top = state
+                                .row_rects
+                                .get(&format!("thread-{thread_id}"))
+                                .map_or(0.0, |r| r[1]);
+                            state.drag = Some(Drag {
+                                thread: thread_id.clone(),
+                                grab_y: drag.start_y,
+                                start_y: top + drag.start_y,
+                                pointer_y: top + drag.start_y + drag.dy,
+                            });
+                        }
+                        None => {}
                     }
-                    None => {}
-                },
+                }
                 rune::Phase::Up => {
                     if let Some(d) = state.drag.take()
                         && !drag.cancelled()
@@ -966,22 +1014,5 @@ fn thread_row(
     if receded && summary.activity == ThreadActivity::Running {
         surface = surface.opacity(0.7);
     }
-    // The insertion line where a pinned drop would land.
-    let line_before =
-        thread.pin_index.is_some() && drop == Some(Drop::Pinned(thread.pin_index.unwrap_or(0)));
-    let line_after = thread
-        .pin_index
-        .is_some_and(|i| drop == Some(Drop::Pinned(i + 1)) && state.drag.as_ref().is_some());
-    let line = || {
-        el().w_full()
-            .h(2.0)
-            .radius(1.0)
-            .fill(look.kit.c.text_accent)
-    };
-    col()
-        .w_full()
-        .py(1.0)
-        .children(line_before.then(line))
-        .child(surface)
-        .children(line_after.then(line))
+    col().w_full().py(1.0).child(surface)
 }
