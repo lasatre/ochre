@@ -9,7 +9,7 @@ newest). Codex is deferred.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
   `OPENCODE_CONFIG_CONTENT`).
-- `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (119 tests) pass.
+- `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (117 tests) pass.
 - UI is checked headlessly (`hermit ui --script dev/ui-scripts/<x>.json --snap out.png --at mark:end`,
   throwaway `HERMIT_HOME`); never with injected cursor or key events. Synthetic SetCursorPos input
   produced a false "settings won't scroll" report; `settings_body_scrolls_with_the_wheel` covers it.
