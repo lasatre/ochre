@@ -1,0 +1,318 @@
+//! Diffs between checkpoints, and between a checkpoint and the current working tree.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use crate::capture::{Checkpoint, ensure_cone_sparse, stage_working_tree};
+use crate::error::CheckpointError;
+use crate::process::{RepoInfo, TempIndex, git, index_config_args, os_args};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FileDiff {
+    /// Repository-relative path (the new path, for renames).
+    pub path: String,
+    pub status: FileStatus,
+    /// The old path, for renames and copies.
+    pub previous_path: Option<String>,
+    pub additions: u64,
+    pub deletions: u64,
+    /// The file's unified diff; empty for binary files and pure mode changes.
+    pub patch: String,
+}
+
+/// Diffs `from` against `to`, or against the current working tree when `to` is None. Paths are
+/// repository-relative; the working tree comparison includes untracked non-ignored files and
+/// respects `.gitignore`, exactly as a capture would see it.
+pub fn diff(
+    workspace: &Path,
+    from: &Checkpoint,
+    to: Option<&Checkpoint>,
+) -> Result<Vec<FileDiff>, CheckpointError> {
+    let info = RepoInfo::resolve(workspace)?;
+    ensure_cone_sparse(&info)?;
+    let from_tree = verify_tree(workspace, &from.tree)?;
+    let to_tree = match to {
+        Some(checkpoint) => verify_tree(workspace, &checkpoint.tree)?,
+        None => working_tree_tree(workspace, &info, &from_tree)?,
+    };
+
+    let mut common = os_args(&[
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
+        "--find-renames",
+    ]);
+    common.push(OsString::from(&from_tree));
+    common.push(OsString::from(&to_tree));
+
+    let mut raw_args = os_args(&[
+        "-c",
+        "diff.relative=false",
+        "-c",
+        "diff.suppressBlankEmpty=false",
+        "diff",
+        "--raw",
+        "-z",
+        "--no-abbrev",
+    ]);
+    raw_args.extend(common.iter().cloned());
+    let records = parse_raw_records(&git(workspace, &raw_args, &[], None, false)?.stdout)?;
+
+    let mut numstat_args = os_args(&["diff", "--numstat", "-z"]);
+    numstat_args.extend(common.iter().cloned());
+    let counts = parse_numstat(
+        &git(workspace, &numstat_args, &[], None, false)?.stdout,
+        &from_tree,
+        &to_tree,
+    )?;
+    if counts.len() != records.len() {
+        return Err(CheckpointError::UnexpectedGitOutput {
+            operation: "git diff --numstat".to_owned(),
+            detail: format!(
+                "{} numstat records for {} raw records",
+                counts.len(),
+                records.len()
+            ),
+        });
+    }
+
+    let mut patch_args = os_args(&["diff", "--patch"]);
+    patch_args.extend(common.iter().cloned());
+    let sections = split_patch_sections(&git(workspace, &patch_args, &[], None, false)?.stdout);
+    if sections.len() != records.len() {
+        return Err(CheckpointError::UnexpectedGitOutput {
+            operation: "git diff --patch".to_owned(),
+            detail: format!(
+                "{} patch sections for {} changed files",
+                sections.len(),
+                records.len()
+            ),
+        });
+    }
+
+    let mut files = Vec::with_capacity(records.len());
+    for ((record, (additions, deletions)), patch) in records.iter().zip(counts).zip(sections) {
+        files.push(FileDiff {
+            path: record.path.clone(),
+            status: record.status,
+            previous_path: record.previous_path.clone(),
+            additions,
+            deletions,
+            patch,
+        });
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(files)
+}
+
+struct RawRecord {
+    status: FileStatus,
+    path: String,
+    previous_path: Option<String>,
+}
+
+/// Records are ":<old mode> <new mode> <old oid> <new oid> <status> NUL <path> [NUL <new path>] NUL".
+fn parse_raw_records(stdout: &[u8]) -> Result<Vec<RawRecord>, CheckpointError> {
+    let text = String::from_utf8_lossy(stdout);
+    let parts: Vec<&str> = text.split('\0').collect();
+    let bad = |detail: String| CheckpointError::UnexpectedGitOutput {
+        operation: "git diff --raw".to_owned(),
+        detail,
+    };
+
+    let mut records = Vec::new();
+    let mut index = 0;
+    while index < parts.len() {
+        let meta = parts[index];
+        if meta.is_empty() {
+            break;
+        }
+        let body = meta
+            .strip_prefix(':')
+            .ok_or_else(|| bad(format!("record {meta:?} does not start with ':'")))?;
+        let segments: Vec<&str> = body.split(' ').collect();
+        if segments.len() < 5 {
+            return Err(bad(format!("raw record {meta:?} has too few fields")));
+        }
+        let letter = segments[4]
+            .chars()
+            .next()
+            .ok_or_else(|| bad("raw record without a status letter".to_owned()))?;
+        let old_path_index = index + 1;
+        let mut path_index = old_path_index;
+        let (status, previous_path) = match letter {
+            'A' => (FileStatus::Added, None),
+            'M' | 'T' => (FileStatus::Modified, None),
+            'D' => (FileStatus::Deleted, None),
+            // Copies keep their source like a rename; type changes show as modifications.
+            'R' | 'C' => {
+                path_index += 1;
+                let previous = parts
+                    .get(old_path_index)
+                    .ok_or_else(|| bad("rename record without an old path".to_owned()))?;
+                (FileStatus::Renamed, Some((*previous).to_owned()))
+            }
+            other => {
+                return Err(bad(format!("unexpected diff status {other:?}")));
+            }
+        };
+        let path = parts
+            .get(path_index)
+            .ok_or_else(|| bad("raw record without a path".to_owned()))?;
+        records.push(RawRecord {
+            status,
+            path: (*path).to_owned(),
+            previous_path,
+        });
+        index = path_index + 1;
+    }
+    Ok(records)
+}
+
+/// Records are "<adds>\t<dels>\t<path>", with renames followed by the old and new path as separate
+/// NUL-terminated fields. Counts stay aligned with the raw records: one entry per changed file.
+fn parse_numstat(
+    stdout: &[u8],
+    from_tree: &str,
+    to_tree: &str,
+) -> Result<Vec<(u64, u64)>, CheckpointError> {
+    let text = String::from_utf8_lossy(stdout);
+    let parts: Vec<&str> = text.split('\0').collect();
+    let bad = |detail: String| CheckpointError::UnexpectedGitOutput {
+        operation: format!("git diff --numstat {from_tree} {to_tree}"),
+        detail,
+    };
+
+    let mut counts = Vec::new();
+    let mut index = 0;
+    while index < parts.len() {
+        let record = parts[index];
+        if record.is_empty() {
+            break;
+        }
+        let first_tab = record
+            .find('\t')
+            .ok_or_else(|| bad(format!("numstat record {record:?} has no counts")))?;
+        let second_tab = record[first_tab + 1..]
+            .find('\t')
+            .map(|offset| first_tab + 1 + offset)
+            .ok_or_else(|| bad(format!("numstat record {record:?} has one count")))?;
+        let additions = parse_count(&record[..first_tab])?;
+        let deletions = parse_count(&record[first_tab + 1..second_tab])?;
+        // A rename's path field is empty; its old and new paths follow as their own fields.
+        if record[second_tab + 1..].is_empty() {
+            index += 3;
+        } else {
+            index += 1;
+        }
+        counts.push((additions, deletions));
+    }
+    Ok(counts)
+}
+
+fn parse_count(field: &str) -> Result<u64, CheckpointError> {
+    if field == "-" {
+        return Ok(0);
+    }
+    field
+        .parse::<u64>()
+        .map_err(|_| CheckpointError::UnexpectedGitOutput {
+            operation: "git diff --numstat".to_owned(),
+            detail: format!("bad change count {field:?}"),
+        })
+}
+
+/// Each file's section starts at its `diff --git` header; patch context lines always carry a
+/// leading space, so content cannot start a new section.
+fn split_patch_sections(stdout: &[u8]) -> Vec<String> {
+    let mut sections = Vec::new();
+    let mut current = String::new();
+    for line in String::from_utf8_lossy(stdout).lines() {
+        if line.starts_with("diff --git ") && !current.is_empty() {
+            sections.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.is_empty() {
+        sections.push(current);
+    }
+    sections
+}
+
+/// The working tree as a tree object: the seed tree read into a scratch index, then `add -A`, so
+/// the comparison sees untracked non-ignored files and deletions like a capture does.
+fn working_tree_tree(
+    workspace: &Path,
+    info: &RepoInfo,
+    seed_tree: &str,
+) -> Result<String, CheckpointError> {
+    let index =
+        TempIndex::create(&info.common_dir).map_err(|source| CheckpointError::GitSpawn {
+            operation: "create scratch index".to_owned(),
+            source,
+        })?;
+    let index_env = index.env();
+    let index_args = index_config_args();
+
+    let mut read_tree = index_args.clone();
+    if info.sparse_checkout {
+        read_tree.extend(os_args(&["-c", "index.sparse=true"]));
+        read_tree.extend(os_args(&["read-tree", "--reset"]));
+    } else {
+        read_tree.extend(os_args(&["read-tree"]));
+    }
+    read_tree.push(OsString::from(seed_tree));
+    git(workspace, &read_tree, &index_env, None, false)?;
+
+    let workspace_ignored = crate::process::workspace_is_ignored(workspace, info)?;
+    stage_working_tree(workspace, &index_env, &index_args, workspace_ignored)?;
+
+    let mut write_tree = index_args.clone();
+    write_tree.push(OsString::from("write-tree"));
+    let tree = git(workspace, &write_tree, &index_env, None, false)?.text();
+    if tree.is_empty() {
+        return Err(CheckpointError::UnexpectedGitOutput {
+            operation: "git write-tree".to_owned(),
+            detail: "empty tree oid".to_owned(),
+        });
+    }
+    Ok(tree)
+}
+
+/// Checkpoints carry full oids; anything else is rejected before it can reach a git command.
+fn verify_tree(workspace: &Path, oid: &str) -> Result<String, CheckpointError> {
+    if !is_full_oid(oid) {
+        return Err(CheckpointError::InvalidCheckpoint(format!(
+            "tree oid {oid:?} is not a full object id"
+        )));
+    }
+    let probe = format!("{oid}^{{tree}}");
+    let out = git(
+        workspace,
+        &os_args(&["rev-parse", "--verify", "-q", &probe]),
+        &[],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Err(CheckpointError::TreeMissing {
+            oid: oid.to_owned(),
+        });
+    }
+    Ok(out.text())
+}
+
+fn is_full_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.chars().all(|c| c.is_ascii_hexdigit())
+}

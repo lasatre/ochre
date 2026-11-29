@@ -1,0 +1,928 @@
+use crate::provider::{self, SessionConfig, SessionInput, SessionOutput};
+use crate::store::{Store, StoreError};
+use hermit_core::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc};
+
+#[derive(Debug, thiserror::Error)]
+pub enum HermitError {
+    #[error(transparent)]
+    Command(#[from] CommandError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Data directory (ADR-004).
+    pub home: PathBuf,
+    /// `claude` executable; found on PATH when `None`.
+    pub claude_binary: Option<PathBuf>,
+    /// `opencode` executable; found on PATH when `None`.
+    pub opencode_binary: Option<PathBuf>,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        Self {
+            home: crate::paths::home(),
+            claude_binary: std::env::var_os("HERMIT_CLAUDE_BIN").map(PathBuf::from),
+            opencode_binary: std::env::var_os("HERMIT_OPENCODE_BIN").map(PathBuf::from),
+        }
+    }
+}
+
+/// A change the UI, MCP and CLI can follow.
+#[derive(Clone, Debug)]
+pub enum Update {
+    /// Events committed and applied to the read model, in order.
+    Committed(Arc<Vec<Event>>),
+    /// Streaming assistant text, not persisted. The item is recorded with the full text later,
+    /// under the same `item_id`.
+    TextDelta {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
+    /// The thread's terminal has new output or exited; read it with [`Hermit::terminal`].
+    Terminal { thread_id: ThreadId },
+}
+
+/// A worktree to create for a new thread.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct NewWorktree {
+    /// Ref to start from; the current branch (or the remote default) when `None`.
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    /// Branch name; a temporary `hermit/<hex>` name when `None`.
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// Arguments of [`Hermit::launch_thread`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LaunchThread {
+    pub project_id: ProjectId,
+    #[serde(default)]
+    pub title: String,
+    pub provider: ProviderKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
+    /// First message; the thread starts idle when `None`.
+    #[serde(default)]
+    pub prompt: Option<String>,
+}
+
+/// What [`Hermit::import_t3`] added. Counts only.
+#[derive(Clone, Debug, Serialize)]
+pub struct ImportSummary {
+    pub projects: usize,
+    pub threads: usize,
+    pub turns: usize,
+    pub items: usize,
+    /// Rows T3 had that Hermit cannot represent (subagents, checkpoints, unsupported providers).
+    pub skipped_in_source: u64,
+}
+
+/// A thread with what it is doing, for lists.
+#[derive(Clone, Debug, Serialize)]
+pub struct ThreadSummary {
+    #[serde(flatten)]
+    pub thread: Thread,
+    pub activity: ThreadActivity,
+    pub pending_requests: usize,
+}
+
+/// A thread with its history, for reading.
+#[derive(Clone, Debug, Serialize)]
+pub struct ThreadView {
+    #[serde(flatten)]
+    pub summary: ThreadSummary,
+    pub turns: Vec<Turn>,
+    pub items: Vec<Item>,
+    pub requests: Vec<Request>,
+}
+
+/// The service facade. Cheap to clone. Every user capability is a method here (ADR-007).
+#[derive(Clone)]
+pub struct Hermit {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    config: Config,
+    state: RwLock<State>,
+    store: tokio::sync::Mutex<Store>,
+    updates: broadcast::Sender<Update>,
+    sessions: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<SessionInput>>>,
+    terminals: Mutex<HashMap<ThreadId, Arc<hermit_terminal::Terminal>>>,
+    outputs: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+    settings: RwLock<crate::settings::Settings>,
+}
+
+impl Hermit {
+    /// Opens the store in `config.home` and starts the worker. Must run inside a tokio runtime.
+    pub async fn open(config: Config) -> Result<Self, HermitError> {
+        std::fs::create_dir_all(&config.home)?;
+        let store = Store::open(&config.home.join("hermit.sqlite"))?;
+        Self::with_store(config, store).await
+    }
+
+    pub async fn with_store(config: Config, store: Store) -> Result<Self, HermitError> {
+        store.clear_outbox()?;
+        store.compact()?;
+        let state = store.load()?;
+        let settings = crate::settings::load(&config.home);
+        let recover = hermit_core::recovery(&state, provider::now_ms());
+        let (outputs, rx) = mpsc::unbounded_channel();
+        let hermit = Self {
+            inner: Arc::new(Inner {
+                config,
+                settings: RwLock::new(settings),
+                state: RwLock::new(state),
+                store: tokio::sync::Mutex::new(store),
+                updates: broadcast::channel(4096).0,
+                sessions: Mutex::new(HashMap::new()),
+                terminals: Mutex::new(HashMap::new()),
+                outputs,
+            }),
+        };
+        for cmd in recover {
+            hermit.dispatch(cmd).await?;
+        }
+        tokio::spawn(hermit.clone().ingest(rx));
+        tokio::spawn(crate::notify::run(hermit.clone()));
+        Ok(hermit)
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.inner.config
+    }
+
+    /// Reads the read model. Keep `f` short: it holds a read lock.
+    pub fn read<R>(&self, f: impl FnOnce(&State) -> R) -> R {
+        let guard = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+        f(&guard)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Update> {
+        self.inner.updates.subscribe()
+    }
+
+    /// Decides, commits and applies one command, then hands its effects to the worker.
+    /// Commands are serialized by the store lock.
+    pub async fn dispatch(&self, command: Command) -> Result<(), HermitError> {
+        let effects = {
+            let mut store = self.inner.store.lock().await;
+            let now = provider::now_ms();
+            let decision = self.read(|s| decide(s, &command, now))?;
+            if decision.events.is_empty() && decision.effects.is_empty() {
+                return Ok(());
+            }
+            store.commit(now, &decision.events, &decision.effects)?;
+            {
+                let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
+                for e in &decision.events {
+                    state.apply(e);
+                }
+            }
+            let _ = self
+                .inner
+                .updates
+                .send(Update::Committed(Arc::new(decision.events)));
+            if !decision.effects.is_empty() {
+                store.clear_outbox()?;
+            }
+            decision.effects
+        };
+        for effect in effects {
+            self.run_effect(effect);
+        }
+        Ok(())
+    }
+
+    fn run_effect(&self, effect: Effect) {
+        let mut sessions = self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match effect {
+            Effect::StartTurn {
+                thread_id,
+                turn_id,
+                text,
+            } => {
+                let tx = match sessions.get(&thread_id).filter(|tx| !tx.is_closed()) {
+                    Some(tx) => tx.clone(),
+                    None => match self.start_session(&thread_id) {
+                        Ok(tx) => {
+                            sessions.insert(thread_id.clone(), tx.clone());
+                            tx
+                        }
+                        Err(message) => {
+                            let _ = self.inner.outputs.send((
+                                thread_id,
+                                SessionOutput::TurnFinished {
+                                    turn_id,
+                                    status: TurnStatus::Failed { message },
+                                },
+                            ));
+                            return;
+                        }
+                    },
+                };
+                let _ = tx.send(SessionInput::Turn { turn_id, text });
+            }
+            Effect::InterruptTurn { thread_id, turn_id } => {
+                if let Some(tx) = sessions.get(&thread_id) {
+                    let _ = tx.send(SessionInput::Interrupt { turn_id });
+                }
+            }
+            Effect::AnswerRequest {
+                thread_id,
+                native_id,
+                decision,
+                ..
+            } => {
+                if let Some(tx) = sessions.get(&thread_id) {
+                    let _ = tx.send(SessionInput::Answer {
+                        native_id,
+                        decision,
+                    });
+                }
+            }
+            Effect::StopSession { thread_id } => {
+                if let Some(tx) = sessions.remove(&thread_id) {
+                    let _ = tx.send(SessionInput::Stop);
+                }
+                let archived_or_gone =
+                    self.read(|s| s.threads.get(&thread_id).is_none_or(|t| t.archived));
+                if archived_or_gone {
+                    self.close_terminal(&thread_id);
+                }
+            }
+            Effect::RemoveWorktree { repo, path } => {
+                tokio::task::spawn_blocking(move || {
+                    let r = hermit_git::remove_worktree(
+                        std::path::Path::new(&repo),
+                        std::path::Path::new(&path),
+                        true,
+                        false,
+                    );
+                    if let Err(e) = r {
+                        tracing::warn!(error = %e, %path, "kept the worktree");
+                    }
+                });
+            }
+            Effect::DeleteCheckpoints { thread_id, root } => {
+                tokio::spawn(crate::checkpoints::delete(root, thread_id));
+            }
+        }
+    }
+
+    fn start_session(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
+        let (thread, root) = self
+            .read(|s| {
+                let t = s.threads.get(thread_id)?.clone();
+                let root = s.thread_cwd(thread_id)?;
+                Some((t, root))
+            })
+            .ok_or_else(|| format!("thread {thread_id} is gone"))?;
+        let caps = provider::capabilities(thread.provider);
+        let permission_mode = if caps.permission_modes.contains(&thread.permission_mode) {
+            thread.permission_mode
+        } else {
+            PermissionMode::Supervised
+        };
+        let binary = match thread.provider {
+            ProviderKind::ClaudeCode => self
+                .inner
+                .config
+                .claude_binary
+                .clone()
+                .unwrap_or_else(|| "claude".into()),
+            ProviderKind::Codex => "codex".into(),
+            ProviderKind::OpenCode => self
+                .inner
+                .config
+                .opencode_binary
+                .clone()
+                .unwrap_or_else(|| "opencode".into()),
+        };
+        // A bare name is looked up on PATH with PATHEXT, so npm's `opencode.cmd` shims resolve.
+        let binary = which::which(&binary).unwrap_or(binary);
+        provider::spawn(
+            thread.provider,
+            SessionConfig {
+                thread_id: thread_id.clone(),
+                cwd: root.into(),
+                model: thread.model.clone(),
+                permission_mode,
+                resume: thread.provider_session_id.clone(),
+                resume_at: thread.provider_resume_at.clone(),
+                fork: thread.provider_fork,
+                env: match thread.provider {
+                    ProviderKind::OpenCode => provider::opencode_permission_env(permission_mode)
+                        .into_iter()
+                        .collect(),
+                    _ => vec![],
+                },
+                binary,
+            },
+            self.inner.outputs.clone(),
+        )
+    }
+
+    /// Turns adapter output into commands. Output for a deleted thread is dropped.
+    async fn ingest(self, mut rx: mpsc::UnboundedReceiver<(ThreadId, SessionOutput)>) {
+        while let Some((thread_id, out)) = rx.recv().await {
+            let command = match out {
+                SessionOutput::TextDelta {
+                    turn_id,
+                    item_id,
+                    text,
+                } => {
+                    let _ = self.inner.updates.send(Update::TextDelta {
+                        thread_id,
+                        turn_id,
+                        item_id,
+                        text,
+                    });
+                    continue;
+                }
+                SessionOutput::SessionId(session_id) => Command::RecordProviderSession {
+                    thread_id,
+                    session_id,
+                },
+                SessionOutput::TurnStarted(turn_id) => Command::MarkTurnStarted { turn_id },
+                SessionOutput::Item(item) => Command::RecordItem { item },
+                SessionOutput::Request(request) => Command::OpenRequest { request },
+                SessionOutput::TurnFinished { turn_id, status } => {
+                    Command::FinishTurn { turn_id, status }
+                }
+                SessionOutput::Checkpoint {
+                    turn_id,
+                    phase,
+                    checkpoint,
+                } => Command::RecordCheckpoint {
+                    turn_id,
+                    phase,
+                    checkpoint,
+                },
+                SessionOutput::TurnCursor { turn_id, cursor } => {
+                    Command::RecordTurnCursor { turn_id, cursor }
+                }
+            };
+            if let Err(e) = self.dispatch(command).await {
+                tracing::debug!(error = %e, "dropped provider output");
+            }
+        }
+    }
+
+    // ---- The capability surface. UI, MCP and CLI call only these. ----
+
+    pub fn list_projects(&self) -> Vec<Project> {
+        self.read(|s| s.projects.values().cloned().collect())
+    }
+
+    pub async fn create_project(&self, name: &str, root: &str) -> Result<ProjectId, HermitError> {
+        let root = std::fs::canonicalize(root)
+            .map(|p| strip_verbatim(&p))
+            .map_err(|e| CommandError::Invalid(format!("{root}: {e}")))?;
+        let project_id = ProjectId::new();
+        self.dispatch(Command::CreateProject {
+            project_id: project_id.clone(),
+            name: name.into(),
+            root,
+        })
+        .await?;
+        Ok(project_id)
+    }
+
+    pub async fn delete_project(&self, project_id: &ProjectId) -> Result<(), HermitError> {
+        self.dispatch(Command::DeleteProject {
+            project_id: project_id.clone(),
+        })
+        .await
+    }
+
+    pub fn list_threads(
+        &self,
+        project_id: Option<&ProjectId>,
+        include_archived: bool,
+    ) -> Vec<ThreadSummary> {
+        self.read(|s| {
+            let mut v: Vec<_> = s
+                .threads
+                .values()
+                .filter(|t| project_id.is_none_or(|p| &t.project_id == p))
+                .filter(|t| include_archived || !t.archived)
+                .map(|t| summary(s, t))
+                .collect();
+            v.sort_by_key(|s| std::cmp::Reverse(s.thread.updated_at));
+            v
+        })
+    }
+
+    pub fn read_thread(&self, thread_id: &ThreadId) -> Option<ThreadView> {
+        self.read(|s| {
+            let t = s.threads.get(thread_id)?;
+            Some(ThreadView {
+                summary: summary(s, t),
+                turns: s.turns_of(thread_id).cloned().collect(),
+                items: s.items_of(thread_id).cloned().collect(),
+                requests: s
+                    .requests
+                    .values()
+                    .filter(|r| &r.thread_id == thread_id)
+                    .cloned()
+                    .collect(),
+            })
+        })
+    }
+
+    pub async fn launch_thread(
+        &self,
+        args: LaunchThread,
+    ) -> Result<(ThreadId, Option<TurnId>), HermitError> {
+        self.launch_thread_in(args, None).await
+    }
+
+    /// [`Self::launch_thread`], optionally in a new git worktree of the project (T3's
+    /// "New worktree" launch). The worktree is created first; if that fails, no thread is made.
+    pub async fn launch_thread_in(
+        &self,
+        args: LaunchThread,
+        worktree: Option<NewWorktree>,
+    ) -> Result<(ThreadId, Option<TurnId>), HermitError> {
+        let worktree = match worktree {
+            None => None,
+            Some(w) => Some(self.create_worktree(&args.project_id, w).await?),
+        };
+        let thread_id = ThreadId::new();
+        let title = if args.title.trim().is_empty() {
+            args.prompt
+                .as_deref()
+                .map(title_from_prompt)
+                .unwrap_or_default()
+        } else {
+            args.title
+        };
+        self.dispatch(Command::CreateThread {
+            thread_id: thread_id.clone(),
+            project_id: args.project_id,
+            title,
+            provider: args.provider,
+            model: args.model,
+            permission_mode: args.permission_mode,
+            worktree,
+        })
+        .await?;
+        let turn = match args.prompt {
+            Some(p) => Some(self.send(&thread_id, &p).await?),
+            None => None,
+        };
+        Ok((thread_id, turn))
+    }
+
+    async fn create_worktree(
+        &self,
+        project_id: &ProjectId,
+        w: NewWorktree,
+    ) -> Result<WorktreeRef, HermitError> {
+        let repo = self
+            .read(|s| s.projects.get(project_id).map(|p| p.root.clone()))
+            .ok_or_else(|| CommandError::NotFound(format!("project {project_id}")))?;
+        let dir = self
+            .settings()
+            .worktrees_dir
+            .unwrap_or_else(|| self.inner.config.home.join("worktrees"));
+        let created = tokio::task::spawn_blocking(move || {
+            let repo = std::path::Path::new(&repo);
+            let base = match w.base_ref {
+                Some(b) => b,
+                None => hermit_git::default_base(repo)?,
+            };
+            hermit_git::check_base(repo, &base)?;
+            hermit_git::create_worktree(repo, &dir, &base, w.branch.as_deref())
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+        .map_err(|e| CommandError::Invalid(format!("could not create the worktree: {e}")))?;
+        Ok(WorktreeRef {
+            path: created.path.to_string_lossy().into_owned(),
+            branch: created.branch,
+            base_ref: created.base_ref,
+        })
+    }
+
+    pub async fn send(&self, thread_id: &ThreadId, text: &str) -> Result<TurnId, HermitError> {
+        let turn_id = TurnId::new();
+        self.dispatch(Command::SendMessage {
+            thread_id: thread_id.clone(),
+            turn_id: turn_id.clone(),
+            item_id: ItemId::new(),
+            text: text.into(),
+        })
+        .await?;
+        Ok(turn_id)
+    }
+
+    pub async fn interrupt(&self, thread_id: &ThreadId) -> Result<(), HermitError> {
+        self.dispatch(Command::Interrupt {
+            thread_id: thread_id.clone(),
+        })
+        .await
+    }
+
+    pub fn pending_requests(&self, thread_id: Option<&ThreadId>) -> Vec<Request> {
+        self.read(|s| s.pending_requests(thread_id).cloned().collect())
+    }
+
+    pub async fn respond(
+        &self,
+        request_id: &RequestId,
+        decision: RequestDecision,
+    ) -> Result<(), HermitError> {
+        self.dispatch(Command::RespondRequest {
+            request_id: request_id.clone(),
+            decision,
+        })
+        .await
+    }
+
+    pub async fn rename_thread(
+        &self,
+        thread_id: &ThreadId,
+        title: &str,
+    ) -> Result<(), HermitError> {
+        self.dispatch(Command::RenameThread {
+            thread_id: thread_id.clone(),
+            title: title.into(),
+        })
+        .await
+    }
+
+    pub async fn set_thread_settings(
+        &self,
+        thread_id: &ThreadId,
+        model: Option<String>,
+        permission_mode: PermissionMode,
+    ) -> Result<(), HermitError> {
+        self.dispatch(Command::SetThreadSettings {
+            thread_id: thread_id.clone(),
+            model,
+            permission_mode,
+        })
+        .await
+    }
+
+    pub async fn set_archived(
+        &self,
+        thread_id: &ThreadId,
+        archived: bool,
+    ) -> Result<(), HermitError> {
+        self.dispatch(Command::SetThreadArchived {
+            thread_id: thread_id.clone(),
+            archived,
+        })
+        .await
+    }
+
+    pub async fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), HermitError> {
+        self.dispatch(Command::DeleteThread {
+            thread_id: thread_id.clone(),
+        })
+        .await
+    }
+
+    /// Waits until the thread is idle or waits on a request, or `timeout` passes. Returns the
+    /// activity at that point.
+    /// What changed in the workspace during one turn, or across the whole thread when `turn_id`
+    /// is `None`. A turn still running (no after-checkpoint yet) diffs against the working tree.
+    pub async fn diff(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&TurnId>,
+    ) -> Result<Vec<hermit_git::FileDiff>, HermitError> {
+        let (root, from, to) = self.read(|s| {
+            let t = s
+                .threads
+                .get(thread_id)
+                .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+            let _ = t;
+            let root = s.thread_cwd(thread_id).unwrap_or_default();
+            let turns: Vec<&Turn> = match turn_id {
+                Some(id) => s.turns_of(thread_id).filter(|t| &t.id == id).collect(),
+                None => s.turns_of(thread_id).collect(),
+            };
+            if turn_id.is_some() && turns.is_empty() {
+                return Err(CommandError::NotFound(format!(
+                    "turn {}",
+                    turn_id.map(|t| t.as_str()).unwrap_or("")
+                )));
+            }
+            let from = turns.iter().find_map(|t| t.checkpoint_before.clone());
+            let to = turns.last().and_then(|t| t.checkpoint_after.clone());
+            Ok((root, from, to))
+        })?;
+        let Some(from) = from else {
+            return Ok(vec![]);
+        };
+        let result = tokio::task::spawn_blocking(move || {
+            let from = crate::checkpoints::to_git(&from);
+            let to = to.as_ref().map(crate::checkpoints::to_git);
+            hermit_git::diff(std::path::Path::new(&root), &from, to.as_ref())
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        result.map_err(|e| CommandError::Invalid(e.to_string()).into())
+    }
+
+    /// The thread's terminal, opened in its project folder. Reuses a live one; a shell that
+    /// exited is replaced. Output arrives as [`Update::Terminal`].
+    pub fn open_terminal(
+        &self,
+        thread_id: &ThreadId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Arc<hermit_terminal::Terminal>, HermitError> {
+        let mut terminals = self
+            .inner
+            .terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = terminals
+            .get(thread_id)
+            .filter(|t| t.exit_status().is_none())
+        {
+            return Ok(t.clone());
+        }
+        let root = self
+            .read(|s| s.thread_cwd(thread_id))
+            .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        let updates = self.inner.updates.clone();
+        let id = thread_id.clone();
+        let terminal = hermit_terminal::Terminal::spawn(hermit_terminal::SpawnOptions {
+            cwd: root.into(),
+            cols,
+            rows,
+            waker: Box::new(move || {
+                let _ = updates.send(Update::Terminal {
+                    thread_id: id.clone(),
+                });
+            }),
+            ..Default::default()
+        })
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let terminal = Arc::new(terminal);
+        terminals.insert(thread_id.clone(), terminal.clone());
+        Ok(terminal)
+    }
+
+    pub fn terminal(&self, thread_id: &ThreadId) -> Option<Arc<hermit_terminal::Terminal>> {
+        self.inner
+            .terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .cloned()
+    }
+
+    pub fn close_terminal(&self, thread_id: &ThreadId) {
+        if let Some(t) = self
+            .inner
+            .terminals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread_id)
+        {
+            t.kill();
+        }
+    }
+
+    /// Puts the workspace and the agent's conversation back to how they were right before
+    /// `turn_id`, and removes that turn and every later one. Refused before any file changes when
+    /// the provider cannot rewind its conversation to that point (docs/internals/03_providers.md).
+    pub async fn rollback(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+    ) -> Result<(), HermitError> {
+        let command = Command::RollbackThread {
+            thread_id: thread_id.clone(),
+            turn_id: turn_id.clone(),
+        };
+        let (root, checkpoint) = self.read(|s| -> Result<_, CommandError> {
+            let t = s
+                .threads
+                .get(thread_id)
+                .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+            if !provider::capabilities(t.provider).rollback {
+                return Err(CommandError::Invalid(format!(
+                    "{} cannot rewind its conversation",
+                    t.provider.label()
+                )));
+            }
+            decide(s, &command, 0)?;
+            let checkpoint = s
+                .turns
+                .get(turn_id)
+                .and_then(|t| t.checkpoint_before.clone())
+                .ok_or_else(|| {
+                    CommandError::Invalid(
+                        "this turn has no checkpoint to restore (not a git repository?)".into(),
+                    )
+                })?;
+            let root = s.thread_cwd(&t.id).unwrap_or_default();
+            Ok((root, checkpoint))
+        })?;
+        tokio::task::spawn_blocking(move || {
+            hermit_git::restore(
+                std::path::Path::new(&root),
+                &crate::checkpoints::to_git(&checkpoint),
+            )
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+        .map_err(|e| CommandError::Invalid(format!("restoring files failed: {e}")))?;
+        self.dispatch(command).await
+    }
+
+    /// Starts a new thread whose history is a copy of `source` up to and including `up_to`, and
+    /// whose agent conversation branches from that point. The workspace is shared.
+    pub async fn fork_thread(
+        &self,
+        source: &ThreadId,
+        up_to: &TurnId,
+        title: &str,
+    ) -> Result<ThreadId, HermitError> {
+        let provider = self
+            .read(|s| s.threads.get(source).map(|t| t.provider))
+            .ok_or_else(|| CommandError::NotFound(format!("thread {source}")))?;
+        if !provider::capabilities(provider).rollback {
+            return Err(CommandError::Invalid(format!(
+                "{} cannot fork its conversation",
+                provider.label()
+            ))
+            .into());
+        }
+        let new_thread_id = ThreadId::new();
+        self.dispatch(Command::ForkThread {
+            source: source.clone(),
+            up_to: up_to.clone(),
+            new_thread_id: new_thread_id.clone(),
+            title: title.into(),
+        })
+        .await?;
+        Ok(new_thread_id)
+    }
+
+    /// Imports projects and threads from T3 Code's database (default
+    /// `~/.t3/userdata/statev2.sqlite`). Reads a copy, never the live file. Safe to repeat:
+    /// threads already imported are skipped.
+    pub async fn import_t3(
+        &self,
+        state_db: Option<std::path::PathBuf>,
+    ) -> Result<ImportSummary, HermitError> {
+        let path = match state_db {
+            Some(p) => p,
+            None => std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|h| {
+                    std::path::PathBuf::from(h)
+                        .join(".t3")
+                        .join("userdata")
+                        .join("statev2.sqlite")
+                })
+                .ok_or_else(|| {
+                    CommandError::Invalid("no home directory to find T3 Code in".into())
+                })?,
+        };
+        if !path.is_file() {
+            return Err(
+                CommandError::NotFound(format!("T3 Code database at {}", path.display())).into(),
+            );
+        }
+        let plan = tokio::task::spawn_blocking(move || hermit_import::read_t3(&path))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+            .map_err(|e| CommandError::Invalid(e.to_string()))?;
+        let skipped_in_source: u64 = plan.stats.skipped.values().sum();
+        let before = self.read(|s| {
+            (
+                s.projects.len(),
+                s.threads.len(),
+                s.turns.len(),
+                s.items.len(),
+            )
+        });
+        self.dispatch(Command::ImportHistory {
+            projects: plan.projects,
+            threads: plan.threads,
+            turns: plan.turns,
+            items: plan.items,
+        })
+        .await?;
+        let after = self.read(|s| {
+            (
+                s.projects.len(),
+                s.threads.len(),
+                s.turns.len(),
+                s.items.len(),
+            )
+        });
+        Ok(ImportSummary {
+            projects: after.0 - before.0,
+            threads: after.1 - before.1,
+            turns: after.2 - before.2,
+            items: after.3 - before.3,
+            skipped_in_source,
+        })
+    }
+
+    pub fn settings(&self) -> crate::settings::Settings {
+        self.inner
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Saves and applies settings. UI only; not reachable over MCP (see `settings` module).
+    pub fn update_settings(&self, settings: crate::settings::Settings) -> Result<(), HermitError> {
+        crate::settings::save(&self.inner.config.home, &settings)?;
+        *self
+            .inner
+            .settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = settings;
+        Ok(())
+    }
+
+    pub async fn wait(
+        &self,
+        thread_id: &ThreadId,
+        timeout: Duration,
+    ) -> Result<ThreadActivity, HermitError> {
+        let mut rx = self.subscribe();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let activity = self.read(|s| {
+                s.threads
+                    .contains_key(thread_id)
+                    .then(|| s.activity(thread_id))
+            });
+            match activity {
+                None => return Err(CommandError::NotFound(format!("thread {thread_id}")).into()),
+                Some(ThreadActivity::Running) => {}
+                Some(a) => return Ok(a),
+            }
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Err(_) => return Ok(ThreadActivity::Running),
+                Ok(Err(broadcast::error::RecvError::Closed)) => return Ok(ThreadActivity::Running),
+                Ok(_) => {}
+            }
+        }
+    }
+}
+
+fn summary(s: &State, t: &Thread) -> ThreadSummary {
+    ThreadSummary {
+        thread: t.clone(),
+        activity: s.activity(&t.id),
+        pending_requests: s.pending_requests(Some(&t.id)).count(),
+    }
+}
+
+fn title_from_prompt(prompt: &str) -> String {
+    let line = prompt
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let mut title: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        title.push('…');
+    }
+    title
+}
+
+/// `canonicalize` on Windows returns `\\?\C:\...`; providers and users expect `C:\...`.
+fn strip_verbatim(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+}

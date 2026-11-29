@@ -1,0 +1,172 @@
+//! A scripted stand-in for `claude -p --input-format stream-json --output-format stream-json`,
+//! for engine tests and UI work without spending model usage (T3's "Replay (dev)" provider).
+//! It speaks the same stdio protocol the Claude adapter reads; each prompt picks a behavior:
+//!
+//! - `write:<file>`: asks to use Write (can_use_tool); on allow writes `<file>` in the cwd.
+//! - `ask`: asks an AskUserQuestion with options Red / Blue, then replies with the answer.
+//! - `fail`: ends the turn with an error result.
+//! - `hang`: waits until it receives an interrupt.
+//! - anything else: replies `echo: <prompt> [resume-at=<id or none>]`.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
+
+fn emit(v: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+fn uuid() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+fn arg(name: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1).cloned())
+}
+
+struct Fake {
+    session: String,
+    lines: std::io::Lines<std::io::StdinLock<'static>>,
+}
+
+impl Fake {
+    fn assistant(&self, content: Value) {
+        emit(&json!({
+            "type": "assistant",
+            "uuid": uuid(),
+            "parent_tool_use_id": null,
+            "session_id": self.session,
+            "message": { "role": "assistant", "content": [content] },
+        }));
+    }
+
+    fn text(&self, text: &str) {
+        for part in [&text[..text.len() / 2], &text[text.len() / 2..]] {
+            emit(&json!({
+                "type": "stream_event",
+                "parent_tool_use_id": null,
+                "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": part } },
+            }));
+        }
+        self.assistant(json!({ "type": "text", "text": text }));
+    }
+
+    fn result(&self, error: Option<&str>) {
+        emit(&json!({
+            "type": "result",
+            "subtype": if error.is_some() { "error_during_execution" } else { "success" },
+            "is_error": error.is_some(),
+            "result": error.unwrap_or("done"),
+            "session_id": self.session,
+        }));
+    }
+
+    /// Sends a control request and returns the host's response body, answering anything else
+    /// that arrives meanwhile.
+    fn ask_host(&mut self, request: Value) -> Option<Value> {
+        let id = uuid();
+        emit(&json!({ "type": "control_request", "request_id": id, "request": request }));
+        loop {
+            let line = self.lines.next()?.ok()?;
+            let v: Value = serde_json::from_str(&line).ok()?;
+            if v["type"] == "control_response" && v["response"]["request_id"] == id.as_str() {
+                return Some(v["response"]["response"].clone());
+            }
+        }
+    }
+
+    fn tool_round(&self, name: &str, input: Value, output: &str, is_error: bool) {
+        let call = uuid();
+        self.assistant(json!({ "type": "tool_use", "id": call, "name": name, "input": input }));
+        emit(&json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": call, "content": output, "is_error": is_error }
+            ] },
+        }));
+    }
+
+    fn turn(&mut self, prompt: &str) {
+        if let Some(file) = prompt.strip_prefix("write:") {
+            let file = file.trim();
+            let input = json!({ "file_path": file, "content": "written by the fake\n" });
+            let answer = self.ask_host(
+                json!({ "subtype": "can_use_tool", "tool_name": "Write", "input": input }),
+            );
+            if answer.as_ref().is_some_and(|a| a["behavior"] == "allow") {
+                let _ = std::fs::write(file, "written by the fake\n");
+                self.tool_round("Write", input, "File created", false);
+                self.text("wrote it");
+            } else {
+                self.tool_round("Write", input, "denied", true);
+                self.text("not allowed");
+            }
+            self.result(None);
+        } else if prompt.trim() == "ask" {
+            let input = json!({ "questions": [{
+                "question": "Which color?", "header": "Color", "multiSelect": false,
+                "options": [{ "label": "Red", "description": "" }, { "label": "Blue", "description": "" }],
+            }] });
+            let answer = self.ask_host(json!({ "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input }));
+            let picked = answer
+                .as_ref()
+                .and_then(|a| a["updatedInput"]["answers"]["Which color?"].as_str())
+                .unwrap_or("no answer")
+                .to_owned();
+            self.text(&format!("you picked {picked}"));
+            self.result(None);
+        } else if prompt.trim() == "fail" {
+            self.result(Some("boom"));
+        } else if prompt.trim() == "hang" {
+            while let Some(Ok(line)) = self.lines.next() {
+                let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                if v["type"] == "control_request" && v["request"]["subtype"] == "interrupt" {
+                    break;
+                }
+            }
+            self.result(Some("interrupted"));
+        } else {
+            let at = arg("--resume-session-at").unwrap_or_else(|| "none".into());
+            self.text(&format!("echo: {prompt} [resume-at={at}]"));
+            self.result(None);
+        }
+    }
+}
+
+fn main() {
+    let session = if std::env::args().any(|a| a == "--fork-session") {
+        uuid()
+    } else {
+        arg("--resume").unwrap_or_else(uuid)
+    };
+    let stdin: &'static std::io::Stdin = Box::leak(Box::new(std::io::stdin()));
+    let mut fake = Fake {
+        session,
+        lines: stdin.lock().lines(),
+    };
+    emit(&json!({ "type": "system", "subtype": "init", "session_id": fake.session }));
+    while let Some(Ok(line)) = fake.lines.next() {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("user") => {
+                let prompt = v["message"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                fake.turn(&prompt);
+            }
+            Some("control_request") => emit(&json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": v["request_id"], "response": {} },
+            })),
+            _ => {}
+        }
+    }
+}

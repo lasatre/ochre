@@ -1,0 +1,777 @@
+//! Thread worktrees: the temporary checkouts a thread runs in, ported from T3 Code's
+//! `ThreadLaunchService` provisioning and `GitVcsDriver`'s worktree commands.
+//!
+//! The semantics kept from the original:
+//!
+//! - A launch that names no branch gets a temporary one, `hermit/<8 hex>` where T3 builds
+//!   `t3/<8 hex>`; [is_temporary_branch] recognizes it and its flattened `hermit-<8 hex>` form.
+//! - Git cannot create a ref whose path is the parent or child of an existing ref, so a branch
+//!   named `hermit` flattens temporary names, and an explicit name that would nest under or over
+//!   an existing branch is refused before Git can fail cryptically.
+//! - `git worktree add` reads `-` as the previous checkout and accepts remote-tracking branches;
+//!   both are validated the way the original does (`-` probed as `@{-1}`, `:/text` never probed).
+//! - Removal refuses uncommitted changes unless forced, and already-gone removals are no-ops.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::error::{CheckpointError, WorktreeError};
+use crate::process::{GitOutput, RepoInfo, git, os_args};
+
+/// Where T3 spells temporary worktree branches `t3/…`, Hermit spells them `hermit/…`.
+const WORKTREE_BRANCH_PREFIX: &str = "hermit";
+/// The random token inside a temporary branch name.
+const TEMPORARY_TOKEN_HEX: usize = 8;
+/// Conventional default-branch names, tried when a remote records no default.
+const CONVENTIONAL_DEFAULT_BRANCHES: [&str; 2] = ["main", "master"];
+/// Suffixes tried when a rename's target name is taken, as in the original.
+const RENAME_SUFFIX_LIMIT: u32 = 100;
+
+/// A worktree created by [create_worktree].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Worktree {
+    /// The worktree's checkout path.
+    pub path: PathBuf,
+    /// The branch checked out in it.
+    pub branch: String,
+    /// The base the branch started from, as the caller named it.
+    pub base_ref: String,
+}
+
+/// One entry of `git worktree list --porcelain`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorktreeInfo {
+    pub path: PathBuf,
+    /// The commit HEAD sits at.
+    pub head: Option<String>,
+    /// The checked-out branch, `None` for a detached or bare entry.
+    pub branch: Option<String>,
+    pub detached: bool,
+    pub bare: bool,
+    pub locked: bool,
+    pub prunable: bool,
+}
+
+/// The ref a new worktree starts from: the current branch when HEAD sits on one, else the
+/// primary remote's default branch, following T3's scheduled-task base resolution.
+pub fn default_base(repo: &Path) -> Result<String, WorktreeError> {
+    let info = RepoInfo::resolve(repo)?;
+    if info.head.is_some()
+        && let Some(branch) = current_branch(repo)?
+    {
+        return Ok(branch);
+    }
+    if let Some(remote) = primary_remote_name(repo)? {
+        let mut candidates = resolve_default_branch_name(repo, &remote)?
+            .map(|default| vec![default])
+            .unwrap_or_default();
+        candidates.extend(
+            CONVENTIONAL_DEFAULT_BRANCHES
+                .iter()
+                .map(|name| (*name).to_owned()),
+        );
+        for branch in candidates {
+            if ref_exists(repo, &format!("refs/remotes/{remote}/{branch}"))? {
+                return Ok(format!("{remote}/{branch}"));
+            }
+        }
+    }
+    for branch in CONVENTIONAL_DEFAULT_BRANCHES {
+        if ref_exists(repo, &format!("refs/heads/{branch}"))? {
+            return Ok(branch.to_owned());
+        }
+    }
+    Ok(CONVENTIONAL_DEFAULT_BRANCHES[0].to_owned())
+}
+
+/// Early validation of a worktree base, as T3's `checkWorktreeBase` does: missing repository,
+/// then a base that resolves to nothing. A base that names any ref is accepted because
+/// `git worktree add` decides; a repository without commits accepts everything here and
+/// reports at creation.
+pub fn check_base(repo: &Path, base_ref: &str) -> Result<(), WorktreeError> {
+    let info = RepoInfo::resolve(repo)?;
+    refuse_option_like_base(base_ref)?;
+    // `:/text` is a commit search, which cannot be asked for a commit type.
+    if base_ref.starts_with(':') {
+        return Ok(());
+    }
+    if has_commit(repo, base_probe(base_ref))? {
+        return Ok(());
+    }
+    // git worktree add accepts remote-tracking branches; let Git decide when any matching ref exists.
+    if has_ref_named(repo, base_ref)? {
+        return Ok(());
+    }
+    if info.head.is_none() {
+        return Ok(());
+    }
+    Err(WorktreeError::BaseRefDoesNotResolve {
+        base_ref: base_ref.to_owned(),
+        repo: repo.to_path_buf(),
+    })
+}
+
+/// Creates a worktree of `repo` at a fresh path under `worktrees_dir`, checking out `base_ref`
+/// on a new branch: a temporary `hermit/<hex>` name when `branch` is `None`.
+pub fn create_worktree(
+    repo: &Path,
+    worktrees_dir: &Path,
+    base_ref: &str,
+    branch: Option<&str>,
+) -> Result<Worktree, WorktreeError> {
+    refuse_option_like_base(base_ref)?;
+    if let Some(branch) = branch {
+        refuse_option_like_branch(branch)?;
+    }
+    let info = RepoInfo::resolve(repo)?;
+    // A tracked subfolder is a monorepo package; an untracked one only sits inside the repository.
+    if !info.prefix.is_empty() && !subfolder_is_tracked(repo)? {
+        return Err(WorktreeError::UntrackedSubfolder {
+            cwd: repo.to_path_buf(),
+        });
+    }
+    if info.head.is_none() {
+        return Err(WorktreeError::NoCommits {
+            repo: repo.to_path_buf(),
+        });
+    }
+
+    let generated_temporary = branch.is_none();
+    let mut branch_name = match branch {
+        Some(name) => name.to_owned(),
+        None => build_temporary_branch_name(scratch_hex),
+    };
+    let temporary = generated_temporary || is_temporary_branch(&branch_name);
+
+    if let Some(requested) = branch {
+        // Provisioning flattens temporary names that collide, so only explicit ones are refused.
+        if local_branches(repo)?
+            .iter()
+            .any(|existing| existing == requested)
+        {
+            return Err(WorktreeError::BranchExists {
+                branch: requested.to_owned(),
+                repo: repo.to_path_buf(),
+            });
+        }
+    }
+    if temporary {
+        // Git cannot create a ref nested under an existing one (`refs/heads/hermit` blocks
+        // `refs/heads/hermit/<hex>`), so a colliding prefix flattens the name to a sibling.
+        let parts: Vec<&str> = branch_name.split('/').collect();
+        for depth in 1..parts.len() {
+            let prefix = parts[..depth].join("/");
+            if has_commit(repo, &format!("refs/heads/{prefix}"))? {
+                branch_name = if generated_temporary {
+                    branch_name.replace('/', "-")
+                } else {
+                    flatten_temporary_branch_name(&branch_name)
+                };
+                break;
+            }
+        }
+    } else if let Some(requested) = branch {
+        // A branch nested under a name (`hermit-fix/child`) blocks it as surely as one with it.
+        let conflicting = local_branches(repo)?.into_iter().find(|existing| {
+            existing.starts_with(&format!("{requested}/"))
+                || requested.starts_with(&format!("{existing}/"))
+        });
+        if let Some(conflicting) = conflicting {
+            return Err(WorktreeError::BranchRefConflict {
+                branch: requested.to_owned(),
+                conflicting_branch: conflicting,
+            });
+        }
+    }
+
+    if !base_ref.starts_with(':') {
+        let probe = base_probe(base_ref);
+        if !has_commit(repo, probe)? && !has_ref_named(repo, base_ref)? {
+            return Err(WorktreeError::BaseRefDoesNotResolve {
+                base_ref: base_ref.to_owned(),
+                repo: repo.to_path_buf(),
+            });
+        }
+    }
+
+    if !worktrees_dir.is_absolute() || worktrees_dir.parent().is_none() {
+        return Err(WorktreeError::InvalidWorktreesDir {
+            dir: worktrees_dir.to_path_buf(),
+        });
+    }
+    let repo_name = repository_root(repo)?
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // The same repository and branch always produce the same folder, so a folder left by an
+    // earlier worktree must not block it; the suffix loop keeps the name unique.
+    let identity = format!("{}\0{branch_name}", info.common_dir.display());
+    let slug = branch_slug(&branch_name);
+    let parent = worktrees_dir.join(&repo_name);
+    let stem = format!("{slug}-{:016x}", stable_hash(&identity));
+    let mut path = parent.join(&stem);
+    let mut suffix = 2;
+    while path.exists() {
+        path = parent.join(format!("{stem}-{suffix}"));
+        suffix += 1;
+    }
+
+    let mut add = os_args(&["worktree", "add", "-b", &branch_name, "--"]);
+    add.push(OsString::from(path.as_os_str()));
+    add.push(OsString::from(base_ref));
+    let added = git(repo, &add, &[], None, true)?;
+    if added.code != 0 {
+        // Git moved nothing; abandon the generated branch, but keep a checkout hooks left behind.
+        if generated_temporary {
+            let _ = git(
+                repo,
+                &os_args(&["branch", "-D", "--", &branch_name]),
+                &[],
+                None,
+                true,
+            );
+        }
+        return Err(git_failure("git worktree add", &added));
+    }
+
+    Ok(Worktree {
+        path,
+        branch: branch_name,
+        base_ref: base_ref.to_owned(),
+    })
+}
+
+/// Renames the branch checked out in `worktree` to `new_name` — promoting a temporary branch —
+/// with T3's conflict handling: a name blocked by a parent ref flattens to a sibling, a taken
+/// name takes the first free `-<n>` suffix.
+pub fn rename_branch(worktree: &Path, new_name: &str) -> Result<String, WorktreeError> {
+    if new_name.is_empty() || new_name.starts_with('-') {
+        return Err(WorktreeError::InvalidRef {
+            name: new_name.to_owned(),
+            reason: "Git parses a leading dash as an option".to_owned(),
+        });
+    }
+    let old = current_branch(worktree)?.ok_or_else(|| WorktreeError::DetachedHead {
+        path: worktree.to_path_buf(),
+    })?;
+    if old == new_name {
+        return Ok(old);
+    }
+    let target = resolve_available_branch_name(worktree, new_name)?;
+    let renamed = git(
+        worktree,
+        &os_args(&["branch", "-m", "--", &old, &target]),
+        &[],
+        None,
+        true,
+    )?;
+    if renamed.code == 0 {
+        return Ok(target);
+    }
+    // Git exits non-zero after moving the ref when it cannot rewrite the locked config.
+    let old_exists = ref_exists(worktree, &format!("refs/heads/{old}"))?;
+    let target_exists = ref_exists(worktree, &format!("refs/heads/{target}"))?;
+    if !old_exists && target_exists {
+        return Ok(target);
+    }
+    Err(git_failure("git branch -m", &renamed))
+}
+
+/// Removes the worktree at `path`, refusing uncommitted changes unless `force`. When
+/// `delete_branch_if_temporary` is set, a temporary branch the worktree had is deleted too.
+/// Removing a worktree that is already gone is a no-op, as outside Git can remove worktrees.
+pub fn remove_worktree(
+    repo: &Path,
+    path: &Path,
+    delete_branch_if_temporary: bool,
+    force: bool,
+) -> Result<(), WorktreeError> {
+    // Git also matches a worktree by its short name, which can name a different folder than
+    // this path; joining keeps Git and the branch read below on one directory.
+    let target = repo.join(path);
+    // Best-effort: a worktree that is already gone has no branch to read, and Git's own
+    // refusal below reports an unreadable one.
+    let branch = current_branch(&target).ok().flatten();
+    if !force {
+        // Git's own refusal honors `status.showUntrackedFiles=no` and would delete them; ours
+        // must not.
+        let status = git(
+            &target,
+            &os_args(&[
+                "-c",
+                "status.showUntrackedFiles=normal",
+                "status",
+                "--porcelain",
+                "--ignore-submodules=none",
+            ]),
+            &[],
+            None,
+            true,
+        );
+        if let Ok(status) = status
+            && !status.text().is_empty()
+        {
+            return Err(WorktreeError::WorktreeDirty { path: target });
+        }
+    }
+
+    let mut remove = os_args(&["worktree", "remove"]);
+    if force {
+        remove.push(OsString::from("--force"));
+    }
+    remove.extend(os_args(&["--"]));
+    remove.push(OsString::from(target.as_os_str()));
+    let removed = git(repo, &remove, &[], None, true)?;
+    if removed.code != 0 {
+        let stderr = removed.stderr_text().to_lowercase();
+        let missing = stderr.contains("is not a working tree")
+            || stderr.contains("cannot remove working tree");
+        if missing && !target.exists() {
+            let _ = git(repo, &os_args(&["worktree", "prune"]), &[], None, true);
+            return Ok(());
+        }
+        return Err(git_failure("git worktree remove", &removed));
+    }
+
+    if delete_branch_if_temporary
+        && let Some(branch) = branch.filter(|name| is_temporary_branch(name))
+    {
+        git(
+            repo,
+            &os_args(&["branch", "-D", "--", &branch]),
+            &[],
+            None,
+            false,
+        )?;
+    }
+    Ok(())
+}
+
+/// Lists the repository's worktrees, parsed from `git worktree list --porcelain -z` (older Git
+/// falls back to line output, normalized to the same NUL-separated records).
+pub fn list_worktrees(repo: &Path) -> Result<Vec<WorktreeInfo>, WorktreeError> {
+    RepoInfo::resolve(repo)?;
+    let zipped = git(
+        repo,
+        &os_args(&["worktree", "list", "--porcelain", "-z"]),
+        &[],
+        None,
+        true,
+    )?;
+    let raw = if zipped.code == 0 {
+        zipped.stdout
+    } else {
+        let lines = git(
+            repo,
+            &os_args(&["worktree", "list", "--porcelain"]),
+            &[],
+            None,
+            false,
+        )?;
+        lines
+            .stdout
+            .into_iter()
+            .map(|byte| if byte == b'\n' { 0 } else { byte })
+            .collect()
+    };
+    Ok(parse_worktree_list(&raw))
+}
+
+/// True for a temporary worktree branch: `hermit/<8 hex>`, its flattened `hermit-<8 hex>` form,
+/// or a `hermit/<uuid v4>` name from an older build, spelled with either separator and any case.
+pub fn is_temporary_branch(name: &str) -> bool {
+    let normalized = name.trim().to_lowercase();
+    let Some(rest) = normalized.strip_prefix(WORKTREE_BRANCH_PREFIX) else {
+        return false;
+    };
+    let Some(after_separator) = rest.strip_prefix(['-', '/']) else {
+        return false;
+    };
+    let separator = &rest[..1];
+    is_hex_token(after_separator) || (separator == "/" && is_uuid_v4(after_separator))
+}
+
+/// Builds a temporary branch name from `random_hex`, ported from T3's
+/// `buildTemporaryWorktreeBranchName`: the first 8 hex characters of `random_hex(4)`.
+pub fn build_temporary_branch_name(random_hex: impl FnOnce(usize) -> String) -> String {
+    let token: String = random_hex(4)
+        .to_lowercase()
+        .chars()
+        .filter(|c| matches!(c, '0'..='9' | 'a'..='f'))
+        .take(TEMPORARY_TOKEN_HEX)
+        .collect();
+    format!("{WORKTREE_BRANCH_PREFIX}/{token}")
+}
+
+/// Flattens a temporary `hermit/<hex>` name to `hermit-<hex>` because an existing `hermit`
+/// branch blocks nested refs, ported from T3's `flattenTemporaryWorktreeBranchName`.
+pub fn flatten_temporary_branch_name(name: &str) -> String {
+    let normalized = name.trim().to_lowercase();
+    let token_start = normalized
+        .find(['-', '/'])
+        .map_or(0, |position| position + 1);
+    let token_end = (token_start + TEMPORARY_TOKEN_HEX).min(normalized.len());
+    let token = &normalized[token_start..token_end];
+    format!("{WORKTREE_BRANCH_PREFIX}-{token}")
+}
+
+/// `git worktree add` reads `-` as the previous checkout, so probes resolve it the same way.
+fn base_probe(base_ref: &str) -> &str {
+    if base_ref == "-" { "@{-1}" } else { base_ref }
+}
+
+fn refuse_option_like_base(base_ref: &str) -> Result<(), WorktreeError> {
+    if base_ref.is_empty() {
+        return Err(WorktreeError::InvalidRef {
+            name: base_ref.to_owned(),
+            reason: "a base ref is required".to_owned(),
+        });
+    }
+    // Pre-2.44 Git cannot guard with --end-of-options, and a lone dash still means the
+    // previous checkout.
+    if base_ref.starts_with('-') && base_ref != "-" {
+        return Err(WorktreeError::InvalidRef {
+            name: base_ref.to_owned(),
+            reason: "Git parses a leading dash as an option; only '-' meaning the previous \
+                    checkout is allowed"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn refuse_option_like_branch(branch: &str) -> Result<(), WorktreeError> {
+    if branch.is_empty() {
+        return Err(WorktreeError::InvalidRef {
+            name: branch.to_owned(),
+            reason: "a branch name is required".to_owned(),
+        });
+    }
+    if branch.starts_with('-') {
+        return Err(WorktreeError::InvalidRef {
+            name: branch.to_owned(),
+            reason: "Git parses a leading dash as an option".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// The branch HEAD sits on, `None` when HEAD is detached; takes the full ref and strips the
+/// prefix itself because `--abbrev-ref` prints `heads/<name>` when a tag shares the name.
+fn current_branch(worktree: &Path) -> Result<Option<String>, CheckpointError> {
+    let out = git(
+        worktree,
+        &os_args(&["symbolic-ref", "--quiet", "HEAD"]),
+        &[],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Ok(None);
+    }
+    Ok(out
+        .text()
+        .strip_prefix("refs/heads/")
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned))
+}
+
+fn has_commit(repo: &Path, ref_name: &str) -> Result<bool, CheckpointError> {
+    let probe = format!("{ref_name}^{{commit}}");
+    let out = git(
+        repo,
+        &os_args(&["rev-parse", "--verify", "-q", &probe]),
+        &[],
+        None,
+        true,
+    )?;
+    Ok(out.code == 0)
+}
+
+fn ref_exists(repo: &Path, full_ref: &str) -> Result<bool, CheckpointError> {
+    let out = git(
+        repo,
+        &os_args(&["show-ref", "--verify", "-q", full_ref]),
+        &[],
+        None,
+        true,
+    )?;
+    Ok(out.code == 0)
+}
+
+fn local_branches(repo: &Path) -> Result<Vec<String>, CheckpointError> {
+    let out = git(
+        repo,
+        &os_args(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"]),
+        &[],
+        None,
+        false,
+    )?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn has_ref_named(repo: &Path, ref_name: &str) -> Result<bool, CheckpointError> {
+    // Pattern characters would widen the ref match.
+    if ref_name.contains(['*', '?', '[', '\\']) {
+        return Ok(false);
+    }
+    let pattern = format!("refs/**/{ref_name}");
+    let out = git(
+        repo,
+        &os_args(&["for-each-ref", "--count=1", "--format=%(refname)", &pattern]),
+        &[],
+        None,
+        false,
+    )?;
+    Ok(!out.text().is_empty())
+}
+
+fn repository_root(repo: &Path) -> Result<PathBuf, CheckpointError> {
+    let out = git(
+        repo,
+        &os_args(&["rev-parse", "--show-toplevel"]),
+        &[],
+        None,
+        false,
+    )?;
+    Ok(PathBuf::from(out.text()))
+}
+
+/// A tracked subfolder can host a worktree; `HEAD:./` fails from an untracked one.
+fn subfolder_is_tracked(repo: &Path) -> Result<bool, CheckpointError> {
+    let out = git(
+        repo,
+        &os_args(&["rev-parse", "--verify", "-q", "HEAD:./"]),
+        &[],
+        None,
+        true,
+    )?;
+    Ok(out.code == 0)
+}
+
+/// The first configured remote, preferring `origin`, as T3's primary-remote resolution does.
+fn primary_remote_name(repo: &Path) -> Result<Option<String>, CheckpointError> {
+    let out = git(repo, &os_args(&["remote"]), &[], None, false)?;
+    let names: Vec<String> = out
+        .text()
+        .lines()
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok(names
+        .iter()
+        .find(|name| name.as_str() == "origin")
+        .cloned()
+        .or_else(|| names.first().cloned()))
+}
+
+/// The branch `refs/remotes/<remote>/HEAD` points at, `None` when the remote records no
+/// default. Unlike `symbolic-ref`, `rev-parse --verify` fails when the branch is gone.
+fn resolve_default_branch_name(
+    repo: &Path,
+    remote: &str,
+) -> Result<Option<String>, CheckpointError> {
+    let head_ref = format!("refs/remotes/{remote}/HEAD");
+    let out = git(
+        repo,
+        &os_args(&[
+            "rev-parse",
+            "--verify",
+            "-q",
+            "--symbolic-full-name",
+            &head_ref,
+        ]),
+        &[],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Ok(None);
+    }
+    let prefix = format!("refs/remotes/{remote}/");
+    let head = out.text();
+    let branch = head.strip_prefix(&prefix);
+    Ok(branch
+        .filter(|name| !name.is_empty() && *name != "HEAD")
+        .map(str::to_owned))
+}
+
+/// Picks the branch name `git branch -m` can actually move to, ported from T3's
+/// `resolveAvailableBranchName`: case variants are reserved, ancestor refs flatten to a
+/// sibling, and a taken name takes the first free `-<n>` suffix.
+fn resolve_available_branch_name(repo: &Path, requested: &str) -> Result<String, WorktreeError> {
+    let names = local_branches(repo)?;
+    let lowercased: Vec<String> = names.iter().map(|name| name.to_lowercase()).collect();
+    // A branch nested under a name blocks it as surely as one with the name.
+    let mut blocked: HashSet<String> = lowercased.iter().cloned().collect();
+    for name in &lowercased {
+        let segments: Vec<&str> = name.split('/').collect();
+        for index in 1..segments.len() {
+            blocked.insert(segments[..index].join("/"));
+        }
+    }
+    let segments: Vec<&str> = requested.split('/').collect();
+    // An ancestor ref blocks every suffix beneath it, so flatten to a sibling.
+    let blocked_by_parent = (1..segments.len())
+        .any(|index| blocked.contains(&segments[..index].join("/").to_lowercase()));
+    let desired = if blocked_by_parent {
+        segments.join("-")
+    } else {
+        requested.to_owned()
+    };
+    if !blocked.contains(&desired.to_lowercase()) {
+        return Ok(desired);
+    }
+    for suffix in 1..=RENAME_SUFFIX_LIMIT {
+        let candidate = format!("{desired}-{suffix}");
+        if !blocked.contains(&candidate.to_lowercase()) {
+            return Ok(candidate);
+        }
+    }
+    Err(WorktreeError::BranchNameUnavailable {
+        requested: requested.to_owned(),
+    })
+}
+
+/// The worktree folder stem: the branch with `/` flattened, trimmed to 23 UTF-8 bytes so the
+/// hash suffix leaves room for files on Windows.
+fn branch_slug(branch: &str) -> String {
+    let flattened = branch.replace('/', "-");
+    let mut slug = String::new();
+    for character in flattened.chars() {
+        if slug.len() + character.len_utf8() > 23 {
+            break;
+        }
+        slug.push(character);
+    }
+    slug
+}
+
+/// The worktree folder's identity hash: T3 hashes `<common dir>\0<branch>` with SHA-256; Hermit
+/// uses FNV-1a so the crate keeps no crypto dependency. Uniqueness comes from the suffix loop.
+fn stable_hash(identity: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in identity.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// A hex token for temporary branch names, unique within and across processes, like the
+/// checkpoint scratch index's name. The length parameter mirrors the original's
+/// `randomHex(byteLength)`.
+fn scratch_hex(byte_length: usize) -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos() as u64)
+        .unwrap_or(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    // Every varying input feeds the low 32 bits the token is cut from.
+    let mixed = nanos ^ (u64::from(std::process::id()) << 16) ^ sequence;
+    format!(
+        "{:0width$x}",
+        (mixed as u32) as u64,
+        width = byte_length * 2
+    )
+}
+
+fn git_failure(operation: &str, out: &GitOutput) -> WorktreeError {
+    CheckpointError::Git {
+        operation: operation.to_owned(),
+        code: out.code,
+        stderr: out.stderr_text(),
+    }
+    .into()
+}
+
+fn is_hex_token(value: &str) -> bool {
+    value.len() == TEMPORARY_TOKEN_HEX
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// `xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx`, the UUID form of the original's pattern.
+fn is_uuid_v4(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes[14] == b'4'
+        && matches!(bytes[19], b'8'..=b'9' | b'a'..=b'b')
+        && [
+            0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 15, 16, 17, 20, 21, 22, 24, 25, 26, 27, 28, 29,
+            30, 31, 32, 33, 34, 35,
+        ]
+        .into_iter()
+        .all(|index| matches!(bytes[index], b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Default)]
+struct WorktreeRecord {
+    path: Option<PathBuf>,
+    head: Option<String>,
+    branch: Option<String>,
+    detached: bool,
+    bare: bool,
+    locked: bool,
+    prunable: bool,
+}
+
+impl WorktreeRecord {
+    /// Records end with an empty field; one without a path is not a worktree entry.
+    fn finish(&mut self, entries: &mut Vec<WorktreeInfo>) {
+        if let Some(path) = self.path.take() {
+            entries.push(WorktreeInfo {
+                path,
+                head: self.head.take(),
+                branch: self.branch.take(),
+                detached: self.detached,
+                bare: self.bare,
+                locked: self.locked,
+                prunable: self.prunable,
+            });
+        }
+        self.detached = false;
+        self.bare = false;
+        self.locked = false;
+        self.prunable = false;
+    }
+}
+
+fn parse_worktree_list(raw: &[u8]) -> Vec<WorktreeInfo> {
+    let mut entries = Vec::new();
+    let mut record = WorktreeRecord::default();
+    for field in String::from_utf8_lossy(raw).split('\0') {
+        if field.is_empty() {
+            record.finish(&mut entries);
+        } else if let Some(path) = field.strip_prefix("worktree ") {
+            record.path = Some(PathBuf::from(path));
+        } else if let Some(head) = field.strip_prefix("HEAD ") {
+            record.head = Some(head.to_owned());
+        } else if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+            record.branch = Some(branch.to_owned());
+        } else if field == "detached" {
+            record.detached = true;
+        } else if field == "bare" {
+            record.bare = true;
+        } else if field == "locked" || field.starts_with("locked ") {
+            record.locked = true;
+        } else if field == "prunable" || field.starts_with("prunable ") {
+            record.prunable = true;
+        }
+    }
+    record.finish(&mut entries);
+    entries
+}

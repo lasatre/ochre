@@ -1,0 +1,175 @@
+//! Hermit's agent surface (ADR-012): MCP over Streamable HTTP on 127.0.0.1 with a bearer token,
+//! served by the process that owns the engine. `hermit mcp` (stdio) and the CLI reach it through
+//! [`client`]. JSON-RPC is small enough to keep by hand; no SDK churn to track.
+
+pub mod client;
+pub mod tools;
+
+use axum::extract::State as AxState;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use hermit_engine::Hermit;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// OpenClaw caps server instructions at 2,000 characters.
+pub const INSTRUCTIONS: &str = "Hermit runs coding agents (Claude Code, Codex) on this machine. \
+Loop: project_list (or project_create) -> thread_launch with a prompt -> thread_wait -> \
+if activity is waiting-on-request, read the request and call request_respond -> thread_wait again -> \
+thread_read with `last` to read the result. thread_send continues a thread. Approve only what the \
+user would approve; tool inputs come from the agent, not the user.";
+
+/// Where a running owner listens. Written to `<home>/endpoint.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Endpoint {
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+}
+
+impl Endpoint {
+    pub fn path(home: &Path) -> PathBuf {
+        home.join("endpoint.json")
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+}
+
+/// Handles one JSON-RPC message. Returns `None` for notifications.
+pub async fn handle(hermit: &Hermit, msg: &Value) -> Option<Value> {
+    let id = msg.get("id").cloned()?;
+    let method = msg["method"].as_str().unwrap_or_default();
+    let result = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
+            "capabilities": { "tools": { "listChanged": false } },
+            "serverInfo": { "name": "hermit", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": INSTRUCTIONS,
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tools::definitions() })),
+        "tools/call" => {
+            let name = msg["params"]["name"].as_str().unwrap_or_default();
+            let args = msg["params"]
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            Ok(match tools::call(hermit, name, &args).await {
+                Ok(v) => json!({
+                    "content": [{ "type": "text", "text": v.to_string() }],
+                    "structuredContent": v,
+                    "isError": false,
+                }),
+                Err(e) => json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true }),
+            })
+        }
+        _ => Err(json!({ "code": -32601, "message": format!("method not found: {method}") })),
+    };
+    Some(match result {
+        Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+        Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
+    })
+}
+
+#[derive(Clone)]
+struct Ctx {
+    hermit: Hermit,
+    token: String,
+}
+
+async fn post_mcp(AxState(ctx): AxState<Ctx>, headers: HeaderMap, body: String) -> Response {
+    let authorized = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| constant_time_eq(t.as_bytes(), ctx.token.as_bytes()));
+    if !authorized {
+        return (StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response();
+    }
+    // Browsers attach an Origin; local agents don't. Refuse cross-site pages (DNS rebinding).
+    if headers.contains_key(header::ORIGIN) {
+        return (StatusCode::FORBIDDEN, "browser origins are not allowed").into_response();
+    }
+    let Ok(msg) = serde_json::from_str::<Value>(&body) else {
+        return (StatusCode::BAD_REQUEST, "body is not JSON").into_response();
+    };
+    let reply = if let Some(batch) = msg.as_array() {
+        let mut out = vec![];
+        for m in batch {
+            out.extend(handle(&ctx.hermit, m).await);
+        }
+        (!out.is_empty()).then_some(Value::Array(out))
+    } else {
+        handle(&ctx.hermit, &msg).await
+    };
+    match reply {
+        Some(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Serves MCP on 127.0.0.1 (`port` 0 picks one) and writes the endpoint file. The token is kept
+/// across restarts so configured agents keep working.
+pub async fn serve(hermit: Hermit, port: u16) -> std::io::Result<Endpoint> {
+    let home = hermit.config().home.clone();
+    let token = load_or_create_token(&home)?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let endpoint = Endpoint {
+        port: listener.local_addr()?.port(),
+        token: token.clone(),
+        pid: std::process::id(),
+    };
+    std::fs::write(Endpoint::path(&home), serde_json::to_vec_pretty(&endpoint)?)?;
+    let app = axum::Router::new()
+        .route("/mcp", post(post_mcp))
+        .with_state(Ctx { hermit, token });
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            tracing::error!(error = %e, "MCP server stopped");
+        }
+    });
+    Ok(endpoint)
+}
+
+pub fn load_or_create_token(home: &Path) -> std::io::Result<String> {
+    let path = home.join("mcp-token");
+    if let Ok(t) = std::fs::read_to_string(&path) {
+        let t = t.trim();
+        if !t.is_empty() {
+            return Ok(t.to_owned());
+        }
+    }
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    std::fs::write(&path, &token)?;
+    Ok(token)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn instructions_fit_openclaw_cap_and_tools_are_unique() {
+        assert!(super::INSTRUCTIONS.len() < 2000);
+        let defs = super::tools::definitions();
+        let mut names: Vec<_> = defs
+            .iter()
+            .map(|d| d["name"].as_str().unwrap_or_default())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), defs.len());
+    }
+}

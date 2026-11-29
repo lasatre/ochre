@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/hermit-core", "crates/hermit-engine", "crates/hermit-mcp", "crates/hermit", "crates/hermit-ui", "crates/hermit-git", "crates/hermit-terminal", "crates/hermit-import"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.90"
+
+[workspace.dependencies]
+hermit-core = { path = "crates/hermit-core" }
+hermit-engine = { path = "crates/hermit-engine" }
+hermit-mcp = { path = "crates/hermit-mcp" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
+rune = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f", features = ["markdown"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f" }

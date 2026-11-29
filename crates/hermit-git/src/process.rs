@@ -1,0 +1,327 @@
+//! Running the `git` CLI and resolving repository facts.
+//!
+//! Every command inherits the caller's environment minus Git's plumbing variables, always gets
+//! `core.quotepath=off` (and `core.longpaths=true` on Windows), and is spawned directly, no shell.
+
+use std::ffi::OsString;
+use std::io::Write;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::error::CheckpointError;
+
+/// Keeps git helper windows from flashing a console (ADR-008: Windows first).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Git plumbing variables that must never leak from the host into our commands: they would redirect
+/// commands at another repository, index or object store.
+const STRIPPED_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_QUARANTINE_PATH",
+    "GIT_NAMESPACE",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_DATE",
+    "GIT_TRACE",
+];
+
+pub struct GitOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub code: i32,
+}
+
+impl GitOutput {
+    /// Trimmed stdout as text; paths keep their interior spaces.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).trim().to_owned()
+    }
+
+    /// Trimmed stderr as text.
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).trim().to_owned()
+    }
+}
+
+pub fn os_args(items: &[&str]) -> Vec<OsString> {
+    items.iter().map(|item| OsString::from(*item)).collect()
+}
+
+/// Runs `git` in `cwd`. Non-zero exit is an error unless `allow_non_zero`.
+pub fn git(
+    cwd: &Path,
+    args: &[OsString],
+    env: &[(&'static str, OsString)],
+    stdin: Option<Vec<u8>>,
+    allow_non_zero: bool,
+) -> Result<GitOutput, CheckpointError> {
+    let mut command = Command::new("git");
+    command.current_dir(cwd);
+    command.arg("-c").arg("core.quotepath=off");
+    #[cfg(windows)]
+    command.arg("-c").arg("core.longpaths=true");
+    command.args(args);
+    for name in STRIPPED_ENV {
+        command.env_remove(name);
+    }
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    if stdin.is_some() {
+        command.stdin(Stdio::piped());
+    } else {
+        command.stdin(Stdio::null());
+    }
+    command.stdout(Stdio::piped());
+    command.stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+
+    let operation = args
+        .iter()
+        .take(4)
+        .map(|arg| arg.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut child = command
+        .spawn()
+        .map_err(|source| CheckpointError::GitSpawn {
+            operation: operation.clone(),
+            source,
+        })?;
+
+    // The writer thread keeps a full stdin pipe from deadlocking a child that also writes output.
+    let writer = stdin
+        .map(|data| {
+            let mut handle = child
+                .stdin
+                .take()
+                .ok_or_else(|| CheckpointError::GitSpawn {
+                    operation: operation.clone(),
+                    source: std::io::Error::other("git stdin pipe unavailable"),
+                })?;
+            Ok::<_, CheckpointError>(std::thread::spawn(move || {
+                let _ = handle.write_all(&data);
+            }))
+        })
+        .transpose()?;
+
+    let output = child
+        .wait_with_output()
+        .map_err(|source| CheckpointError::GitSpawn {
+            operation: operation.clone(),
+            source,
+        })?;
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+
+    let code = output.status.code().unwrap_or(-1);
+    if !allow_non_zero && code != 0 {
+        return Err(CheckpointError::Git {
+            operation,
+            code,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    Ok(GitOutput {
+        stdout: output.stdout,
+        stderr: output.stderr,
+        code,
+    })
+}
+
+/// The repository facts every checkpoint operation needs, read once from the workspace.
+pub struct RepoInfo {
+    /// The workspace relative to the repository top level, `/`-separated, with a trailing `/`
+    /// when non-empty.
+    pub prefix: String,
+    pub common_dir: PathBuf,
+    /// HEAD's commit, or None on an unborn branch.
+    pub head: Option<String>,
+    pub sparse_checkout: bool,
+    pub sparse_cone: bool,
+}
+
+impl RepoInfo {
+    pub fn resolve(workspace: &Path) -> Result<Self, CheckpointError> {
+        let not_a_repo = || CheckpointError::NotARepository(workspace.to_path_buf());
+        let top_level = {
+            let out = git(
+                workspace,
+                &os_args(&["rev-parse", "--show-toplevel"]),
+                &[],
+                None,
+                true,
+            )?;
+            if out.code != 0 {
+                return Err(not_a_repo());
+            }
+            out.text()
+        };
+        if top_level.is_empty() {
+            // A bare repository has no working tree to checkpoint.
+            return Err(not_a_repo());
+        }
+        let prefix = git(
+            workspace,
+            &os_args(&["rev-parse", "--show-prefix"]),
+            &[],
+            None,
+            false,
+        )?
+        .text();
+        let common_dir = PathBuf::from(
+            git(
+                workspace,
+                &os_args(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+                &[],
+                None,
+                false,
+            )?
+            .text(),
+        );
+        let head = {
+            let out = git(
+                workspace,
+                &os_args(&["rev-parse", "--verify", "-q", "HEAD"]),
+                &[],
+                None,
+                true,
+            )?;
+            if out.code == 0 {
+                Some(out.text())
+            } else {
+                None
+            }
+        };
+        Ok(Self {
+            prefix,
+            common_dir,
+            head,
+            sparse_checkout: config_bool(workspace, "core.sparseCheckout"),
+            sparse_cone: config_bool(workspace, "core.sparseCheckoutCone"),
+        })
+    }
+}
+
+fn config_bool(workspace: &Path, key: &str) -> bool {
+    git(
+        workspace,
+        &os_args(&["config", "--bool", key]),
+        &[],
+        None,
+        true,
+    )
+    .map(|out| out.code == 0 && out.text() == "true")
+    .unwrap_or(false)
+}
+
+/// Configs every scratch-index command needs: the temp index must never hook into the fsmonitor or
+/// share the user's split index, `ignorestat` would let `add` trust stat data it must not, and
+/// `safecrlf=true` refuses to stage LF files under CRLF conversion.
+pub fn index_config_args() -> Vec<OsString> {
+    os_args(&[
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.splitIndex=false",
+        "-c",
+        "core.ignorestat=false",
+        "-c",
+        "core.safecrlf=false",
+    ])
+}
+
+/// Ref and object writes are flushed like the original's: batched on Windows and macOS.
+pub fn durable_write_args() -> Vec<OsString> {
+    let mut args = os_args(&[
+        "-c",
+        "core.fsync=objects,reference",
+        "-c",
+        "core.fsyncMethod=fsync",
+    ]);
+    #[cfg(any(windows, target_os = "macos"))]
+    args.extend(os_args(&["-c", "core.fsyncMethod=batch"]));
+    args
+}
+
+/// The scratch index lives in the common Git directory, never in the worktree, and removes itself.
+pub struct TempIndex {
+    path: PathBuf,
+}
+
+impl TempIndex {
+    pub fn create(common_dir: &Path) -> Result<Self, std::io::Error> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = common_dir.join(format!(
+            "hermit-checkpoint-index-{nanos}-{}-{sequence}",
+            std::process::id()
+        ));
+        Ok(Self { path })
+    }
+
+    pub fn env(&self) -> Vec<(&'static str, OsString)> {
+        vec![("GIT_INDEX_FILE", self.path.as_os_str().to_os_string())]
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let mut lock = self.path.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(PathBuf::from(lock));
+    }
+}
+
+/// The commits capture needs: git must not ask the user's config for an identity.
+pub fn identity_env() -> Vec<(&'static str, OsString)> {
+    vec![
+        ("GIT_AUTHOR_NAME", OsString::from("Hermit")),
+        (
+            "GIT_AUTHOR_EMAIL",
+            OsString::from("hermit@users.noreply.github.com"),
+        ),
+        ("GIT_COMMITTER_NAME", OsString::from("Hermit")),
+        (
+            "GIT_COMMITTER_EMAIL",
+            OsString::from("hermit@users.noreply.github.com"),
+        ),
+    ]
+}
+
+/// True when the workspace folder itself matches an ignore rule of its repository.
+pub fn workspace_is_ignored(workspace: &Path, info: &RepoInfo) -> Result<bool, CheckpointError> {
+    if info.prefix.is_empty() {
+        return Ok(false);
+    }
+    let trimmed = info.prefix.trim_end_matches('/');
+    // The working-tree root is never ignored; probe the folder name without a trailing slash,
+    // which a blank or whitespace-only ignore line would otherwise match as an empty pattern.
+    let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let probe = format!("../{name}");
+    let out = git(
+        workspace,
+        &os_args(&["check-ignore", "-z", "--", &probe]),
+        &[],
+        None,
+        true,
+    )?;
+    Ok(out.code == 0)
+}

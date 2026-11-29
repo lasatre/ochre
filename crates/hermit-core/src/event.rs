@@ -1,0 +1,201 @@
+use crate::model::*;
+use serde::{Deserialize, Serialize};
+
+/// A request to change state. Accepting one means its intent is committed, not that its side
+/// effects have run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Command {
+    CreateProject {
+        project_id: ProjectId,
+        name: String,
+        root: String,
+    },
+    DeleteProject {
+        project_id: ProjectId,
+    },
+    CreateThread {
+        thread_id: ThreadId,
+        project_id: ProjectId,
+        title: String,
+        provider: ProviderKind,
+        model: Option<String>,
+        permission_mode: PermissionMode,
+        /// Created by the caller before this command; the thread works there.
+        #[serde(default)]
+        worktree: Option<WorktreeRef>,
+    },
+    RenameThread {
+        thread_id: ThreadId,
+        title: String,
+    },
+    SetThreadSettings {
+        thread_id: ThreadId,
+        model: Option<String>,
+        permission_mode: PermissionMode,
+    },
+    SetThreadArchived {
+        thread_id: ThreadId,
+        archived: bool,
+    },
+    DeleteThread {
+        thread_id: ThreadId,
+    },
+    SendMessage {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
+    Interrupt {
+        thread_id: ThreadId,
+    },
+    /// After a restart: start a turn that asks the agent to continue the cut-short one.
+    ContinueAfterRestart {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+    },
+    /// After a restart: hand a queued turn that never started to the provider again.
+    RequeueTurn {
+        turn_id: TurnId,
+    },
+    RespondRequest {
+        request_id: RequestId,
+        decision: RequestDecision,
+    },
+
+    // Fed back by the effect worker from provider output.
+    RecordProviderSession {
+        thread_id: ThreadId,
+        session_id: String,
+    },
+    MarkTurnStarted {
+        turn_id: TurnId,
+    },
+    RecordItem {
+        item: Item,
+    },
+    OpenRequest {
+        request: Request,
+    },
+    FinishTurn {
+        turn_id: TurnId,
+        status: TurnStatus,
+    },
+    RecordCheckpoint {
+        turn_id: TurnId,
+        phase: CheckpointPhase,
+        checkpoint: CheckpointRef,
+    },
+    RecordTurnCursor {
+        turn_id: TurnId,
+        cursor: String,
+    },
+    /// Removes `turn_id` and every later turn of the thread, and rewinds the provider
+    /// conversation to the end of the turn before it. Files are restored by the caller first.
+    RollbackThread {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+    },
+    /// Starts `new_thread_id` with a copy of `source`'s history up to and including `up_to`;
+    /// its provider conversation branches from that point. Files are shared, not copied.
+    /// Adds history from another app (T3 Code), keeping its timestamps. A project whose root
+    /// is already known merges into it; a thread already present (same project, title and
+    /// creation time) is skipped with its turns, so importing twice adds nothing.
+    ImportHistory {
+        projects: Vec<Project>,
+        threads: Vec<Thread>,
+        turns: Vec<Turn>,
+        items: Vec<Item>,
+    },
+    ForkThread {
+        source: ThreadId,
+        up_to: TurnId,
+        new_thread_id: ThreadId,
+        title: String,
+    },
+}
+
+/// A persisted fact.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Event {
+    ProjectCreated {
+        project: Project,
+    },
+    ProjectDeleted {
+        project_id: ProjectId,
+    },
+    ThreadUpserted {
+        thread: Thread,
+    },
+    ThreadDeleted {
+        thread_id: ThreadId,
+    },
+    TurnUpserted {
+        turn: Turn,
+    },
+    ItemUpserted {
+        item: Item,
+    },
+    RequestUpserted {
+        request: Request,
+    },
+    TurnsRemoved {
+        thread_id: ThreadId,
+        turn_ids: Vec<TurnId>,
+    },
+}
+
+/// Side-effect intent committed with the events; run by the effect worker after commit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Effect {
+    StartTurn {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        text: String,
+    },
+    InterruptTurn {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+    },
+    AnswerRequest {
+        thread_id: ThreadId,
+        request_id: RequestId,
+        native_id: String,
+        decision: RequestDecision,
+    },
+    StopSession {
+        thread_id: ThreadId,
+    },
+    /// Removes a thread's worktree if it has no uncommitted changes (work is never discarded),
+    /// and its branch if Hermit named it.
+    RemoveWorktree {
+        repo: String,
+        path: String,
+    },
+    /// Removes the thread's hidden checkpoint refs from the project's repository.
+    DeleteCheckpoints {
+        thread_id: ThreadId,
+        root: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(tag = "code", content = "message", rename_all = "kebab-case")]
+pub enum CommandError {
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("invalid: {0}")]
+    Invalid(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Decision {
+    pub events: Vec<Event>,
+    pub effects: Vec<Effect>,
+}

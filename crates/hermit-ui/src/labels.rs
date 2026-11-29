@@ -1,0 +1,62 @@
+//! Small shared domain labels: T3's permission-mode names and the modes a provider enforces.
+
+use hermit_core::{PermissionMode, ProviderKind};
+
+/// T3's runtime-mode names.
+pub(crate) fn permission_label(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Supervised => "Supervised",
+        PermissionMode::AcceptEdits => "Accept edits",
+        PermissionMode::FullAccess => "Full access",
+        PermissionMode::Plan => "Plan",
+    }
+}
+
+/// The permission modes the provider enforces natively; the pickers offer only these.
+pub(crate) fn supported_modes(kind: ProviderKind) -> Vec<PermissionMode> {
+    hermit_engine::provider::capabilities(kind)
+        .permission_modes
+        .to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{permission_label, supported_modes};
+    use hermit_core::{PermissionMode, ProviderKind};
+
+    #[test]
+    fn claude_code_offers_every_mode_in_t3_order() {
+        assert_eq!(
+            supported_modes(ProviderKind::ClaudeCode),
+            vec![
+                PermissionMode::Supervised,
+                PermissionMode::AcceptEdits,
+                PermissionMode::FullAccess,
+                PermissionMode::Plan,
+            ]
+        );
+    }
+
+    #[test]
+    fn opencode_offers_the_modes_its_permission_config_enforces() {
+        assert_eq!(
+            supported_modes(ProviderKind::OpenCode),
+            vec![
+                PermissionMode::Supervised,
+                PermissionMode::AcceptEdits,
+                PermissionMode::FullAccess
+            ]
+        );
+    }
+
+    #[test]
+    fn labels_match_the_composer_and_settings_wording() {
+        assert_eq!(
+            permission_label(PermissionMode::AcceptEdits),
+            "Accept edits"
+        );
+        assert_eq!(permission_label(PermissionMode::FullAccess), "Full access");
+        assert_eq!(permission_label(PermissionMode::Plan), "Plan");
+        assert_eq!(permission_label(PermissionMode::Supervised), "Supervised");
+    }
+}

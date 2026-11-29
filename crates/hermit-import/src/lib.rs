@@ -1,0 +1,746 @@
+//! One-time, read-only importer from T3 Code's `statev2.sqlite` into Hermit.
+//!
+//! Safety: the caller names the live T3 database, but this crate never opens it. It copies the
+//! database file plus its `-wal`/`-shm` sidecars into a fresh temporary directory with
+//! [`std::fs::copy`] and opens only the copy with `SQLITE_OPEN_READ_ONLY`.
+//!
+//! The output is a plain-data [`ImportPlan`] of `hermit_core` entities rather than a list of
+//! `Command`s: Hermit's pure decider stamps the replay time on project, thread and turn
+//! timestamps and cannot create a finished turn at fixed times, so a faithful import needs a
+//! new engine method that appends `ProjectCreated`/`ThreadUpserted`/`TurnUpserted`/
+//! `ItemUpserted` events directly. See the PR description for the exact signature.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use hermit_core::Item;
+use hermit_core::ItemId;
+use hermit_core::ItemKind;
+use hermit_core::Millis;
+use hermit_core::PermissionMode;
+use hermit_core::Project;
+use hermit_core::ProjectId;
+use hermit_core::ProviderKind;
+use hermit_core::Thread;
+use hermit_core::ThreadId;
+use hermit_core::Turn;
+use hermit_core::TurnId;
+use hermit_core::TurnStatus;
+use rusqlite::Connection;
+use rusqlite::OpenFlags;
+use serde_json::Value;
+
+/// Status message Hermit requires for open turns imported mid-flight, and the fallback for
+/// failed runs whose error text was not found.
+pub const IMPORT_FAILURE_MESSAGE: &str = "Imported from T3 Code";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    #[error("copying the source database failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("reading the database copy failed: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+/// Counts of imported and skipped rows, by kind. Numbers only; no content from the source.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportStats {
+    pub projects_imported: u64,
+    pub threads_imported: u64,
+    pub turns_imported: u64,
+    pub items_imported: u64,
+    /// Imported items by Hermit item kind: `user-message`, `assistant-text`, `reasoning`,
+    /// `tool-call`, `error`.
+    pub items_by_kind: BTreeMap<&'static str, u64>,
+    /// Skipped rows by reason, e.g. `thread:provider-unsupported`, `item:type-checkpoint`.
+    pub skipped: BTreeMap<String, u64>,
+}
+
+impl ImportStats {
+    fn skip(&mut self, reason: &str) {
+        *self.skipped.entry(reason.to_owned()).or_default() += 1;
+    }
+}
+
+/// The imported history as Hermit entities, in source order: projects, then each project's
+/// threads by creation time, each thread's turns by run ordinal, and each turn's items by their
+/// ordinal. All ids are fresh uuid v7, generated in this order, so order is preserved.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportPlan {
+    pub projects: Vec<Project>,
+    pub threads: Vec<Thread>,
+    pub turns: Vec<Turn>,
+    pub items: Vec<Item>,
+    pub stats: ImportStats,
+}
+
+/// Reads T3 Code's orchestration-v2 projections from a copy of `state_db` (never the file
+/// itself) and maps them onto Hermit's model.
+pub fn read_t3(state_db: &Path) -> Result<ImportPlan, ImportError> {
+    let dir = tempfile::tempdir()?;
+    let db_copy = dir.path().join("statev2.sqlite");
+    std::fs::copy(state_db, &db_copy)?;
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = std::path::PathBuf::from(format!("{}{suffix}", state_db.display()));
+        if sidecar.exists() {
+            let target = dir.path().join(format!("statev2.sqlite{suffix}"));
+            let _ = std::fs::copy(&sidecar, &target);
+        }
+    }
+
+    let conn = Connection::open_with_flags(&db_copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    import_from(&conn)
+}
+
+/// Maps an already-open connection; tests use this against a synthetic database. Must only ever
+/// see a copy of user data.
+fn import_from(conn: &Connection) -> Result<ImportPlan, ImportError> {
+    let mut import = Import {
+        conn,
+        plan: ImportPlan::default(),
+        project_ids: BTreeMap::new(),
+        thread_ids: BTreeMap::new(),
+        fork_parents: BTreeMap::new(),
+        turns: BTreeMap::new(),
+    };
+    import.projects()?;
+    import.threads()?;
+    import.turns()?;
+    import.items()?;
+    Ok(import.plan)
+}
+
+struct Import<'a> {
+    conn: &'a Connection,
+    plan: ImportPlan,
+    project_ids: BTreeMap<String, ProjectId>,
+    thread_ids: BTreeMap<String, ThreadId>,
+    /// T3 child thread id -> T3 parent thread id, for `Thread::forked_from`.
+    fork_parents: BTreeMap<String, String>,
+    /// run_id -> (fresh turn id, fresh thread id).
+    turns: BTreeMap<String, (TurnId, ThreadId)>,
+}
+
+impl Import<'_> {
+    fn stats(&mut self) -> &mut ImportStats {
+        &mut self.plan.stats
+    }
+
+    fn projects(&mut self) -> Result<(), ImportError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, title, workspace_root, created_at
+             FROM projection_projects
+             WHERE deleted_at IS NULL
+             ORDER BY created_at, project_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, title, root, created_at) = row?;
+            if root.trim().is_empty() {
+                self.stats().skip("project:empty-root");
+                continue;
+            }
+            let project_id = ProjectId::new();
+            self.project_ids.insert(id, project_id.clone());
+            self.plan.projects.push(Project {
+                id: project_id,
+                name: title,
+                root,
+                created_at: parse_millis(&created_at).unwrap_or_default(),
+            });
+            self.stats().projects_imported += 1;
+        }
+        Ok(())
+    }
+
+    fn threads(&mut self) -> Result<(), ImportError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+                    created_at, updated_at, archived_at, payload_json
+             FROM orchestration_v2_projection_threads
+             WHERE deleted_at IS NULL
+             ORDER BY created_at, thread_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })?;
+        for row in rows {
+            let (
+                t3_id,
+                project_id,
+                title,
+                provider,
+                runtime_mode,
+                interaction_mode,
+                created_at,
+                updated_at,
+                archived_at,
+                payload,
+            ) = row?;
+            let Some(provider_kind) = map_provider(&provider) else {
+                self.stats().skip("thread:provider-unsupported");
+                continue;
+            };
+            let Some(project_id_new) = self.project_ids.get(&project_id).cloned() else {
+                // The project was skipped (deleted or empty root), so the thread has no home.
+                self.stats().skip("thread:project-skipped");
+                continue;
+            };
+            let Ok(payload) = serde_json::from_str::<Value>(&payload) else {
+                self.stats().skip("thread:unreadable-payload");
+                continue;
+            };
+
+            let model = payload
+                .get("modelSelection")
+                .and_then(|m| m.get("model"))
+                .and_then(Value::as_str)
+                .and_then(normalize_model);
+            let thread_id = ThreadId::new();
+            let provider_session_id = self.provider_session_id(&t3_id, &provider)?;
+
+            // Subagent threads are Hermit-internal, not importable history; fork threads keep
+            // their parent link (resolved once every thread is mapped).
+            if payload
+                .get("lineage")
+                .and_then(|l| l.get("relationshipToParent"))
+                .and_then(Value::as_str)
+                == Some("subagent")
+            {
+                self.stats().skip("thread:subagent-internal");
+                continue;
+            }
+            let parent_thread_id = payload
+                .get("lineage")
+                .and_then(|l| l.get("parentThreadId"))
+                .and_then(Value::as_str)
+                .filter(|_| {
+                    payload
+                        .get("lineage")
+                        .and_then(|l| l.get("relationshipToParent"))
+                        .and_then(Value::as_str)
+                        == Some("fork")
+                })
+                .map(str::to_owned);
+
+            self.thread_ids.insert(t3_id.clone(), thread_id.clone());
+            if let Some(parent) = &parent_thread_id {
+                self.fork_parents.insert(t3_id.clone(), parent.clone());
+            }
+            self.plan.threads.push(Thread {
+                id: thread_id,
+                project_id: project_id_new,
+                title,
+                provider: provider_kind,
+                model,
+                permission_mode: map_permission_mode(&runtime_mode, &interaction_mode),
+                provider_session_id,
+                provider_resume_at: None,
+                provider_fork: false,
+                forked_from: None,
+                worktree: None,
+                archived: archived_at.is_some(),
+                created_at: parse_millis(&created_at).unwrap_or_default(),
+                updated_at: parse_millis(&updated_at).unwrap_or_default(),
+            });
+            self.stats().threads_imported += 1;
+        }
+
+        // Resolve fork parents now that every imported thread id is known.
+        for (child_t3, parent_t3) in self.fork_parents.clone() {
+            if let (Some(child), Some(parent)) = (
+                self.thread_ids.get(&child_t3),
+                self.thread_ids.get(&parent_t3),
+            ) {
+                for thread in &mut self.plan.threads {
+                    if &thread.id == child {
+                        thread.forked_from = Some(parent.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The provider's own session/conversation id, so Hermit can resume the same provider
+    /// conversation. Preferred sources, in order: the provider thread's native ref, the
+    /// provider session id, the latest attempt's native thread id.
+    fn provider_session_id(
+        &self,
+        thread_id: &str,
+        provider: &str,
+    ) -> Result<Option<String>, ImportError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT payload_json
+             FROM orchestration_v2_projection_provider_threads
+             WHERE thread_id = ?1 AND provider = ?2
+             ORDER BY last_run_ordinal DESC",
+        )?;
+        let payloads: Vec<String> = stmt
+            .query_map([thread_id, provider], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for payload in &payloads {
+            let Ok(v) = serde_json::from_str::<Value>(payload) else {
+                continue;
+            };
+            if let Some(native) = v
+                .get("nativeThreadRef")
+                .and_then(|r| r.get("nativeId"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(Some(native.to_owned()));
+            }
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT provider_session_id
+             FROM orchestration_v2_projection_provider_sessions
+             WHERE thread_id = ?1 AND provider_session_id IS NOT NULL
+             ORDER BY updated_at DESC",
+        )?;
+        let sessions: Vec<String> = stmt
+            .query_map([thread_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        if let Some(session) = sessions.first() {
+            return Ok(Some(session.clone()));
+        }
+
+        let mut stmt = self.conn.prepare(
+            "SELECT payload_json
+             FROM orchestration_v2_projection_run_attempts
+             WHERE thread_id = ?1
+             ORDER BY attempt_ordinal DESC",
+        )?;
+        let attempts: Vec<String> = stmt
+            .query_map([thread_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for payload in &attempts {
+            let Ok(v) = serde_json::from_str::<Value>(payload) else {
+                continue;
+            };
+            if let Some(native) = v
+                .get("nativeThreadId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(Some(native.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn turns(&mut self) -> Result<(), ImportError> {
+        // `runs` has no `started_at` column; it lives in the payload.
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, thread_id, status, requested_at, completed_at, payload_json
+             FROM orchestration_v2_projection_runs
+             ORDER BY thread_id, ordinal, run_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (run_id, thread_id, status, requested_at, completed_at, payload) = row?;
+            let Some(new_thread_id) = self.thread_ids.get(&thread_id).cloned() else {
+                // The thread was skipped; its runs are accounted for with it.
+                self.stats().skip("turn:thread-skipped");
+                continue;
+            };
+            if status == "rolled_back" {
+                // Hermit cannot represent a rewound turn; importing it would break rollback
+                // resume semantics.
+                self.stats().skip("turn:rolled-back");
+                continue;
+            }
+            let failure_message = if status == "failed" {
+                Some(
+                    self.error_message_for_run(&run_id)?
+                        .unwrap_or_else(|| IMPORT_FAILURE_MESSAGE.to_owned()),
+                )
+            } else {
+                None
+            };
+            let Some(turn_status) = map_turn_status(&status, failure_message) else {
+                self.stats().skip(&format!("turn:unknown-status-{status}"));
+                continue;
+            };
+            let started_at = serde_json::from_str::<Value>(&payload).ok().and_then(|v| {
+                v.get("startedAt")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+
+            let turn_id = TurnId::new();
+            self.turns
+                .insert(run_id, (turn_id.clone(), new_thread_id.clone()));
+            self.plan.turns.push(Turn {
+                id: turn_id,
+                thread_id: new_thread_id,
+                status: turn_status,
+                created_at: parse_millis(&requested_at).unwrap_or_default(),
+                started_at: started_at.and_then(|s| parse_millis(&s)),
+                ended_at: completed_at.and_then(|s| parse_millis(&s)),
+                // Checkpoints are not imported; Hermit snapshots its own.
+                checkpoint_before: None,
+                checkpoint_after: None,
+                provider_cursor: None,
+                continuation: false,
+            });
+            self.stats().turns_imported += 1;
+        }
+        Ok(())
+    }
+
+    /// The message of the run's first `error` turn item, for `TurnStatus::Failed`.
+    fn error_message_for_run(&self, run_id: &str) -> Result<Option<String>, ImportError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT payload_json
+             FROM orchestration_v2_projection_turn_items
+             WHERE run_id = ?1 AND type = 'error'
+             ORDER BY ordinal, turn_item_id",
+        )?;
+        let payloads: Vec<String> = stmt
+            .query_map([run_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for payload in &payloads {
+            let Ok(v) = serde_json::from_str::<Value>(payload) else {
+                continue;
+            };
+            if let Some(message) = v
+                .get("failure")
+                .and_then(|f| f.get("message"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(Some(message.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    fn items(&mut self) -> Result<(), ImportError> {
+        // `turn_items` has no `started_at` column; it lives in the payload.
+        let mut stmt = self.conn.prepare(
+            "SELECT turn_item_id, run_id, type, status, payload_json, updated_at
+             FROM orchestration_v2_projection_turn_items
+             ORDER BY thread_id, ordinal, turn_item_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (t3_item_id, run_id, item_type, status, payload, updated_at) = row?;
+            let Some((turn_id, thread_id)) =
+                run_id.as_ref().and_then(|r| self.turns.get(r)).cloned()
+            else {
+                // Either the item is runless or its run/thread was skipped.
+                let reason = if run_id.is_none() {
+                    "item:no-turn"
+                } else {
+                    "item:turn-skipped"
+                };
+                self.stats().skip(reason);
+                continue;
+            };
+            let Ok(payload) = serde_json::from_str::<Value>(&payload) else {
+                self.stats().skip("item:unreadable-payload");
+                continue;
+            };
+            let Some(kind) = map_item_kind(&t3_item_id, &item_type, &status, &payload) else {
+                self.stats().skip(&format!("item:type-{item_type}"));
+                continue;
+            };
+            let created_at = payload
+                .get("startedAt")
+                .and_then(Value::as_str)
+                .and_then(parse_millis)
+                .or_else(|| parse_millis(&updated_at))
+                .unwrap_or_default();
+            let kind_name = item_kind_name(&kind);
+            self.plan.items.push(Item {
+                id: ItemId::new(),
+                thread_id,
+                turn_id,
+                kind,
+                created_at,
+            });
+            *self.stats().items_by_kind.entry(kind_name).or_default() += 1;
+            self.stats().items_imported += 1;
+        }
+        Ok(())
+    }
+}
+
+/// `claudeAgent` -> `ClaudeCode`, `opencode` -> `OpenCode`, `codex` -> `Codex`; anything else
+/// Hermit cannot run.
+fn map_provider(t3_provider: &str) -> Option<ProviderKind> {
+    match t3_provider {
+        "claudeAgent" => Some(ProviderKind::ClaudeCode),
+        "opencode" => Some(ProviderKind::OpenCode),
+        "codex" => Some(ProviderKind::Codex),
+        _ => None,
+    }
+}
+
+/// T3 runtime mode -> Hermit permission mode; T3's separate `plan` interaction mode maps to
+/// [`PermissionMode::Plan`]. Unknown modes fall back to `Supervised` (the Hermit default).
+fn map_permission_mode(runtime_mode: &str, interaction_mode: &str) -> PermissionMode {
+    if interaction_mode == "plan" {
+        return PermissionMode::Plan;
+    }
+    match runtime_mode {
+        "auto-accept-edits" => PermissionMode::AcceptEdits,
+        "full-access" => PermissionMode::FullAccess,
+        _ => PermissionMode::Supervised,
+    }
+}
+
+/// Open runs become `Failed` with the import marker; a rewound run has no Hermit status.
+fn map_turn_status(run_status: &str, failure_message: Option<String>) -> Option<TurnStatus> {
+    match run_status {
+        "completed" => Some(TurnStatus::Completed),
+        "interrupted" | "cancelled" => Some(TurnStatus::Interrupted),
+        "failed" => Some(TurnStatus::Failed {
+            message: failure_message.unwrap_or_else(|| IMPORT_FAILURE_MESSAGE.to_owned()),
+        }),
+        "running" | "queued" => Some(TurnStatus::Failed {
+            message: IMPORT_FAILURE_MESSAGE.to_owned(),
+        }),
+        _ => None,
+    }
+}
+
+fn item_kind_name(kind: &ItemKind) -> &'static str {
+    match kind {
+        ItemKind::UserMessage { .. } => "user-message",
+        ItemKind::AssistantText { .. } => "assistant-text",
+        ItemKind::Reasoning { .. } => "reasoning",
+        ItemKind::ToolCall { .. } => "tool-call",
+        ItemKind::Error { .. } => "error",
+    }
+}
+
+/// The `type`-specific fields of a T3 turn item become a Hermit [`ItemKind`]; anything Hermit
+/// cannot represent (checkpoints, approvals, subagent internals, notifications, ...) is `None`.
+/// `t3_item_id` is the tool-call id fallback when the payload carries no id.
+fn map_item_kind(
+    t3_item_id: &str,
+    item_type: &str,
+    status: &str,
+    payload: &Value,
+) -> Option<ItemKind> {
+    let failed = status == "failed";
+    let call_id = || -> String {
+        payload
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(t3_item_id)
+            .to_owned()
+    };
+    match item_type {
+        "user_message" => Some(ItemKind::UserMessage {
+            text: payload_text(payload),
+        }),
+        "assistant_message" => Some(ItemKind::AssistantText {
+            text: payload_text(payload),
+        }),
+        "reasoning" => Some(ItemKind::Reasoning {
+            text: payload_text(payload),
+        }),
+        "error" => Some(ItemKind::Error {
+            message: payload
+                .get("failure")
+                .and_then(|f| f.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or(IMPORT_FAILURE_MESSAGE)
+                .to_owned(),
+        }),
+        "command_execution" => Some(ItemKind::ToolCall {
+            call_id: call_id(),
+            name: "command".to_owned(),
+            input: payload_str(&payload["input"]),
+            output: payload
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            is_error: failed
+                || payload
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|c| c != 0),
+        }),
+        "dynamic_tool" => Some(ItemKind::ToolCall {
+            call_id: call_id(),
+            name: payload
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_owned(),
+            input: payload_str(&payload["input"]),
+            output: payload
+                .get("output")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            is_error: failed,
+        }),
+        "file_change" => Some(ItemKind::ToolCall {
+            call_id: call_id(),
+            name: "file_change".to_owned(),
+            input: payload_str(&payload["fileName"]),
+            output: payload
+                .get("diffStr")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            is_error: failed,
+        }),
+        "file_search" => Some(ItemKind::ToolCall {
+            call_id: call_id(),
+            name: "file_search".to_owned(),
+            input: payload_str(&payload["pattern"]),
+            output: None,
+            is_error: failed,
+        }),
+        "web_search" => Some(ItemKind::ToolCall {
+            call_id: call_id(),
+            name: "web_search".to_owned(),
+            input: payload.get("patterns").cloned().unwrap_or(Value::Null),
+            output: None,
+            is_error: failed,
+        }),
+        _ => None,
+    }
+}
+
+/// A missing or empty text field imports as an empty string; Hermit keeps the row order anyway.
+fn payload_text(payload: &Value) -> String {
+    payload
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// T3 stores tool input as a string that may itself hold JSON; keep structured JSON when it
+/// parses, otherwise the raw string.
+fn payload_str(value: &Value) -> Value {
+    match value.as_str() {
+        Some(s) => match serde_json::from_str::<Value>(s) {
+            Ok(json @ (Value::Object(_) | Value::Array(_))) => json,
+            _ => Value::String(s.to_owned()),
+        },
+        None => Value::Null,
+    }
+}
+
+fn normalize_model(model: &str) -> Option<String> {
+    let model = model.trim();
+    (!model.is_empty() && !model.eq_ignore_ascii_case("default")).then(|| model.to_owned())
+}
+
+/// Millis since the epoch from an ISO 8601 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH[:MM]]`).
+/// Hand-rolled so the importer needs no extra dependency.
+fn parse_millis(s: &str) -> Option<Millis> {
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    let digits = |from: usize, to: usize| s.get(from..to)?.parse::<i64>().ok();
+    let year = digits(0, 4)?;
+    let month = digits(5, 7)?;
+    let day = digits(8, 10)?;
+    let hour = digits(11, 13)?;
+    let minute = digits(14, 16)?;
+    let second = digits(17, 19)?;
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+
+    let mut idx = 19;
+    let mut millis = 0;
+    if b.get(idx) == Some(&b'.') {
+        let start = idx + 1;
+        let mut end = start;
+        while end < b.len() && b[end].is_ascii_digit() {
+            end += 1;
+        }
+        let frac = s.get(start..end)?;
+        if !frac.is_empty() {
+            let mut padded = frac.to_owned();
+            while padded.len() < 3 {
+                padded.push('0');
+            }
+            millis = padded.get(0..3)?.parse().ok()?;
+        }
+        idx = end;
+    }
+
+    let offset_minutes = match b.get(idx) {
+        None | Some(b'Z') => 0,
+        Some(&sign @ (b'+' | b'-')) => {
+            let hours = digits(idx + 1, idx + 3)?;
+            let minutes = if b.len() >= idx + 6 {
+                digits(idx + 4, idx + 6)?
+            } else {
+                0
+            };
+            let magnitude = hours * 60 + minutes;
+            if sign == b'+' { magnitude } else { -magnitude }
+        }
+        _ => return None,
+    };
+
+    let days = days_from_civil(year, month, day);
+    Some(((days * 24 + hour) * 60 + minute - offset_minutes) * 60_000 + second * 1000 + millis)
+}
+
+/// Days since 1970-01-01 from a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[cfg(test)]
+mod tests;

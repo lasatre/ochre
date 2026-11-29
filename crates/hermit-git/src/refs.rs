@@ -1,0 +1,113 @@
+//! Hidden ref helpers: validation, resolution, listing and deletion.
+
+use std::path::Path;
+
+use crate::error::CheckpointError;
+use crate::process::git;
+
+/// Characters and sequences a ref name must never contain; the rest of `check-ref-format`'s rules
+/// only matter for names users type, and checkpoint refs are built here.
+const FORBIDDEN_CHARS: &[char] = &[' ', '~', '^', ':', '?', '*', '[', '\\', '\x7f'];
+
+pub fn validate_ref_name(name: &str) -> Result<(), CheckpointError> {
+    validate_ref_component(name)
+}
+
+pub fn validate_ref_prefix(prefix: &str) -> Result<(), CheckpointError> {
+    let trimmed = prefix.trim_end_matches('/');
+    validate_ref_component(trimmed)
+}
+
+fn validate_ref_component(name: &str) -> Result<(), CheckpointError> {
+    let reject = |reason: &str| {
+        Err(CheckpointError::InvalidRefName {
+            name: name.to_owned(),
+            reason: reason.to_owned(),
+        })
+    };
+    if !name.starts_with("refs/") {
+        return reject("must start with 'refs/'");
+    }
+    if name.ends_with('/') || name.ends_with('.') {
+        return reject("must not end with '/' or '.'");
+    }
+    if name.contains("..") || name.contains("//") || name.contains("@{") {
+        return reject("must not contain '..', '//' or '@{'");
+    }
+    if name
+        .chars()
+        .any(|c| FORBIDDEN_CHARS.contains(&c) || c.is_control())
+    {
+        return reject("contains a forbidden character");
+    }
+    for component in name.split('/') {
+        if component.is_empty() || component.starts_with('.') {
+            return reject("has an empty or dot-leading component");
+        }
+        if component.ends_with(".lock") {
+            return reject("has a component ending in '.lock'");
+        }
+    }
+    Ok(())
+}
+
+/// Resolves a checkpoint ref to its commit, failing when the ref is gone (a deleted thread).
+pub fn resolve_commit(workspace: &Path, ref_name: &str) -> Result<String, CheckpointError> {
+    let probe = format!("{ref_name}^{{commit}}");
+    let out = git(
+        workspace,
+        &crate::process::os_args(&["rev-parse", "--verify", "-q", &probe]),
+        &[],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Err(CheckpointError::RefMissing {
+            ref_name: ref_name.to_owned(),
+        });
+    }
+    Ok(out.text())
+}
+
+/// Deletes every checkpoint ref under `prefix`, e.g. when a thread is deleted. Missing refs are
+/// ignored; only refs under the prefix are touched.
+pub fn delete_refs(workspace: &Path, prefix: &str) -> Result<(), CheckpointError> {
+    validate_ref_prefix(prefix)?;
+    let pattern = prefix.trim_end_matches('/');
+    let listed = git(
+        workspace,
+        &crate::process::os_args(&["for-each-ref", "--format=%(refname)", pattern]),
+        &[],
+        None,
+        false,
+    )?;
+    let refs: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter(|ref_name| !ref_name.is_empty())
+        .map(|ref_name| ref_name.to_owned())
+        .collect();
+    for ref_name in refs {
+        git(
+            workspace,
+            &crate::process::os_args(&["update-ref", "-d", &ref_name]),
+            &[],
+            None,
+            true,
+        )?;
+    }
+    Ok(())
+}
+
+/// True when `path` sits inside a repository's working tree (a bare repository has none). An
+/// unusable `git` install also reads as false, so callers can treat it as "nothing to checkpoint".
+pub fn is_repo(path: &Path) -> bool {
+    git(
+        path,
+        &crate::process::os_args(&["rev-parse", "--is-inside-work-tree"]),
+        &[],
+        None,
+        true,
+    )
+    .map(|out| out.code == 0 && out.text() == "true")
+    .unwrap_or(false)
+}

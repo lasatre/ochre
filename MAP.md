@@ -1,0 +1,72 @@
+# Hermit port map
+
+Goal: a native Rust desktop app (Hermit) that does what the T3 Code desktop app does locally:
+projects, threads with coding-agent harnesses, approvals, diffs, checkpoints, git, terminals,
+drivable by LLM tools through MCP and a CLI. The TypeScript tree is reference only.
+
+Decisions: [DECISIONS.md](DECISIONS.md) (ADR-001 shape, 003 providers, 004 data, 007 one service
+layer, 010 rune, 012 agent surface, 014 orchestration). Terms: [GLOSSARY.md](GLOSSARY.md).
+Research: [research/](research/). Next session: read [HANDOFF.md](HANDOFF.md).
+What is left and in what order: [ROADMAP.md](ROADMAP.md).
+
+Out of scope (ADR-001/002): mobile, marketing, web hosting, remote/relay/T3 Connect, guest links,
+telemetry, desktop auto-update, issue trackers, source-control hosts other than GitHub (later).
+
+## Workspace
+
+| Crate | Role | Reference in TS |
+| --- | --- | --- |
+| `hermit-core` | ids, domain types, commands, events, pure decider | `packages/contracts`, `orchestration-v2/Orchestrator.ts` |
+| `hermit-engine` | SQLite store, effect worker, providers, git, the `Hermit` facade | `orchestration-v2/*`, `provider/*`, `git/`, `checkpointing/` |
+| `hermit-mcp` | MCP server over the facade | `apps/server/src/mcp` |
+| `hermit` (bin) | CLI, `hermit mcp`, launches the UI | `apps/server/src/cli` |
+| `hermit-ui` | rune desktop UI | `apps/web`, `apps/desktop` |
+| `hermit-git` | checkpoints as hidden refs, diffs, restore | `apps/server/src/checkpointing` |
+| `hermit-terminal` | PTY + terminal grid, UI-agnostic | `apps/server/src` terminal code |
+
+## Waves
+
+State: `open`, `claimed by <session> <date>`, `done`.
+
+### Wave 0: skeleton that runs a turn headless
+- W0.1 core types, commands, events, decider (project/thread/turn/message/request) - done (2026-11-28)
+- W0.2 SQLite event store + projections + outbox in one transaction - done (2026-11-28)
+- W0.3 effect worker + Claude Code adapter (stream-json, can_use_tool approvals) - done (2026-11-28)
+- W0.4 facade + CLI (`hermit project|thread|request ... --json`) - done (2026-11-28)
+- W0.5 MCP server (stdio) with the ADR-012 tool set - done (2026-11-28)
+
+### Wave 1: desktop UI
+- W1.1 rune window: sidebar (projects, threads), chat timeline, composer - done (2026-11-28; live updates checked, in-window clicks not yet tested)
+- W1.2 streaming markdown, tool-call cards, approval cards - done (2026-11-28)
+- W1.3 settings (provider, model, permission mode, webhook, worktrees dir, connect-an-agent, import) - done 2026-11-29 (ADR-017)
+
+### Wave 2: workspace features
+- W2.1 checkpoints as hidden git refs, per-turn diff - done 2026-11-29 (`hermit-git` + before/after capture per turn, `thread_diff` on facade/MCP/CLI, refs removed on delete)
+- W2.1b roll back a turn (files + Claude conversation via `--resume-session-at` at the previous turn's last assistant message) - done 2026-11-29 (`thread_rollback` on facade/MCP/CLI; "Edit from here" in the UI)
+- W2.2 diff view in UI - done 2026-11-29 (changed-files card + rune DiffView panel)
+- W2.3 worktrees per thread - done 2026-11-29 (`hermit-git` worktrees, `launch_thread_in` + `thread_launch worktree:true` / `--worktree`; sessions, terminals, checkpoints, diffs, rollback use the worktree; delete keeps dirty worktrees; UI: Workspace Local / New worktree in the composer picker)
+- W2.4 terminal pane (alacritty_terminal + portable-pty) - done 2026-11-29 (crate `hermit-terminal`, `Hermit::open_terminal`, Ctrl+` drawer)
+
+### Wave 3: breadth
+- W3.1 Codex adapter (`codex app-server`) - deferred (user has no Codex subscription, 2026-11-29)
+- W3.2 ACP adapter (generic, strict spec), first for OpenCode (`opencode acp`) - done 2026-11-29 (ADR-016; live turns verified incl. supervised ask/deny)
+- W3.3 MCP over Streamable HTTP + bearer token - done (2026-11-28, ADR-015); webhook notifier - done 2026-11-29 (thread.idle / thread.waiting-on-request, ids + status only, OpenClaw wake fields)
+- W3.4 thread rename, archive/unarchive, delete - engine/MCP/CLI done; UI done (native context menu + header menu, inline rename, delete confirm, Archived section); fork done 2026-11-29 (`thread_fork`, Claude `--fork-session` at the turn cursor; UI: Fork from latest turn)
+- W3.5 import from ~/.t3 (read-only, from a copy) - done 2026-11-29 (crate `hermit-import`, `Command::ImportHistory` idempotent, `import_t3` MCP/CLI; a run on a copy of a real database took 3.9 s, a second run adds nothing; Settings > Import)
+- W3.6 keybindings (Ctrl+K palette, Ctrl+` / Ctrl+J terminal, Ctrl+D diff, Ctrl+N new thread, Ctrl+Shift+M picker), command palette - done 2026-11-29; i18n open
+
+## Known gaps in what is done
+- rune: a single long settings page did not scroll with the mouse wheel although its layout
+  overflows (measured headlessly); settings now uses sub-pages. Recheck before any long
+  non-virtual page.
+- The first click into an unfocused window only focuses it.
+- A turn imported while T3 was still running it shows as a red failure row.
+- i18n: English only. Single window, no tray, no auto-update.
+
+### Wave 4: release
+- W4.1 packaging: icon, version resources, release zip - done 2026-11-29 (`packaging/package.ps1`); MSI open (WiX not installed)
+- W4.2 provider children die with the owner (Windows job object) - done 2026-11-29 (checked by force-killing the owner mid-turn)
+
+## Open questions
+- More ACP agents (Gemini CLI, Grok, Kiro…) need only a spawn command each; which ones?
+- MSI/winget once WiX is installed, or keep the zip?

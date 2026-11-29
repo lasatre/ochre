@@ -1,0 +1,146 @@
+# Hermit: architecture decisions
+
+Hermit is the Rust port of T3 Code's desktop app. The TypeScript tree stays in this repo as
+reference only. Decisions are numbered in order and never renumbered; a changed decision gets a new
+ADR that supersedes the old one.
+
+## ADR-001: One native desktop binary, engine in-process
+Status: accepted (2026-11-28)
+Context: T3 Code's desktop app is the model. Today that is Electron + a bundled Node
+server (`apps/server`) that owns providers, git, checkpoints and state. The
+mobile app and the standalone server are left out.
+Decision: Hermit is one Rust binary. The orchestration engine (the part of `apps/server` that runs
+harnesses, threads, checkpoints, git, terminals) is ported and runs in-process. Dropped: hosting the
+web app, remote/relay/T3 Connect, guest links, mobile, marketing site.
+Consequences: No WebSocket wire contract to keep. Pure logic from `packages/contracts`,
+`packages/shared` and `apps/server/src/orchestration-v2` is ported; transport code is not.
+
+## ADR-002: No telemetry
+Status: accepted (2026-11-28)
+Decision: Nothing from `observability/`, `resourceTelemetry/`, product analytics or crash upload is
+ported. No network calls except the ones a provider CLI or git makes itself, and opt-in webhooks
+(ADR-012).
+
+## ADR-003: Providers: Claude Code and Codex first
+Status: accepted (2026-11-28)
+Decision: A `ProviderAdapter` trait mirrors `packages/provider-core` capabilities. First adapters:
+Claude Code (spawns `claude -p --input-format stream-json --output-format stream-json`, control
+protocol on stdio) and Codex (`codex app-server` JSON-RPC). ACP, OpenCode, Cursor, Grok, Kiro, Pi,
+Muse, fx, Antigravity come later behind the same trait.
+Consequences: Orchestration reads capabilities, never provider names (docs/internals/03_providers.md
+rules carry over unchanged).
+
+## ADR-004: Own data directory, never write to ~/.t3
+Status: accepted (2026-11-28)
+Decision: Hermit stores state in `<data_dir>/hermit` (`%APPDATA%\hermit` on Windows,
+`~/.local/share/hermit`, `~/Library/Application Support/hermit`), overridable with `HERMIT_HOME`.
+A later, optional one-time import reads `~/.t3/userdata/statev2.sqlite` read-only.
+
+## ADR-005: Faithful logic, native UI
+Status: accepted (2026-11-28)
+Decision: Pure logic (decider, projections, parsers, path/markdown helpers) is ported faithfully and
+held to recorded behavior where `rust-anything record` applies. The UI is rebuilt natively with the
+same features and layout as the desktop app, not pixel-copied.
+
+## ADR-006: Name
+Status: accepted (2026-11-28)
+Decision: The project is **Hermit** (a hermit crab lives in other creatures' shells, as Hermit lives
+in other agents' harnesses). Binary `hermit`, crates `hermit-*`, env prefix `HERMIT_`.
+Consequences: T3 Code trademarks and branding are not used (TRADEMARK.md).
+
+## ADR-007: One service layer, three front ends
+Status: accepted (2026-11-28)
+Context: LLM tools such as OpenClaw should be able to drive Hermit (research/openclaw-integration.md).
+Decision: Every user capability is a method on `hermit_engine::Hermit` (the service facade). The UI,
+the MCP server and the CLI are thin callers of the same methods; none holds logic of its own.
+Consequences: A feature is not done until it is reachable from all three, or one is explicitly
+excluded in its doc comment.
+
+## ADR-008: Windows first
+Status: accepted (2026-11-28)
+Decision: Windows 11 is the primary target and is tested. macOS and Linux must compile (CI check)
+and are tested later. Paths, process spawning (`.cmd` shims, no shell) and PTYs are written
+cross-platform from the start.
+
+## ADR-009: Lives in rust/ of this repo (superseded by ADR-018)
+Status: accepted (2026-11-28)
+Decision: The Cargo workspace is `rust/`. It may move to its own repo later.
+
+## ADR-010: UI on rune, pinned
+Status: accepted (2026-11-28)
+Context: rust/research/rune-ui.md. rune has streaming markdown, diff view, virtual lists, IME and
+AccessKit, but is pre-release, not on crates.io, and has no terminal widget.
+Decision: `hermit-ui` depends on rune by pinned git rev with its `[patch.crates-io]` block in the
+workspace root. The terminal pane is built on `alacritty_terminal` + `portable-pty`. Fallback if
+rune blocks us: gpui.
+Consequences: rune is isolated in `hermit-ui`; every other crate builds and tests without it.
+
+## ADR-011: Async split
+Status: accepted (2026-11-28)
+Decision: The engine runs on a tokio multi-thread runtime on its own threads. The UI never awaits
+engine I/O; it calls the facade through a handle that returns immediately and receives state
+changes from a `tokio::sync::broadcast` of engine events, applied on the UI thread through rune's
+wake hook.
+
+## ADR-012: Agent surface for OpenClaw and other tools
+Status: accepted (2026-11-28)
+Decision:
+- MCP server: `hermit mcp` (stdio) and Streamable HTTP on `127.0.0.1` with a static bearer token
+  stored in the data dir. Tools: `project_list`, `project_create`, `thread_list`, `thread_launch`,
+  `thread_send`, `thread_wait`, `thread_read`, `thread_interrupt`, `request_list`,
+  `request_respond`. Read-only tools carry `readOnlyHint`. Server instructions stay under 2,000
+  characters.
+- CLI: `hermit <noun> <verb> --json` with stable exit codes (0 ok, 1 error, 2 usage, 3 waiting on
+  approval, 4 timeout).
+- A `skills/hermit/SKILL.md` teaching launch -> wait -> read -> respond.
+- Optional outbound webhook (off by default) posting `{thread_id, status}` only, never thread
+  content, e.g. to OpenClaw `/hooks/wake`.
+- No native OpenClaw plugin, no Gateway protocol client.
+
+## ADR-013: Core crates
+Status: accepted (2026-11-28)
+Decision: tokio, serde/serde_json, rusqlite (bundled) for the event log and projections, `git` CLI
+for git (as the original does), `rmcp` for MCP, clap for the CLI, `uuid` v7 ids, `thiserror` in
+libraries and `anyhow` only in binaries.
+
+## ADR-014: Orchestration shape kept
+Status: accepted (2026-11-28)
+Context: docs/internals/01_architecture.md.
+Decision: Keep command -> pure decider -> events + projections + outbox committed in one SQLite
+transaction -> effect worker runs I/O after commit and feeds results back as commands. Command
+acceptance means intent committed. Checkpoints are hidden git refs (`refs/hermit/checkpoints/...`).
+
+## ADR-015: One engine owner per data dir; MCP by hand
+Status: accepted (2026-11-28). Supersedes the `rmcp` part of ADR-013.
+Context: The desktop app, the CLI and agents' MCP connections would otherwise each open the
+engine on the same database and race to drive the same provider sessions.
+Decision: The process holding `<home>/owner.lock` (the desktop app or `hermit serve`) runs the
+engine and serves MCP over HTTP on 127.0.0.1, writing `<home>/endpoint.json` (port, token, pid).
+`hermit mcp` (stdio) and every CLI command forward to it, starting a detached `hermit serve` when
+none is running. The bearer token (`<home>/mcp-token`) persists across restarts; requests with an
+`Origin` header are refused. MCP JSON-RPC (initialize, ping, tools/list, tools/call) is written by
+hand in `hermit-mcp`: it is ~200 lines and avoids tracking an SDK.
+Consequences: The CLI and MCP never diverge (the CLI calls the MCP tools). Streaming
+notifications to MCP clients (SSE) are not offered yet; agents poll with `thread_wait`.
+
+## ADR-016: Second provider is OpenCode over ACP; Codex deferred
+Status: accepted (2026-11-29). Supersedes the provider order in ADR-003.
+Context: OpenCode could be tried live; Codex could not.
+Decision: A strict, agent-neutral ACP adapter (`provider/acp.rs`) runs `opencode acp`. Permission
+modes are enforced by OpenCode's own permission config, passed as `OPENCODE_CONFIG_CONTENT` at
+spawn (outside the ACP adapter), mirroring T3's OpenCode driver rules; a user-set
+`OPENCODE_CONFIG_CONTENT` wins. OpenCode offers Supervised, Accept edits and Full access (no
+Plan). Codex stays declared but unsupported until someone with a subscription records it.
+Consequences: Verified live: Supervised makes OpenCode ask before `write`, and a deny is honored.
+
+## ADR-017: Settings are not an agent capability
+Status: accepted (2026-11-29). An explicit exclusion under ADR-007.
+Decision: `settings.json` (default provider/model/permission mode, worktrees folder, webhook) is
+changed only from the UI. MCP and the CLI read the defaults but cannot change them, so a connected
+agent cannot raise its own permission defaults or redirect notifications.
+
+## ADR-018: Hermit is its own repository
+Status: accepted (2026-11-29). Supersedes ADR-009.
+Decision: The workspace moved out of T3 Code's tree into its own git repository. T3 Code stays a
+read-only behavior reference in a sibling checkout; doc and comment paths like `apps/...` or
+`packages/...` point into it. Work is committed in small, incremental commits.

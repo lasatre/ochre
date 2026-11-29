@@ -1,0 +1,4 @@
+target/
+dist/
+# Reference pictures, kept local.
+research/ui-reference/

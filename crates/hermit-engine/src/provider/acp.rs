@@ -1,0 +1,1300 @@
+//! Agent Client Protocol adapter (https://agentclientprotocol.com), first used for OpenCode
+//! (`opencode acp`). Strict ACP v1 only: no agent-specific branches (docs/internals/03_providers.md).
+//! If an agent deviates from the spec, capabilities degrade; nothing here detects agent names.
+//!
+//! ACP v1 has no way to choose a model at session creation, so `SessionConfig::model` is ignored;
+//! the model comes from the agent's own configuration. ACP also has no permission modes: every
+//! tool call may turn into a `session/request_permission`, which is exactly Supervised, the only
+//! mode `CAPABILITIES` offers. `resume` is honest because OpenCode advertises `loadSession`
+//! (see fixtures/acp-opencode-turn.jsonl); at runtime the stored id is only reused through
+//! `session/load` when the agent advertises that capability, otherwise a fresh session starts.
+//! `rollback` stays false: v1's `session/load` cannot rewind to a message, so
+//! `SessionConfig::resume_at` is ignored too.
+
+use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
+use crate::checkpoints::capture;
+use hermit_core::*;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
+
+pub const CAPABILITIES: Capabilities = Capabilities {
+    // Enforced through OpenCode's own permission config (`opencode_permission_env`).
+    permission_modes: &[
+        PermissionMode::Supervised,
+        PermissionMode::AcceptEdits,
+        PermissionMode::FullAccess,
+    ],
+    interrupt: true,
+    resume: true,
+    rollback: false,
+};
+
+/// Something the translator wants done: report to the engine or write to the agent's stdin.
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Out(SessionOutput),
+    Write(Value),
+}
+
+/// A client request whose response is still outstanding.
+#[derive(Clone, Debug, PartialEq)]
+enum Pending {
+    Initialize,
+    NewSession,
+    Prompt(TurnId),
+}
+
+/// One streaming message: ACP chunks sharing a `messageId` form one message, which becomes one
+/// item when it ends.
+struct Stream {
+    message_id: String,
+    item: ItemId,
+    text: String,
+}
+
+struct ToolState {
+    item: ItemId,
+    name: String,
+    input: Value,
+    created_at: Millis,
+    output: Option<String>,
+    is_error: bool,
+}
+
+/// The agent's own permission options for one open `session/request_permission`, echoed back
+/// verbatim on answer; option ids are never invented here.
+struct PermissionOptions {
+    /// The raw JSON-RPC id of the request, echoed unchanged in the response.
+    id: Value,
+    /// (optionId, kind) pairs in the agent's order.
+    options: Vec<(String, String)>,
+}
+
+/// Pure translation of the agent's stdout lines and our replies. Separate from the process so
+/// fixtures can drive it.
+pub struct Translator {
+    thread_id: ThreadId,
+    cwd: String,
+    /// The provider conversation id to `session/load`, when the agent advertises it.
+    resume: Option<String>,
+    /// Set by the agent's `initialize` response.
+    load_session: bool,
+    session_id: Option<String>,
+    next_id: i64,
+    pending: HashMap<i64, Pending>,
+    turn: Option<TurnId>,
+    text: Option<Stream>,
+    thought: Option<Stream>,
+    tools: HashMap<String, ToolState>,
+    permissions: HashMap<String, PermissionOptions>,
+    /// Set when the connection cannot carry sessions; the run loop fails every open turn with it.
+    fatal: Option<String>,
+}
+
+impl Translator {
+    pub fn new(config: &SessionConfig) -> Self {
+        Self {
+            thread_id: config.thread_id.clone(),
+            cwd: config.cwd.display().to_string(),
+            resume: config.resume.clone(),
+            load_session: false,
+            session_id: None,
+            next_id: 1,
+            pending: HashMap::new(),
+            turn: None,
+            text: None,
+            thought: None,
+            tools: HashMap::new(),
+            permissions: HashMap::new(),
+            fatal: None,
+        }
+    }
+
+    /// The `initialize` request that opens every connection. No fs, terminal or elicitation
+    /// client capabilities are advertised, so those client methods answer -32601.
+    pub fn begin(&mut self) -> Value {
+        let id = self.register(Pending::Initialize);
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": { "name": "hermit", "version": env!("CARGO_PKG_VERSION") },
+            },
+        })
+    }
+
+    /// Forget everything a dead process knew; the next process starts at `initialize` again.
+    pub fn reset_session(&mut self) {
+        self.load_session = false;
+        self.session_id = None;
+        self.next_id = 1;
+        self.pending.clear();
+        self.permissions.clear();
+        self.fatal = None;
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub fn current_turn(&self) -> Option<&TurnId> {
+        self.turn.as_ref()
+    }
+
+    pub fn take_fatal(&mut self) -> Option<String> {
+        self.fatal.take()
+    }
+
+    /// The `session/prompt` request for one queued turn. `None` before a session exists.
+    pub fn prompt(&mut self, turn_id: TurnId, text: &str) -> Option<Value> {
+        let session_id = self.session_id.clone()?;
+        self.turn = Some(turn_id.clone());
+        self.text = None;
+        self.thought = None;
+        let id = self.register(Pending::Prompt(turn_id));
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": text }],
+            },
+        }))
+    }
+
+    /// A user decision on an open permission request; picks one of the agent's own options.
+    pub fn answer(&mut self, native_id: &str, decision: &RequestDecision) -> Vec<Action> {
+        let Some(p) = self.permissions.remove(native_id) else {
+            // The turn ended or it was already answered; nothing to write.
+            return vec![];
+        };
+        let (once, always) = match decision {
+            RequestDecision::Allow => ("allow_once", "allow_always"),
+            // ACP permission requests are yes/no; the decider never sends answers here.
+            RequestDecision::Deny { .. } | RequestDecision::Answer { .. } => {
+                ("reject_once", "reject_always")
+            }
+        };
+        let option = p
+            .options
+            .iter()
+            .find(|(_, kind)| kind == once)
+            .or_else(|| p.options.iter().find(|(_, kind)| kind == always))
+            .map(|(option_id, _)| option_id.clone());
+        match option {
+            Some(option_id) => vec![Action::Write(selected(&p.id, &option_id))],
+            // No option matches the decision; a compliant agent always offers both kinds, so
+            // this only guards against a broken one, and an error beats hanging forever.
+            None => vec![Action::Write(json!({
+                "jsonrpc": "2.0",
+                "id": p.id,
+                "error": { "code": -32602, "message": "No offered option matches this decision." },
+            }))],
+        }
+    }
+
+    /// Interrupt the current turn: `session/cancel`, plus `cancelled` outcomes for every pending
+    /// permission request, as the spec requires.
+    pub fn cancel(&mut self) -> Vec<Action> {
+        let mut out = vec![];
+        if let Some(session_id) = self.session_id.clone() {
+            out.push(Action::Write(json!({
+                "jsonrpc": "2.0",
+                "method": "session/cancel",
+                "params": { "sessionId": session_id },
+            })));
+        }
+        for p in self.permissions.drain().map(|(_, v)| v) {
+            out.push(Action::Write(cancelled(&p.id)));
+        }
+        out
+    }
+
+    pub fn on_line(&mut self, line: &str, now: Millis) -> Vec<Action> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            tracing::debug!(line, "acp: non-JSON stdout line");
+            return vec![];
+        };
+        match v["method"].as_str() {
+            Some(method) if v["id"].is_null() => self.on_notification(method, &v["params"], now),
+            Some(method) => self.on_request(method, v["id"].clone(), &v["params"], now),
+            None if !v["id"].is_null() && (!v["result"].is_null() || !v["error"].is_null()) => {
+                self.on_response(&v, now)
+            }
+            None => {
+                tracing::debug!(line, "acp: unrecognized stdout line");
+                vec![]
+            }
+        }
+    }
+
+    fn register(&mut self, pending: Pending) -> i64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pending.insert(id, pending);
+        id
+    }
+
+    fn item(&self, turn_id: &TurnId, id: ItemId, kind: ItemKind, now: Millis) -> Action {
+        Action::Out(SessionOutput::Item(Item {
+            id,
+            thread_id: self.thread_id.clone(),
+            turn_id: turn_id.clone(),
+            kind,
+            created_at: now,
+        }))
+    }
+
+    fn on_notification(&mut self, method: &str, params: &Value, now: Millis) -> Vec<Action> {
+        if method != "session/update" {
+            tracing::debug!(method, "acp: ignored notification");
+            return vec![];
+        }
+        // Updates without an open turn are replayed history or idle chatter; the engine already
+        // has those items.
+        let Some(turn_id) = self.turn.clone() else {
+            return vec![];
+        };
+        let update = &params["update"];
+        let mut out = vec![];
+        match update["sessionUpdate"].as_str().unwrap_or_default() {
+            "agent_message_chunk" => self.on_chunk(&turn_id, update, now, &mut out, false),
+            "agent_thought_chunk" => self.on_chunk(&turn_id, update, now, &mut out, true),
+            "tool_call" | "tool_call_update" => self.on_tool_call(&turn_id, update, now, &mut out),
+            other => tracing::debug!(update = other, "acp: ignored session update"),
+        }
+        out
+    }
+
+    /// One message or thought chunk.
+    fn on_chunk(
+        &mut self,
+        turn_id: &TurnId,
+        update: &Value,
+        now: Millis,
+        out: &mut Vec<Action>,
+        thought: bool,
+    ) {
+        let Some(chunk) = update["content"]["text"].as_str() else {
+            return; // only text blocks stream
+        };
+        let message_id = update["messageId"].as_str().unwrap_or_default().to_owned();
+        let same = if thought {
+            self.thought
+                .as_ref()
+                .is_some_and(|s| s.message_id == message_id)
+        } else {
+            self.text
+                .as_ref()
+                .is_some_and(|s| s.message_id == message_id)
+        };
+        if !same {
+            self.flush_message(turn_id, now, out, thought);
+            let stream = Stream {
+                message_id,
+                item: ItemId::new(),
+                text: String::new(),
+            };
+            if thought {
+                self.thought = Some(stream);
+            } else {
+                self.text = Some(stream);
+            }
+        }
+        let stream = if thought {
+            self.thought.as_mut()
+        } else {
+            self.text.as_mut()
+        };
+        let Some(stream) = stream else {
+            return;
+        };
+        stream.text.push_str(chunk);
+        if !thought {
+            out.push(Action::Out(SessionOutput::TextDelta {
+                turn_id: turn_id.clone(),
+                item_id: stream.item.clone(),
+                text: chunk.to_owned(),
+            }));
+        }
+    }
+
+    fn flush_message(
+        &mut self,
+        turn_id: &TurnId,
+        now: Millis,
+        out: &mut Vec<Action>,
+        thought: bool,
+    ) {
+        let stream = if thought {
+            self.thought.take()
+        } else {
+            self.text.take()
+        };
+        let Some(stream) = stream.filter(|s| !s.text.is_empty()) else {
+            return;
+        };
+        let (id, kind) = if thought {
+            (ItemId::new(), ItemKind::Reasoning { text: stream.text })
+        } else {
+            (stream.item, ItemKind::AssistantText { text: stream.text })
+        };
+        out.push(self.item(turn_id, id, kind, now));
+    }
+
+    /// A tool call, and every later update to it: the same ItemId, patched in place.
+    fn on_tool_call(
+        &mut self,
+        turn_id: &TurnId,
+        update: &Value,
+        now: Millis,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(call_id) = update["toolCallId"].as_str().filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let tool = self
+            .tools
+            .entry(call_id.to_owned())
+            .or_insert_with(|| ToolState {
+                item: ItemId::new(),
+                name: String::new(),
+                input: json!({}),
+                created_at: now,
+                output: None,
+                is_error: false,
+            });
+        if let Some(name) = update["name"].as_str().filter(|s| !s.is_empty()) {
+            tool.name = name.to_owned();
+        } else if tool.name.is_empty()
+            && let Some(title) = update["title"].as_str()
+        {
+            tool.name = title.to_owned();
+        }
+        if !update["rawInput"].is_null() {
+            tool.input = update["rawInput"].clone();
+        }
+        match update["status"].as_str() {
+            Some("failed") => tool.is_error = true,
+            Some("completed") => tool.is_error = false,
+            _ => {}
+        }
+        if update["content"].is_array() {
+            tool.output = Some(content_text(&update["content"]));
+        }
+        out.push(Action::Out(SessionOutput::Item(Item {
+            id: tool.item.clone(),
+            thread_id: self.thread_id.clone(),
+            turn_id: turn_id.clone(),
+            kind: ItemKind::ToolCall {
+                call_id: call_id.to_owned(),
+                name: tool.name.clone(),
+                input: tool.input.clone(),
+                output: tool.output.clone(),
+                is_error: tool.is_error,
+            },
+            created_at: tool.created_at,
+        })));
+    }
+
+    fn on_request(&mut self, method: &str, id: Value, params: &Value, now: Millis) -> Vec<Action> {
+        if method != "session/request_permission" {
+            // We advertise no fs, terminal, elicitation or other client capabilities, so every
+            // other client method answers "method not found".
+            return vec![Action::Write(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Method not found: {method}") },
+            }))];
+        }
+        let native_id = id_key(&id);
+        let Some(turn_id) = self.turn.clone() else {
+            // No turn is open, so the request cannot reach a user; cancel it rather than hang.
+            tracing::debug!("acp: permission request outside a turn");
+            return vec![Action::Write(cancelled(&id))];
+        };
+        let options = params["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                let option_id = o["optionId"].as_str()?;
+                Some((
+                    option_id.to_owned(),
+                    o["kind"].as_str().unwrap_or_default().to_owned(),
+                ))
+            })
+            .collect();
+        let tool = &params["toolCall"];
+        self.permissions.insert(
+            native_id.clone(),
+            PermissionOptions {
+                id: id.clone(),
+                options,
+            },
+        );
+        vec![Action::Out(SessionOutput::Request(Request {
+            id: RequestId::new(),
+            thread_id: self.thread_id.clone(),
+            turn_id,
+            native_id,
+            kind: RequestKind::ToolApproval {
+                tool_name: tool["name"]
+                    .as_str()
+                    .or_else(|| tool["title"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                input: if tool["rawInput"].is_null() {
+                    json!({})
+                } else {
+                    tool["rawInput"].clone()
+                },
+            },
+            decision: None,
+            created_at: now,
+        }))]
+    }
+
+    fn on_response(&mut self, v: &Value, now: Millis) -> Vec<Action> {
+        // Our request ids are integers, but an agent may echo them as strings.
+        let id = v["id"]
+            .as_i64()
+            .or_else(|| v["id"].as_str().and_then(|s| s.parse().ok()));
+        let Some(id) = id else {
+            return vec![];
+        };
+        let Some(pending) = self.pending.remove(&id) else {
+            tracing::debug!(id, "acp: response without a pending request");
+            return vec![];
+        };
+        let mut out = vec![];
+        match pending {
+            Pending::Initialize => {
+                if let Some(message) = v["error"]["message"].as_str() {
+                    self.fatal = Some(format!("The agent rejected initialize: {message}"));
+                    return out;
+                }
+                let version = v["result"]["protocolVersion"].clone();
+                if version != json!(1) {
+                    self.fatal = Some(format!(
+                        "The agent speaks ACP protocol version {version}, Hermit speaks 1."
+                    ));
+                    return out;
+                }
+                self.load_session = v["result"]["agentCapabilities"]["loadSession"]
+                    .as_bool()
+                    .unwrap_or(false);
+                let request_id = self.register(Pending::NewSession);
+                let (method, params) = if self.load_session
+                    && let Some(session) = self.resume.clone()
+                {
+                    (
+                        "session/load",
+                        json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": [] }),
+                    )
+                } else {
+                    ("session/new", json!({ "cwd": self.cwd, "mcpServers": [] }))
+                };
+                out.push(Action::Write(json!({
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": method,
+                    "params": params,
+                })));
+            }
+            Pending::NewSession => {
+                if let Some(message) = v["error"]["message"].as_str() {
+                    self.fatal = Some(format!("The agent refused to open a session: {message}"));
+                    return out;
+                }
+                // `session/load` may answer with an empty result; the id we sent still stands.
+                let session_id = v["result"]["sessionId"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| self.resume.clone());
+                match session_id {
+                    Some(session_id) => {
+                        self.session_id = Some(session_id.clone());
+                        out.push(Action::Out(SessionOutput::SessionId(session_id)));
+                    }
+                    None => self.fatal = Some("The agent did not return a session id.".into()),
+                }
+            }
+            Pending::Prompt(turn_id) => self.end_turn(&turn_id, v, now, &mut out),
+        }
+        out
+    }
+
+    /// The `session/prompt` response ends the turn; the stop reason chooses the outcome.
+    fn end_turn(&mut self, turn_id: &TurnId, v: &Value, now: Millis, out: &mut Vec<Action>) {
+        self.flush_message(turn_id, now, out, false);
+        self.flush_message(turn_id, now, out, true);
+        self.turn = None;
+        self.tools.clear();
+        self.permissions.clear();
+        let status = if let Some(message) = v["error"]["message"].as_str() {
+            TurnStatus::Failed {
+                message: message.to_owned(),
+            }
+        } else {
+            match v["result"]["stopReason"].as_str().unwrap_or_default() {
+                "end_turn" => TurnStatus::Completed,
+                "cancelled" => TurnStatus::Interrupted,
+                "refusal" => TurnStatus::Failed {
+                    message: "The agent refused to continue the turn.".into(),
+                },
+                "max_tokens" => TurnStatus::Failed {
+                    message: "The agent hit the maximum token limit.".into(),
+                },
+                "max_turn_requests" => TurnStatus::Failed {
+                    message: "The agent hit the maximum number of model requests.".into(),
+                },
+                other => TurnStatus::Failed {
+                    message: format!("The agent ended the turn with stop reason {other}."),
+                },
+            }
+        };
+        out.push(Action::Out(SessionOutput::TurnFinished {
+            turn_id: turn_id.clone(),
+            status,
+        }));
+    }
+}
+
+/// The canonical key for a JSON-RPC id: numbers plain, strings raw.
+fn id_key(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn selected(id: &Value, option_id: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "outcome": { "outcome": "selected", "optionId": option_id } },
+    })
+}
+
+fn cancelled(id: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "outcome": { "outcome": "cancelled" } },
+    })
+}
+
+/// Output text of a tool call: the text blocks of its content, in order.
+fn content_text(content: &Value) -> String {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["content"]["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn spawn(
+    config: SessionConfig,
+    args: Vec<String>,
+    out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+) -> mpsc::UnboundedSender<SessionInput> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(run(config, args, rx, out));
+    tx
+}
+
+struct Proc {
+    child: Child,
+    stdin: ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stderr_tail: std::sync::Arc<std::sync::Mutex<VecDeque<String>>>,
+}
+
+fn start(config: &SessionConfig, args: &[String]) -> std::io::Result<Proc> {
+    let mut cmd = Command::new(&config.binary);
+    cmd.args(args)
+        .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(&config.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: no console flashes from a GUI parent.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn()?;
+    let missing = || std::io::Error::other("child stdio missing");
+    let stdin = child.stdin.take().ok_or_else(missing)?;
+    let stdout = child.stdout.take().ok_or_else(missing)?;
+    let stderr = child.stderr.take().ok_or_else(missing)?;
+    let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(VecDeque::new()));
+    let tail = stderr_tail.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            tracing::debug!(%line, "acp stderr");
+            if let Ok(mut t) = tail.lock() {
+                if t.len() == 20 {
+                    t.pop_front();
+                }
+                t.push_back(line);
+            }
+        }
+    });
+    Ok(Proc {
+        child,
+        stdin,
+        lines: BufReader::new(stdout).lines(),
+        stderr_tail,
+    })
+}
+
+async fn write(stdin: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
+    let mut line = v.to_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await?;
+    stdin.flush().await
+}
+
+async fn run(
+    config: SessionConfig,
+    args: Vec<String>,
+    mut rx: mpsc::UnboundedReceiver<SessionInput>,
+    out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+) {
+    let thread_id = config.thread_id.clone();
+    let send = |o: SessionOutput| {
+        let _ = out.send((thread_id.clone(), o));
+    };
+    let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
+    let mut tr = Translator::new(&config);
+    let mut proc: Option<Proc> = None;
+    let fail_all =
+        |queue: &mut VecDeque<(TurnId, String)>, tr: &mut Translator, message: String| {
+            let current = tr.current_turn().cloned();
+            for turn_id in current.into_iter().chain(queue.drain(..).map(|(t, _)| t)) {
+                send(SessionOutput::TurnFinished {
+                    turn_id,
+                    status: TurnStatus::Failed {
+                        message: message.clone(),
+                    },
+                });
+            }
+            tr.turn = None;
+        };
+
+    loop {
+        // Start the process (and the handshake) once a turn needs it.
+        if tr.current_turn().is_none() && !queue.is_empty() && proc.is_none() {
+            match start(&config, &args) {
+                Ok(p) => {
+                    proc = Some(p);
+                    tr.reset_session();
+                    if let Some(p) = proc.as_mut() {
+                        let _ = write(&mut p.stdin, &tr.begin()).await;
+                    }
+                }
+                Err(e) => {
+                    let message = format!(
+                        "Could not start the agent ({}): {e}",
+                        config.binary.display()
+                    );
+                    fail_all(&mut queue, &mut tr, message);
+                }
+            }
+        }
+
+        // Start the next queued turn once the session is ready.
+        if tr.current_turn().is_none()
+            && tr.session_id().is_some()
+            && let Some((turn_id, text)) = queue.pop_front()
+        {
+            let Some(p) = proc.as_mut() else {
+                // The process died but the translator still holds a session; start over.
+                queue.push_front((turn_id, text));
+                continue;
+            };
+            if let Some(checkpoint) =
+                capture(&config.cwd, &thread_id, &turn_id, CheckpointPhase::Before).await
+            {
+                send(SessionOutput::Checkpoint {
+                    turn_id: turn_id.clone(),
+                    phase: CheckpointPhase::Before,
+                    checkpoint,
+                });
+            }
+            match tr.prompt(turn_id.clone(), &text) {
+                Some(msg) => {
+                    if let Err(e) = write(&mut p.stdin, &msg).await {
+                        proc = None;
+                        fail_all(
+                            &mut queue,
+                            &mut tr,
+                            format!("The agent closed its input: {e}"),
+                        );
+                        continue;
+                    }
+                    send(SessionOutput::TurnStarted(turn_id));
+                }
+                // Without a session id there was nothing to send; put it back and retry.
+                None => queue.push_front((turn_id, text)),
+            }
+        }
+
+        let line = async {
+            match proc.as_mut() {
+                Some(p) => p.lines.next_line().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            input = rx.recv() => match input {
+                None | Some(SessionInput::Stop) => break,
+                Some(SessionInput::Turn { turn_id, text }) => queue.push_back((turn_id, text)),
+                Some(SessionInput::Interrupt { turn_id }) => {
+                    queue.retain(|(t, _)| t != &turn_id);
+                    if tr.current_turn() == Some(&turn_id) {
+                        // The prompt response ends the turn with stop reason "cancelled".
+                        for action in tr.cancel() {
+                            if let Action::Write(v) = action
+                                && let Some(p) = proc.as_mut()
+                                && write(&mut p.stdin, &v).await.is_err()
+                            {
+                                proc = None;
+                            }
+                        }
+                    }
+                }
+                Some(SessionInput::Answer { native_id, decision }) => {
+                    for action in tr.answer(&native_id, &decision) {
+                        if let Action::Write(v) = action
+                            && let Some(p) = proc.as_mut()
+                            && write(&mut p.stdin, &v).await.is_err()
+                        {
+                            proc = None;
+                        }
+                    }
+                }
+            },
+            line = line => match line {
+                Ok(Some(line)) => {
+                    for action in tr.on_line(&line, now_ms()) {
+                        match action {
+                            Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
+                                send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
+                                if let Some(checkpoint) =
+                                    capture(&config.cwd, &thread_id, &turn_id, CheckpointPhase::After).await
+                                {
+                                    send(SessionOutput::Checkpoint {
+                                        turn_id,
+                                        phase: CheckpointPhase::After,
+                                        checkpoint,
+                                    });
+                                }
+                            }
+                            Action::Out(o) => send(o),
+                            Action::Write(v) => {
+                                if let Some(p) = proc.as_mut() {
+                                    let _ = write(&mut p.stdin, &v).await;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(message) = tr.take_fatal() {
+                        proc = None;
+                        fail_all(&mut queue, &mut tr, message);
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    // Process exit: every open turn fails, with the stderr tail for a reason.
+                    let mut p = proc.take();
+                    let code = match p.as_mut() {
+                        Some(p) => p.child.wait().await.ok().and_then(|s| s.code()),
+                        None => None,
+                    };
+                    let tail = p
+                        .and_then(|p| {
+                            p.stderr_tail
+                                .lock()
+                                .ok()
+                                .map(|t| t.iter().cloned().collect::<Vec<_>>().join("\n"))
+                        })
+                        .unwrap_or_default();
+                    let mut message = format!(
+                        "The agent exited (code {}).",
+                        code.map_or("unknown".into(), |c| c.to_string())
+                    );
+                    if !tail.is_empty() {
+                        message.push('\n');
+                        message.push_str(&tail);
+                    }
+                    fail_all(&mut queue, &mut tr, message);
+                }
+            }
+        }
+    }
+    let message = "The session stopped.".to_owned();
+    fail_all(&mut queue, &mut tr, message);
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    const FIXTURE: &str = include_str!("../../fixtures/acp-opencode-turn.jsonl");
+
+    /// (direction, line) pairs of the recorded transcript: 'i' from the agent, 'o' from the client.
+    fn transcript() -> Vec<(char, String)> {
+        FIXTURE
+            .lines()
+            .filter_map(|l| {
+                let v: Value = serde_json::from_str(l).ok()?;
+                Some((
+                    v["dir"].as_str()?.chars().next()?,
+                    v["line"].as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    }
+
+    fn config(resume: Option<String>) -> SessionConfig {
+        SessionConfig {
+            thread_id: ThreadId::new(),
+            cwd: "C:/work/acp-demo".into(),
+            model: Some("ignored-by-acp".into()),
+            permission_mode: PermissionMode::Supervised,
+            resume,
+            resume_at: None,
+            // ACP v1 has no session fork; the flag changes nothing on the wire.
+            fork: false,
+            env: vec![],
+            binary: "opencode".into(),
+        }
+    }
+
+    /// The recorded client writes, in order. `clientInfo` names the recording harness, not the
+    /// adapter's identity, so it is left out of every comparison.
+    fn recorded_writes() -> VecDeque<Value> {
+        transcript()
+            .iter()
+            .filter(|(dir, _)| *dir == 'o')
+            .map(|(_, line)| {
+                let v: Value = serde_json::from_str(line).unwrap();
+                strip_client_info(v)
+            })
+            .collect()
+    }
+
+    fn strip_client_info(mut v: Value) -> Value {
+        if let Some(params) = v.get_mut("params").and_then(Value::as_object_mut) {
+            params.remove("clientInfo");
+        }
+        v
+    }
+
+    /// Checks one translator write against the next recorded client line.
+    fn expect(write: Value, writes: &mut VecDeque<Value>, what: &str) {
+        let expected = writes
+            .pop_front()
+            .unwrap_or_else(|| panic!("no recorded write left for {what}"));
+        assert_eq!(
+            strip_client_info(write),
+            expected,
+            "{what} differs from the recording"
+        );
+    }
+
+    fn prompt_text(transcript: &[(char, String)], n: usize) -> String {
+        let line = transcript
+            .iter()
+            .filter(|(dir, line)| *dir == 'o' && line.contains("\"session/prompt\""))
+            .nth(n)
+            .map(|(_, l)| l.clone())
+            .unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        v["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// Replays the recorded agent lines through the translator and checks that every client line
+    /// in the recording is reproduced, byte-for-value, in order.
+    #[test]
+    fn translates_recorded_turn() {
+        let transcript = transcript();
+        let mut writes = recorded_writes();
+        let mut tr = Translator::new(&config(None));
+        expect(tr.begin(), &mut writes, "initialize");
+
+        let mut session_id = String::new();
+        let mut request: Option<Request> = None;
+        let mut outs: Vec<SessionOutput> = vec![];
+        let mut turn = 1;
+
+        for (dir, line) in &transcript {
+            if *dir != 'i' {
+                continue;
+            }
+            for action in tr.on_line(line, 1) {
+                match action {
+                    Action::Write(v) => expect(v, &mut writes, "agent reply"),
+                    Action::Out(o) => outs.push(o),
+                }
+            }
+            // The session id is followed by the first prompt, as in the recording.
+            if session_id.is_empty()
+                && let Some(SessionOutput::SessionId(id)) = outs.last()
+            {
+                session_id = id.clone();
+                let write = tr
+                    .prompt(TurnId::new(), &prompt_text(&transcript, 0))
+                    .expect("session is ready");
+                expect(write, &mut writes, "first session/prompt");
+            }
+            // The recorded transcript answers each permission request as soon as it arrives.
+            if request.is_none()
+                && let Some(r) = outs.iter().rev().find_map(|o| match o {
+                    SessionOutput::Request(r) if r.decision.is_none() => Some(r.clone()),
+                    _ => None,
+                })
+            {
+                request = Some(r.clone());
+                for action in tr.answer(&r.native_id, &RequestDecision::Allow) {
+                    match action {
+                        Action::Write(v) => expect(v, &mut writes, "permission answer"),
+                        Action::Out(_) => unreachable!("answer writes nothing else"),
+                    }
+                }
+            }
+            // The first turn's end is followed by the second prompt, as in the recording.
+            if turn == 1 && matches!(outs.last(), Some(SessionOutput::TurnFinished { .. })) {
+                turn = 2;
+                let write = tr
+                    .prompt(TurnId::new(), &prompt_text(&transcript, 1))
+                    .expect("session is ready");
+                expect(write, &mut writes, "second session/prompt");
+            }
+        }
+
+        // The session id the prompts used is the one session/new returned.
+        assert!(!session_id.is_empty(), "a session id was reported");
+
+        // Streamed chunks equal the final item, one item per message.
+        let items: Vec<Item> = outs
+            .iter()
+            .filter_map(|o| match o {
+                SessionOutput::Item(i) => Some(i.clone()),
+                _ => None,
+            })
+            .collect();
+        for item in items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::AssistantText { .. }))
+        {
+            let ItemKind::AssistantText { text } = &item.kind else {
+                unreachable!()
+            };
+            let streamed: String = outs
+                .iter()
+                .filter_map(|o| match o {
+                    SessionOutput::TextDelta { item_id, text, .. } if *item_id == item.id => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(streamed, *text, "streamed text equals the final item");
+        }
+        assert!(
+            items
+                .iter()
+                .any(|i| matches!(&i.kind, ItemKind::Reasoning { .. })),
+            "thought chunks became reasoning"
+        );
+
+        // The tool call stayed one item, patched in place by its updates.
+        let tools: Vec<&Item> = items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::ToolCall { .. }))
+            .collect();
+        assert!(!tools.is_empty(), "the write became a tool call");
+        assert!(
+            tools.windows(2).all(|w| w[0].id == w[1].id),
+            "updates keep the item id"
+        );
+        let ItemKind::ToolCall {
+            output, is_error, ..
+        } = &tools.last().unwrap().kind
+        else {
+            unreachable!()
+        };
+        assert!(!is_error, "the recorded write succeeded");
+        assert!(
+            output.as_deref().is_some_and(|o| !o.is_empty()),
+            "output text comes from the tool content"
+        );
+        let ItemKind::ToolCall { output, .. } = &tools.first().unwrap().kind else {
+            unreachable!()
+        };
+        assert!(output.is_none(), "the first report has no output yet");
+
+        // One permission request, answered with the agent's own option id.
+        let request = request.expect("the recording contains a permission request");
+        assert!(!request.native_id.is_empty());
+        assert_eq!(
+            outs.iter()
+                .filter(|o| matches!(o, SessionOutput::Request(_)))
+                .count(),
+            1
+        );
+
+        // Both recorded turns completed.
+        let finished: Vec<&TurnStatus> = outs
+            .iter()
+            .filter_map(|o| match o {
+                SessionOutput::TurnFinished { status, .. } => Some(status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finished.len(), 2);
+        assert!(matches!(finished[0], TurnStatus::Completed));
+        assert!(matches!(finished[1], TurnStatus::Completed));
+        assert!(tr.current_turn().is_none());
+        assert!(
+            writes.is_empty(),
+            "every recorded client line was reproduced"
+        );
+    }
+
+    #[test]
+    fn answers_unknown_client_methods() {
+        let mut tr = Translator::new(&config(None));
+        for (method, id) in [
+            ("fs/read_text_file", json!(4)),
+            ("fs/write_text_file", json!(5)),
+            ("terminal/create", json!("term-1")),
+            ("elicitation/create", json!(6)),
+        ] {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{{}}}}"#,
+                id
+            );
+            let actions = tr.on_line(&line, 1);
+            let [Action::Write(v)] = &actions[..] else {
+                panic!("{method} produced {actions:?}")
+            };
+            assert_eq!(v["error"]["code"], -32601, "{method} is method-not-found");
+            assert_eq!(v["id"], id, "{method} echoes the id unchanged");
+        }
+    }
+
+    #[test]
+    fn loads_advertised_sessions_and_falls_back_to_new() {
+        let mut tr = Translator::new(&config(Some("ses_old".into())));
+        assert_eq!(tr.begin()["method"], "initialize");
+
+        let load = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }
+        });
+        let actions = tr.on_line(&load.to_string(), 1);
+        let [Action::Write(session_load)] = &actions[..] else {
+            panic!("no session/load");
+        };
+        assert_eq!(session_load["method"], "session/load");
+        assert_eq!(session_load["params"]["sessionId"], "ses_old");
+
+        let loaded = json!({ "jsonrpc": "2.0", "id": 2, "result": {} });
+        let actions = tr.on_line(&loaded.to_string(), 1);
+        let [Action::Out(SessionOutput::SessionId(id))] = &actions[..] else {
+            panic!("no session id");
+        };
+        assert_eq!(id, "ses_old");
+
+        // Without the advertisement the same stored id starts a fresh session instead.
+        let mut tr = Translator::new(&config(Some("ses_old".into())));
+        tr.begin();
+        let no_load = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "agentCapabilities": {} }
+        });
+        let actions = tr.on_line(&no_load.to_string(), 1);
+        let [Action::Write(session_new)] = &actions[..] else {
+            panic!("no session/new");
+        };
+        assert_eq!(session_new["method"], "session/new");
+    }
+
+    #[test]
+    fn answers_use_the_agents_own_option_ids() {
+        let mut tr = Translator::new(&config(None));
+        tr.begin();
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "agentCapabilities": {} }
+        });
+        tr.on_line(&init.to_string(), 1);
+        let new = json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "ses_1" } });
+        tr.on_line(&new.to_string(), 1);
+        tr.prompt(TurnId::new(), "hi").unwrap();
+
+        let request = json!({
+            "jsonrpc": "2.0", "id": 41, "method": "session/request_permission",
+            "params": {
+                "sessionId": "ses_1",
+                "toolCall": { "toolCallId": "call_1", "title": "write", "rawInput": { "path": "x" } },
+                "options": [
+                    { "optionId": "opt-allow", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "opt-reject", "name": "Reject once", "kind": "reject_once" },
+                ],
+            }
+        });
+        let actions = tr.on_line(&request.to_string(), 1);
+        let [Action::Out(SessionOutput::Request(r))] = &actions[..] else {
+            panic!("no request");
+        };
+        assert_eq!(r.native_id, "41");
+        let RequestKind::ToolApproval { tool_name, input } = &r.kind else {
+            panic!("ACP permission requests are tool approvals");
+        };
+        assert_eq!(tool_name, "write");
+        assert_eq!(input["path"], "x");
+
+        let actions = tr.answer("41", &RequestDecision::Allow);
+        let [Action::Write(allow)] = &actions[..] else {
+            panic!("no allow");
+        };
+        assert_eq!(allow["id"], 41);
+        assert_eq!(allow["result"]["outcome"]["optionId"], "opt-allow");
+        // Answered once; a second answer writes nothing.
+        assert!(
+            tr.answer("41", &RequestDecision::Deny { message: None })
+                .is_empty()
+        );
+
+        // Deny picks the agent's reject id; an offer without one answers with an error.
+        tr.on_line(&request.to_string(), 1);
+        let actions = tr.answer("41", &RequestDecision::Deny { message: None });
+        let [Action::Write(deny)] = &actions[..] else {
+            panic!("no deny");
+        };
+        assert_eq!(deny["result"]["outcome"]["optionId"], "opt-reject");
+
+        let one_sided = json!({
+            "jsonrpc": "2.0", "id": 42, "method": "session/request_permission",
+            "params": {
+                "sessionId": "ses_1",
+                "toolCall": { "toolCallId": "call_2" },
+                "options": [{ "optionId": "only-allow", "kind": "allow_once" }],
+            }
+        });
+        tr.on_line(&one_sided.to_string(), 1);
+        let actions = tr.answer("42", &RequestDecision::Deny { message: None });
+        let [Action::Write(error)] = &actions[..] else {
+            panic!("no error response");
+        };
+        assert_eq!(error["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn cancel_settles_permissions_and_ends_interrupted() {
+        let mut tr = Translator::new(&config(None));
+        tr.begin();
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "agentCapabilities": {} }
+        });
+        tr.on_line(&init.to_string(), 1);
+        let new = json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "ses_1" } });
+        tr.on_line(&new.to_string(), 1);
+        let turn = TurnId::new();
+        tr.prompt(turn.clone(), "hi").unwrap();
+
+        let request = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+            "params": { "sessionId": "ses_1", "toolCall": { "toolCallId": "c1" }, "options": [] }
+        });
+        tr.on_line(&request.to_string(), 1);
+
+        let actions = tr.cancel();
+        let [Action::Write(cancel), Action::Write(outcome)] = &actions[..] else {
+            panic!("cancel produced {actions:?}")
+        };
+        assert_eq!(cancel["method"], "session/cancel");
+        assert_eq!(cancel["params"]["sessionId"], "ses_1");
+        assert_eq!(outcome["id"], 9);
+        assert_eq!(outcome["result"]["outcome"]["outcome"], "cancelled");
+
+        let response =
+            json!({ "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "cancelled" } });
+        let actions = tr.on_line(&response.to_string(), 1);
+        let [Action::Out(SessionOutput::TurnFinished { status, .. })] = &actions[..] else {
+            panic!("turn did not finish");
+        };
+        assert_eq!(*status, TurnStatus::Interrupted);
+        // A late answer finds nothing to write.
+        assert!(tr.answer("9", &RequestDecision::Allow).is_empty());
+    }
+
+    #[test]
+    fn failed_stop_reasons_map_to_failures() {
+        let mut tr = Translator::new(&config(None));
+        tr.begin();
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "agentCapabilities": {} }
+        });
+        tr.on_line(&init.to_string(), 1);
+        let new = json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "ses_1" } });
+        tr.on_line(&new.to_string(), 1);
+        tr.prompt(TurnId::new(), "hi").unwrap();
+        let refusal = json!({
+            "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "refusal" }
+        });
+        let actions = tr.on_line(&refusal.to_string(), 1);
+        let [Action::Out(SessionOutput::TurnFinished { status, .. })] = &actions[..] else {
+            panic!("turn did not finish");
+        };
+        assert!(matches!(status, TurnStatus::Failed { .. }));
+    }
+
+    #[test]
+    fn version_mismatch_and_error_responses_are_fatal() {
+        let mut tr = Translator::new(&config(None));
+        tr.begin();
+        let v2 = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 2, "agentCapabilities": {} }
+        });
+        tr.on_line(&v2.to_string(), 1);
+        let fatal = tr.take_fatal().unwrap();
+        assert!(fatal.contains("protocol version"));
+
+        let mut tr = Translator::new(&config(None));
+        tr.begin();
+        let auth = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "error": { "code": -32000, "message": "auth_required" }
+        });
+        tr.on_line(&auth.to_string(), 1);
+        assert_eq!(
+            tr.take_fatal().unwrap(),
+            "The agent rejected initialize: auth_required"
+        );
+    }
+}

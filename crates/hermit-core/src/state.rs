@@ -1,0 +1,117 @@
+use crate::event::Event;
+use crate::model::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The read model. Ids are time-ordered (uuid v7), so map order is creation order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub projects: BTreeMap<ProjectId, Project>,
+    pub threads: BTreeMap<ThreadId, Thread>,
+    pub turns: BTreeMap<TurnId, Turn>,
+    pub items: BTreeMap<ItemId, Item>,
+    pub requests: BTreeMap<RequestId, Request>,
+}
+
+impl State {
+    pub fn apply(&mut self, event: &Event) {
+        match event {
+            Event::ProjectCreated { project } => {
+                self.projects.insert(project.id.clone(), project.clone());
+            }
+            Event::ProjectDeleted { project_id } => {
+                self.projects.remove(project_id);
+            }
+            Event::ThreadUpserted { thread } => {
+                self.threads.insert(thread.id.clone(), thread.clone());
+            }
+            Event::ThreadDeleted { thread_id } => {
+                self.threads.remove(thread_id);
+                self.turns.retain(|_, t| &t.thread_id != thread_id);
+                self.items.retain(|_, i| &i.thread_id != thread_id);
+                self.requests.retain(|_, r| &r.thread_id != thread_id);
+            }
+            Event::TurnUpserted { turn } => {
+                self.turns.insert(turn.id.clone(), turn.clone());
+            }
+            Event::ItemUpserted { item } => {
+                self.items.insert(item.id.clone(), item.clone());
+            }
+            Event::RequestUpserted { request } => {
+                self.requests.insert(request.id.clone(), request.clone());
+            }
+            Event::TurnsRemoved { turn_ids, .. } => {
+                for id in turn_ids {
+                    self.turns.remove(id);
+                }
+                self.items.retain(|_, i| !turn_ids.contains(&i.turn_id));
+                self.requests.retain(|_, r| !turn_ids.contains(&r.turn_id));
+            }
+        }
+    }
+
+    pub fn threads_of<'s>(
+        &'s self,
+        project_id: &ProjectId,
+    ) -> impl Iterator<Item = &'s Thread> + use<'s> {
+        let id = project_id.clone();
+        self.threads.values().filter(move |t| t.project_id == id)
+    }
+
+    pub fn turns_of<'s>(
+        &'s self,
+        thread_id: &ThreadId,
+    ) -> impl Iterator<Item = &'s Turn> + use<'s> {
+        let id = thread_id.clone();
+        self.turns.values().filter(move |t| t.thread_id == id)
+    }
+
+    pub fn items_of<'s>(
+        &'s self,
+        thread_id: &ThreadId,
+    ) -> impl Iterator<Item = &'s Item> + use<'s> {
+        let id = thread_id.clone();
+        self.items.values().filter(move |i| i.thread_id == id)
+    }
+
+    pub fn pending_requests<'s>(
+        &'s self,
+        thread_id: Option<&ThreadId>,
+    ) -> impl Iterator<Item = &'s Request> + use<'s> {
+        let id = thread_id.cloned();
+        self.requests
+            .values()
+            .filter(move |r| r.decision.is_none() && id.as_ref().is_none_or(|t| &r.thread_id == t))
+    }
+
+    /// Where the thread's agent, terminal and checkpoints work: its worktree, else the project
+    /// root.
+    pub fn thread_cwd(&self, thread_id: &ThreadId) -> Option<String> {
+        let t = self.threads.get(thread_id)?;
+        match &t.worktree {
+            Some(w) => Some(w.path.clone()),
+            None => self.projects.get(&t.project_id).map(|p| p.root.clone()),
+        }
+    }
+
+    /// The oldest turn of the thread that is queued or running.
+    pub fn open_turn(&self, thread_id: &ThreadId) -> Option<&Turn> {
+        self.turns_of(thread_id).find(|t| t.status.is_open())
+    }
+
+    pub fn activity(&self, thread_id: &ThreadId) -> ThreadActivity {
+        if self.open_turn(thread_id).is_none() {
+            ThreadActivity::Idle
+        } else if self.pending_requests(Some(thread_id)).next().is_some() {
+            ThreadActivity::WaitingOnRequest
+        } else {
+            ThreadActivity::Running
+        }
+    }
+
+    /// A tool-call item already recorded for this provider call id in the thread.
+    pub fn tool_call_item(&self, thread_id: &ThreadId, call_id: &str) -> Option<&Item> {
+        self.items_of(thread_id)
+            .find(|i| matches!(&i.kind, ItemKind::ToolCall { call_id: c, .. } if c == call_id))
+    }
+}

@@ -1,0 +1,119 @@
+# Hermit roadmap: what T3 Code has that Hermit does not
+
+Gap analysis of 2026-11-29 against T3's user docs (`docs/user/*.md`) and the server, web and
+desktop source. [MAP.md](MAP.md) is the record of what is done; this file is the order for what
+is left. Sizes: S ≈ a day, M ≈ a few days, L ≈ a week or two, XL ≈ several weeks. "T3:" points
+at the reference implementation to port.
+
+Order rules: fix what is wrong before adding; build shared foundations before what stands on
+them; daily-driver value before breadth; XL items only on purpose. Each phase ends usable.
+
+## Phase 0: correctness and safety net - done 2026-11-29
+
+All five items shipped: question panel (`RequestKind::Questions`, answers via UI, MCP
+`request_respond decision:answer`, `hermit request answer`), failure/stopped rows in the timeline,
+`hermit-fake-claude` + `tests/engine.rs` (8 end-to-end tests, ~2 s), window driven by real mouse
+input (fixed: settings did not scroll → T3-style sub-pages; picking a thread from Settings did not
+leave Settings), and restart continuation (T3's prompt and 3-in-5-minutes loop guard; queued
+turns are requeued).
+
+<details><summary>Original plan</summary>
+
+
+| # | Item | Size | Why now | T3 |
+|---|---|---|---|---|
+| 0.1 | Agent questions (`AskUserQuestion`) as a question panel, not a tool approval | M | Today approving one gives the agent no answer: a bug, not a gap | `chat/ComposerPendingUserInputPanel.tsx`, Claude adapter question events |
+| 0.2 | Show a failed turn's error in the timeline | S | Failures are invisible ("Worked for …" only) | `MessagesTimeline` error rows |
+| 0.3 | Fake-provider engine test (scripted stdio agent) | M | Every later engine change needs it; turns don't run in CI today | `apps/server/scripts/dev-replay-agent.ts`, `acp-mock-agent.ts` |
+| 0.4 | Drive the window with real mouse input; fix what breaks | S | Menus, rename, delete, Import were never clicked | — |
+| 0.5 | Continue after restart (resume active turns, crash-loop stop) | M | Today a restart fails open turns | `orchestration-v2/RestartContinuation.ts`, `ProviderRuntimeRecoveryService.ts` |
+
+</details>
+
+## Phase 1: daily-driver chat (Claude Code first)
+
+Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
+
+| # | Item | Size | Depends on | T3 |
+|---|---|---|---|---|
+| 1.1 | Provider instances: binary path, env vars, `CLAUDE_CONFIG_DIR`, launch args, install/login status + Refresh | M | — | `provider/ProviderInstanceRegistry*.ts`, `ProviderRegistry.ts`, `ProviderInstallationGate.ts` |
+| 1.2 | Model catalog + effort/speed picker (replaces free-text model); switch model mid-thread | M | 1.1 | `provider/ClaudeModelCatalog.ts`, `model-manifest.json`, `orchestration-v2/modelSwitch.ts` |
+| 1.3 | Auto thread titles + Regenerate (one-shot cheap-model run); reused later for branch and commit text | M | — | `server/textGeneration`, `ThreadTitleRegenerationService.ts` |
+| 1.4 | Plan mode: proposed-plan card with Implement / Refine | M | 0.1 | `chat/ProposedPlanCard.tsx` |
+| 1.5 | Steering (message joins the running turn) + queued-message actions (send now, edit, remove, Resume) | M | 0.3 | `ProviderTurnControlService.ts`, `chat/QueuedRunsControl.tsx` |
+| 1.6 | Composer basics: per-thread drafts, prompt history (↑/↓), stash (Ctrl+S), large paste → attachment | S | — | `composerDraftStore.ts`, `composerPromptHistory.ts`, `useComposerStash.ts` |
+| 1.7 | Slash commands (`/compact`, `/clear`, `/model`) + `$` skills menu; Claude compaction incl. auto/idle | M | 1.1 | `chat/ComposerCommandMenu.tsx`, `provider/Drivers/ClaudeSkills.ts`, `IdleCompaction*.ts` |
+| 1.8 | Image and file attachments (paste, drag, pick; thumbnails; stored outside the workspace) | L | — | `chat/useComposerAttachmentIntake.ts`, `attachmentStore.ts` |
+| 1.9 | Find in thread (Ctrl+F); sidebar pin + reorder; settle/snooze; undo toast | M | — | `chat/ThreadFindBar.tsx`, thread-sidebar.md |
+| 1.10 | Token usage + context meter; usage-limit banner with Resume at reset | M | 1.1 | `ClaudeTurnTokenUsage.ts`, `UsageLimitRecoveryWorker.ts` |
+| 1.11 | Tool-call visibility modes; live streaming output for running commands | S–M | — | `MessagesTimeline.logic.ts`, `CommandOutputPanel.tsx` |
+
+## Phase 2: workspace and git
+
+| # | Item | Size | Depends on | T3 |
+|---|---|---|---|---|
+| 2.1 | Branch toolbar: branch picker, Local/worktree per thread, base branch; semantic worktree branch names | M | 1.3 | `BranchToolbar*.tsx`, `BranchPicker.tsx`, `GitWorkflowService.ts` |
+| 2.2 | Diff sources (uncommitted / vs base branch / commits); split view, whitespace, find in diff | M | — | `CheckpointDiffQuery.ts`, `DiffPanel*.tsx` |
+| 2.3 | Multiple terminals per thread, switching, persistent scrollback, shell override | M | — | `server/terminal/Manager.ts`, `ThreadTerminalDrawer.tsx` |
+| 2.4 | Read `t3.json`: project scripts (setup/dev/test, runOnWorktreeCreate, keybindings) | M | 2.3 | `ProjectSetupScriptRunner.ts`, `T3ProjectFileLoader.ts` |
+| 2.5 | File search + file viewer beside chat | L | — | `WorkspaceSearchIndex.ts`, `web/files/` |
+| 2.6 | Review comments: select diff or file lines → context chips in the composer; cite assistant text | M | 2.2, 2.5 | `web/diffs/`, `AssistantSelectionToolbar.tsx` |
+| 2.7 | Commit / push / open PR through `gh` (GitHub only), AI commit and PR text | L | 1.3 | `GitManager.ts`, `GitActionsControl*.tsx` |
+| 2.8 | Worktree hygiene: cleanup rules, "Delete now", restore missing worktree | M | — | `worktreeRemoval.ts`, `restoreMissingWorktree.ts` |
+| 2.9 | Project settings overrides; pin/archive projects; project icons | M | — | `serverSettings.ts`, `ProjectFaviconResolver.ts` |
+
+## Phase 3: agent platform (the OpenClaw story)
+
+| # | Item | Size | Depends on | T3 |
+|---|---|---|---|---|
+| 3.1 | Inject `mcpServers` / `disabledSkills` into every session, global and per project | M | 1.1 | `mcpServerSecrets.ts`, `ProjectSettingsOverrideSweep.ts` |
+| 3.2 | Secrets store + 1Password `op://` refs + `request_secret` card | M | — | `server/secrets/*`, `SecretRequestRecord` |
+| 3.3 | MCP events: SSE stream + webhook subscriptions to turn/approval milestones (end polling) | M | — | `mcp/McpWebhookTransport.ts`, `server/milestones` |
+| 3.4 | More outside-agent tools: thread search, configure, send attachments, project update/clone, worktree status | M | 1.8 | `mcp/toolkits/*` |
+| 3.5 | In-thread Hermit MCP for running agents + delegated subagents (child threads, other model, worktree, capped mode) | L | 3.1, 0.3 | `OrchestratorMcpService.ts`, `orchestration-v2/Delegated*` |
+| 3.6 | Subagent view (Claude Task children) + child approvals in parent | M | 3.5 | `ProviderSubagentBar.tsx`, `ChildThreadApprovals.tsx` |
+| 3.7 | Scheduled tasks (timer, webhook trigger, dedupe) | L | 3.3 | `server/scheduledTasks`, `scheduling/Scheduler.ts` |
+| 3.8 | PR watch: wake the thread on CI, review comments, merge | M | 2.7, 3.7 | `PullRequestWatchService.ts`, `PullRequestSyncReactor.ts` |
+
+## Phase 4: breadth and polish
+
+| # | Item | Size | T3 |
+|---|---|---|---|
+| 4.1 | More ACP agents (Kiro, Grok, Copilot, Cursor): a spawn command each; ACP Registry with verified installs (L) | S each | `provider/acp/*`, `AcpRegistrySessions.ts` |
+| 4.2 | Usage page (tokens, cost, cache from local logs) + subscription limit windows | L | `server/usage/*` |
+| 4.3 | Appearance: theme picker, manual light/dark, Mermaid and math in Markdown | M | appearance.md |
+| 4.4 | Keybindings editor + JSON file with `when` contexts; F6 area cycling, Ctrl+1..9, F2 rename | M | `keybindings.ts` |
+| 4.5 | Welcome/onboarding: detect agents, sign in, offer the T3 import | M | `routes/welcome.tsx` |
+| 4.6 | Diagnostics (child processes, logs), keep-awake while agents run, `hermit doctor` | M | `server/diagnostics`, `background/KeepAwake.ts` |
+| 4.7 | Side chats (`/side`), multi-model send, scratch threads, triage | M | thread-sidebar.md, triage.md |
+| 4.8 | Provider switch mid-thread with portable context handoff | L | `ProviderSwitchService.ts`, `ContextHandoffService.ts` |
+| 4.9 | i18n (T3's translation catalogs), MSI/winget packaging | M | `apps/web/src/i18n` |
+
+## Phase 5: large items, only on purpose
+
+| Item | Size | Note |
+|---|---|---|
+| Preview browser (WebView2) + dev-server detection + agent `preview_*` tools + element picker | XL | Highest-value item here for web work |
+| PR review page, review guides, stacks; issues (GitHub/Linear/Jira) | XL | Needs 2.7 first |
+| HTML visual replies, MCP Apps UI | L | Needs the webview |
+| Workflows engine | XL | Needs a JS/TS runtime or a redesign |
+| Voice input (local Whisper / cloud STT) | XL | |
+| Multi-repo projects, SnapShots, prompt links, other git hosts | L each | |
+| Codex | M | Deferred (ADR-016); needs a subscription to record |
+
+## Not planned (ADR-001/002)
+
+Remote access, devices and pairing, guest links, T3 Connect/relay, mobile, telemetry, T3's update
+infrastructure, macOS-only features (default browser, APFS checkout cache).
+
+## Why this order
+
+- **Phase 0 before anything:** one shipped behavior is wrong (0.1), and the engine has no
+  automated turn test (0.3), which every engine item after it relies on.
+- **Provider instances (1.1) and text generation (1.3) early:** they are small but sit under
+  model picking, slash commands, compaction, MCP injection, branch names and commit messages.
+- **Chat before git:** T3 users spend most of their time in the thread; the git items mostly
+  reuse pieces from Phase 1 (titles → branch names → commit text).
+- **Agent platform after both:** delegation and scheduling are what make Hermit good for
+  OpenClaw, but they need instances, secrets, attachments and a test harness to be safe.
+- **XL items last and one at a time:** each would stall everything else if started early.

@@ -1,0 +1,1614 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use hermit_core::{
+    Event, ItemId, PermissionMode, Project, ProjectId, ProviderKind, RequestDecision, RequestId,
+    ThreadActivity, ThreadId, Turn, TurnId,
+};
+use hermit_engine::git::FileDiff;
+use hermit_engine::settings::{Settings, Webhook};
+use hermit_engine::terminal::{Key, Modifiers, Screen, Terminal, encode_key};
+use hermit_engine::{Hermit, LaunchThread, ThreadSummary, ThreadView, Update};
+use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
+use rune_kit::diff::{self, DiffState};
+use tokio::runtime::Handle;
+use tokio::sync::broadcast::error::RecvError;
+
+pub(crate) struct StreamingText {
+    pub(crate) thread_id: ThreadId,
+    pub(crate) text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiffScope {
+    pub(crate) thread_id: ThreadId,
+    pub(crate) turn_id: Option<TurnId>,
+}
+
+impl DiffScope {
+    pub(crate) fn key(&self) -> String {
+        match &self.turn_id {
+            Some(turn_id) => format!("turn:{}:{turn_id}", self.thread_id),
+            None => format!("thread:{}", self.thread_id),
+        }
+    }
+}
+
+pub(crate) enum DiffLoad {
+    Loading,
+    Loaded(Arc<Vec<FileDiff>>),
+    Failed(String),
+}
+
+pub(crate) struct DiffCache {
+    pub(crate) signature: String,
+    pub(crate) load: DiffLoad,
+}
+
+pub(crate) struct DiffPanel {
+    pub(crate) scope: DiffScope,
+    pub(crate) selected_file: Option<usize>,
+    pub(crate) view: DiffState,
+}
+
+pub(crate) enum Incoming {
+    Update(Update),
+    ImportFinished(String),
+    Resync,
+    ProjectCreated(Result<ProjectId, String>),
+    ThreadLaunched {
+        result: Result<ThreadId, String>,
+        prompt: String,
+    },
+    RollbackFinished {
+        turn_id: TurnId,
+        result: Result<(), String>,
+    },
+    DiffLoaded {
+        scope: DiffScope,
+        signature: String,
+        result: Result<Vec<FileDiff>, String>,
+    },
+    Failed(String),
+}
+
+/// `<home>/endpoint.json`: where a connected agent finds this Hermit (ADR-012).
+pub(crate) struct EndpointInfo {
+    pub(crate) url: String,
+    pub(crate) token: String,
+}
+
+/// The text fields of the settings page. They save on every change, like T3's settings.
+pub(crate) struct SettingsEdits {
+    pub(crate) model: TextEdit,
+    pub(crate) worktrees: TextEdit,
+    pub(crate) webhook_url: TextEdit,
+    pub(crate) webhook_token: TextEdit,
+}
+
+pub(crate) struct AppState {
+    pub(crate) hermit: Hermit,
+    rt: Handle,
+    sender: Sender<Incoming>,
+    inbox: Option<Receiver<Incoming>>,
+    wake: Waker,
+    pub(crate) projects: Vec<Project>,
+    pub(crate) threads: Vec<ThreadSummary>,
+    pub(crate) selected: Option<ThreadId>,
+    pub(crate) thread: Option<ThreadView>,
+    pub(crate) streaming: BTreeMap<ItemId, StreamingText>,
+    pub(crate) expanded: BTreeSet<String>,
+    /// Answers being composed for agent questions, keyed by `answer_key`.
+    pub(crate) question_answers: std::collections::BTreeMap<String, TextEdit>,
+    pub(crate) draft_project: Option<ProjectId>,
+    pub(crate) permission_mode: PermissionMode,
+    pub(crate) composer: TextEdit,
+    pub(crate) search: TextEdit,
+    pub(crate) add_project_open: bool,
+    pub(crate) project_path: TextEdit,
+    pub(crate) launching: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) rollback_confirm: Option<TurnId>,
+    pub(crate) rollback_in_flight: Option<TurnId>,
+    pub(crate) rollback_error: Option<String>,
+    pub(crate) diffs: BTreeMap<String, DiffCache>,
+    pub(crate) diff_panel: Option<DiffPanel>,
+    pub(crate) terminal_open: bool,
+    pub(crate) terminal_height: f32,
+    pub(crate) terminal_screen: Option<Screen>,
+    terminal_cells: Option<(u16, u16)>,
+    terminal_dirty: bool,
+    pub(crate) settings_open: bool,
+    /// The settings sub-page shown (index into `settings_view::PAGES`).
+    pub(crate) settings_page: usize,
+    pub(crate) settings: Settings,
+    pub(crate) settings_edits: SettingsEdits,
+    pub(crate) settings_error: Option<String>,
+    pub(crate) provider_select_open: bool,
+    pub(crate) permission_select_open: bool,
+    pub(crate) reveal_webhook_token: bool,
+    pub(crate) endpoint: Option<EndpointInfo>,
+    pub(crate) reveal_endpoint_token: bool,
+    pub(crate) archived: Vec<ThreadSummary>,
+    pub(crate) draft_provider: ProviderKind,
+    /// The next new thread works in its own git worktree (T3's "New worktree").
+    pub(crate) draft_worktree: bool,
+    /// The result line of the last "Import from T3 Code".
+    pub(crate) import_status: Option<String>,
+    pub(crate) picker_model: TextEdit,
+    pub(crate) picker_open: bool,
+    pub(crate) header_menu_open: bool,
+    pub(crate) rename: Option<ThreadId>,
+    pub(crate) rename_edit: TextEdit,
+    pub(crate) delete_confirm: Option<ThreadId>,
+    pub(crate) palette_open: bool,
+    pub(crate) palette_query: TextEdit,
+    pub(crate) palette_active: usize,
+}
+
+impl AppState {
+    pub(crate) fn new(hermit: Hermit, rt: Handle) -> Self {
+        let (sender, receiver) = channel();
+        let projects = hermit.list_projects();
+        let threads = hermit.list_threads(None, false);
+        let archived = archived_threads(&hermit);
+        let selected = threads.first().map(|summary| summary.thread.id.clone());
+        let thread = selected.as_ref().and_then(|id| hermit.read_thread(id));
+        let settings = hermit.settings();
+        let permission_mode = settings.default_permission_mode;
+        let draft_provider = settings.default_provider;
+        let mut picker_model = TextEdit::default();
+        picker_model.replace_text(settings.default_model.as_deref().unwrap_or(""));
+        let mut state = Self {
+            hermit,
+            rt,
+            sender,
+            inbox: Some(receiver),
+            wake: Arc::new(|| {}),
+            projects,
+            threads,
+            selected,
+            thread,
+            streaming: BTreeMap::new(),
+            expanded: BTreeSet::from(["sidebar-working".to_owned()]),
+            question_answers: std::collections::BTreeMap::new(),
+            draft_project: None,
+            permission_mode,
+            composer: TextEdit::default(),
+            search: TextEdit::default(),
+            add_project_open: false,
+            project_path: TextEdit::default(),
+            launching: false,
+            error: None,
+            rollback_confirm: None,
+            rollback_in_flight: None,
+            rollback_error: None,
+            diffs: BTreeMap::new(),
+            diff_panel: None,
+            terminal_open: false,
+            terminal_height: 260.0,
+            terminal_screen: None,
+            terminal_cells: None,
+            terminal_dirty: false,
+            settings_open: false,
+            settings_page: 0,
+            settings_edits: SettingsEdits {
+                model: seeded_edit(settings.default_model.as_deref()),
+                worktrees: seeded_edit(
+                    settings
+                        .worktrees_dir
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .as_deref(),
+                ),
+                webhook_url: seeded_edit(settings.webhook.as_ref().map(|hook| hook.url.as_str())),
+                webhook_token: seeded_edit(
+                    settings
+                        .webhook
+                        .as_ref()
+                        .and_then(|hook| hook.token.as_deref()),
+                ),
+            },
+            settings,
+            settings_error: None,
+            provider_select_open: false,
+            permission_select_open: false,
+            reveal_webhook_token: false,
+            endpoint: None,
+            reveal_endpoint_token: false,
+            archived,
+            draft_provider,
+            draft_worktree: false,
+            import_status: None,
+            picker_model,
+            picker_open: false,
+            header_menu_open: false,
+            rename: None,
+            rename_edit: TextEdit::default(),
+            delete_confirm: None,
+            palette_open: false,
+            palette_query: TextEdit::default(),
+            palette_active: 0,
+        };
+        state.refresh_endpoint();
+        if let Some(model) = state
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.summary.thread.model.as_deref())
+        {
+            state.picker_model.replace_text(model);
+        }
+        state.sync_diffs();
+        state
+    }
+
+    pub(crate) fn setup(&mut self, wake: Waker) {
+        self.wake = wake.clone();
+        let mut updates = self.hermit.subscribe();
+        let sender = self.sender.clone();
+        let _subscription = self.rt.spawn(async move {
+            loop {
+                let message = match updates.recv().await {
+                    Ok(update) => Incoming::Update(update),
+                    Err(RecvError::Lagged(_)) => Incoming::Resync,
+                    Err(RecvError::Closed) => break,
+                };
+                if sender.send(message).is_err() {
+                    break;
+                }
+                wake();
+            }
+        });
+    }
+
+    pub(crate) fn poll(&mut self, _clock: f64, tx: &mut Tx) -> bool {
+        let Some(inbox) = self.inbox.take() else {
+            return false;
+        };
+        let mut changed = false;
+        let mut refresh = false;
+        while let Ok(message) = inbox.try_recv() {
+            match message {
+                Incoming::Update(Update::Committed(events)) => {
+                    changed = true;
+                    refresh = true;
+                    for event in events.iter() {
+                        if let Event::TurnsRemoved {
+                            thread_id,
+                            turn_ids,
+                        } = event
+                        {
+                            self.invalidate_turn_diffs(thread_id, turn_ids);
+                        }
+                    }
+                }
+                Incoming::Resync => {
+                    changed = true;
+                    refresh = true;
+                }
+                Incoming::Update(Update::TextDelta {
+                    thread_id,
+                    turn_id: _,
+                    item_id,
+                    text,
+                }) => {
+                    changed = true;
+                    let entry = self
+                        .streaming
+                        .entry(item_id)
+                        .or_insert_with(|| StreamingText {
+                            thread_id,
+                            text: String::new(),
+                        });
+                    entry.text.push_str(&text);
+                }
+                Incoming::Update(Update::Terminal { thread_id }) => {
+                    if self.terminal_open && self.selected.as_ref() == Some(&thread_id) {
+                        self.terminal_dirty = true;
+                    }
+                }
+                Incoming::ProjectCreated(result) => {
+                    changed = true;
+                    match result {
+                        Ok(_) => {
+                            self.add_project_open = false;
+                            self.project_path.replace_text("");
+                            self.error = None;
+                            refresh = true;
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                Incoming::ImportFinished(line) => {
+                    changed = true;
+                    self.import_status = Some(line);
+                }
+                Incoming::ThreadLaunched { result, prompt } => {
+                    changed = true;
+                    self.launching = false;
+                    match result {
+                        Ok(thread_id) => {
+                            self.selected = Some(thread_id);
+                            self.draft_project = None;
+                            self.error = None;
+                            refresh = true;
+                        }
+                        Err(error) => {
+                            if self.composer.text.is_empty() {
+                                self.composer.replace_text(prompt);
+                            }
+                            self.error = Some(error);
+                        }
+                    }
+                }
+                Incoming::RollbackFinished { turn_id, result } => {
+                    changed = true;
+                    self.rollback_in_flight = None;
+                    match result {
+                        Ok(()) => {
+                            self.rollback_confirm = None;
+                            self.rollback_error = None;
+                        }
+                        Err(error) => {
+                            self.rollback_confirm = Some(turn_id);
+                            self.rollback_error = Some(error);
+                        }
+                    }
+                }
+                Incoming::DiffLoaded {
+                    scope,
+                    signature,
+                    result,
+                } => {
+                    let key = scope.key();
+                    if self
+                        .diffs
+                        .get(&key)
+                        .is_some_and(|cache| cache.signature == signature)
+                    {
+                        changed = true;
+                        let load = match result {
+                            Ok(files) => DiffLoad::Loaded(Arc::new(files)),
+                            Err(error) => DiffLoad::Failed(error),
+                        };
+                        self.diffs.insert(
+                            key,
+                            DiffCache {
+                                signature: signature.clone(),
+                                load,
+                            },
+                        );
+                        if self
+                            .diff_panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.scope == scope)
+                        {
+                            self.rebuild_panel_diff(tx);
+                        }
+                    }
+                }
+                Incoming::Failed(error) => {
+                    changed = true;
+                    self.error = Some(error);
+                }
+            }
+        }
+        self.inbox = Some(inbox);
+        if refresh {
+            self.refresh();
+        }
+        if self.terminal_dirty {
+            self.terminal_dirty = false;
+            self.refresh_terminal_snapshot();
+            changed = true;
+        }
+        changed
+    }
+
+    fn refresh(&mut self) {
+        self.projects = self.hermit.list_projects();
+        self.threads = self.hermit.list_threads(None, false);
+        self.archived = archived_threads(&self.hermit);
+        self.thread = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.hermit.read_thread(id));
+        if self.selected.is_some() && self.thread.is_none() {
+            self.selected = None;
+            self.terminal_screen = None;
+        }
+        if let Some(thread) = &self.thread {
+            self.streaming.retain(|item_id, stream| {
+                stream.thread_id != thread.summary.thread.id
+                    || !thread.items.iter().any(|item| &item.id == item_id)
+            });
+        }
+        self.sync_diffs();
+    }
+
+    fn invalidate_turn_diffs(&mut self, thread_id: &ThreadId, turn_ids: &[TurnId]) {
+        for turn_id in turn_ids {
+            let scope = DiffScope {
+                thread_id: thread_id.clone(),
+                turn_id: Some(turn_id.clone()),
+            };
+            self.diffs.remove(&scope.key());
+        }
+        if self.diff_panel.as_ref().is_some_and(|panel| {
+            panel.scope.thread_id == *thread_id
+                && panel
+                    .scope
+                    .turn_id
+                    .as_ref()
+                    .is_some_and(|turn_id| turn_ids.contains(turn_id))
+        }) {
+            self.diff_panel = None;
+        }
+    }
+
+    pub(crate) fn select_thread(&mut self, thread_id: ThreadId, tx: &mut Tx) {
+        // Picking a thread navigates to it, as in T3, even from the settings page.
+        self.settings_open = false;
+        self.selected = Some(thread_id);
+        self.draft_project = None;
+        self.thread = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.hermit.read_thread(id));
+        self.diff_panel = None;
+        self.terminal_cells = None;
+        self.error = None;
+        self.rollback_confirm = None;
+        self.rollback_error = None;
+        self.rename = None;
+        self.sync_diffs();
+        if let Some(model) = self
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.summary.thread.model.as_deref())
+        {
+            self.picker_model.replace_text(model);
+        }
+        if self.terminal_open {
+            self.open_selected_terminal();
+        }
+        tx.scroll_to_bottom_instant("timeline");
+    }
+
+    pub(crate) fn new_thread(&mut self, project_id: ProjectId) {
+        self.settings_open = false;
+        self.selected = None;
+        self.thread = None;
+        self.draft_project = Some(project_id);
+        self.diff_panel = None;
+        self.terminal_screen = None;
+        self.error = None;
+        self.rollback_confirm = None;
+        self.rollback_error = None;
+        self.rename = None;
+        // A fresh draft starts from the saved defaults, as T3's composer does.
+        self.draft_provider = self.settings.default_provider;
+        self.permission_mode = self.settings.default_permission_mode;
+        self.picker_model
+            .replace_text(self.settings.default_model.as_deref().unwrap_or(""));
+    }
+
+    /// Where a new thread goes when nothing is drafted: the current thread's project, else the
+    /// first one.
+    pub(crate) fn default_project(&self) -> Option<ProjectId> {
+        self.draft_project
+            .clone()
+            .or_else(|| {
+                self.thread
+                    .as_ref()
+                    .map(|thread| thread.summary.thread.project_id.clone())
+            })
+            .or_else(|| {
+                self.selected.as_ref().and_then(|selected| {
+                    self.threads
+                        .iter()
+                        .chain(self.archived.iter())
+                        .find(|summary| &summary.thread.id == selected)
+                        .map(|summary| summary.thread.project_id.clone())
+                })
+            })
+            .or_else(|| self.projects.first().map(|project| project.id.clone()))
+    }
+
+    /// The sidebar's compose action: draft a thread in the most likely project.
+    pub(crate) fn start_new_thread(&mut self) {
+        if let Some(project_id) = self.default_project() {
+            self.new_thread(project_id);
+        } else {
+            self.add_project_open = true;
+        }
+    }
+
+    pub(crate) fn toggle_expanded(&mut self, key: String) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+    }
+
+    pub(crate) fn create_project(&mut self) {
+        let root = self.project_path.text.trim().to_owned();
+        if root.is_empty() {
+            self.error = Some("Enter a folder path for the project.".into());
+            return;
+        }
+        let name = Path::new(&root)
+            .file_name()
+            .and_then(|part| part.to_str())
+            .filter(|part| !part.is_empty())
+            .unwrap_or(&root)
+            .to_owned();
+        let hermit = self.hermit.clone();
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        self.error = None;
+        let _operation = self.rt.spawn(async move {
+            let result = hermit
+                .create_project(&name, &root)
+                .await
+                .map_err(|error| error.to_string());
+            if sender.send(Incoming::ProjectCreated(result)).is_ok() {
+                wake();
+            }
+        });
+    }
+
+    pub(crate) fn send_composer(&mut self) {
+        let prompt = self.composer.text.clone();
+        if prompt.trim().is_empty() || self.launching {
+            return;
+        }
+        self.composer.replace_text("");
+        self.error = None;
+        if let Some(thread_id) = self.selected.clone() {
+            let hermit = self.hermit.clone();
+            self.spawn_unit(async move {
+                hermit
+                    .send(&thread_id, &prompt)
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+            return;
+        }
+        let Some(project_id) = self.draft_project.clone() else {
+            self.composer.replace_text(prompt);
+            return;
+        };
+        self.launching = true;
+        let hermit = self.hermit.clone();
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let permission_mode = self.permission_mode;
+        let provider = self.draft_provider;
+        let model = self.picker_model_value();
+        let worktree = self
+            .draft_worktree
+            .then(hermit_engine::NewWorktree::default);
+        let _operation = self.rt.spawn(async move {
+            let result = hermit
+                .launch_thread_in(
+                    LaunchThread {
+                        project_id,
+                        title: String::new(),
+                        provider,
+                        model,
+                        permission_mode,
+                        prompt: Some(prompt.clone()),
+                    },
+                    worktree,
+                )
+                .await
+                .map(|(thread_id, _)| thread_id)
+                .map_err(|error| error.to_string());
+            if sender
+                .send(Incoming::ThreadLaunched { result, prompt })
+                .is_ok()
+            {
+                wake();
+            }
+        });
+    }
+
+    pub(crate) fn interrupt(&mut self) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        let hermit = self.hermit.clone();
+        self.spawn_unit(async move {
+            hermit
+                .interrupt(&thread_id)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    pub(crate) fn can_rollback(&self, turn_id: &TurnId) -> bool {
+        self.rollback_in_flight.is_none()
+            && !self.is_running()
+            && self.thread.as_ref().is_some_and(|thread| {
+                thread
+                    .turns
+                    .iter()
+                    .any(|turn| &turn.id == turn_id && turn.checkpoint_before.is_some())
+            })
+    }
+
+    pub(crate) fn request_rollback(&mut self, turn_id: TurnId) {
+        if self.can_rollback(&turn_id) {
+            self.rollback_confirm = Some(turn_id);
+            self.rollback_error = None;
+        }
+    }
+
+    pub(crate) fn cancel_rollback(&mut self) {
+        if self.rollback_in_flight.is_none() {
+            self.rollback_confirm = None;
+            self.rollback_error = None;
+        }
+    }
+
+    pub(crate) fn rollback(&mut self) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        let Some(turn_id) = self.rollback_confirm.clone() else {
+            return;
+        };
+        if !self.can_rollback(&turn_id) {
+            return;
+        }
+        self.rollback_in_flight = Some(turn_id.clone());
+        self.rollback_error = None;
+        let hermit = self.hermit.clone();
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let _operation = self.rt.spawn(async move {
+            let result = hermit
+                .rollback(&thread_id, &turn_id)
+                .await
+                .map_err(|error| error.to_string());
+            if sender
+                .send(Incoming::RollbackFinished { turn_id, result })
+                .is_ok()
+            {
+                wake();
+            }
+        });
+    }
+
+    /// The key of one question's draft answer.
+    pub(crate) fn answer_key(request_id: &RequestId, question: &str) -> String {
+        format!("{request_id}\u{1f}{question}")
+    }
+
+    pub(crate) fn answer_text(&self, request_id: &RequestId, question: &str) -> String {
+        self.question_answers
+            .get(&Self::answer_key(request_id, question))
+            .map(|t| t.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Picks an option. Multi-select questions toggle the label in a ", "-separated list.
+    pub(crate) fn choose_option(
+        &mut self,
+        request_id: &RequestId,
+        question: &str,
+        label: &str,
+        multi: bool,
+    ) {
+        let edit = self
+            .question_answers
+            .entry(Self::answer_key(request_id, question))
+            .or_default();
+        let next = if multi {
+            let mut picked: Vec<String> = edit
+                .text
+                .split(", ")
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            match picked.iter().position(|p| p == label) {
+                Some(i) => {
+                    picked.remove(i);
+                }
+                None => picked.push(label.to_owned()),
+            }
+            picked.join(", ")
+        } else {
+            label.to_owned()
+        };
+        edit.replace_text(&next);
+    }
+
+    /// Sends every drafted answer of a questions request.
+    pub(crate) fn submit_answers(&mut self, request_id: RequestId, questions: Vec<String>) {
+        let answers = questions
+            .iter()
+            .map(|q| {
+                (
+                    q.clone(),
+                    self.answer_text(&request_id, q).trim().to_owned(),
+                )
+            })
+            .collect();
+        self.question_answers
+            .retain(|k, _| !k.starts_with(&format!("{request_id}\u{1f}")));
+        self.respond(request_id, RequestDecision::Answer { answers });
+    }
+
+    pub(crate) fn respond(&mut self, request_id: RequestId, decision: RequestDecision) {
+        let hermit = self.hermit.clone();
+        self.spawn_unit(async move {
+            hermit
+                .respond(&request_id, decision)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    pub(crate) fn toggle_diff_panel(&mut self, tx: &mut Tx) {
+        if self.diff_panel.is_some() {
+            self.diff_panel = None;
+            return;
+        }
+        self.open_diff(None, None, tx);
+    }
+
+    pub(crate) fn open_diff(
+        &mut self,
+        turn_id: Option<TurnId>,
+        selected_file: Option<usize>,
+        tx: &mut Tx,
+    ) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        let scope = DiffScope { thread_id, turn_id };
+        self.diff_panel = Some(DiffPanel {
+            scope: scope.clone(),
+            selected_file,
+            view: DiffState::default(),
+        });
+        self.rebuild_panel_diff(tx);
+        if let Some(signature) = self.signature_for_scope(&scope) {
+            self.ensure_diff(scope, signature, false);
+        }
+    }
+
+    pub(crate) fn close_diff_panel(&mut self) {
+        self.diff_panel = None;
+    }
+
+    pub(crate) fn retry_diff(&mut self) {
+        let Some(scope) = self.diff_panel.as_ref().map(|panel| panel.scope.clone()) else {
+            return;
+        };
+        if let Some(signature) = self.signature_for_scope(&scope) {
+            self.ensure_diff(scope, signature, true);
+        }
+    }
+
+    pub(crate) fn select_diff_file(&mut self, file: usize, tx: &mut Tx) {
+        if let Some(panel) = &mut self.diff_panel {
+            panel.selected_file = Some(file);
+            panel.view.scroll_to_file(file, tx);
+        }
+    }
+
+    pub(crate) fn panel_files(&self) -> Option<Arc<Vec<FileDiff>>> {
+        let panel = self.diff_panel.as_ref()?;
+        match &self.diffs.get(&panel.scope.key())?.load {
+            DiffLoad::Loaded(files) => Some(files.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn turn_diff(&self, turn_id: &TurnId) -> Option<&DiffCache> {
+        let scope = DiffScope {
+            thread_id: self.selected.clone()?,
+            turn_id: Some(turn_id.clone()),
+        };
+        self.diffs.get(&scope.key())
+    }
+
+    fn rebuild_panel_diff(&mut self, tx: &mut Tx) {
+        let files = self.panel_files();
+        let patches = files.as_deref().map(|files| {
+            files
+                .iter()
+                .map(|file| file.patch.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        if let Some(panel) = &mut self.diff_panel {
+            panel.view = DiffState::new(diff::parse(patches.as_deref().unwrap_or("")));
+            if let Some(file) = panel.selected_file {
+                panel.view.scroll_to_file(file, tx);
+            }
+        }
+    }
+
+    fn sync_diffs(&mut self) {
+        let mut requests = Vec::new();
+        if let Some(thread) = &self.thread {
+            for turn in thread.turns.iter().filter(|turn| {
+                !turn.status.is_open()
+                    && turn.checkpoint_before.is_some()
+                    && turn.checkpoint_after.is_some()
+            }) {
+                let scope = DiffScope {
+                    thread_id: turn.thread_id.clone(),
+                    turn_id: Some(turn.id.clone()),
+                };
+                if let Some(signature) = turn_signature(turn) {
+                    requests.push((scope, signature));
+                }
+            }
+        }
+        if let Some(scope) = self.diff_panel.as_ref().map(|panel| panel.scope.clone())
+            && let Some(signature) = self.signature_for_scope(&scope)
+        {
+            requests.push((scope, signature));
+        }
+        for (scope, signature) in requests {
+            self.ensure_diff(scope, signature, false);
+        }
+    }
+
+    fn signature_for_scope(&self, scope: &DiffScope) -> Option<String> {
+        let thread = self.thread.as_ref()?;
+        if thread.summary.thread.id != scope.thread_id {
+            return None;
+        }
+        match &scope.turn_id {
+            Some(turn_id) => thread
+                .turns
+                .iter()
+                .find(|turn| &turn.id == turn_id)
+                .and_then(turn_signature),
+            None => {
+                let mut signatures = thread
+                    .turns
+                    .iter()
+                    .filter_map(turn_signature)
+                    .collect::<Vec<_>>();
+                if signatures.is_empty() {
+                    None
+                } else {
+                    signatures.sort();
+                    Some(signatures.join("|"))
+                }
+            }
+        }
+    }
+
+    fn ensure_diff(&mut self, scope: DiffScope, signature: String, force: bool) {
+        let key = scope.key();
+        if !force
+            && self
+                .diffs
+                .get(&key)
+                .is_some_and(|cache| cache.signature == signature)
+        {
+            return;
+        }
+        self.diffs.insert(
+            key.clone(),
+            DiffCache {
+                signature: signature.clone(),
+                load: DiffLoad::Loading,
+            },
+        );
+        let hermit = self.hermit.clone();
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let _operation = self.rt.spawn(async move {
+            let result = hermit
+                .diff(&scope.thread_id, scope.turn_id.as_ref())
+                .await
+                .map_err(|error| error.to_string());
+            if sender
+                .send(Incoming::DiffLoaded {
+                    scope,
+                    signature,
+                    result,
+                })
+                .is_ok()
+            {
+                wake();
+            }
+        });
+    }
+
+    pub(crate) fn toggle_terminal(&mut self, tx: &mut Tx) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.terminal_open = !self.terminal_open;
+        if self.terminal_open {
+            self.open_selected_terminal();
+            tx.focus("terminal-input", false);
+        } else {
+            tx.focus("composer", false);
+        }
+    }
+
+    pub(crate) fn hide_terminal(&mut self, tx: &mut Tx) {
+        self.terminal_open = false;
+        tx.focus("composer", false);
+    }
+
+    fn open_selected_terminal(&mut self) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        match self.hermit.open_terminal(&thread_id, 120, 30) {
+            Ok(terminal) => {
+                self.terminal_screen = Some(terminal.snapshot());
+                self.terminal_cells = None;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn refresh_terminal_snapshot(&mut self) {
+        self.terminal_screen = self
+            .selected
+            .as_ref()
+            .and_then(|thread_id| self.hermit.terminal(thread_id))
+            .map(|terminal| terminal.snapshot());
+    }
+
+    fn selected_terminal(&self) -> Option<Arc<Terminal>> {
+        self.hermit.terminal(self.selected.as_ref()?)
+    }
+
+    pub(crate) fn resize_terminal(&mut self, cols: u16, rows: u16) -> bool {
+        if self.terminal_cells == Some((cols, rows)) {
+            return false;
+        }
+        self.terminal_cells = Some((cols, rows));
+        if let Some(terminal) = self.selected_terminal() {
+            if let Err(error) = terminal.resize(cols, rows) {
+                self.error = Some(error.to_string());
+            }
+            self.terminal_screen = Some(terminal.snapshot());
+        }
+        true
+    }
+
+    pub(crate) fn scroll_terminal(&mut self, delta: f32) -> bool {
+        let Some(terminal) = self.selected_terminal() else {
+            return false;
+        };
+        if delta == 0.0 {
+            return true;
+        }
+        let lines = if delta.abs() < 1.0 {
+            delta.signum() as i32
+        } else {
+            (delta / 18.0).round() as i32
+        };
+        terminal.scroll(lines);
+        self.terminal_screen = Some(terminal.snapshot());
+        true
+    }
+
+    pub(crate) fn paste_terminal(&mut self, text: &str) {
+        if let Some(terminal) = self.selected_terminal()
+            && let Err(error) = terminal.write(text.as_bytes())
+        {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    pub(crate) fn terminal_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let backtick = matches!(&event.key, RuneKey::Text(text) if text == "`")
+            || matches!(&event.key, RuneKey::Command('`'));
+        if backtick && (event.mods.ctrl || event.mods.cmd) {
+            return false;
+        }
+        let Some(terminal) = self.selected_terminal() else {
+            return false;
+        };
+        if event.is_command('v') || (event.mods.shift && matches!(event.key, RuneKey::Insert)) {
+            tx.request_paste();
+            return true;
+        }
+        let modifiers = Modifiers {
+            shift: event.mods.shift,
+            ctrl: event.mods.ctrl || (cfg!(not(target_os = "macos")) && event.mods.cmd),
+            alt: event.mods.alt,
+            super_key: event.mods.logo,
+        };
+        let app_cursor = terminal.app_cursor();
+        let bytes = match &event.key {
+            RuneKey::Text(text) if !modifiers.ctrl && !modifiers.alt && !modifiers.super_key => {
+                text.as_bytes().to_vec()
+            }
+            RuneKey::Text(text) if text.chars().count() == 1 => encode_key(
+                Key::Char(text.chars().next().unwrap_or('\0')),
+                modifiers,
+                app_cursor,
+            ),
+            RuneKey::Command(character) => encode_key(Key::Char(*character), modifiers, app_cursor),
+            RuneKey::Enter => encode_key(Key::Enter, modifiers, app_cursor),
+            RuneKey::Backspace => encode_key(Key::Backspace, modifiers, app_cursor),
+            RuneKey::Delete => encode_key(Key::Delete, modifiers, app_cursor),
+            RuneKey::Left => encode_key(Key::Left, modifiers, app_cursor),
+            RuneKey::Right => encode_key(Key::Right, modifiers, app_cursor),
+            RuneKey::Up => encode_key(Key::Up, modifiers, app_cursor),
+            RuneKey::Down => encode_key(Key::Down, modifiers, app_cursor),
+            RuneKey::Home => encode_key(Key::Home, modifiers, app_cursor),
+            RuneKey::End => encode_key(Key::End, modifiers, app_cursor),
+            RuneKey::PageUp => encode_key(Key::PageUp, modifiers, app_cursor),
+            RuneKey::PageDown => encode_key(Key::PageDown, modifiers, app_cursor),
+            RuneKey::Insert => encode_key(Key::Insert, modifiers, app_cursor),
+            RuneKey::Escape => encode_key(Key::Escape, modifiers, app_cursor),
+            RuneKey::Tab => encode_key(Key::Tab, modifiers, app_cursor),
+            RuneKey::Function(number) => encode_key(Key::F(*number), modifiers, app_cursor),
+            _ => return false,
+        };
+        if bytes.is_empty() {
+            return true;
+        }
+        match terminal.write(&bytes) {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                true
+            }
+        }
+    }
+
+    // ---- Settings (ADR-007: a UI capability, saved on change as T3's settings route does). ----
+
+    pub(crate) fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.refresh_endpoint();
+    }
+
+    pub(crate) fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.provider_select_open = false;
+        self.permission_select_open = false;
+    }
+
+    pub(crate) fn toggle_settings(&mut self) {
+        if self.settings_open {
+            self.close_settings();
+        } else {
+            self.open_settings();
+        }
+    }
+
+    fn refresh_endpoint(&mut self) {
+        self.endpoint = None;
+        let Ok(bytes) = std::fs::read(self.hermit.config().home.join("endpoint.json")) else {
+            return;
+        };
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return;
+        };
+        let port = value
+            .get("port")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let Some(token) = value.get("token").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+        if (1..=u64::from(u16::MAX)).contains(&port) {
+            self.endpoint = Some(EndpointInfo {
+                url: format!("http://127.0.0.1:{port}/mcp"),
+                token: token.to_owned(),
+            });
+        }
+    }
+
+    fn webhook_from_edits(&self) -> Option<Webhook> {
+        let url = self.settings_edits.webhook_url.text.trim().to_owned();
+        if url.is_empty() {
+            return None;
+        }
+        Some(Webhook {
+            url,
+            token: non_empty(self.settings_edits.webhook_token.text.trim()),
+            on_idle: self
+                .settings
+                .webhook
+                .as_ref()
+                .is_none_or(|hook| hook.on_idle),
+            on_waiting: self
+                .settings
+                .webhook
+                .as_ref()
+                .is_none_or(|hook| hook.on_waiting),
+        })
+    }
+
+    /// Folds the text fields into the saved settings and writes them at once.
+    pub(crate) fn save_settings(&mut self) {
+        self.settings.default_model = non_empty(self.settings_edits.model.text.trim());
+        self.settings.worktrees_dir =
+            non_empty(self.settings_edits.worktrees.text.trim()).map(std::path::PathBuf::from);
+        self.settings.webhook = self.webhook_from_edits();
+        match self.hermit.update_settings(self.settings.clone()) {
+            Ok(()) => self.settings_error = None,
+            Err(error) => self.settings_error = Some(error.to_string()),
+        }
+    }
+
+    pub(crate) fn set_default_provider(&mut self, kind: ProviderKind) {
+        self.settings.default_provider = kind;
+        if !hermit_engine::provider::capabilities(kind)
+            .permission_modes
+            .contains(&self.settings.default_permission_mode)
+        {
+            self.settings.default_permission_mode = PermissionMode::Supervised;
+        }
+        self.save_settings();
+    }
+
+    pub(crate) fn set_default_permission(&mut self, mode: PermissionMode) {
+        self.settings.default_permission_mode = mode;
+        self.save_settings();
+    }
+
+    pub(crate) fn toggle_webhook_idle(&mut self) {
+        self.toggle_webhook_flag(true);
+    }
+
+    pub(crate) fn toggle_webhook_waiting(&mut self) {
+        self.toggle_webhook_flag(false);
+    }
+
+    fn toggle_webhook_flag(&mut self, idle: bool) {
+        match &mut self.settings.webhook {
+            Some(hook) => {
+                if idle {
+                    hook.on_idle = !hook.on_idle;
+                } else {
+                    hook.on_waiting = !hook.on_waiting;
+                }
+            }
+            None => {
+                let url = self.settings_edits.webhook_url.text.trim().to_owned();
+                if url.is_empty() {
+                    self.settings_error = Some("Enter a webhook URL first.".into());
+                    return;
+                }
+                // Both notices start on, matching a freshly written settings.json.
+                self.settings.webhook = Some(Webhook {
+                    url,
+                    token: non_empty(self.settings_edits.webhook_token.text.trim()),
+                    on_idle: true,
+                    on_waiting: true,
+                });
+                self.settings_error = None;
+            }
+        }
+        self.save_settings();
+    }
+
+    // ---- The composer's provider/model/permission picker. ----
+
+    pub(crate) fn toggle_picker(&mut self) {
+        self.picker_open = !self.picker_open;
+    }
+
+    pub(crate) fn set_draft_provider(&mut self, kind: ProviderKind) {
+        self.draft_provider = kind;
+        if !hermit_engine::provider::capabilities(kind)
+            .permission_modes
+            .contains(&self.permission_mode)
+        {
+            self.permission_mode = PermissionMode::Supervised;
+        }
+    }
+
+    pub(crate) fn set_permission_mode(&mut self, mode: PermissionMode) {
+        self.permission_mode = mode;
+    }
+
+    pub(crate) fn picker_model_value(&self) -> Option<String> {
+        non_empty(self.picker_model.text.trim())
+    }
+
+    /// Applies the picker to the open thread. The provider is fixed once a thread exists, so
+    /// only the model and permission mode travel.
+    pub(crate) fn apply_thread_settings(&mut self, mode: Option<PermissionMode>) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let thread_id = thread.summary.thread.id.clone();
+        let model = self.picker_model_value();
+        let permission_mode = mode.unwrap_or(thread.summary.thread.permission_mode);
+        let hermit = self.hermit.clone();
+        self.spawn_unit(async move {
+            hermit
+                .set_thread_settings(&thread_id, model, permission_mode)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    // ---- Thread actions (rename, archive, delete). ----
+
+    pub(crate) fn start_rename(&mut self, thread_id: ThreadId, tx: &mut Tx) {
+        let title = self
+            .threads
+            .iter()
+            .chain(self.archived.iter())
+            .find(|summary| summary.thread.id == thread_id)
+            .map(|summary| summary.thread.title.clone())
+            .unwrap_or_default();
+        self.rename_edit.replace_text(&title);
+        self.rename = Some(thread_id);
+        self.header_menu_open = false;
+        tx.focus_when_shown("rename-input", true);
+    }
+
+    pub(crate) fn cancel_rename(&mut self) {
+        self.rename = None;
+    }
+
+    pub(crate) fn commit_rename(&mut self) {
+        let Some(thread_id) = self.rename.take() else {
+            return;
+        };
+        let Some(title) = non_empty(self.rename_edit.text.trim()) else {
+            return;
+        };
+        let hermit = self.hermit.clone();
+        self.spawn_unit(async move {
+            hermit
+                .rename_thread(&thread_id, &title)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    pub(crate) fn archive_thread(&mut self, thread_id: ThreadId) {
+        let hermit = self.hermit.clone();
+        self.header_menu_open = false;
+        // The engine refuses while the thread runs; the error lands in the banner.
+        self.spawn_unit(async move {
+            hermit
+                .set_archived(&thread_id, true)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    pub(crate) fn unarchive_thread(&mut self, thread_id: ThreadId) {
+        let hermit = self.hermit.clone();
+        self.header_menu_open = false;
+        self.spawn_unit(async move {
+            hermit
+                .set_archived(&thread_id, false)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    pub(crate) fn request_delete(&mut self, thread_id: ThreadId) {
+        self.header_menu_open = false;
+        self.delete_confirm = Some(thread_id);
+    }
+
+    pub(crate) fn cancel_delete(&mut self) {
+        self.delete_confirm = None;
+    }
+
+    pub(crate) fn delete_thread(&mut self) {
+        let Some(thread_id) = self.delete_confirm.take() else {
+            return;
+        };
+        let hermit = self.hermit.clone();
+        self.spawn_unit(async move {
+            hermit
+                .delete_thread(&thread_id)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    // ---- Command palette. ----
+
+    pub(crate) fn toggle_palette(&mut self, tx: &mut Tx) {
+        if self.palette_open {
+            self.close_palette(tx);
+        } else {
+            self.palette_open = true;
+            self.palette_query.replace_text("");
+            self.palette_active = 0;
+            tx.focus_when_shown("palette-input", true);
+        }
+    }
+
+    pub(crate) fn close_palette(&mut self, tx: &mut Tx) {
+        if !self.palette_open {
+            return;
+        }
+        self.palette_open = false;
+        if !self.settings_open && (self.selected.is_some() || self.draft_project.is_some()) {
+            tx.focus("composer", false);
+        }
+    }
+
+    pub(crate) fn palette_reset_active(&mut self) {
+        self.palette_active = 0;
+    }
+
+    pub(crate) fn palette_move(&mut self, down: bool) {
+        let count = crate::palette::filtered(self).len();
+        if count == 0 {
+            return;
+        }
+        self.palette_active = if down {
+            (self.palette_active + 1).min(count - 1)
+        } else {
+            self.palette_active.saturating_sub(1)
+        };
+    }
+
+    pub(crate) fn palette_execute(&mut self, tx: &mut Tx) {
+        let Some(entry) = crate::palette::filtered(self)
+            .into_iter()
+            .nth(self.palette_active)
+        else {
+            return;
+        };
+        self.palette_open = false;
+        match entry.target {
+            crate::palette::PaletteTarget::Action(action) => self.run_action(action, tx),
+            crate::palette::PaletteTarget::Thread(thread_id) => self.select_thread(thread_id, tx),
+            crate::palette::PaletteTarget::Project(project_id) => self.new_thread(project_id),
+        }
+    }
+
+    /// Runs a named action, shared by the palette and the keybindings.
+    pub(crate) fn run_action(&mut self, action: crate::palette::PaletteAction, tx: &mut Tx) {
+        use crate::palette::PaletteAction;
+        match action {
+            PaletteAction::NewThread => self.start_new_thread(),
+            PaletteAction::AddProject => self.add_project_open = true,
+            PaletteAction::ToggleTerminal => self.toggle_terminal(tx),
+            PaletteAction::ToggleDiff => self.toggle_diff_panel(tx),
+            PaletteAction::ToggleSettings => self.toggle_settings(),
+            PaletteAction::ArchiveCurrent => {
+                if let Some(thread_id) = self.selected.clone() {
+                    self.archive_thread(thread_id);
+                }
+            }
+            PaletteAction::UnarchiveCurrent => {
+                if let Some(thread_id) = self.selected.clone() {
+                    self.unarchive_thread(thread_id);
+                }
+            }
+            PaletteAction::DeleteCurrent => {
+                if let Some(thread_id) = self.selected.clone() {
+                    self.request_delete(thread_id);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let backtick = matches!(&event.key, RuneKey::Text(text) if text == "`")
+            || matches!(&event.key, RuneKey::Command('`'));
+        if backtick && (event.mods.ctrl || event.mods.cmd) {
+            self.toggle_terminal(tx);
+            return true;
+        }
+        // T3's default keybindings (packages/shared/src/keybindings.ts), registered only where
+        // Hermit has the feature: palette, terminal, diff, new thread and the model picker.
+        if event.mods.ctrl || event.mods.cmd {
+            let character = match &event.key {
+                RuneKey::Text(text) => text.chars().next(),
+                RuneKey::Command(character) => Some(*character),
+                _ => None,
+            };
+            let handled = match (character, event.mods.shift) {
+                (Some('k'), _) => {
+                    self.toggle_palette(tx);
+                    true
+                }
+                (Some('j'), false) => {
+                    self.toggle_terminal(tx);
+                    true
+                }
+                (Some('d'), false) => {
+                    self.toggle_diff_panel(tx);
+                    true
+                }
+                (Some('n'), false) | (Some('o'), true) => {
+                    self.start_new_thread();
+                    true
+                }
+                (Some('m'), true) | (Some('a'), true) => {
+                    if self.selected.is_some() || self.draft_project.is_some() {
+                        self.picker_open = true;
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                return true;
+            }
+        }
+        self.diff_panel.is_some()
+            && self
+                .diff_panel
+                .as_mut()
+                .is_some_and(|panel| panel.view.key(event, tx))
+    }
+
+    fn spawn_unit(&self, operation: impl Future<Output = Result<(), String>> + Send + 'static) {
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let _operation = self.rt.spawn(async move {
+            if let Err(error) = operation.await
+                && sender.send(Incoming::Failed(error)).is_ok()
+            {
+                wake();
+            }
+        });
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| thread.summary.activity != ThreadActivity::Idle)
+    }
+
+    pub(crate) fn can_send(&self) -> bool {
+        !self.launching
+            && !self.composer.text.trim().is_empty()
+            && (self.selected.is_some() || self.draft_project.is_some())
+    }
+}
+
+fn turn_signature(turn: &Turn) -> Option<String> {
+    let before = turn.checkpoint_before.as_ref()?;
+    let after = turn
+        .checkpoint_after
+        .as_ref()
+        .map(|checkpoint| checkpoint.commit.as_str())
+        .unwrap_or("working-tree");
+    Some(format!("{}:{after}", before.commit))
+}
+
+/// The archived half of `list_threads(None, true)`, oldest last.
+fn archived_threads(hermit: &Hermit) -> Vec<ThreadSummary> {
+    hermit
+        .list_threads(None, true)
+        .into_iter()
+        .filter(|summary| summary.thread.archived)
+        .collect()
+}
+
+fn seeded_edit(value: Option<&str>) -> TextEdit {
+    let mut edit = TextEdit::default();
+    edit.replace_text(value.unwrap_or(""));
+    edit
+}
+
+/// `Some(trimmed)` unless the text is blank; blank means "provider default" in the settings.
+fn non_empty(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+impl AppState {
+    /// Imports T3 Code's threads (a copy of its database) and reports the counts.
+    pub(crate) fn import_t3(&mut self) {
+        self.import_status = Some("Importing…".into());
+        let hermit = self.hermit.clone();
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let _operation = self.rt.spawn(async move {
+            let line = match hermit.import_t3(None).await {
+                Ok(s) => format!(
+                    "Imported {} projects, {} threads, {} turns ({} items). {} rows T3 had that Hermit cannot show were skipped.",
+                    s.projects, s.threads, s.turns, s.items, s.skipped_in_source
+                ),
+                Err(error) => format!("Import failed: {error}"),
+            };
+            if sender.send(Incoming::ImportFinished(line)).is_ok() {
+                wake();
+            }
+        });
+    }
+}
+
+impl AppState {
+    /// A thread's actions from the sidebar context menu or the header "…" menu.
+    pub(crate) fn thread_menu_pick(
+        &mut self,
+        thread_id: ThreadId,
+        picked: Option<&str>,
+        tx: &mut Tx,
+    ) {
+        match picked {
+            Some("rename") => self.start_rename(thread_id, tx),
+            Some("archive") => self.archive_thread(thread_id),
+            Some("unarchive") => self.unarchive_thread(thread_id),
+            Some("fork") => self.fork_thread(thread_id),
+            Some("delete") => self.request_delete(thread_id),
+            _ => {}
+        }
+    }
+
+    /// The last finished turn the provider can branch from, if any.
+    pub(crate) fn fork_point(&self, thread_id: &ThreadId) -> Option<hermit_core::TurnId> {
+        self.hermit.read(|s| {
+            s.turns_of(thread_id)
+                .filter(|t| !t.status.is_open() && t.provider_cursor.is_some())
+                .last()
+                .map(|t| t.id.clone())
+        })
+    }
+
+    /// Starts a new thread from the thread's last finished turn (T3 "Fork").
+    pub(crate) fn fork_thread(&mut self, thread_id: ThreadId) {
+        self.header_menu_open = false;
+        let Some(turn_id) = self.fork_point(&thread_id) else {
+            return;
+        };
+        let hermit = self.hermit.clone();
+        self.spawn_unit(async move {
+            hermit
+                .fork_thread(&thread_id, &turn_id, "")
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::turn_signature;
+    use hermit_core::{CheckpointRef, ThreadId, Turn, TurnId, TurnStatus};
+
+    #[test]
+    fn checkpoint_signature_tracks_both_ends() {
+        let mut turn = Turn {
+            id: TurnId::from("turn"),
+            thread_id: ThreadId::from("thread"),
+            status: TurnStatus::Completed,
+            created_at: 0,
+            started_at: None,
+            ended_at: None,
+            checkpoint_before: Some(CheckpointRef {
+                ref_name: "before-ref".into(),
+                commit: "before".into(),
+                tree: "before-tree".into(),
+            }),
+            checkpoint_after: None,
+            provider_cursor: None,
+            continuation: false,
+        };
+        assert_eq!(
+            turn_signature(&turn).as_deref(),
+            Some("before:working-tree")
+        );
+        turn.checkpoint_after = Some(CheckpointRef {
+            ref_name: "after-ref".into(),
+            commit: "after".into(),
+            tree: "after-tree".into(),
+        });
+        assert_eq!(turn_signature(&turn).as_deref(), Some("before:after"));
+    }
+}

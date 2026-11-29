@@ -1,0 +1,714 @@
+use crate::event::{Command, CommandError, Decision, Effect, Event};
+use crate::model::*;
+use crate::state::State;
+
+/// Decides the events and effects of a command from current state. Pure: no I/O, no clock
+/// (`now` is passed in).
+pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision, CommandError> {
+    let mut d = Decision::default();
+    match command {
+        Command::CreateProject {
+            project_id,
+            name,
+            root,
+        } => {
+            if state.projects.contains_key(project_id) {
+                return Err(CommandError::Conflict(format!(
+                    "project {project_id} exists"
+                )));
+            }
+            if root.trim().is_empty() {
+                return Err(CommandError::Invalid("project root is empty".into()));
+            }
+            if state.projects.values().any(|p| same_path(&p.root, root)) {
+                return Err(CommandError::Conflict(format!(
+                    "a project already uses {root}"
+                )));
+            }
+            let name = if name.trim().is_empty() {
+                default_project_name(root)
+            } else {
+                name.trim().to_owned()
+            };
+            d.events.push(Event::ProjectCreated {
+                project: Project {
+                    id: project_id.clone(),
+                    name,
+                    root: root.clone(),
+                    created_at: now,
+                },
+            });
+        }
+        Command::DeleteProject { project_id } => {
+            let root = project(state, project_id)?.root.clone();
+            for t in state.threads_of(project_id) {
+                d.effects.push(Effect::StopSession {
+                    thread_id: t.id.clone(),
+                });
+                d.effects.push(Effect::DeleteCheckpoints {
+                    thread_id: t.id.clone(),
+                    root: root.clone(),
+                });
+                if let Some(w) = &t.worktree {
+                    d.effects.push(Effect::RemoveWorktree {
+                        repo: root.clone(),
+                        path: w.path.clone(),
+                    });
+                }
+                d.events.push(Event::ThreadDeleted {
+                    thread_id: t.id.clone(),
+                });
+            }
+            d.events.push(Event::ProjectDeleted {
+                project_id: project_id.clone(),
+            });
+        }
+        Command::CreateThread {
+            thread_id,
+            project_id,
+            title,
+            provider,
+            model,
+            permission_mode,
+            worktree,
+        } => {
+            project(state, project_id)?;
+            if state.threads.contains_key(thread_id) {
+                return Err(CommandError::Conflict(format!("thread {thread_id} exists")));
+            }
+            let title = if title.trim().is_empty() {
+                "New thread".to_owned()
+            } else {
+                title.trim().to_owned()
+            };
+            d.events.push(Event::ThreadUpserted {
+                thread: Thread {
+                    id: thread_id.clone(),
+                    project_id: project_id.clone(),
+                    title,
+                    provider: *provider,
+                    model: normalize_model(model.as_deref()),
+                    permission_mode: *permission_mode,
+                    provider_session_id: None,
+                    provider_resume_at: None,
+                    provider_fork: false,
+                    forked_from: None,
+                    worktree: worktree.clone(),
+                    archived: false,
+                    created_at: now,
+                    updated_at: now,
+                },
+            });
+        }
+        Command::RenameThread { thread_id, title } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let title = title.trim();
+            if title.is_empty() {
+                return Err(CommandError::Invalid("title is empty".into()));
+            }
+            t.title = title.to_owned();
+            t.updated_at = now;
+            d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::SetThreadSettings {
+            thread_id,
+            model,
+            permission_mode,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            t.model = normalize_model(model.as_deref());
+            t.permission_mode = *permission_mode;
+            t.updated_at = now;
+            // A running session keeps its settings; the next session start picks these up.
+            d.effects.push(Effect::StopSession {
+                thread_id: thread_id.clone(),
+            });
+            d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::SetThreadArchived {
+            thread_id,
+            archived,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if *archived && state.open_turn(thread_id).is_some() {
+                return Err(CommandError::Conflict(
+                    "stop the running turn before archiving".into(),
+                ));
+            }
+            t.archived = *archived;
+            t.updated_at = now;
+            if *archived {
+                d.effects.push(Effect::StopSession {
+                    thread_id: thread_id.clone(),
+                });
+            }
+            d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::DeleteThread { thread_id } => {
+            let t = thread(state, thread_id)?;
+            d.effects.push(Effect::StopSession {
+                thread_id: thread_id.clone(),
+            });
+            if let Some(p) = state.projects.get(&t.project_id) {
+                d.effects.push(Effect::DeleteCheckpoints {
+                    thread_id: thread_id.clone(),
+                    root: p.root.clone(),
+                });
+                if let Some(effect) = worktree_removal(state, t, &p.root) {
+                    d.effects.push(effect);
+                }
+            }
+            d.events.push(Event::ThreadDeleted {
+                thread_id: thread_id.clone(),
+            });
+        }
+        Command::SendMessage {
+            thread_id,
+            turn_id,
+            item_id,
+            text,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if text.trim().is_empty() {
+                return Err(CommandError::Invalid("message is empty".into()));
+            }
+            if state.turns.contains_key(turn_id) {
+                return Err(CommandError::Conflict(format!("turn {turn_id} exists")));
+            }
+            t.updated_at = now;
+            t.archived = false;
+            d.events.push(Event::ThreadUpserted { thread: t });
+            d.events.push(Event::TurnUpserted {
+                turn: Turn {
+                    id: turn_id.clone(),
+                    thread_id: thread_id.clone(),
+                    status: TurnStatus::Queued,
+                    created_at: now,
+                    started_at: None,
+                    ended_at: None,
+                    checkpoint_before: None,
+                    checkpoint_after: None,
+                    provider_cursor: None,
+                    continuation: false,
+                },
+            });
+            d.events.push(Event::ItemUpserted {
+                item: Item {
+                    id: item_id.clone(),
+                    thread_id: thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                    kind: ItemKind::UserMessage { text: text.clone() },
+                    created_at: now,
+                },
+            });
+            d.effects.push(Effect::StartTurn {
+                thread_id: thread_id.clone(),
+                turn_id: turn_id.clone(),
+                text: text.clone(),
+            });
+        }
+        Command::ContinueAfterRestart {
+            thread_id,
+            turn_id,
+            item_id,
+        } => {
+            let mut d2 = decide(
+                state,
+                &Command::SendMessage {
+                    thread_id: thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                    item_id: item_id.clone(),
+                    text: CONTINUE_PROMPT.into(),
+                },
+                now,
+            )?;
+            for e in &mut d2.events {
+                if let Event::TurnUpserted { turn } = e {
+                    turn.continuation = true;
+                }
+            }
+            return Ok(d2);
+        }
+        Command::RequeueTurn { turn_id } => {
+            let turn = turn(state, turn_id)?;
+            if turn.status != TurnStatus::Queued {
+                return Err(CommandError::Conflict(format!(
+                    "turn {turn_id} is not queued"
+                )));
+            }
+            let text = state
+                .items
+                .values()
+                .find_map(|i| match &i.kind {
+                    ItemKind::UserMessage { text } if &i.turn_id == turn_id => Some(text.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| CommandError::Invalid(format!("turn {turn_id} has no message")))?;
+            d.effects.push(Effect::StartTurn {
+                thread_id: turn.thread_id.clone(),
+                turn_id: turn_id.clone(),
+                text,
+            });
+        }
+        Command::Interrupt { thread_id } => {
+            thread(state, thread_id)?;
+            // Every open turn of the thread ends; queued ones never start.
+            for turn in state.turns_of(thread_id).filter(|t| t.status.is_open()) {
+                if turn.status == TurnStatus::Running {
+                    d.effects.push(Effect::InterruptTurn {
+                        thread_id: thread_id.clone(),
+                        turn_id: turn.id.clone(),
+                    });
+                }
+                finish(state, turn, TurnStatus::Interrupted, now, &mut d);
+            }
+        }
+        Command::RespondRequest {
+            request_id,
+            decision,
+        } => {
+            let r = state
+                .requests
+                .get(request_id)
+                .ok_or_else(|| CommandError::NotFound(format!("request {request_id}")))?;
+            if r.decision.is_some() {
+                return Err(CommandError::Conflict(format!(
+                    "request {request_id} is already answered"
+                )));
+            }
+            match (&r.kind, decision) {
+                (RequestKind::Questions { .. }, RequestDecision::Allow) => {
+                    return Err(CommandError::Invalid(
+                        "this request asks questions; answer them or deny it".into(),
+                    ));
+                }
+                (RequestKind::Questions { questions }, RequestDecision::Answer { answers }) => {
+                    if let Some(q) = questions
+                        .iter()
+                        .find(|q| answers.get(&q.question).is_none_or(|a| a.trim().is_empty()))
+                    {
+                        return Err(CommandError::Invalid(format!(
+                            "no answer for \"{}\"",
+                            q.question
+                        )));
+                    }
+                }
+                (RequestKind::ToolApproval { .. }, RequestDecision::Answer { .. }) => {
+                    return Err(CommandError::Invalid(
+                        "this request is a tool approval; allow or deny it".into(),
+                    ));
+                }
+                _ => {}
+            }
+            let mut r = r.clone();
+            r.decision = Some(decision.clone());
+            d.effects.push(Effect::AnswerRequest {
+                thread_id: r.thread_id.clone(),
+                request_id: r.id.clone(),
+                native_id: r.native_id.clone(),
+                decision: decision.clone(),
+            });
+            d.events.push(Event::RequestUpserted { request: r });
+        }
+        Command::RecordProviderSession {
+            thread_id,
+            session_id,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if t.provider_session_id.as_deref() != Some(session_id) {
+                t.provider_session_id = Some(session_id.clone());
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
+        Command::MarkTurnStarted { turn_id } => {
+            let turn = turn(state, turn_id)?;
+            // A turn interrupted before the provider started it stays interrupted.
+            if turn.status == TurnStatus::Queued {
+                let mut turn = turn.clone();
+                turn.status = TurnStatus::Running;
+                turn.started_at = Some(now);
+                // The session that starts this turn already resumed at the rollback point.
+                if let Some(t) = state.threads.get(&turn.thread_id)
+                    && (t.provider_resume_at.is_some() || t.provider_fork)
+                {
+                    let mut t = t.clone();
+                    t.provider_resume_at = None;
+                    t.provider_fork = false;
+                    d.events.push(Event::ThreadUpserted { thread: t });
+                }
+                d.events.push(Event::TurnUpserted { turn });
+            }
+        }
+        Command::RecordItem { item } => {
+            thread(state, &item.thread_id)?;
+            turn(state, &item.turn_id)?;
+            d.events.push(Event::ItemUpserted { item: item.clone() });
+        }
+        Command::OpenRequest { request } => {
+            let turn = turn(state, &request.turn_id)?;
+            if !turn.status.is_open() {
+                return Err(CommandError::Conflict(format!(
+                    "turn {} has ended",
+                    turn.id
+                )));
+            }
+            d.events.push(Event::RequestUpserted {
+                request: request.clone(),
+            });
+        }
+        Command::FinishTurn { turn_id, status } => {
+            let turn = turn(state, turn_id)?;
+            if status.is_open() {
+                return Err(CommandError::Invalid(
+                    "a finished turn needs a terminal status".into(),
+                ));
+            }
+            if turn.status.is_open() {
+                finish(state, turn, status.clone(), now, &mut d);
+            }
+        }
+        Command::RecordTurnCursor { turn_id, cursor } => {
+            let mut turn = turn(state, turn_id)?.clone();
+            turn.provider_cursor = Some(cursor.clone());
+            d.events.push(Event::TurnUpserted { turn });
+        }
+        Command::ImportHistory {
+            projects,
+            threads,
+            turns,
+            items,
+        } => {
+            use std::collections::{HashMap, HashSet};
+            let mut project_map: HashMap<&ProjectId, ProjectId> = HashMap::new();
+            for p in projects {
+                if let Some(existing) = state
+                    .projects
+                    .values()
+                    .find(|e| same_path(&e.root, &p.root))
+                {
+                    project_map.insert(&p.id, existing.id.clone());
+                } else if !state.projects.contains_key(&p.id) {
+                    project_map.insert(&p.id, p.id.clone());
+                    d.events.push(Event::ProjectCreated { project: p.clone() });
+                }
+            }
+            let mut kept: HashSet<&ThreadId> = HashSet::new();
+            for t in threads {
+                let Some(project_id) = project_map.get(&t.project_id) else {
+                    continue;
+                };
+                let duplicate = state.threads.contains_key(&t.id)
+                    || state.threads.values().any(|e| {
+                        &e.project_id == project_id
+                            && e.title == t.title
+                            && e.created_at == t.created_at
+                    });
+                if duplicate {
+                    continue;
+                }
+                kept.insert(&t.id);
+                let mut t = t.clone();
+                t.project_id = project_id.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+            let mut kept_turns: HashSet<&TurnId> = HashSet::new();
+            for t in turns.iter().filter(|t| kept.contains(&t.thread_id)) {
+                if t.status.is_open() {
+                    return Err(CommandError::Invalid(format!(
+                        "imported turn {} is still open",
+                        t.id
+                    )));
+                }
+                kept_turns.insert(&t.id);
+                d.events.push(Event::TurnUpserted { turn: t.clone() });
+            }
+            for i in items
+                .iter()
+                .filter(|i| kept_turns.contains(&i.turn_id) && kept.contains(&i.thread_id))
+            {
+                d.events.push(Event::ItemUpserted { item: i.clone() });
+            }
+        }
+        Command::ForkThread {
+            source,
+            up_to,
+            new_thread_id,
+            title,
+        } => {
+            let src = thread(state, source)?;
+            let cut = turn(state, up_to)?;
+            if &cut.thread_id != source {
+                return Err(CommandError::Invalid(format!(
+                    "turn {up_to} is not in thread {source}"
+                )));
+            }
+            if cut.status.is_open() {
+                return Err(CommandError::Conflict(
+                    "wait for that turn to finish before forking".into(),
+                ));
+            }
+            if state.threads.contains_key(new_thread_id) {
+                return Err(CommandError::Conflict(format!(
+                    "thread {new_thread_id} exists"
+                )));
+            }
+            let cursor = cut.provider_cursor.clone().ok_or_else(|| {
+                CommandError::Invalid(
+                    "the provider conversation cannot be forked from that point".into(),
+                )
+            })?;
+            let title = if title.trim().is_empty() {
+                format!("{} (fork)", src.title)
+            } else {
+                title.trim().to_owned()
+            };
+            d.events.push(Event::ThreadUpserted {
+                thread: Thread {
+                    id: new_thread_id.clone(),
+                    project_id: src.project_id.clone(),
+                    title,
+                    provider: src.provider,
+                    model: src.model.clone(),
+                    permission_mode: src.permission_mode,
+                    provider_session_id: src.provider_session_id.clone(),
+                    provider_resume_at: Some(cursor),
+                    provider_fork: true,
+                    forked_from: Some(source.clone()),
+                    worktree: src.worktree.clone(),
+                    archived: false,
+                    created_at: now,
+                    updated_at: now,
+                },
+            });
+            // Copies get fresh ids; time-ordered ids keep the original order. Checkpoint refs
+            // belong to the source thread, so copies carry none.
+            for old in state.turns_of(source).filter(|t| t.id <= *up_to) {
+                let turn_id = TurnId::new();
+                d.events.push(Event::TurnUpserted {
+                    turn: Turn {
+                        id: turn_id.clone(),
+                        thread_id: new_thread_id.clone(),
+                        checkpoint_before: None,
+                        checkpoint_after: None,
+                        ..old.clone()
+                    },
+                });
+                for item in state.items.values().filter(|i| i.turn_id == old.id) {
+                    d.events.push(Event::ItemUpserted {
+                        item: Item {
+                            id: ItemId::new(),
+                            thread_id: new_thread_id.clone(),
+                            turn_id: turn_id.clone(),
+                            ..item.clone()
+                        },
+                    });
+                }
+            }
+        }
+        Command::RollbackThread { thread_id, turn_id } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let target = turn(state, turn_id)?;
+            if &target.thread_id != thread_id {
+                return Err(CommandError::Invalid(format!(
+                    "turn {turn_id} is not in thread {thread_id}"
+                )));
+            }
+            if state.open_turn(thread_id).is_some() {
+                return Err(CommandError::Conflict(
+                    "stop the running turn before rolling back".into(),
+                ));
+            }
+            let previous = state.turns_of(thread_id).filter(|x| x.id < *turn_id).last();
+            match previous {
+                None => {
+                    t.provider_session_id = None;
+                    t.provider_resume_at = None;
+                }
+                Some(p) => match &p.provider_cursor {
+                    Some(c) => t.provider_resume_at = Some(c.clone()),
+                    None => {
+                        return Err(CommandError::Invalid(
+                            "the provider conversation cannot be rewound to that point".into(),
+                        ));
+                    }
+                },
+            }
+            t.updated_at = now;
+            let turn_ids = state
+                .turns_of(thread_id)
+                .filter(|x| x.id >= *turn_id)
+                .map(|x| x.id.clone())
+                .collect();
+            d.effects.push(Effect::StopSession {
+                thread_id: thread_id.clone(),
+            });
+            d.events.push(Event::ThreadUpserted { thread: t });
+            d.events.push(Event::TurnsRemoved {
+                thread_id: thread_id.clone(),
+                turn_ids,
+            });
+        }
+        Command::RecordCheckpoint {
+            turn_id,
+            phase,
+            checkpoint,
+        } => {
+            let mut turn = turn(state, turn_id)?.clone();
+            match phase {
+                CheckpointPhase::Before => turn.checkpoint_before = Some(checkpoint.clone()),
+                CheckpointPhase::After => turn.checkpoint_after = Some(checkpoint.clone()),
+            }
+            d.events.push(Event::TurnUpserted { turn });
+        }
+    }
+    Ok(d)
+}
+
+/// What a resumed turn says to the agent (T3's `RestartContinuation` prompt).
+pub const CONTINUE_PROMPT: &str = "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+
+/// At most this many restart continuations in a row within the window, so a turn that keeps
+/// crashing Hermit cannot restart it forever.
+const MAX_CONTINUATIONS: usize = 3;
+const CONTINUATION_WINDOW_MS: Millis = 5 * 60 * 1000;
+
+/// Commands that recover open turns after Hermit restarted (their provider process is gone):
+/// queued turns that never started are handed to the provider again; a running turn fails and,
+/// when its conversation can be resumed, a continuation turn picks the work back up.
+pub fn recovery(state: &State, now: Millis) -> Vec<Command> {
+    let mut commands = vec![];
+    for t in state.turns.values().filter(|t| t.status.is_open()) {
+        if t.status == TurnStatus::Queued {
+            commands.push(Command::RequeueTurn {
+                turn_id: t.id.clone(),
+            });
+            continue;
+        }
+        commands.push(Command::FinishTurn {
+            turn_id: t.id.clone(),
+            status: TurnStatus::Failed {
+                message: "Hermit stopped while this turn was running.".into(),
+            },
+        });
+        let Some(thread) = state.threads.get(&t.thread_id) else {
+            continue;
+        };
+        let chain = state
+            .turns_of(&t.thread_id)
+            .filter(|x| x.id != t.id)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .take_while(|x| x.continuation && now - x.created_at < CONTINUATION_WINDOW_MS)
+            .count()
+            + usize::from(t.continuation);
+        if !thread.archived && thread.provider_session_id.is_some() && chain < MAX_CONTINUATIONS {
+            commands.push(Command::ContinueAfterRestart {
+                thread_id: t.thread_id.clone(),
+                turn_id: TurnId::new(),
+                item_id: ItemId::new(),
+            });
+        }
+    }
+    commands
+}
+
+/// Ends a turn and settles everything it left open: pending requests are declined and tool
+/// calls without output are marked failed.
+fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut Decision) {
+    for r in state
+        .requests
+        .values()
+        .filter(|r| r.turn_id == turn.id && r.decision.is_none())
+    {
+        let mut r = r.clone();
+        r.decision = Some(RequestDecision::Deny {
+            message: Some("The turn ended.".into()),
+        });
+        d.events.push(Event::RequestUpserted { request: r });
+    }
+    for item in state.items.values().filter(|i| i.turn_id == turn.id) {
+        if let ItemKind::ToolCall {
+            output: None,
+            call_id,
+            name,
+            input,
+            ..
+        } = &item.kind
+        {
+            let mut item = item.clone();
+            item.kind = ItemKind::ToolCall {
+                call_id: call_id.clone(),
+                name: name.clone(),
+                input: input.clone(),
+                output: Some("The turn ended before this tool finished.".into()),
+                is_error: true,
+            };
+            d.events.push(Event::ItemUpserted { item });
+        }
+    }
+    let mut turn = turn.clone();
+    turn.status = status;
+    turn.ended_at = Some(now);
+    d.events.push(Event::TurnUpserted { turn });
+}
+
+/// A thread's worktree goes away with its last thread (forks share their source's worktree).
+fn worktree_removal(state: &State, t: &Thread, repo: &str) -> Option<Effect> {
+    let w = t.worktree.as_ref()?;
+    let shared = state
+        .threads
+        .values()
+        .any(|o| o.id != t.id && o.worktree.as_ref().is_some_and(|x| x.path == w.path));
+    (!shared).then(|| Effect::RemoveWorktree {
+        repo: repo.to_owned(),
+        path: w.path.clone(),
+    })
+}
+
+fn project<'a>(state: &'a State, id: &ProjectId) -> Result<&'a Project, CommandError> {
+    state
+        .projects
+        .get(id)
+        .ok_or_else(|| CommandError::NotFound(format!("project {id}")))
+}
+
+fn thread<'a>(state: &'a State, id: &ThreadId) -> Result<&'a Thread, CommandError> {
+    state
+        .threads
+        .get(id)
+        .ok_or_else(|| CommandError::NotFound(format!("thread {id}")))
+}
+
+fn turn<'a>(state: &'a State, id: &TurnId) -> Result<&'a Turn, CommandError> {
+    state
+        .turns
+        .get(id)
+        .ok_or_else(|| CommandError::NotFound(format!("turn {id}")))
+}
+
+/// `"Default"` is a UI sentinel, never a model id.
+fn normalize_model(model: Option<&str>) -> Option<String> {
+    model
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default"))
+        .map(str::to_owned)
+}
+
+fn default_project_name(root: &str) -> String {
+    root.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(root)
+        .to_owned()
+}
+
+fn same_path(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim_end_matches(['/', '\\']).replace('\\', "/");
+    if cfg!(windows) {
+        norm(a).eq_ignore_ascii_case(&norm(b))
+    } else {
+        norm(a) == norm(b)
+    }
+}
