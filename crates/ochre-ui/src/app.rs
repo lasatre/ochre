@@ -84,7 +84,7 @@ pub(crate) enum Incoming {
         result: Result<Vec<ochre_engine::git::GitRef>, String>,
     },
     BranchSwitched {
-        result: Result<String, String>,
+        result: Result<ochre_engine::RefSelection, String>,
         create: bool,
     },
 }
@@ -247,6 +247,9 @@ pub(crate) struct AppState {
     pub(crate) draft_base: Option<String>,
     /// T3's "Start from remote" for the new worktree.
     pub(crate) draft_start_from_origin: bool,
+    /// An existing worktree the draft works in ("Current worktree", "Previous worktree", or a
+    /// picked ref's worktree).
+    pub(crate) draft_worktree_path: Option<String>,
     /// The refs of the open draft's project or thread (branch toolbar).
     pub(crate) refs: Option<crate::branches::Refs>,
     pub(crate) branch_picker: Option<crate::branches::BranchPicker>,
@@ -380,6 +383,7 @@ impl AppState {
             draft_worktree: false,
             draft_base: None,
             draft_start_from_origin: false,
+            draft_worktree_path: None,
             refs: None,
             branch_picker: None,
             workspace_menu_open: false,
@@ -977,6 +981,7 @@ impl AppState {
         self.draft_project = Some(project_id);
         self.draft_base = None;
         self.draft_start_from_origin = false;
+        self.draft_worktree_path = None;
         self.branch_picker = None;
         self.workspace_menu_open = false;
         self.sync_refs(false);
@@ -1653,11 +1658,21 @@ impl AppState {
         let provider = self.draft_provider;
         let model = self.picker_model_value();
         let options = self.picker_options.clone();
-        let worktree = self.draft_worktree.then(|| ochre_engine::NewWorktree {
-            base_ref: self.draft_base_ref(),
-            branch: None,
-            start_from_origin: self.draft_start_from_origin,
-        });
+        let worktree = if self.draft_worktree {
+            Some(ochre_engine::NewWorktree {
+                base_ref: self.draft_base_ref(),
+                branch: None,
+                start_from_origin: self.draft_start_from_origin,
+                path: None,
+            })
+        } else {
+            self.draft_worktree_path
+                .clone()
+                .map(|path| ochre_engine::NewWorktree {
+                    path: Some(path),
+                    ..Default::default()
+                })
+        };
         let _operation = self.rt.spawn(async move {
             let result = ochre
                 .launch_thread_in(
@@ -2905,6 +2920,20 @@ impl AppState {
                 }
                 (Some('n'), false) | (Some('o'), true) => {
                     self.start_new_thread(tx);
+                    true
+                }
+                // T3's composer.workspace, composer.branch and composer.previousWorktree.
+                (Some('x'), true) if self.draft_project.is_some() && self.thread.is_none() => {
+                    self.workspace_menu_open = !self.workspace_menu_open;
+                    self.branch_picker = None;
+                    true
+                }
+                (Some('g'), true) if self.selected.is_some() || self.draft_project.is_some() => {
+                    self.open_branch_picker_from_key(tx);
+                    true
+                }
+                (Some('l'), true) if self.thread.is_none() => {
+                    self.use_previous_worktree();
                     true
                 }
                 (Some('m'), true) | (Some('a'), true) => {
