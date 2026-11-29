@@ -79,6 +79,14 @@ pub(crate) enum Incoming {
         result: Result<Vec<FileDiff>, String>,
     },
     Failed(String),
+    RefsLoaded {
+        scope: crate::branches::RefScope,
+        result: Result<Vec<ochre_engine::git::GitRef>, String>,
+    },
+    BranchSwitched {
+        result: Result<String, String>,
+        create: bool,
+    },
 }
 
 /// `<home>/endpoint.json`: where a connected agent finds this Ochre (ADR-012).
@@ -235,6 +243,16 @@ pub(crate) struct AppState {
     pub(crate) draft_provider: ProviderKind,
     /// The next new thread works in its own git worktree (T3's "New worktree").
     pub(crate) draft_worktree: bool,
+    /// The new worktree's base picked in the branch picker; T3's default base when `None`.
+    pub(crate) draft_base: Option<String>,
+    /// T3's "Start from remote" for the new worktree.
+    pub(crate) draft_start_from_origin: bool,
+    /// The refs of the open draft's project or thread (branch toolbar).
+    pub(crate) refs: Option<crate::branches::Refs>,
+    pub(crate) branch_picker: Option<crate::branches::BranchPicker>,
+    pub(crate) workspace_menu_open: bool,
+    /// A branch switch or create is running.
+    pub(crate) branch_busy: bool,
     /// The result line of the last "Import from T3 Code".
     pub(crate) import_status: Option<String>,
     pub(crate) picker_model: TextEdit,
@@ -360,6 +378,12 @@ impl AppState {
             archived,
             draft_provider,
             draft_worktree: false,
+            draft_base: None,
+            draft_start_from_origin: false,
+            refs: None,
+            branch_picker: None,
+            workspace_menu_open: false,
+            branch_busy: false,
             import_status: None,
             picker_model,
             picker_options: BTreeMap::new(),
@@ -584,6 +608,14 @@ impl AppState {
                     changed = true;
                     self.error = Some(error);
                 }
+                Incoming::RefsLoaded { scope, result } => {
+                    changed = true;
+                    self.refs_loaded(scope, result);
+                }
+                Incoming::BranchSwitched { result, create } => {
+                    changed = true;
+                    self.branch_switched(result, create);
+                }
             }
         }
         self.inbox = Some(inbox);
@@ -617,6 +649,7 @@ impl AppState {
             });
         }
         self.sync_diffs();
+        self.sync_refs(false);
     }
 
     fn invalidate_turn_diffs(&mut self, thread_id: &ThreadId, turn_ids: &[TurnId]) {
@@ -908,7 +941,10 @@ impl AppState {
         self.rollback_confirm = None;
         self.rollback_error = None;
         self.rename = None;
+        self.branch_picker = None;
+        self.workspace_menu_open = false;
         self.sync_diffs();
+        self.sync_refs(false);
         if let Some(model) = self
             .thread
             .as_ref()
@@ -939,6 +975,11 @@ impl AppState {
         self.draft_project = Some(project_id.clone());
         self.load_draft();
         self.draft_project = Some(project_id);
+        self.draft_base = None;
+        self.draft_start_from_origin = false;
+        self.branch_picker = None;
+        self.workspace_menu_open = false;
+        self.sync_refs(false);
         self.diff_panel = None;
         self.terminal_screen = None;
         self.error = None;
@@ -1612,7 +1653,11 @@ impl AppState {
         let provider = self.draft_provider;
         let model = self.picker_model_value();
         let options = self.picker_options.clone();
-        let worktree = self.draft_worktree.then(ochre_engine::NewWorktree::default);
+        let worktree = self.draft_worktree.then(|| ochre_engine::NewWorktree {
+            base_ref: self.draft_base_ref(),
+            branch: None,
+            start_from_origin: self.draft_start_from_origin,
+        });
         let _operation = self.rt.spawn(async move {
             let result = ochre
                 .launch_thread_in(
@@ -2879,6 +2924,17 @@ impl AppState {
                 .diff_panel
                 .as_mut()
                 .is_some_and(|panel| panel.view.key(event, tx))
+    }
+
+    /// Runs `operation` off the UI thread and delivers its message to `poll`.
+    pub(crate) fn spawn_message(&self, operation: impl Future<Output = Incoming> + Send + 'static) {
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let _operation = self.rt.spawn(async move {
+            if sender.send(operation.await).is_ok() {
+                wake();
+            }
+        });
     }
 
     fn spawn_unit(&self, operation: impl Future<Output = Result<(), String>> + Send + 'static) {

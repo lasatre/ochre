@@ -45,9 +45,31 @@ pub(crate) fn when(at: Millis, now: Millis) -> String {
     }
 }
 
-/// The thread details card: T3's floating card, here with the Context row.
-pub(crate) fn details_card(thread: &Thread, kit: &Kit) -> Option<El> {
-    let context = thread.context.as_ref()?;
+/// The thread details card: T3's floating card with the Workspace and branch rows and the
+/// Context row.
+pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
+    let branch = crate::branches::details_rows(state, kit);
+    let context = thread.context.as_ref().map(|c| context_row(c, kit));
+    if branch.is_none() && context.is_none() {
+        return None;
+    }
+    let divider = (branch.is_some() && context.is_some())
+        .then(|| el().w_full().h(1.0).my(4.0).fill(kit.c.border_muted));
+    Some(
+        col()
+            .key("thread-details")
+            .w(280.0)
+            .padding(6.0)
+            .radius(16.0)
+            .fill(kit.c.surface_float)
+            .border(1.0, kit.c.border_muted)
+            .children(branch)
+            .children(divider)
+            .children(context),
+    )
+}
+
+fn context_row(context: &ContextUsage, kit: &Kit) -> El {
     let percent = used_percent(context);
     let (fill, value_color) = match percent {
         Some(p) if p >= 90.0 => (kit.c.danger.fg, kit.c.danger.fg),
@@ -67,49 +89,38 @@ pub(crate) fn details_card(thread: &Thread, kit: &Kit) -> Option<El> {
     };
     let bar_width = 96.0;
     let filled = percent.map_or(0.0, |p| (p / 100.0 * bar_width).max(6.0));
-    Some(
-        col()
-            .key("thread-details")
-            .w(280.0)
-            .padding(6.0)
-            .radius(16.0)
-            .fill(kit.c.surface_float)
-            .border(1.0, kit.c.border_muted)
-            .child(
-                row()
-                    .key("thread-details-context")
-                    .role("meter")
-                    .label(match percent {
-                        Some(p) => format!("{p:.0}% used"),
-                        None => format!("{} tokens used", context.used),
-                    })
-                    .help(help)
-                    .w_full()
-                    .h(24.0)
-                    .px(10.0)
-                    .gap(12.0)
-                    .center_y()
-                    .radius(8.0)
-                    .hover(kit.c.text_base.alpha(0.08))
-                    .child(text("Context").font(kit.ty.small).color(kit.c.text_muted))
+    row()
+        .key("thread-details-context")
+        .role("meter")
+        .label(match percent {
+            Some(p) => format!("{p:.0}% used"),
+            None => format!("{} tokens used", context.used),
+        })
+        .help(help)
+        .w_full()
+        .h(24.0)
+        .px(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(8.0)
+        .hover(kit.c.text_base.alpha(0.08))
+        .child(text("Context").font(kit.ty.small).color(kit.c.text_muted))
+        .child(
+            el().grow(1.0).h(3.0).radius(2.0).child(
+                el().w(bar_width)
+                    .h(3.0)
+                    .radius(2.0)
+                    .fill(kit.c.text_muted.alpha(0.25))
                     .child(
-                        el().grow(1.0).h(3.0).radius(2.0).child(
-                            el().w(bar_width)
-                                .h(3.0)
-                                .radius(2.0)
-                                .fill(kit.c.text_muted.alpha(0.25))
-                                .child(
-                                    el().absolute(0.0, 0.0)
-                                        .w(filled)
-                                        .h(3.0)
-                                        .radius(2.0)
-                                        .fill(fill),
-                                ),
-                        ),
-                    )
-                    .child(text(value).font(kit.ty.small_medium).color(value_color)),
+                        el().absolute(0.0, 0.0)
+                            .w(filled)
+                            .h(3.0)
+                            .radius(2.0)
+                            .fill(fill),
+                    ),
             ),
-    )
+        )
+        .child(text(value).font(kit.ty.small_medium).color(value_color))
 }
 
 /// T3's banner after a usage limit: what reset is coming and how to continue.

@@ -54,6 +54,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     delete_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
+    crate::branches::overlay(state, &kit, &mut overlays);
     crate::attachments::lightbox(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
     rune_kit::root(root, overlays)
@@ -449,7 +450,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         && let Some(card) = state
             .thread
             .as_ref()
-            .and_then(|t| crate::usage::details_card(&t.summary.thread, kit))
+            .and_then(|t| crate::usage::details_card(state, &t.summary.thread, kit))
     {
         // T3's card floats over the chat's top-right corner, below the find bar when open.
         let below_find = if state.find.is_some() { 44.0 } else { 0.0 };
@@ -1903,39 +1904,6 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         })
         .key("attach-files"),
     );
-    if state.thread.is_none() {
-        // A draft chooses where it runs: the project folder or a new worktree.
-        let worktree = state.draft_worktree;
-        footer = footer.child(
-            row()
-                .key("draft-workspace")
-                .role("button")
-                .label("Workspace")
-                .help("Run in the project folder or a new Git worktree")
-                .focusable(true)
-                .h(26.0)
-                .px(8.0)
-                .gap(5.0)
-                .center_y()
-                .radius(kit.radius.md)
-                .hover(kit.c.hover)
-                .on_press(|state: &mut AppState| state.draft_worktree = !state.draft_worktree)
-                .child(glyph(
-                    if worktree {
-                        &icons::DIFF
-                    } else {
-                        &icons::FOLDER
-                    },
-                    13.0,
-                    kit.c.icon_muted,
-                ))
-                .child(
-                    text(if worktree { "New worktree" } else { "Local" })
-                        .font(kit.ty.small_medium)
-                        .color(kit.c.text_muted),
-                ),
-        );
-    }
     if let Some(tokens) = state.idle_compaction() {
         let compact = state.compacts_first();
         let label = crate::commands::compact_tokens(tokens);
@@ -1990,6 +1958,7 @@ fn composer(state: &AppState, kit: &Kit) -> El {
             .child(input)
             .child(footer),
     );
+    let panel = panel.children(crate::branches::strip(state, kit));
     col()
         .w_full()
         .items_center()

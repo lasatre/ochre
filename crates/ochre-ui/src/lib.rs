@@ -2,6 +2,7 @@
 
 mod app;
 mod attachments;
+mod branches;
 mod commands;
 mod composer_memory;
 mod diff_view;

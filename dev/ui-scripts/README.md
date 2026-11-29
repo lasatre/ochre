@@ -17,6 +17,10 @@ native menus (`{"type": "menu-pick", "id": "..."}`) and mark times for `--at mar
 shelves first with `ochre thread shelve`).
 `sidebar-drag.json` drags `THREAD_KEY` up 83 points (seed two pinned threads above it); the
 `mid` mark shows the Pinned / Active drop markers.
+`branch-toolbar.json` opens a draft (seed a git project first), shows the workspace menu, the
+picker as a worktree base with Start from remote on (`base`), then types a new ref name (`end`).
+Git calls run in real time while the script's clock runs faster, so snap a picked branch on a
+later run.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;
