@@ -938,6 +938,11 @@ impl Ochre {
     /// Imports projects and threads from T3 Code's database (default
     /// `~/.t3/userdata/statev2.sqlite`). Reads a copy, never the live file. Safe to repeat:
     /// threads already imported are skipped.
+    /// Where message attachments live: `<home>/attachments`.
+    pub fn attachments_dir(&self) -> std::path::PathBuf {
+        self.config().home.join("attachments")
+    }
+
     pub async fn import_t3(
         &self,
         state_db: Option<std::path::PathBuf>,
@@ -961,6 +966,7 @@ impl Ochre {
                 CommandError::NotFound(format!("T3 Code database at {}", path.display())).into(),
             );
         }
+        let source_attachments = path.with_file_name("attachments");
         let plan = tokio::task::spawn_blocking(move || ochre_import::read_t3(&path))
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))?
@@ -974,6 +980,20 @@ impl Ochre {
                 s.items.len(),
             )
         });
+        // Copy (never move) the files imported messages link to; T3 keeps its own.
+        let files = ochre_import::linked_attachments(&plan);
+        let target = self.attachments_dir();
+        tokio::task::spawn_blocking(move || {
+            let _ = std::fs::create_dir_all(&target);
+            for file in files {
+                let (from, to) = (source_attachments.join(&file), target.join(&file));
+                if from.is_file() && !to.exists() {
+                    let _ = std::fs::copy(from, to);
+                }
+            }
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
         self.dispatch(Command::ImportHistory {
             projects: plan.projects,
             threads: plan.threads,

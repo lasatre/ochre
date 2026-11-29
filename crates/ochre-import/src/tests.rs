@@ -619,3 +619,22 @@ fn smoke_import_real_database_counts_only() {
     assert!(stats.turns_imported > 0);
     assert!(stats.items_imported > 0);
 }
+
+#[test]
+fn composer_references_link_to_their_attachment_files() {
+    let payload = serde_json::json!({
+        "context": { "records": [{
+            "contextId": "image_1",
+            "attachmentId": "thread-abc",
+            "mimeType": "image/png",
+            "name": "image.png"
+        }]}
+    });
+    let text =
+        "see ![image.png](t3-context://v1/image/image_1) and [x](t3-context://v1/image/gone)";
+    let linked = crate::link_attachments(text, &payload);
+    assert_eq!(
+        linked,
+        "see ![image.png](attachment:thread-abc.png) and [x](t3-context://v1/image/gone)"
+    );
+}

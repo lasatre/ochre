@@ -602,7 +602,7 @@ fn map_item_kind(
     };
     match item_type {
         "user_message" => Some(ItemKind::UserMessage {
-            text: payload_text(payload),
+            text: link_attachments(&payload_text(payload), payload),
         }),
         "assistant_message" => Some(ItemKind::AssistantText {
             text: payload_text(payload),
@@ -672,6 +672,76 @@ fn map_item_kind(
         }),
         _ => None,
     }
+}
+
+/// T3 writes composer references as `[label](t3-context://v1/<kind>/<contextId>)` and keeps
+/// the file behind each in `context.records`. Those links become `attachment:<file>`, the file's
+/// name in T3's (and, once copied, Ochre's) attachments folder; references without a file stay.
+pub fn link_attachments(text: &str, payload: &Value) -> String {
+    let Some(records) = payload
+        .pointer("/context/records")
+        .and_then(Value::as_array)
+    else {
+        return text.to_owned();
+    };
+    let mut out = text.to_owned();
+    for record in records {
+        let (Some(context), Some(attachment)) = (
+            record.get("contextId").and_then(Value::as_str),
+            record.get("attachmentId").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let file = format!("{attachment}.{}", attachment_extension(record));
+        for kind in ["image", "file"] {
+            out = out.replace(
+                &format!("](t3-context://v1/{kind}/{context})"),
+                &format!("]({ATTACHMENT_SCHEME}{file})"),
+            );
+        }
+    }
+    out
+}
+
+/// The scheme imported message links use for files in the attachments folder.
+pub const ATTACHMENT_SCHEME: &str = "attachment:";
+
+fn attachment_extension(record: &Value) -> String {
+    let mime = record.get("mimeType").and_then(Value::as_str).unwrap_or("");
+    let by_mime = match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        _ => None,
+    };
+    by_mime.map(str::to_owned).unwrap_or_else(|| {
+        record
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(|n| n.rsplit_once('.'))
+            .map_or_else(|| "bin".to_owned(), |(_, ext)| ext.to_lowercase())
+    })
+}
+
+/// The attachment files imported messages link to, by name.
+pub fn linked_attachments(plan: &ImportPlan) -> Vec<String> {
+    let mut files = Vec::new();
+    for item in &plan.items {
+        let ItemKind::UserMessage { text } = &item.kind else {
+            continue;
+        };
+        for part in text.split(&format!("]({ATTACHMENT_SCHEME}")).skip(1) {
+            if let Some(file) = part.split(')').next()
+                && !file.is_empty()
+                && !file.contains(['/', '\\'])
+                && !files.iter().any(|f| f == file)
+            {
+                files.push(file.to_owned());
+            }
+        }
+    }
+    files
 }
 
 /// A missing or empty text field imports as an empty string; Ochre keeps the row order anyway.

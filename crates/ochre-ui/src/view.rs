@@ -613,7 +613,8 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
             ),
         ItemKind::UserMessage { text: source } => {
-            let (body, refs) = split_context_refs(source);
+            let (body, refs) = inline_refs(source);
+            let attachments = state.ochre.attachments_dir();
             let turn_id = item.turn_id.clone();
             let action_id = item.turn_id.clone();
             col()
@@ -632,31 +633,38 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                         .radius(16.0)
                         .fill(kit.c.layer_02)
                         .gap(8.0)
-                        .children((!refs.is_empty()).then(|| {
-                            let mut chips = row().gap(6.0).wrap();
-                            for name in &refs {
-                                chips = chips.child(
-                                    row()
-                                        .h(24.0)
-                                        .px(8.0)
-                                        .gap(5.0)
-                                        .center_y()
-                                        .radius(kit.radius.md)
-                                        .fill(kit.c.bg_base.alpha(0.5))
-                                        .child(glyph(&icons::FILE, 12.0, kit.c.icon_muted))
-                                        .child(
-                                            text(name.clone())
-                                                .font(kit.ty.small)
-                                                .color(kit.c.text_muted),
-                                        ),
-                                );
+                        .child({
+                            let link = kit.c.text_accent;
+                            let spans = refs
+                                .iter()
+                                .map(|r| {
+                                    let span = rune::Span::new(r.range.start, r.range.end);
+                                    if r.file.is_some() {
+                                        span.color(link).underline(link.alpha(0.5))
+                                    } else {
+                                        span.color(kit.c.text_muted)
+                                    }
+                                })
+                                .collect();
+                            let mut body_el = rune::rich(body, spans)
+                                .font(kit.ty.ui)
+                                .color(kit.c.text_base)
+                                .wrap();
+                            for r in &refs {
+                                if let Some(file) = &r.file {
+                                    body_el = body_el
+                                        .link(rune::Link::new(r.range.clone(), file.clone()));
+                                }
                             }
-                            chips
-                        }))
-                        .children(
-                            (!body.is_empty())
-                                .then(|| text(body).font(kit.ty.ui).color(kit.c.text_base).wrap()),
-                        ),
+                            body_el.on_link(move |_: &mut AppState, file: &str, tx: &mut Tx| {
+                                let path = attachments.join(file);
+                                let url = format!(
+                                    "file:///{}",
+                                    path.display().to_string().replace('\\', "/")
+                                );
+                                let _ = tx.open_url(&url);
+                            })
+                        }),
                 )
                 .children(state.can_rollback(&turn_id).then(|| {
                     row()
@@ -1486,17 +1494,30 @@ pub(crate) fn input_color() -> Color {
     theme::color("#a5b4fc")
 }
 
-/// Pulls T3's composer references (`![image.png](t3-context://v1/image/…)`, also without the
-/// `!`) out of an imported message, returning the text without them and their labels.
-fn split_context_refs(source: &str) -> (String, Vec<String>) {
-    const SCHEME: &str = "](t3-context://";
+/// A reference inside a user message: where its label sits in the shown text, and the
+/// attachment file it opens (`None` for a T3 reference whose file was not imported).
+pub(crate) struct InlineRef {
+    pub(crate) range: std::ops::Range<usize>,
+    pub(crate) file: Option<String>,
+}
+
+/// Replaces composer references (`![image.png](attachment:<file>)`, or an unresolved
+/// `t3-context://` one) with their label, as T3 shows them inline, and says where each landed.
+pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
+    const SCHEMES: [&str; 2] = ["](attachment:", "](t3-context://"];
     let mut body = String::new();
     let mut refs = Vec::new();
     let mut rest = source;
-    while let Some(at) = rest.find(SCHEME) {
-        let (Some(open), Some(close)) =
-            (rest[..at].rfind('['), rest[at + SCHEME.len()..].find(')'))
-        else {
+    loop {
+        let next = SCHEMES
+            .iter()
+            .filter_map(|scheme| rest.find(scheme).map(|at| (at, *scheme)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, scheme)) = next else {
+            break;
+        };
+        let after = at + scheme.len();
+        let (Some(open), Some(close)) = (rest[..at].rfind('['), rest[after..].find(')')) else {
             break;
         };
         let start = if rest[..open].ends_with('!') {
@@ -1505,37 +1526,32 @@ fn split_context_refs(source: &str) -> (String, Vec<String>) {
             open
         };
         body.push_str(&rest[..start]);
-        refs.push(rest[open + 1..at].to_owned());
-        rest = &rest[at + SCHEME.len() + close + 1..];
+        let label = &rest[open + 1..at];
+        let begin = body.len();
+        body.push_str(label);
+        let target = &rest[after..after + close];
+        refs.push(InlineRef {
+            range: begin..body.len(),
+            file: (scheme == "](attachment:").then(|| target.to_owned()),
+        });
+        rest = &rest[after + close + 1..];
     }
     body.push_str(rest);
-    let body = body
-        .lines()
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join(
-            "
-",
-        )
-        .trim()
-        .to_owned();
     (body, refs)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn t3_context_references_become_chips() {
-        let (body, refs) = super::split_context_refs(
-            "see this ![image.png](t3-context://v1/image/abc) and [notes.md](t3-context://v1/file/x)
-ok",
+    fn references_show_inline_as_their_label() {
+        let (body, refs) = super::inline_refs(
+            "see ![image.png](attachment:t-1.png) and [notes.md](t3-context://v1/file/x)\nok",
         );
-        assert_eq!(
-            body,
-            "see this  and
-ok"
-        );
-        assert_eq!(refs, ["image.png", "notes.md"]);
+        assert_eq!(body, "see image.png and notes.md\nok");
+        assert_eq!(&body[refs[0].range.clone()], "image.png");
+        assert_eq!(refs[0].file.as_deref(), Some("t-1.png"));
+        assert_eq!(&body[refs[1].range.clone()], "notes.md");
+        assert_eq!(refs[1].file, None);
     }
 
     use super::{format_duration, project_initials};
