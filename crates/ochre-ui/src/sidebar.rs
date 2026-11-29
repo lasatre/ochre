@@ -891,6 +891,86 @@ fn thread_row(
             .truncate()
     };
 
+    // T3's hover actions (`SidebarThreadRow.tsx`): snooze and settle replace the time, and a
+    // pin button joins the project line.
+    let place = crate::shelf::place(summary, now);
+    let hovered = state.hovered_row.as_ref() == Some(&thread_id) && state.drag.is_none();
+    let hover_button = |label: &'static str, icon: &'static Icon, word: Option<&'static str>| {
+        row()
+            .role("button")
+            .label(label)
+            .help(label)
+            .h(20.0)
+            .px(6.0)
+            .gap(4.0)
+            .center_y()
+            .radius(6.0)
+            .focusable(true)
+            .hover(side.row_hover)
+            .child(glyph(icon, 12.0, side.muted))
+            .children(word.map(|w| text(w).font(kit.ty.small).color(side.muted)))
+    };
+    let hover_actions = || -> Option<El> {
+        let id = thread_id.clone();
+        let actions = match place {
+            crate::shelf::Place::Working => return None,
+            crate::shelf::Place::Snoozed => row().child(
+                hover_button("Wake thread now", &icons::ALARM_OFF, None)
+                    .key(format!("wake-{id}"))
+                    .on_press(move |state: &mut AppState| {
+                        state.shelve(id.clone(), ochre_engine::ShelfAction::Wake)
+                    }),
+            ),
+            crate::shelf::Place::Settled => row().child(
+                hover_button("Un-settle thread", &icons::UNDO, None)
+                    .key(format!("unsettle-{id}"))
+                    .on_press(move |state: &mut AppState| {
+                        state.shelve(id.clone(), ochre_engine::ShelfAction::Unsettle)
+                    }),
+            ),
+            crate::shelf::Place::Pinned | crate::shelf::Place::Active => {
+                let snooze_id = id.clone();
+                row()
+                    .child(
+                        hover_button("Snooze thread", &icons::CLOCK, None)
+                            .key(format!("snooze-{id}"))
+                            .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                                let id = snooze_id.clone();
+                                tx.popup_menu(
+                                    crate::shelf::snooze_menu(now_millis()),
+                                    format!("snooze-{id}"),
+                                    move |state: &mut AppState, picked, tx| {
+                                        state.thread_menu_pick(id.clone(), picked, tx)
+                                    },
+                                );
+                            }),
+                    )
+                    .child(
+                        hover_button("Settle thread", &icons::CHECK, Some("Settle"))
+                            .key(format!("settle-{id}"))
+                            .on_press(move |state: &mut AppState| {
+                                state.shelve(id.clone(), ochre_engine::ShelfAction::Settle)
+                            }),
+                    )
+            }
+        };
+        Some(actions.center_y().mr(-4.0))
+    };
+    let hover_slot = hovered.then(hover_actions).flatten();
+    let pin_button = (hovered && summary.thread.shelf.pin.is_none() && !thread.slim).then(|| {
+        let id = thread_id.clone();
+        el().role("button")
+            .label("Pin thread")
+            .help("Pin thread")
+            .key(format!("pin-{id}"))
+            .size(12.0, 12.0)
+            .center()
+            .focusable(true)
+            .on_press(move |state: &mut AppState| {
+                state.shelve(id.clone(), ochre_engine::ShelfAction::Pin)
+            })
+            .child(glyph(&icons::PIN, 12.0, side.muted))
+    });
     let status_el = || -> El {
         let mut slot = row().gap(4.0).center_y();
         match summary.activity {
@@ -966,7 +1046,10 @@ fn thread_row(
             .center_y()
             .child(if is_selected { chip } else { chip.opacity(0.4) })
             .child(title_el)
-            .child(status_el())
+            .child(match hover_slot {
+                Some(actions) => actions,
+                None => status_el(),
+            })
     } else {
         col()
             .w_full()
@@ -980,6 +1063,7 @@ fn thread_row(
                     .gap(6.0)
                     .center_y()
                     .child(project_chip(project, 16.0))
+                    .children(pin_button)
                     .child(
                         text(project.name.clone())
                             .font(kit.ty.small)
@@ -989,7 +1073,10 @@ fn thread_row(
                             .min_w(0.0)
                             .truncate(),
                     )
-                    .child(status_el()),
+                    .child(match hover_slot {
+                        Some(actions) => actions,
+                        None => status_el(),
+                    }),
             )
             .child(
                 row()
@@ -1003,6 +1090,16 @@ fn thread_row(
             .children(meta_line)
     };
     surface = surface
+        .on_hover_change({
+            let id = thread_id.clone();
+            move |state: &mut AppState, on: bool, _: &mut Tx| {
+                if on {
+                    state.hovered_row = Some(id.clone());
+                } else if state.hovered_row.as_ref() == Some(&id) {
+                    state.hovered_row = None;
+                }
+            }
+        })
         .key(format!("thread-{}", summary.thread.id))
         .radius(kit.radius.md)
         .fill(if is_selected {
