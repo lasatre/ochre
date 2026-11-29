@@ -709,7 +709,8 @@ fn default_project_name(root: &str) -> String {
         .to_owned()
 }
 
-fn same_path(a: &str, b: &str) -> bool {
+/// Whether two project roots name the same folder (case-insensitive on Windows).
+pub fn same_path(a: &str, b: &str) -> bool {
     let norm = |s: &str| s.trim_end_matches(['/', '\\']).replace('\\', "/");
     if cfg!(windows) {
         norm(a).eq_ignore_ascii_case(&norm(b))

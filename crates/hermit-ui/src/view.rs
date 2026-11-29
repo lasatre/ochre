@@ -34,7 +34,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 state.paste_terminal(source);
             }
         })
-        .child(sidebar(state, &kit));
+        .children((!state.sidebar_hidden).then(|| sidebar(state, &kit)));
     let mut overlays = Vec::new();
     root = if state.settings_open {
         root.child(crate::settings_view::settings_page(
@@ -91,6 +91,19 @@ fn quiet_icon(icon: &'static Icon, label: &'static str, kit: &Kit) -> El {
         .size(26.0, 28.0)
         .center()
         .child(glyph(icon, 14.0, kit.c.icon_faint))
+}
+
+fn nav_button(
+    icon: &'static Icon,
+    label: &'static str,
+    disabled: bool,
+    kit: &Kit,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    if disabled {
+        return quiet_icon(icon, label, kit);
+    }
+    icon_action_tx(icon, label, kit, on_press)
 }
 
 fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
@@ -287,11 +300,13 @@ fn sidebar(state: &AppState, kit: &Kit) -> El {
                 .px(10.0)
                 .gap(3.0)
                 .center_y()
-                .child(quiet_icon(&icons::SIDEBAR, "Sidebar", kit))
+                .child(icon_action(&icons::SIDEBAR, "Hide sidebar (Ctrl+B)", kit, |state| {
+                    state.sidebar_hidden = true
+                }))
                 .child(text("Hermit").font(kit.ty.ui_medium).color(kit.c.text_base))
                 .child(el().grow(1.0))
-                .child(quiet_icon(&icons::ARROW_LEFT, "Back", kit))
-                .child(quiet_icon(&icons::ARROW_RIGHT, "Forward", kit)),
+                .child(nav_button(&icons::ARROW_LEFT, "Back", state.back.is_empty(), kit, |s, tx| s.go_back(tx)))
+                .child(nav_button(&icons::ARROW_RIGHT, "Forward", state.forward.is_empty(), kit, |s, tx| s.go_forward(tx))),
         )
         .child(
             row()
@@ -323,7 +338,7 @@ fn sidebar(state: &AppState, kit: &Kit) -> El {
                         state.add_project_open = !state.add_project_open;
                         state.error = None;
                     },
-                ))
+                ).key("add-project"))
                 .child(icon_action(&icons::COMPOSE, "New thread", kit, |state| {
                     if let Some(project_id) = new_thread_project(state) {
                         state.new_thread(project_id);
@@ -352,7 +367,8 @@ fn sidebar(state: &AppState, kit: &Kit) -> El {
                         .width(None)
                         .on_edit(|state: &mut AppState| &mut state.project_path)
                         .on_submit(|state: &mut AppState, _| state.create_project())
-                        .build(kit),
+                        .build(kit)
+                        .key("project-path"),
                 )
                 .child(
                     Button::new("Add project")
@@ -718,6 +734,11 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .fill(kit.c.bg_base);
+    if state.sidebar_hidden {
+        header = header.child(icon_action(&icons::SIDEBAR, "Show sidebar (Ctrl+B)", kit, |state| {
+            state.sidebar_hidden = false
+        }));
+    }
     if let Some(project) = header_project {
         header = header
             .child(project_chip(project, 14.0))

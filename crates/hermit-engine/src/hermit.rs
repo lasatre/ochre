@@ -419,10 +419,20 @@ impl Hermit {
         self.read(|s| s.projects.values().cloned().collect())
     }
 
+    /// Adds a project for `root`, or returns the project that already uses that folder.
     pub async fn create_project(&self, name: &str, root: &str) -> Result<ProjectId, HermitError> {
         let root = std::fs::canonicalize(root)
             .map(|p| strip_verbatim(&p))
             .map_err(|e| CommandError::Invalid(format!("{root}: {e}")))?;
+        // Adding a folder that is already a project opens that project.
+        if let Some(existing) = self.read(|s| {
+            s.projects
+                .values()
+                .find(|p| hermit_core::same_path(&p.root, &root))
+                .map(|p| p.id.clone())
+        }) {
+            return Ok(existing);
+        }
         let project_id = ProjectId::new();
         self.dispatch(Command::CreateProject {
             project_id: project_id.clone(),

@@ -138,6 +138,15 @@ impl Env {
 }
 
 #[tokio::test]
+async fn adding_a_folder_that_is_already_a_project_opens_that_project() {
+    let e = env().await;
+    let again = format!("{}/./", e.repo.display());
+    let reopened = e.hermit.create_project("", &again).await.unwrap();
+    assert_eq!(reopened, e.project);
+    assert_eq!(e.hermit.list_projects().len(), 1);
+}
+
+#[tokio::test]
 async fn a_turn_streams_completes_and_records_the_session() {
     let e = env().await;
     let (thread, activity) = e.launch("hello there").await;

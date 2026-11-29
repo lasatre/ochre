@@ -6,7 +6,7 @@ mod event;
 mod model;
 mod state;
 
-pub use decide::{CONTINUE_PROMPT, decide, recovery};
+pub use decide::{CONTINUE_PROMPT, decide, recovery, same_path};
 pub use event::{Command, CommandError, Decision, Effect, Event};
 pub use model::*;
 pub use state::State;

@@ -115,7 +115,17 @@ fn provider_edits(settings: &Settings) -> BTreeMap<ProviderKind, [TextEdit; 3]> 
         .collect()
 }
 
+/// Where the main area is: an open thread or a new-thread draft (back/forward history entries).
+#[derive(Clone, PartialEq)]
+pub(crate) enum Location {
+    Thread(ThreadId),
+    Draft(ProjectId),
+}
+
 pub(crate) struct AppState {
+    pub(crate) back: Vec<Location>,
+    pub(crate) forward: Vec<Location>,
+    pub(crate) sidebar_hidden: bool,
     pub(crate) hermit: Hermit,
     rt: Handle,
     sender: Sender<Incoming>,
@@ -192,6 +202,9 @@ impl AppState {
         let mut picker_model = TextEdit::default();
         picker_model.replace_text(settings.default_model.as_deref().unwrap_or(""));
         let mut state = Self {
+            back: Vec::new(),
+            forward: Vec::new(),
+            sidebar_hidden: false,
             hermit,
             rt,
             sender,
@@ -348,10 +361,12 @@ impl AppState {
                 Incoming::ProjectCreated(result) => {
                     changed = true;
                     match result {
-                        Ok(_) => {
+                        Ok(project_id) => {
                             self.add_project_open = false;
                             self.project_path.replace_text("");
                             self.error = None;
+                            self.projects = self.hermit.list_projects();
+                            self.new_thread(project_id);
                             refresh = true;
                         }
                         Err(error) => self.error = Some(error),
@@ -488,7 +503,67 @@ impl AppState {
         }
     }
 
+    pub(crate) fn location(&self) -> Option<Location> {
+        match (&self.selected, &self.draft_project) {
+            (Some(thread), _) => Some(Location::Thread(thread.clone())),
+            (None, Some(project)) => Some(Location::Draft(project.clone())),
+            (None, None) => None,
+        }
+    }
+
+    /// Records the current location before a user-driven move to `next`.
+    fn remember(&mut self, next: &Location) {
+        if let Some(here) = self.location().filter(|here| here != next) {
+            self.back.push(here);
+            self.forward.clear();
+        }
+    }
+
+    fn show(&mut self, location: Location, tx: &mut Tx) {
+        match location {
+            Location::Thread(id) => self.show_thread(id, tx),
+            Location::Draft(project) => self.show_draft(project),
+        }
+    }
+
+    fn exists(&self, location: &Location) -> bool {
+        match location {
+            Location::Thread(id) => self.hermit.read_thread(id).is_some(),
+            Location::Draft(project) => self.projects.iter().any(|p| &p.id == project),
+        }
+    }
+
+    /// Steps through history, skipping entries whose thread or project was deleted since.
+    pub(crate) fn go_back(&mut self, tx: &mut Tx) {
+        while let Some(target) = self.back.pop() {
+            if self.exists(&target) {
+                if let Some(here) = self.location() {
+                    self.forward.push(here);
+                }
+                self.show(target, tx);
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn go_forward(&mut self, tx: &mut Tx) {
+        while let Some(target) = self.forward.pop() {
+            if self.exists(&target) {
+                if let Some(here) = self.location() {
+                    self.back.push(here);
+                }
+                self.show(target, tx);
+                return;
+            }
+        }
+    }
+
     pub(crate) fn select_thread(&mut self, thread_id: ThreadId, tx: &mut Tx) {
+        self.remember(&Location::Thread(thread_id.clone()));
+        self.show_thread(thread_id, tx);
+    }
+
+    fn show_thread(&mut self, thread_id: ThreadId, tx: &mut Tx) {
         // Picking a thread navigates to it, as in T3, even from the settings page.
         self.settings_open = false;
         self.selected = Some(thread_id);
@@ -523,6 +598,11 @@ impl AppState {
     }
 
     pub(crate) fn new_thread(&mut self, project_id: ProjectId) {
+        self.remember(&Location::Draft(project_id.clone()));
+        self.show_draft(project_id);
+    }
+
+    fn show_draft(&mut self, project_id: ProjectId) {
         self.settings_open = false;
         self.selected = None;
         self.thread = None;
@@ -1529,7 +1609,8 @@ impl AppState {
             return true;
         }
         // T3's default keybindings (packages/shared/src/keybindings.ts), registered only where
-        // Hermit has the feature: palette, terminal, diff, new thread and the model picker.
+        // Hermit has the feature.
+        let terminal_focus = tx.focused().is_some_and(|key| key.ends_with("terminal-input"));
         if event.mods.ctrl || event.mods.cmd {
             let character = match &event.key {
                 RuneKey::Text(text) => text.chars().next(),
@@ -1539,6 +1620,18 @@ impl AppState {
             let handled = match (character, event.mods.shift) {
                 (Some('k'), _) => {
                     self.toggle_palette(tx);
+                    true
+                }
+                (Some('b'), false) => {
+                    self.sidebar_hidden = !self.sidebar_hidden;
+                    true
+                }
+                (Some('['), false) if !terminal_focus => {
+                    self.go_back(tx);
+                    true
+                }
+                (Some(']'), false) if !terminal_focus => {
+                    self.go_forward(tx);
                     true
                 }
                 (Some('j'), false) => {
