@@ -495,7 +495,8 @@ impl Hermit {
             Some(w) => Some(self.create_worktree(&args.project_id, w).await?),
         };
         let thread_id = ThreadId::new();
-        let title = if args.title.trim().is_empty() {
+        let auto_title = args.title.trim().is_empty();
+        let title = if auto_title {
             args.prompt
                 .as_deref()
                 .map(title_from_prompt)
@@ -503,6 +504,24 @@ impl Hermit {
         } else {
             args.title
         };
+        if auto_title
+            && let Some(prompt) = args.prompt.clone()
+            && self.settings().auto_titles
+        {
+            let project = self.read(|s| {
+                s.projects
+                    .get(&args.project_id)
+                    .map(|p| (p.name.clone(), p.root.clone()))
+            });
+            let (hermit, id, placeholder) = (self.clone(), thread_id.clone(), title.clone());
+            tokio::spawn(async move {
+                let (name, root) = project.unwrap_or_default();
+                let prompt = crate::textgen::initial_title_prompt(Some(&name), &prompt);
+                hermit
+                    .apply_generated_title(&id, &placeholder, &root, &prompt)
+                    .await;
+            });
+        }
         self.dispatch(Command::CreateThread {
             thread_id: thread_id.clone(),
             project_id: args.project_id,
@@ -518,6 +537,64 @@ impl Hermit {
             None => None,
         };
         Ok((thread_id, turn))
+    }
+
+    /// Runs a title prompt and renames the thread, unless someone renamed it meanwhile.
+    async fn apply_generated_title(
+        &self,
+        thread_id: &ThreadId,
+        expected: &str,
+        cwd: &str,
+        prompt: &str,
+    ) -> Option<String> {
+        let spec = self.launch_spec(ProviderKind::ClaudeCode);
+        if !spec.enabled {
+            return None;
+        }
+        let title =
+            crate::textgen::title(&spec.binary, &spec.env, std::path::Path::new(cwd), prompt)
+                .await?;
+        let current = self.read(|s| s.threads.get(thread_id).map(|t| t.title.clone()))?;
+        if current != expected || current == title {
+            return (current == title).then_some(title);
+        }
+        self.rename_thread(thread_id, &title).await.ok()?;
+        Some(title)
+    }
+
+    /// Asks for a better title from the whole thread (T3's "Regenerate title"). Returns the new
+    /// title, or the old one when it is already accurate.
+    pub async fn regenerate_title(&self, thread_id: &ThreadId) -> Result<String, HermitError> {
+        let (previous, project, root, transcript) = self
+            .read(|s| {
+                let t = s.threads.get(thread_id)?;
+                let p = s.projects.get(&t.project_id)?;
+                let transcript: Vec<String> = s
+                    .items_of(thread_id)
+                    .filter_map(|i| match &i.kind {
+                        ItemKind::UserMessage { text } => Some(format!("USER: {text}")),
+                        ItemKind::AssistantText { text } => Some(format!("ASSISTANT: {text}")),
+                        _ => None,
+                    })
+                    .collect();
+                Some((
+                    t.title.clone(),
+                    p.name.clone(),
+                    s.thread_cwd(thread_id)?,
+                    transcript.join("\n\n"),
+                ))
+            })
+            .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        let prompt =
+            crate::textgen::regenerate_title_prompt(Some(&project), &previous, &transcript);
+        self.apply_generated_title(thread_id, &previous, &root, &prompt)
+            .await
+            .ok_or_else(|| {
+                CommandError::Invalid(
+                    "no title could be generated (is Claude Code installed and enabled?)".into(),
+                )
+                .into()
+            })
     }
 
     async fn create_worktree(

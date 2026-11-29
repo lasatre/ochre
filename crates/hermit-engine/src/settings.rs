@@ -20,6 +20,8 @@ pub struct Settings {
     pub webhook: Option<Webhook>,
     /// How each provider's CLI is launched (T3's provider instance settings).
     pub providers: BTreeMap<ProviderKind, ProviderSettings>,
+    /// Name new threads with a short generated title (one cheap Claude call per thread).
+    pub auto_titles: bool,
 }
 
 /// One provider's launch settings. Missing entries mean the defaults.
@@ -61,6 +63,7 @@ impl Default for Settings {
             worktrees_dir: None,
             webhook: None,
             providers: BTreeMap::new(),
+            auto_titles: true,
         }
     }
 }

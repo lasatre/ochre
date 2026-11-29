@@ -1904,7 +1904,8 @@ fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> rune::PopupMe
     };
     let can_fork = hermit_engine::provider::capabilities(summary.thread.provider).rollback
         && state.fork_point(id).is_some();
-    menu.item(rune::PopupItem::new("fork", "Fork from latest turn").enabled(can_fork))
+    menu.item(rune::PopupItem::new("retitle", "Regenerate title"))
+        .item(rune::PopupItem::new("fork", "Fork from latest turn").enabled(can_fork))
         .separator()
         .item(rune::PopupItem::new("delete", "Delete"))
 }

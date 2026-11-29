@@ -321,6 +321,20 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 ),
                 worktrees,
             ),
+            settings_row(
+                kit,
+                "Generate titles",
+                Some("Name new threads from their first message with one small Claude call."),
+                Switch::new(state.settings.auto_titles)
+                    .web()
+                    .label("Generate titles")
+                    .hide_label()
+                    .on_toggle(|state: &mut AppState| {
+                        state.settings.auto_titles = !state.settings.auto_titles;
+                        state.save_settings();
+                    })
+                    .build(kit),
+            ),
         ],
     )
 }

@@ -89,6 +89,29 @@ impl Env {
             .unwrap_or_default()
     }
 
+    /// The generated title lands shortly after launch; waits for it (or the deadline).
+    async fn title_becomes(&self, thread: &ThreadId, want: &str) -> String {
+        self.title_within(thread, want, WAIT).await
+    }
+
+    async fn title_within(&self, thread: &ThreadId, want: &str, limit: Duration) -> String {
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut rx = self.hermit.subscribe();
+        loop {
+            let title = self
+                .hermit
+                .read_thread(thread)
+                .unwrap()
+                .summary
+                .thread
+                .title;
+            if title == want || tokio::time::Instant::now() > deadline {
+                return title;
+            }
+            let _ = tokio::time::timeout_at(deadline, rx.recv()).await;
+        }
+    }
+
     fn last_turn(&self, thread: &ThreadId) -> Turn {
         self.hermit
             .read_thread(thread)
@@ -122,7 +145,11 @@ async fn a_turn_streams_completes_and_records_the_session() {
     assert_eq!(e.last_turn(&thread).status, TurnStatus::Completed);
     let t = e.hermit.read_thread(&thread).unwrap();
     assert!(t.summary.thread.provider_session_id.is_some());
-    assert_eq!(t.summary.thread.title, "hello there");
+    let _ = t;
+    assert_eq!(
+        e.title_becomes(&thread, "Fake Generated Title").await,
+        "Fake Generated Title"
+    );
 }
 
 #[tokio::test]
@@ -321,4 +348,39 @@ async fn a_restart_resumes_the_cut_short_turn() {
             .unwrap()
             .starts_with("echo: Continue where you left off.")
     );
+}
+
+#[tokio::test]
+async fn titles_are_generated_and_regenerated_but_never_over_a_rename() {
+    let e = env().await;
+    let (thread, _) = e.launch("make the settings page scroll").await;
+    assert_eq!(
+        e.title_becomes(&thread, "Fake Generated Title").await,
+        "Fake Generated Title"
+    );
+    assert_eq!(
+        e.hermit.regenerate_title(&thread).await.unwrap(),
+        "Regenerated Fake Title"
+    );
+
+    // A user's rename made before the generated title lands is kept.
+    let (renamed, _) = e
+        .hermit
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("another task".into()),
+        })
+        .await
+        .unwrap();
+    e.hermit.rename_thread(&renamed, "Mine").await.unwrap();
+    e.hermit.wait(&renamed, WAIT).await.unwrap();
+    // The fake answers in milliseconds; a few seconds without a change shows the rename held.
+    let held = e
+        .title_within(&renamed, "never", Duration::from_secs(3))
+        .await;
+    assert_eq!(held, "Mine");
 }

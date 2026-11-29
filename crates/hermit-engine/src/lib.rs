@@ -9,6 +9,7 @@ pub mod process;
 pub mod provider;
 pub mod settings;
 pub mod store;
+pub mod textgen;
 
 pub use hermit::{
     Config, Hermit, HermitError, ImportSummary, LaunchThread, NewWorktree, ProviderStatus,

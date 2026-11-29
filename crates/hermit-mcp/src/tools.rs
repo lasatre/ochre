@@ -160,6 +160,13 @@ pub fn definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "thread_regenerate_title",
+            "Generate a better title for a thread from its messages (one cheap model call).",
+            false,
+            json!({ "thread_id": thread }),
+            &["thread_id"],
+        ),
+        tool(
             "thread_delete",
             "Delete a thread and its history. Cannot be undone; ask the user first.",
             false,
@@ -352,6 +359,12 @@ pub async fn call(hermit: &Hermit, name: &str, args: &Value) -> Result<Value, To
                 providers.push(hermit.provider_status(kind, refresh).await);
             }
             json!({ "providers": providers })
+        }
+        "thread_regenerate_title" => {
+            let title = hermit
+                .regenerate_title(&str_arg(args, "thread_id")?.into())
+                .await?;
+            json!({ "title": title })
         }
         "thread_delete" => {
             hermit

@@ -125,6 +125,10 @@ enum ThreadCmd {
     Interrupt {
         thread: String,
     },
+    /// Generate a better title from the thread's messages.
+    Retitle {
+        thread: String,
+    },
     /// Start a new thread from a turn of this one.
     Fork {
         thread: String,
@@ -287,6 +291,10 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         ),
         Cmd::Thread(ThreadCmd::Interrupt { thread }) => (
             call("thread_interrupt", json!({ "thread_id": thread })).await?,
+            None,
+        ),
+        Cmd::Thread(ThreadCmd::Retitle { thread }) => (
+            call("thread_regenerate_title", json!({ "thread_id": thread })).await?,
             None,
         ),
         Cmd::Thread(ThreadCmd::Fork {

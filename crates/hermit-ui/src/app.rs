@@ -1618,6 +1618,16 @@ impl AppState {
             Some("archive") => self.archive_thread(thread_id),
             Some("unarchive") => self.unarchive_thread(thread_id),
             Some("fork") => self.fork_thread(thread_id),
+            Some("retitle") => {
+                let hermit = self.hermit.clone();
+                self.spawn_unit(async move {
+                    hermit
+                        .regenerate_title(&thread_id)
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+            }
             Some("delete") => self.request_delete(thread_id),
             _ => {}
         }

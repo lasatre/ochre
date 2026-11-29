@@ -139,6 +139,23 @@ impl Fake {
 }
 
 fn main() {
+    // One-shot structured calls (title generation): prompt on stdin, one JSON result out.
+    if std::env::args().any(|a| a == "--json-schema") {
+        let mut prompt = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt);
+        let title = if prompt.contains("Regenerate") {
+            "Regenerated Fake Title"
+        } else {
+            "Fake Generated Title"
+        };
+        emit(&json!({
+            "type": "result",
+            "is_error": false,
+            "result": "",
+            "structured_output": { "title": title, "needsRefinement": false },
+        }));
+        return;
+    }
     let session = if std::env::args().any(|a| a == "--fork-session") {
         uuid()
     } else {
