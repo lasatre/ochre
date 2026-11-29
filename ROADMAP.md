@@ -46,7 +46,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 | 1.8 | Image and file attachments (paste, drag, pick; thumbnails; stored outside the workspace) | L | — | `chat/useComposerAttachmentIntake.ts`, `attachmentStore.ts` |
 | 1.9 | Find in thread (Ctrl+F); sidebar pin + reorder; settle/snooze; undo toast | M | — | `chat/ThreadFindBar.tsx`, thread-sidebar.md |
 | 1.10 | Token usage + context meter; usage-limit banner with Resume at reset | M | 1.1 | `ClaudeTurnTokenUsage.ts`, `UsageLimitRecoveryWorker.ts` |
-| 1.11 | Tool-call visibility modes; live streaming output for running commands | S–M | — | `MessagesTimeline.logic.ts`, `CommandOutputPanel.tsx` |
+| 1.11 | ✅ done 2026-11-29 (T3's turn fold, grouped summaries and four modes; live command output isn't available from Claude Code on Windows, as in T3) — Tool-call visibility modes; live streaming output for running commands | S–M | — | `MessagesTimeline.logic.ts`, `CommandOutputPanel.tsx` |
 
 ## Phase 2: workspace and git
 

@@ -38,7 +38,11 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 
     // T3 splits settings into sub-pages; a page taller than the window scrolls.
     let section = match PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]) {
-        "General" => new_threads_section(state, kit, overlays),
+        "General" => col()
+            .w_full()
+            .gap(24.0)
+            .child(new_threads_section(state, kit, overlays))
+            .child(chat_section(state, kit)),
         "Appearance" => appearance_section(state, kit),
         "Notifications" => webhook_section(state, kit),
         "Providers" => providers_section(state, kit),
@@ -685,6 +689,99 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
         ));
     }
     cards
+}
+
+// ---- Chat ----
+
+/// A compact select built on a native picker menu (T3's `Select size="sm"`).
+fn menu_select(
+    kit: &Kit,
+    key: &'static str,
+    label: &'static str,
+    options: &[(&'static str, &'static str)],
+    current: &'static str,
+    pick: impl Fn(&mut AppState, &str) + 'static,
+) -> El {
+    let items: Vec<(String, String)> = options
+        .iter()
+        .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+        .collect();
+    let shown = options
+        .iter()
+        .find(|(id, _)| *id == current)
+        .map_or(current, |(_, name)| name);
+    let pick = std::rc::Rc::new(pick);
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .w(160.0)
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            let pick = pick.clone();
+            tx.popup_menu(
+                rune::PopupMenu::picker(items.clone(), current),
+                key,
+                move |state: &mut AppState, picked, _| {
+                    if let Some(id) = picked {
+                        pick(state, id);
+                    }
+                },
+            );
+        })
+        .child(text(shown).font(kit.ty.ui).color(kit.c.text_base).grow(1.0))
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint))
+}
+
+fn chat_section(state: &AppState, kit: &Kit) -> El {
+    use ochre_engine::settings::ToolCalls;
+    let current = match state.settings.tool_calls {
+        ToolCalls::ShowAll => "show-all",
+        ToolCalls::HideSuccessful => "hide-successful",
+        ToolCalls::HideAll => "hide-all",
+        ToolCalls::Zen => "zen",
+    };
+    section(
+        kit,
+        "Chat",
+        "How threads read.",
+        vec![settings_row(
+            kit,
+            "Tool calls in chat",
+            Some(
+                "Hide the commands, edits, and searches agents run. Hide successful keeps failures.                  Zen shows only final answers. Approvals, questions, and errors always show.",
+            ),
+            menu_select(
+                kit,
+                "settings-tool-calls",
+                "Tool calls in chat",
+                &[
+                    ("show-all", "Show all"),
+                    ("hide-successful", "Hide successful"),
+                    ("hide-all", "Hide all"),
+                    ("zen", "Zen"),
+                ],
+                current,
+                |state, id| {
+                    state.settings.tool_calls = match id {
+                        "hide-successful" => ToolCalls::HideSuccessful,
+                        "hide-all" => ToolCalls::HideAll,
+                        "zen" => ToolCalls::Zen,
+                        _ => ToolCalls::ShowAll,
+                    };
+                    state.save_settings();
+                },
+            ),
+        )],
+    )
 }
 
 // ---- Appearance (T3's AppearanceSettingsPanel) ----

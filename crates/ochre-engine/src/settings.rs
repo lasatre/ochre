@@ -24,6 +24,19 @@ pub struct Settings {
     pub auto_titles: bool,
     /// How the desktop app looks (T3's Appearance settings).
     pub appearance: Appearance,
+    /// T3's "Tool calls in chat".
+    pub tool_calls: ToolCalls,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolCalls {
+    #[default]
+    ShowAll,
+    HideSuccessful,
+    HideAll,
+    /// Only user messages and final answers.
+    Zen,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +122,7 @@ impl Default for Settings {
             providers: BTreeMap::new(),
             auto_titles: true,
             appearance: Appearance::default(),
+            tool_calls: ToolCalls::ShowAll,
         }
     }
 }

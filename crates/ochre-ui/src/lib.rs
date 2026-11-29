@@ -13,6 +13,7 @@ mod sidebar;
 mod terminal_view;
 mod theme;
 mod view;
+mod work_log;
 
 use anyhow::anyhow;
 use ochre_engine::Ochre;

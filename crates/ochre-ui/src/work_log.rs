@@ -1,0 +1,357 @@
+//! What the timeline says about tool calls, after T3's `client-runtime/src/work-log/presentation.ts`:
+//! each call's kind and label, a group's summary ("Ran 2 commands and read 1 file"), and which
+//! calls a visibility setting hides.
+
+use ochre_core::{Item, ItemKind};
+use ochre_engine::settings::ToolCalls;
+use serde_json::Value;
+
+use crate::icons;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Command,
+    Read,
+    Edit,
+    CodeSearch,
+    WebSearch,
+    Other,
+    Reasoning,
+}
+
+impl Kind {
+    pub(crate) fn icon(self) -> &'static rune::Icon {
+        match self {
+            Kind::Command => &icons::TERMINAL,
+            Kind::Read => &icons::EYE,
+            Kind::Edit => &icons::PENCIL,
+            Kind::CodeSearch => &icons::SEARCH,
+            Kind::WebSearch => &icons::GLOBE,
+            Kind::Other => &icons::WRENCH,
+            Kind::Reasoning => &icons::BRAIN,
+        }
+    }
+
+    /// T3's clause priority: commands and edits first, other tools last.
+    fn priority(self) -> u8 {
+        match self {
+            Kind::Command | Kind::Edit => 0,
+            Kind::Other => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// Claude Code's tool names, mapped onto T3's work-log kinds.
+pub(crate) fn kind(item: &Item) -> Option<Kind> {
+    match &item.kind {
+        ItemKind::Reasoning { .. } => Some(Kind::Reasoning),
+        ItemKind::ToolCall { name, .. } => Some(match name.as_str() {
+            // Claude Code's names, and T3's own kinds for imported history.
+            "Bash" | "BashOutput" | "PowerShell" | "command" | "command_execution" => Kind::Command,
+            "Read" | "NotebookRead" => Kind::Read,
+            "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "file_change" => Kind::Edit,
+            "Grep" | "Glob" | "LS" | "file_search" => Kind::CodeSearch,
+            "WebSearch" | "WebFetch" | "web_search" => Kind::WebSearch,
+            _ => Kind::Other,
+        }),
+        _ => None,
+    }
+}
+
+/// A field of the call's input; imported T3 calls keep their one value as a bare string.
+fn input_str<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
+    match input {
+        Value::String(s) => Some(s.as_str()),
+        _ => input.get(key).and_then(Value::as_str),
+    }
+    .filter(|s| !s.is_empty())
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// The file a read or edit touches, for counting distinct files.
+fn file_of(item: &Item) -> Option<String> {
+    match &item.kind {
+        ItemKind::ToolCall { input, .. } => input_str(input, "file_path")
+            .or_else(|| input_str(input, "notebook_path"))
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// The command's program, for T3's live label "Running git".
+fn program(command: &str) -> &str {
+    command.split_whitespace().next().unwrap_or(command)
+}
+
+/// Whether the call has finished (it has output).
+pub(crate) fn finished(item: &Item) -> bool {
+    matches!(
+        &item.kind,
+        ItemKind::ToolCall {
+            output: Some(_),
+            ..
+        }
+    )
+}
+
+pub(crate) fn failed(item: &Item) -> bool {
+    matches!(&item.kind, ItemKind::ToolCall { is_error: true, .. })
+}
+
+/// One call's row label: the command, the file, the search, or the tool's name.
+pub(crate) fn label(item: &Item) -> String {
+    let ItemKind::ToolCall { name, input, .. } = &item.kind else {
+        return "Thought".into();
+    };
+    let detail = match kind(item) {
+        Some(Kind::Command) => {
+            input_str(input, "command").map(|c| c.lines().next().unwrap_or(c).to_owned())
+        }
+        Some(Kind::Read | Kind::Edit) => file_of(item).map(|f| file_name(&f).to_owned()),
+        Some(Kind::CodeSearch) => input_str(input, "pattern")
+            .or_else(|| input_str(input, "path"))
+            .map(str::to_owned),
+        Some(Kind::WebSearch) => input_str(input, "query")
+            .or_else(|| input_str(input, "url"))
+            .map(str::to_owned),
+        _ => None,
+    };
+    let verb = match kind(item) {
+        Some(Kind::Read) => "Read",
+        Some(Kind::Edit) => "Edited",
+        Some(Kind::CodeSearch) => "Searched",
+        Some(Kind::WebSearch) => "Searched the web for",
+        _ => "",
+    };
+    match (detail, verb) {
+        (Some(d), "") => d,
+        (Some(d), verb) => format!("{verb} {d}"),
+        (None, _) => name.clone(),
+    }
+}
+
+/// T3's live label for the newest call of a running group.
+pub(crate) fn live_label(item: &Item) -> String {
+    let ItemKind::ToolCall { input, name, .. } = &item.kind else {
+        return "Thinking".into();
+    };
+    let subject = match kind(item) {
+        Some(Kind::Command) => input_str(input, "command").map(program).unwrap_or(name),
+        _ => name,
+    }
+    .to_owned();
+    if !finished(item) {
+        format!("Running {subject}")
+    } else if failed(item) {
+        format!("Failed {subject}")
+    } else {
+        format!("Ran {subject}")
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// T3's group summary: at most two clauses (commands and edits first), the rest as "other
+/// actions", joined into "Ran 2 commands and read 1 file".
+pub(crate) fn summary(items: &[Item]) -> String {
+    let mut clauses: Vec<(Kind, usize, String)> = Vec::new();
+    let mut seen: Vec<Kind> = Vec::new();
+    for item in items {
+        if let Some(k) = kind(item)
+            && !seen.contains(&k)
+        {
+            seen.push(k);
+        }
+    }
+    if seen == [Kind::Reasoning] {
+        return if items.len() == 1 {
+            "Thought".into()
+        } else {
+            format!("Thought (×{})", items.len())
+        };
+    }
+    for (order, k) in seen.iter().copied().enumerate() {
+        if k == Kind::Reasoning {
+            continue;
+        }
+        let of_kind: Vec<&Item> = items.iter().filter(|i| kind(i) == Some(k)).collect();
+        let distinct_files = |list: &[&Item]| {
+            let mut files: Vec<String> = list.iter().filter_map(|i| file_of(i)).collect();
+            files.sort();
+            files.dedup();
+            files
+                .len()
+                .max(usize::from(files.is_empty() && !list.is_empty()))
+        };
+        let text = match k {
+            Kind::Command => format!("Ran {}", plural(of_kind.len(), "command", "commands")),
+            Kind::Read => format!("Read {}", plural(distinct_files(&of_kind), "file", "files")),
+            Kind::Edit => format!(
+                "Changed {}",
+                plural(distinct_files(&of_kind), "file", "files")
+            ),
+            Kind::CodeSearch => format!("Searched code {}", plural(of_kind.len(), "time", "times")),
+            Kind::WebSearch => {
+                format!(
+                    "Searched the web {}",
+                    plural(of_kind.len(), "time", "times")
+                )
+            }
+            Kind::Other => format!("Used {}", plural(of_kind.len(), "tool", "tools")),
+            Kind::Reasoning => unreachable!(),
+        };
+        clauses.push((k, order, text));
+    }
+    let mut kept = clauses.clone();
+    kept.sort_by_key(|(k, order, _)| (k.priority(), *order));
+    let rest: usize = kept
+        .iter()
+        .skip(2)
+        .map(|(k, _, _)| items.iter().filter(|i| kind(i) == Some(*k)).count())
+        .sum();
+    kept.truncate(2);
+    kept.sort_by_key(|(_, order, _)| *order);
+    let mut parts: Vec<String> = kept.into_iter().map(|(_, _, t)| t).collect();
+    if rest > 0 {
+        parts.push(format!(
+            "Performed {}",
+            plural(rest, "other action", "other actions")
+        ));
+    }
+    for part in parts.iter_mut().skip(1) {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            *part = first.to_lowercase().chain(chars).collect();
+        }
+    }
+    match parts.as_slice() {
+        [] => "Worked".into(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [init @ .., last] => format!("{}, and {last}", init.join(", ")),
+    }
+}
+
+/// The icon for a group: its kind when every call shares one, else T3's hammer.
+pub(crate) fn group_icon(items: &[Item]) -> &'static rune::Icon {
+    // A thought between calls doesn't make the group "mixed".
+    let tools: Vec<Kind> = items
+        .iter()
+        .filter_map(kind)
+        .filter(|k| *k != Kind::Reasoning)
+        .collect();
+    if tools.is_empty() {
+        return Kind::Reasoning.icon();
+    }
+    let mut kinds = tools.into_iter();
+    match kinds.next() {
+        Some(first) if kinds.all(|k| k == first) => first.icon(),
+        _ => &icons::HAMMER,
+    }
+}
+
+/// Whether a visibility setting hides this call. Reasoning, approvals, questions and errors
+/// always show (T3 hides only tool calls).
+pub(crate) fn hidden(item: &Item, mode: ToolCalls) -> bool {
+    if !matches!(item.kind, ItemKind::ToolCall { .. }) {
+        return false;
+    }
+    match mode {
+        ToolCalls::ShowAll => false,
+        ToolCalls::HideSuccessful => finished(item) && !failed(item),
+        ToolCalls::HideAll | ToolCalls::Zen => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ochre_core::{ItemId, ThreadId, TurnId};
+    use serde_json::json;
+
+    fn tool(name: &str, input: Value, output: Option<&str>, is_error: bool) -> Item {
+        Item {
+            id: ItemId::new(),
+            thread_id: ThreadId::from("t"),
+            turn_id: TurnId::from("u"),
+            kind: ItemKind::ToolCall {
+                call_id: "c".into(),
+                name: name.into(),
+                input,
+                output: output.map(str::to_owned),
+                is_error,
+            },
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn summaries_read_like_t3() {
+        let items = vec![
+            tool("Bash", json!({"command": "cargo test"}), Some("ok"), false),
+            tool("Read", json!({"file_path": "src/a.rs"}), Some(""), false),
+            tool("Bash", json!({"command": "git status"}), Some(""), false),
+        ];
+        assert_eq!(summary(&items), "Ran 2 commands and read 1 file");
+        let many = vec![
+            tool("Grep", json!({"pattern": "x"}), None, false),
+            tool("Edit", json!({"file_path": "a"}), None, false),
+            tool("Bash", json!({"command": "ls"}), None, false),
+            tool("Read", json!({"file_path": "a"}), None, false),
+        ];
+        assert_eq!(
+            summary(&many),
+            "Changed 1 file, ran 1 command, and performed 2 other actions"
+        );
+    }
+
+    #[test]
+    fn labels_and_live_labels_name_the_work() {
+        let running = tool(
+            "Bash",
+            json!({"command": "git status --short"}),
+            None,
+            false,
+        );
+        assert_eq!(label(&running), "git status --short");
+        assert_eq!(live_label(&running), "Running git");
+        let read = tool(
+            "Read",
+            json!({"file_path": "C:\\src\\main.rs"}),
+            Some(""),
+            false,
+        );
+        assert_eq!(label(&read), "Read main.rs");
+    }
+
+    #[test]
+    fn imported_t3_calls_classify_by_their_kind() {
+        let command = tool("command", json!("cargo build"), Some(""), false);
+        assert_eq!(kind(&command), Some(Kind::Command));
+        assert_eq!(label(&command), "cargo build");
+        let change = tool("file_change", json!(r"C:\src\lib.rs"), Some(""), false);
+        assert_eq!(label(&change), "Edited lib.rs");
+        assert_eq!(
+            summary(&[command, change]),
+            "Ran 1 command and changed 1 file"
+        );
+    }
+
+    #[test]
+    fn visibility_modes_hide_what_t3_hides() {
+        let ok = tool("Bash", json!({}), Some("fine"), false);
+        let bad = tool("Bash", json!({}), Some("boom"), true);
+        let running = tool("Bash", json!({}), None, false);
+        assert!(hidden(&ok, ToolCalls::HideSuccessful));
+        assert!(!hidden(&bad, ToolCalls::HideSuccessful));
+        assert!(!hidden(&running, ToolCalls::HideSuccessful));
+        assert!(hidden(&bad, ToolCalls::HideAll));
+        assert!(!hidden(&ok, ToolCalls::ShowAll));
+    }
+}

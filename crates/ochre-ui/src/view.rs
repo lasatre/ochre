@@ -444,21 +444,23 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
     main
 }
 
-struct WorkGroup {
-    turn_id: TurnId,
-    items: Vec<Item>,
-    started_at: Millis,
-    ended_at: Option<Millis>,
-    running: bool,
-}
-
 enum TimelineRow {
     Item(Item),
     Streaming {
         item_id: ItemId,
         text: String,
     },
-    Work(WorkGroup),
+    /// T3's turn fold: "Worked for 3m 10s" over a finished turn's narration and tool calls.
+    Fold {
+        turn_id: TurnId,
+        label: String,
+        expanded: bool,
+    },
+    /// Consecutive tool calls and reasoning, summarized ("Ran 2 commands and read 1 file").
+    Group {
+        items: Vec<Item>,
+        live: bool,
+    },
     Diff(TurnId),
     /// Why a turn failed or that it was stopped, under the turn.
     Outcome {
@@ -472,20 +474,26 @@ impl TimelineRow {
         match self {
             Self::Item(item) => item.id.to_string(),
             Self::Streaming { item_id, .. } => format!("stream-{item_id}"),
-            Self::Work(group) => format!("work-{}", group.turn_id),
+            Self::Fold { turn_id, .. } => format!("fold-{turn_id}"),
+            Self::Group { items, .. } => format!("group-{}", items[0].id),
             Self::Diff(turn_id) => format!("diff-{turn_id}"),
             Self::Outcome { turn_id, .. } => format!("outcome-{turn_id}"),
         }
     }
 
-    fn render(&self, state: &AppState, now: Millis, kit: &Kit) -> El {
+    fn render(&self, state: &AppState, _now: Millis, kit: &Kit) -> El {
         match self {
             Self::Item(item) => render_item(item, state, kit),
             Self::Streaming {
                 item_id,
                 text: source,
             } => assistant_markdown(item_id, source, true, kit),
-            Self::Work(group) => render_work_group(group, &state.expanded, now, kit),
+            Self::Fold {
+                turn_id,
+                label,
+                expanded,
+            } => render_fold(turn_id, label, *expanded, kit),
+            Self::Group { items, live } => render_group(items, *live, &state.expanded, kit),
             Self::Diff(turn_id) => state.turn_diff(turn_id).map_or_else(el, |cache| {
                 diff_view::changed_files_card(turn_id, cache, &state.expanded, kit)
             }),
@@ -584,45 +592,92 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
         }
     }
 
-    let mut rows = Vec::new();
-    let mut groups: BTreeMap<TurnId, usize> = BTreeMap::new();
+    let mode = state.settings.tool_calls;
+    let mut by_turn: BTreeMap<TurnId, Vec<TimelineEntry>> = BTreeMap::new();
+    let mut streaming = Vec::new();
     for entry in entries.into_values() {
-        let item = match entry {
-            TimelineEntry::Item(item) => item,
-            TimelineEntry::Streaming { item_id, text } => {
-                rows.push(TimelineRow::Streaming { item_id, text });
-                continue;
-            }
-        };
-        if matches!(
-            item.kind,
-            ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. }
-        ) && !is_subagent(&item)
+        match entry {
+            TimelineEntry::Item(item) => by_turn
+                .entry(item.turn_id.clone())
+                .or_default()
+                .push(TimelineEntry::Item(item)),
+            stream @ TimelineEntry::Streaming { .. } => streaming.push(stream),
+        }
+    }
+    let now = now_millis();
+    let mut rows = Vec::new();
+    for turn in &thread.turns {
+        let mut entries = by_turn.remove(&turn.id).unwrap_or_default();
+        if turn.status.is_open() {
+            entries.append(&mut streaming);
+        }
+        let open = turn.status.is_open();
+        let items: Vec<Item> = entries
+            .iter()
+            .filter_map(|e| match e {
+                TimelineEntry::Item(item) => Some(item.clone()),
+                TimelineEntry::Streaming { .. } => None,
+            })
+            .collect();
+        for item in items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::UserMessage { .. }))
         {
-            if let Some(index) = groups.get(&item.turn_id).copied() {
-                let Some(TimelineRow::Work(group)) = rows.get_mut(index) else {
-                    continue;
-                };
-                group.items.push(item);
-                continue;
+            rows.push(TimelineRow::Item(item.clone()));
+        }
+        // A finished turn's last reply is its answer; everything before it folds away.
+        let answer = (!open)
+            .then(|| {
+                items
+                    .iter()
+                    .rposition(|i| matches!(i.kind, ItemKind::AssistantText { .. }))
+            })
+            .flatten();
+        let mut inner = Vec::new();
+        for (index, entry) in entries.into_iter().enumerate() {
+            match entry {
+                TimelineEntry::Item(item) => {
+                    let position = items.iter().position(|i| i.id == item.id);
+                    if matches!(item.kind, ItemKind::UserMessage { .. }) || position == answer {
+                        continue;
+                    }
+                    if crate::work_log::hidden(&item, mode) {
+                        continue;
+                    }
+                    inner.push(TimelineEntry::Item(item));
+                }
+                stream => {
+                    let _ = index;
+                    inner.push(stream);
+                }
             }
-            let turn = thread.turns.iter().find(|turn| turn.id == item.turn_id);
-            let started_at = turn
-                .and_then(|turn| turn.started_at)
-                .unwrap_or(item.created_at);
-            let ended_at = turn.and_then(|turn| turn.ended_at);
-            let running = turn.is_some_and(|turn| turn.status.is_open());
-            let group = WorkGroup {
-                turn_id: item.turn_id.clone(),
-                items: vec![item],
-                started_at,
-                ended_at,
-                running,
+        }
+        if mode == ochre_engine::settings::ToolCalls::Zen {
+            inner.retain(|e| matches!(e, TimelineEntry::Streaming { .. }));
+        }
+        let inner_rows = group_rows(inner, open);
+        if !open && !inner_rows.is_empty() && mode != ochre_engine::settings::ToolCalls::Zen {
+            let started = turn.started_at.unwrap_or(turn.created_at);
+            let elapsed = format_duration(turn.ended_at.unwrap_or(now).saturating_sub(started));
+            let label = if turn.status == ochre_core::TurnStatus::Interrupted {
+                format!("You stopped after {elapsed}")
+            } else {
+                format!("Worked for {elapsed}")
             };
-            groups.insert(group.turn_id.clone(), rows.len());
-            rows.push(TimelineRow::Work(group));
+            let expanded = state.expanded.contains(&format!("fold-{}", turn.id));
+            rows.push(TimelineRow::Fold {
+                turn_id: turn.id.clone(),
+                label,
+                expanded,
+            });
+            if expanded {
+                rows.extend(inner_rows);
+            }
         } else {
-            rows.push(TimelineRow::Item(item));
+            rows.extend(inner_rows);
+        }
+        if let Some(index) = answer {
+            rows.push(TimelineRow::Item(items[index].clone()));
         }
     }
     for turn in thread.turns.iter().filter(|turn| {
@@ -642,7 +697,8 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
         });
         let after_turn = rows.iter().rposition(|row| match row {
             TimelineRow::Item(item) => item.turn_id == turn.id,
-            TimelineRow::Work(group) => group.turn_id == turn.id,
+            TimelineRow::Group { items, .. } => items[0].turn_id == turn.id,
+            TimelineRow::Fold { turn_id, .. } => turn_id == &turn.id,
             _ => false,
         });
         if let Some(index) = assistant.or(after_turn) {
@@ -657,7 +713,8 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
         };
         let last = rows.iter().rposition(|row| match row {
             TimelineRow::Item(item) => item.turn_id == turn.id,
-            TimelineRow::Work(group) => group.turn_id == turn.id,
+            TimelineRow::Group { items, .. } => items[0].turn_id == turn.id,
+            TimelineRow::Fold { turn_id, .. } => turn_id == &turn.id,
             TimelineRow::Diff(turn_id) => turn_id == &turn.id,
             _ => false,
         });
@@ -766,7 +823,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         }
         ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, kit),
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => {
-            render_work_item(item, expanded.contains(&item.id.to_string()), kit)
+            render_work_entry(item, false, expanded.contains(&item.id.to_string()), kit)
         }
         ItemKind::Error { message } => col()
             .key(item.id.to_string())
@@ -800,127 +857,211 @@ fn assistant_markdown(item_id: &ItemId, source: &str, streaming: bool, kit: &Kit
         )
 }
 
-fn render_work_group(group: &WorkGroup, expanded: &BTreeSet<String>, now: Millis, kit: &Kit) -> El {
-    let key = format!("work-{}", group.turn_id);
-    let is_expanded = expanded.contains(&key);
-    let end = group.ended_at.unwrap_or(now);
-    let elapsed = format_duration(end.saturating_sub(group.started_at));
-    let label = if group.running {
-        format!("Working for {elapsed}")
-    } else {
-        format!("Worked for {elapsed}")
+/// Splits a turn's narration from its tool work: runs of tool calls and reasoning become one
+/// group each; subagents and replies stay rows of their own.
+fn group_rows(entries: Vec<TimelineEntry>, open: bool) -> Vec<TimelineRow> {
+    let mut rows = Vec::new();
+    let mut run: Vec<Item> = Vec::new();
+    let flush = |run: &mut Vec<Item>, rows: &mut Vec<TimelineRow>| {
+        if !run.is_empty() {
+            rows.push(TimelineRow::Group {
+                items: std::mem::take(run),
+                live: false,
+            });
+        }
     };
-    let toggle_key = key.clone();
-    let mut content = col().key(key).w_full().gap(3.0).child(
-        row()
-            .w_full()
-            .h(26.0)
-            .px(4.0)
-            .gap(6.0)
-            .center_y()
-            .radius(kit.radius.md)
-            .hover(kit.c.hover)
-            .focusable(true)
-            .expanded(is_expanded)
-            .help("Toggle tool calls and reasoning")
-            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle_key.clone()))
-            .child(
-                text(label)
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_muted)
-                    .grow(1.0)
-                    .truncate(),
-            )
-            .child(glyph(
-                if is_expanded {
-                    &icons::CHEVRON_DOWN
-                } else {
-                    &icons::CHEVRON_RIGHT
-                },
-                13.0,
-                kit.c.icon_faint,
-            )),
-    );
-    if is_expanded {
-        content =
-            content.child(col().w_full().pl(12.0).gap(2.0).children(
-                group.items.iter().map(|item| {
-                    render_work_item(item, expanded.contains(&item.id.to_string()), kit)
-                }),
-            ));
+    for entry in entries {
+        match entry {
+            TimelineEntry::Item(item)
+                if crate::work_log::kind(&item).is_some() && !is_subagent(&item) =>
+            {
+                run.push(item)
+            }
+            TimelineEntry::Item(item) => {
+                flush(&mut run, &mut rows);
+                rows.push(TimelineRow::Item(item));
+            }
+            TimelineEntry::Streaming { item_id, text } => {
+                flush(&mut run, &mut rows);
+                rows.push(TimelineRow::Streaming { item_id, text });
+            }
+        }
     }
-    content
+    flush(&mut run, &mut rows);
+    if open && let Some(TimelineRow::Group { live, .. }) = rows.last_mut() {
+        *live = true;
+    }
+    rows
 }
 
-fn render_work_item(item: &Item, expanded: bool, kit: &Kit) -> El {
-    let key = item.id.to_string();
-    let toggle_key = key.clone();
-    let (title, detail) = match &item.kind {
-        ItemKind::Reasoning { text: source } => ("Reasoning".to_owned(), Some(source.clone())),
-        ItemKind::ToolCall {
-            name,
-            input,
-            output,
-            is_error,
-            ..
-        } => {
-            let mut detail = pretty_json(input);
-            if let Some(output) = output {
-                detail.push_str("\n\n");
-                detail.push_str(if *is_error {
-                    "Error output\n"
-                } else {
-                    "Output\n"
-                });
-                detail.push_str(output);
-            }
-            (name.clone(), Some(detail))
-        }
-        _ => return el(),
-    };
-    let color = if matches!(item.kind, ItemKind::ToolCall { is_error: true, .. }) {
-        kit.c.danger.fg
-    } else {
-        kit.c.text_muted
-    };
-    col()
+fn render_fold(turn_id: &TurnId, label: &str, expanded: bool, kit: &Kit) -> El {
+    let key = format!("fold-{turn_id}");
+    let toggle = key.clone();
+    row()
         .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .expanded(expanded)
         .w_full()
-        .gap(3.0)
+        .pt(4.0)
+        .pb(8.0)
+        .border_sides(
+            [0.0, 0.0, 1.0, 0.0],
+            kit.c.border_base.alpha(0.6 * kit.c.border_base.a),
+        )
+        .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
         .child(
             row()
-                .w_full()
-                .h(24.0)
+                .h(26.0)
                 .px(4.0)
                 .gap(6.0)
                 .center_y()
-                .radius(kit.radius.sm)
+                .radius(kit.radius.md)
                 .hover(kit.c.hover)
-                .focusable(true)
-                .expanded(expanded)
-                .on_press(move |state: &mut AppState| state.toggle_expanded(toggle_key.clone()))
+                .child(
+                    text(label.to_owned())
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_muted),
+                )
                 .child(glyph(
                     if expanded {
                         &icons::CHEVRON_DOWN
                     } else {
                         &icons::CHEVRON_RIGHT
                     },
-                    11.0,
+                    14.0,
                     kit.c.icon_faint,
-                ))
-                .child(
-                    text(title)
-                        .font(kit.ty.small)
-                        .color(color)
-                        .grow(1.0)
-                        .truncate(),
-                ),
+                )),
         )
-        .children(if expanded {
-            detail.map(|source| col().pl(20.0).child(code_block(&source, kit)))
-        } else {
-            None
-        })
+}
+
+/// A tool group: one call shows as its own row; several share T3's summary header and open
+/// into one row each.
+fn render_group(items: &[Item], live: bool, expanded: &BTreeSet<String>, kit: &Kit) -> El {
+    if let [only] = items {
+        return render_work_entry(only, live, expanded.contains(&only.id.to_string()), kit);
+    }
+    let key = format!("group-{}", items[0].id);
+    let is_open = expanded.contains(&key);
+    let toggle = key.clone();
+    let label = if live {
+        items
+            .last()
+            .map(crate::work_log::live_label)
+            .unwrap_or_default()
+    } else {
+        crate::work_log::summary(items)
+    };
+    let failed = items.iter().any(crate::work_log::failed);
+    let mut group = col().key(key).w_full().gap(1.0).child(
+        work_line(crate::work_log::group_icon(items), label, failed, kit)
+            .role("button")
+            .focusable(true)
+            .expanded(is_open)
+            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+            .child(glyph(
+                if is_open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.0,
+                kit.c.icon_faint,
+            )),
+    );
+    if is_open {
+        for item in items {
+            group = group.child(render_work_entry(
+                item,
+                false,
+                expanded.contains(&item.id.to_string()),
+                kit,
+            ));
+        }
+    }
+    group
+}
+
+/// T3's work-log line: a muted icon and a secondary-label text, 24px tall.
+fn work_line(icon: &'static Icon, label: String, failed: bool, kit: &Kit) -> El {
+    row()
+        .w_full()
+        .min_h(24.0)
+        .px(2.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .hover(kit.c.hover)
+        .child(
+            el().size(24.0, 24.0)
+                .center()
+                .child(glyph(icon, 16.0, kit.c.icon_muted)),
+        )
+        .child(
+            text(label)
+                .font(kit.ty.ui)
+                .color(kit.c.text_faint)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .children(failed.then(|| glyph(&icons::CLOSE, 12.0, kit.c.danger.icon)))
+}
+
+/// One call or thought: its line, and its input and output when opened.
+fn render_work_entry(item: &Item, live: bool, expanded: bool, kit: &Kit) -> El {
+    let key = item.id.to_string();
+    let toggle = key.clone();
+    let Some(kind) = crate::work_log::kind(item) else {
+        return el();
+    };
+    let label = if live {
+        crate::work_log::live_label(item)
+    } else {
+        crate::work_log::label(item)
+    };
+    let detail = match &item.kind {
+        ItemKind::Reasoning { text: source } => source.clone(),
+        ItemKind::ToolCall {
+            input,
+            output,
+            is_error,
+            ..
+        } => {
+            let command = input.get("command").and_then(serde_json::Value::as_str);
+            let mut detail = command.map_or_else(|| pretty_json(input), str::to_owned);
+            match output {
+                Some(output) if !output.trim().is_empty() => {
+                    detail.push_str(if *is_error { "\n\nError\n" } else { "\n\n" });
+                    detail.push_str(output);
+                }
+                Some(_) => detail.push_str("\n\nNo output."),
+                None => {}
+            }
+            detail
+        }
+        _ => String::new(),
+    };
+    col()
+        .key(key)
+        .w_full()
+        .child(
+            work_line(kind.icon(), label, crate::work_log::failed(item), kit)
+                .role("button")
+                .focusable(true)
+                .expanded(expanded)
+                .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone())),
+        )
+        .children(expanded.then(|| {
+            col()
+                .w_full()
+                .pl(32.0)
+                .pt(2.0)
+                .pb(6.0)
+                .child(code_block(&detail, kit).max_h(256.0))
+        }))
 }
 
 fn is_subagent(item: &Item) -> bool {
