@@ -92,6 +92,41 @@ pub struct Translator {
     context: u64,
     /// A usage limit Claude Code reported as reached: reset time and T3's label.
     limit: Option<(Option<Millis>, String)>,
+    /// The compaction row of the compaction in progress.
+    compaction: Option<ItemId>,
+    /// Skills from the session's `init`, for `$skill` rewriting.
+    pub skills: Vec<String>,
+}
+
+/// T3's skill dispatch: `$name` of a known skill becomes `/name`. Claude Code expands only a
+/// command that starts the last text block, so the message splits before the last skill; an
+/// earlier one is pointed at instead.
+pub fn skill_blocks(text: &str, skills: &[String]) -> Vec<String> {
+    let mut found: Vec<(usize, &str)> = Vec::new();
+    for (at, _) in text.match_indices('$') {
+        let starts_word = at == 0 || text[..at].ends_with(char::is_whitespace);
+        let name: String = text[at + 1..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'))
+            .collect();
+        if starts_word && let Some(skill) = skills.iter().find(|s| **s == name) {
+            found.push((at, skill.as_str()));
+        }
+    }
+    let Some(&(last, last_name)) = found.last() else {
+        return vec![text.to_owned()];
+    };
+    let mut lead = text[..last].to_owned();
+    for (at, name) in found.iter().rev().skip(1) {
+        lead.replace_range(*at..at + 1 + name.len(), &format!("/{name}"));
+    }
+    let rest = &text[last + 1 + last_name.len()..];
+    let tail = format!("/{last_name}{rest}");
+    if lead.trim().is_empty() {
+        vec![tail]
+    } else {
+        vec![lead.trim_end().to_owned(), tail]
+    }
 }
 
 /// T3's context count: everything in the prompt (cached or not) plus the reply.
@@ -138,6 +173,8 @@ impl Translator {
             usage: Value::Null,
             context: 0,
             limit: None,
+            compaction: None,
+            skills: Vec::new(),
         }
     }
 
@@ -201,6 +238,21 @@ impl Translator {
                 }
             }
             "control_request" => self.on_control_request(&v, now, &mut out),
+            "system" if v["subtype"] == "init" => {
+                let names = |k: &str| -> Vec<String> {
+                    v[k].as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| n.as_str().map(str::to_owned))
+                        .collect()
+                };
+                let catalog = super::Catalog {
+                    commands: names("slash_commands"),
+                    skills: names("skills"),
+                };
+                self.skills = catalog.skills.clone();
+                out.push(Action::Out(SessionOutput::Catalog(catalog)));
+            }
             "rate_limit_event" => {
                 let info = &v["rate_limit_info"];
                 let overage = matches!(
@@ -223,6 +275,42 @@ impl Translator {
             return out;
         };
         match v["type"].as_str().unwrap_or_default() {
+            // T3's compaction row: "Compacting context", then "Context compacted 968K → 21.9K".
+            "system" if v["subtype"] == "status" && v["status"] == "compacting" => {
+                let id = self.compaction.get_or_insert_with(ItemId::new).clone();
+                out.push(self.item(
+                    &turn_id,
+                    id,
+                    ItemKind::Compaction {
+                        before: None,
+                        after: None,
+                        running: true,
+                    },
+                    now,
+                ));
+            }
+            "system" if v["subtype"] == "compact_boundary" => {
+                let meta = &v["compact_metadata"];
+                let after = meta["post_tokens"].as_f64().map(|t| t.round() as u64);
+                let id = self.compaction.take().unwrap_or_default();
+                out.push(self.item(
+                    &turn_id,
+                    id,
+                    ItemKind::Compaction {
+                        before: meta["pre_tokens"].as_u64(),
+                        after,
+                        running: false,
+                    },
+                    now,
+                ));
+                if let Some(after) = after {
+                    self.context = after;
+                    out.push(Action::Out(SessionOutput::ContextUsage {
+                        used: after,
+                        window: None,
+                    }));
+                }
+            }
             "stream_event" if v["parent_tool_use_id"].is_null() => {
                 let e = &v["event"];
                 match e["type"].as_str().unwrap_or_default() {
@@ -540,10 +628,15 @@ pub fn answer(native_id: &str, decision: &RequestDecision, input: Value) -> Valu
 
 /// T3's steer: `priority: "next"` lands at the next model call; "now" would cancel running
 /// tools and report them as refused.
-pub fn steer_message(text: &str, uuid: &str, attachments: &std::path::Path) -> Value {
+pub fn steer_message(
+    text: &str,
+    uuid: &str,
+    attachments: &std::path::Path,
+    skills: &[String],
+) -> Value {
     json!({
         "type": "user",
-        "message": { "role": "user", "content": content(text, attachments) },
+        "message": { "role": "user", "content": content(text, attachments, skills) },
         "parent_tool_use_id": null,
         "priority": "next",
         "uuid": uuid,
@@ -562,8 +655,9 @@ impl Translator {
     }
 }
 
-/// A message's content blocks: its images as base64, then the text (T3's order).
-fn content(text: &str, attachments: &std::path::Path) -> Value {
+/// A message's content blocks: its images as base64, then the text (T3's order), split
+/// before the last `$skill` so Claude Code expands it.
+fn content(text: &str, attachments: &std::path::Path, skills: &[String]) -> Value {
     let expanded = super::attachments::expand(text, attachments, true);
     let mut blocks: Vec<Value> = expanded
         .images
@@ -572,14 +666,16 @@ fn content(text: &str, attachments: &std::path::Path) -> Value {
             json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } })
         })
         .collect();
-    blocks.push(json!({ "type": "text", "text": expanded.text }));
+    for part in skill_blocks(&expanded.text, skills) {
+        blocks.push(json!({ "type": "text", "text": part }));
+    }
     Value::Array(blocks)
 }
 
-fn user_message(text: &str, attachments: &std::path::Path) -> Value {
+fn user_message(text: &str, attachments: &std::path::Path, skills: &[String]) -> Value {
     json!({
         "type": "user",
-        "message": { "role": "user", "content": content(text, attachments) },
+        "message": { "role": "user", "content": content(text, attachments, skills) },
         "parent_tool_use_id": null,
         "session_id": "",
     })
@@ -641,6 +737,15 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
         lines: BufReader::new(stdout).lines(),
         stderr_tail,
     })
+}
+
+/// Skills for `$skill` rewriting: the session's own once known, else the engine's catalog.
+fn skills_now(tr: &Translator, config: &SessionConfig) -> Vec<String> {
+    if tr.skills.is_empty() {
+        config.skills.clone()
+    } else {
+        tr.skills.clone()
+    }
 }
 
 async fn write(stdin: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
@@ -712,7 +817,11 @@ async fn run(
             }
             if let Some(p) = proc.as_mut() {
                 tr.begin_turn(turn_id.clone());
-                if let Err(e) = write(&mut p.stdin, &user_message(&text, &config.attachments)).await
+                if let Err(e) = write(
+                    &mut p.stdin,
+                    &user_message(&text, &config.attachments, &skills_now(&tr, &config)),
+                )
+                .await
                 {
                     fail_all(
                         &mut queue,
@@ -755,7 +864,7 @@ async fn run(
                     let uuid = uuid::Uuid::new_v4().to_string();
                     if tr.begin_steer(&turn_id, &uuid)
                         && let Some(p) = proc.as_mut()
-                        && write(&mut p.stdin, &steer_message(&text, &uuid, &config.attachments)).await.is_err()
+                        && write(&mut p.stdin, &steer_message(&text, &uuid, &config.attachments, &skills_now(&tr, &config))).await.is_err()
                     {
                         proc = None;
                     }
@@ -1021,6 +1130,56 @@ mod tests {
     }
 
     #[test]
+    fn skills_dispatch_like_t3() {
+        let skills = vec!["review".to_owned(), "docs:pdf".to_owned()];
+        assert_eq!(skill_blocks("$review this", &skills), ["/review this"]);
+        assert_eq!(
+            skill_blocks("use $docs:pdf then $review it", &skills),
+            ["use /docs:pdf then", "/review it"]
+        );
+        assert_eq!(
+            skill_blocks("costs $5 and $HOME", &skills),
+            ["costs $5 and $HOME"]
+        );
+    }
+
+    #[test]
+    fn compaction_reports_before_and_after() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let acts = tr.on_line(
+            r#"{"type":"system","subtype":"status","status":"compacting"}"#,
+            1,
+        );
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::Item(Item {
+                kind: ItemKind::Compaction { running: true, .. },
+                ..
+            }))
+        )));
+        let acts = tr.on_line(
+            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":968000,"post_tokens":21900}}"#,
+            2,
+        );
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::Item(Item {
+                kind: ItemKind::Compaction {
+                    before: Some(968000),
+                    after: Some(21900),
+                    running: false
+                },
+                ..
+            }))
+        )));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::ContextUsage { used: 21900, .. })
+        )));
+    }
+
+    #[test]
     fn allow_echoes_input() {
         let v = answer("r1", &RequestDecision::Allow, json!({"a": 1}));
         assert_eq!(v["response"]["response"]["updatedInput"]["a"], 1);
@@ -1043,6 +1202,7 @@ mod tests {
             extra_args: vec![],
             binary: "claude".into(),
             attachments: std::env::temp_dir(),
+            skills: Vec::new(),
         };
         let a = args(&c).join(" ");
         assert!(

@@ -585,6 +585,8 @@ fn item_kind_name(kind: &ItemKind) -> &'static str {
         ItemKind::ToolCall { .. } => "tool-call",
         ItemKind::Error { .. } => "error",
         ItemKind::ProposedPlan { .. } => "proposed-plan",
+        ItemKind::Compaction { .. } => "compaction",
+        ItemKind::NewSession => "new-session",
     }
 }
 

@@ -222,6 +222,14 @@ pub enum ItemKind {
     ProposedPlan {
         markdown: String,
     },
+    /// The provider summarized the conversation to free context (T3's compaction row).
+    Compaction {
+        before: Option<u64>,
+        after: Option<u64>,
+        running: bool,
+    },
+    /// The thread started a fresh provider session here (T3's "New session" divider).
+    NewSession,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

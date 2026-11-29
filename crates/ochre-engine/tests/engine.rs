@@ -339,6 +339,46 @@ async fn context_is_tracked_and_a_usage_limit_resumes_at_reset() {
 }
 
 #[tokio::test]
+async fn compaction_and_fresh_sessions_leave_their_rows() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    e.send(&thread, "/compact").await;
+    let view = e.ochre.read_thread(&thread).unwrap();
+    assert!(view.items.iter().any(|i| matches!(
+        i.kind,
+        ItemKind::Compaction {
+            before: Some(968_000),
+            after: Some(21_900),
+            running: false
+        }
+    )));
+    assert_eq!(
+        view.summary.thread.context.as_ref().map(|c| c.used),
+        Some(21_900)
+    );
+    let session = view.summary.thread.provider_session_id.clone();
+    assert!(session.is_some());
+
+    e.ochre.send_fresh(&thread, "start over").await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    let view = e.ochre.read_thread(&thread).unwrap();
+    let last_turn = view.turns.last().unwrap().id.clone();
+    assert!(
+        view.items
+            .iter()
+            .any(|i| i.turn_id == last_turn && matches!(i.kind, ItemKind::NewSession))
+    );
+    assert_ne!(
+        view.summary.thread.provider_session_id, session,
+        "a new provider session"
+    );
+    assert!(e.last_text(&thread).starts_with("echo: start over"));
+}
+
+#[tokio::test]
 async fn a_turn_streams_completes_and_records_the_session() {
     let e = env().await;
     let (thread, activity) = e.launch("hello there").await;

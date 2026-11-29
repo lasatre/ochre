@@ -105,7 +105,8 @@ pub fn definitions() -> Vec<Value> {
             json!({
                 "thread_id": thread,
                 "text": { "type": "string" },
-                "steer": { "type": "boolean", "default": false, "description": "Join the running turn instead of queueing" }
+                "steer": { "type": "boolean", "default": false, "description": "Join the running turn instead of queueing" },
+                "fresh": { "type": "boolean", "default": false, "description": "Start a fresh provider session (like /clear); earlier messages stay visible" }
             }),
             &["thread_id", "text"],
         ),
@@ -319,7 +320,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "thread_send" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            if args["steer"].as_bool().unwrap_or(false) {
+            if args["fresh"].as_bool().unwrap_or(false) {
+                json!({ "turn_id": ochre.send_fresh(&thread, str_arg(args, "text")?).await? })
+            } else if args["steer"].as_bool().unwrap_or(false) {
                 ochre.steer(&thread, str_arg(args, "text")?).await?;
                 json!({ "steered": true })
             } else {

@@ -224,6 +224,22 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 });
             }
         }
+        Command::ResetProviderSession { thread_id } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if state.open_turn(thread_id).is_some() {
+                return Err(CommandError::Conflict(
+                    "stop the running turn before starting a fresh session".into(),
+                ));
+            }
+            t.provider_session_id = None;
+            t.provider_resume_at = None;
+            t.provider_fork = false;
+            t.context = None;
+            d.events.push(Event::ThreadUpserted { thread: t });
+            d.effects.push(Effect::StopSession {
+                thread_id: thread_id.clone(),
+            });
+        }
         Command::RecordContextUsage {
             thread_id,
             used,

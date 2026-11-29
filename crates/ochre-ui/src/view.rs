@@ -688,9 +688,30 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
                 TimelineEntry::Streaming { .. } => None,
             })
             .collect();
+        let compacted = items
+            .iter()
+            .any(|i| matches!(i.kind, ItemKind::Compaction { .. }));
+        for item in items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::NewSession))
+        {
+            rows.push(TimelineRow::Item(item.clone()));
+        }
         for item in items
             .iter()
             .filter(|i| matches!(i.kind, ItemKind::UserMessage { .. }))
+        {
+            // T3 shows the compaction row in place of a bare "/compact".
+            if compacted
+                && matches!(&item.kind, ItemKind::UserMessage { text } if text.trim() == "/compact")
+            {
+                continue;
+            }
+            rows.push(TimelineRow::Item(item.clone()));
+        }
+        for item in items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::Compaction { .. }))
         {
             rows.push(TimelineRow::Item(item.clone()));
         }
@@ -709,7 +730,10 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
                     let position = items.iter().position(|i| i.id == item.id);
                     if matches!(
                         item.kind,
-                        ItemKind::UserMessage { .. } | ItemKind::ProposedPlan { .. }
+                        ItemKind::UserMessage { .. }
+                            | ItemKind::ProposedPlan { .. }
+                            | ItemKind::Compaction { .. }
+                            | ItemKind::NewSession
                     ) || position == answer
                     {
                         continue;
@@ -911,6 +935,30 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => {
             render_work_entry(item, false, expanded.contains(&item.id.to_string()), kit)
         }
+        ItemKind::Compaction {
+            before,
+            after,
+            running,
+        } => crate::commands::divider(
+            item.id.to_string(),
+            &icons::MINIMIZE,
+            match (running, before, after) {
+                (true, _, _) => "Compacting context".to_owned(),
+                (false, Some(b), Some(a)) => format!(
+                    "Context compacted {} → {} tokens",
+                    crate::commands::compact_tokens(*b),
+                    crate::commands::compact_tokens(*a)
+                ),
+                _ => "Context compacted".to_owned(),
+            },
+            kit,
+        ),
+        ItemKind::NewSession => crate::commands::divider(
+            item.id.to_string(),
+            &icons::ERASER,
+            "New session".into(),
+            kit,
+        ),
         ItemKind::ProposedPlan { markdown } => crate::plan_card::card(
             item.id.to_string(),
             markdown,
@@ -1661,6 +1709,55 @@ fn composer(state: &AppState, kit: &Kit) -> El {
     if state.stash_open {
         panel = panel.child(stash_menu(state, kit));
     }
+    if let Some((_, list)) = state.command_menu() {
+        panel = panel.child(crate::commands::menu(state, &list, kit));
+    }
+    if state
+        .selected
+        .as_ref()
+        .is_some_and(|t| state.fresh_armed.contains(t))
+    {
+        panel = panel.child(
+            row()
+                .key("fresh-session-banner")
+                .w_full()
+                .px(12.0)
+                .py(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.lg)
+                .fill(kit.c.layer_01)
+                .border(1.0, kit.c.border_muted)
+                .child(glyph(&icons::ERASER, 14.0, kit.c.icon_muted))
+                .child(
+                    text("Your next message starts a fresh session")
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    text("The agent won't see earlier messages in this thread.")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text("Keep the current session")
+                        .key("keep-session")
+                        .role("button")
+                        .focusable(true)
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_base)
+                        .on_press(|state: &mut AppState| {
+                            if let Some(t) = state.selected.clone() {
+                                state.fresh_armed.remove(&t);
+                            }
+                        }),
+                ),
+        );
+    }
     let plan = state.ready_plan();
     if let Some(markdown) = &plan {
         panel = panel.child(
@@ -1704,7 +1801,10 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .on_edit(|state: &mut AppState| &mut state.composer)
         .on_change(|state: &mut AppState, _| state.composer_changed())
         .on_input_paste(|state: &mut AppState, content, _| state.composer_paste(content))
-        .on_key(|state: &mut AppState, event, _| {
+        .on_key(|state: &mut AppState, event, tx| {
+            if state.command_key(event, tx) {
+                return true;
+            }
             if matches!(event.key, Key::Escape) && state.stash_open {
                 state.stash_open = false;
                 return true;
@@ -1774,6 +1874,42 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                     text(if worktree { "New worktree" } else { "Local" })
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_muted),
+                ),
+        );
+    }
+    if let Some(tokens) = state.idle_compaction() {
+        let compact = state.compacts_first();
+        let label = crate::commands::compact_tokens(tokens);
+        footer = footer.child(
+            row()
+                .key("idle-compaction")
+                .role("switch")
+                .label(if compact {
+                    "Compact first"
+                } else {
+                    "Keep full history"
+                })
+                .help(if compact {
+                    format!("Next send compacts {label} tokens first. Click to keep full history")
+                } else {
+                    format!("Next send keeps all {label} tokens. Click to compact first")
+                })
+                .focusable(true)
+                .h(26.0)
+                .px(8.0)
+                .gap(5.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(|state: &mut AppState| state.toggle_keep_history())
+                .child(glyph(&icons::MINIMIZE, 13.0, kit.c.icon_muted))
+                .child(
+                    text(format!(
+                        "{} {label}",
+                        if compact { "Compact" } else { "Keep" }
+                    ))
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_muted),
                 ),
         );
     }
@@ -1954,6 +2090,25 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
         )
         .key("composer-send")
         .on_press(|state: &mut AppState| state.send_composer());
+    }
+    if state.compacts_first() && state.can_send() {
+        return row()
+            .key("compact-and-send")
+            .role("button")
+            .label("Compact and send")
+            .help("Summarize the history, then send")
+            .focusable(true)
+            .h(32.0)
+            .px(14.0)
+            .center_y()
+            .radius(16.0)
+            .fill(kit.c.bg_accent)
+            .on_press(|state: &mut AppState| state.send_composer())
+            .child(
+                text("Compact and send")
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.submit_fg),
+            );
     }
     if state.can_resume() {
         return round("Resume thread".into(), &icons::PLAY, "Resume thread".into())

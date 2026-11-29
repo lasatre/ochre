@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"composer"},{"t":0.4,"type":"type","text":"x"},{"t":0.5,"type":"key","name":"Backspace"},{"t":8.0,"type":"type","text":"/"},{"t":8.6,"type":"mark","name":"slash"},{"t":8.7,"type":"key","name":"Backspace"},{"t":8.8,"type":"type","text":"$doc"},{"t":9.5,"type":"mark","name":"skills"}]}

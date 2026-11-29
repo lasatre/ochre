@@ -53,6 +53,8 @@ pub enum Update {
     },
     /// The thread's terminal has new output or exited; read it with [`Ochre::terminal`].
     Terminal { thread_id: ThreadId },
+    /// Claude Code's commands and skills became known; read them with [`Ochre::catalog`].
+    Catalog,
 }
 
 struct LaunchSpec {
@@ -159,6 +161,11 @@ struct Inner {
     provider_status: Mutex<HashMap<ProviderKind, ProviderStatus>>,
     outputs: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
     settings: RwLock<crate::settings::Settings>,
+    /// Claude Code's commands and skills, from a probe or the latest session's `init`.
+    catalog: Mutex<Option<provider::Catalog>>,
+    catalog_probing: std::sync::atomic::AtomicBool,
+    /// The runtime the engine was opened on, for work started from a UI thread.
+    runtime: tokio::runtime::Handle,
 }
 
 impl Ochre {
@@ -188,6 +195,9 @@ impl Ochre {
                 terminals: Mutex::new(HashMap::new()),
                 provider_status: Mutex::new(HashMap::new()),
                 outputs,
+                catalog: Mutex::new(None),
+                catalog_probing: std::sync::atomic::AtomicBool::new(false),
+                runtime: tokio::runtime::Handle::current(),
             }),
         };
         for cmd in recover {
@@ -386,6 +396,7 @@ impl Ochre {
                 extra_args: launch.args,
                 binary: launch.binary,
                 attachments: self.attachments_dir(),
+                skills: self.catalog().map(|c| c.skills).unwrap_or_default(),
             },
             self.inner.outputs.clone(),
         )
@@ -413,6 +424,11 @@ impl Ochre {
                     session_id,
                 },
                 SessionOutput::TurnStarted(turn_id) => Command::MarkTurnStarted { turn_id },
+                SessionOutput::Catalog(catalog) => {
+                    *self.inner.catalog.lock().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
+                    let _ = self.inner.updates.send(Update::Catalog);
+                    continue;
+                }
                 SessionOutput::ContextUsage { used, window } => Command::RecordContextUsage {
                     thread_id,
                     used,
@@ -869,6 +885,61 @@ impl Ochre {
         .await
     }
 
+    /// Claude Code's slash commands and skills, once known. The first call starts a probe.
+    pub fn catalog(&self) -> Option<provider::Catalog> {
+        let known = self
+            .inner
+            .catalog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if known.is_none()
+            && !self
+                .inner
+                .catalog_probing
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let ochre = self.clone();
+            self.inner.runtime.spawn(async move {
+                let spec = ochre.launch_spec(ProviderKind::ClaudeCode);
+                let cwd = ochre.config().home.clone();
+                if let Some(catalog) =
+                    crate::textgen::probe_catalog(&spec.binary, &spec.env, &cwd).await
+                {
+                    *ochre
+                        .inner
+                        .catalog
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(catalog);
+                    let _ = ochre.inner.updates.send(Update::Catalog);
+                }
+            });
+        }
+        known
+    }
+
+    /// T3's `/clear`: the thread's next message starts a fresh provider session; earlier
+    /// messages stay visible. A "New session" divider marks the place.
+    pub async fn send_fresh(&self, thread_id: &ThreadId, text: &str) -> Result<TurnId, OchreError> {
+        self.dispatch(Command::ResetProviderSession {
+            thread_id: thread_id.clone(),
+        })
+        .await?;
+        let marker = ItemId::new();
+        let turn_id = self.send(thread_id, text).await?;
+        self.dispatch(Command::RecordItem {
+            item: Item {
+                id: marker,
+                thread_id: thread_id.clone(),
+                turn_id: turn_id.clone(),
+                kind: ItemKind::NewSession,
+                created_at: provider::now_ms(),
+            },
+        })
+        .await?;
+        Ok(turn_id)
+    }
+
     /// T3's "Resume at reset": continue the thread on its own once its usage limit resets.
     pub async fn set_auto_resume(&self, thread_id: &ThreadId, on: bool) -> Result<(), OchreError> {
         self.dispatch(Command::SetAutoResume {
@@ -889,7 +960,7 @@ impl Ochre {
             return;
         };
         let (ochre, thread_id) = (self.clone(), thread_id.clone());
-        tokio::spawn(async move {
+        self.inner.runtime.spawn(async move {
             let wait = u64::try_from(reset_at - provider::now_ms()).unwrap_or(0);
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
             let still_armed = ochre.read(|s| {

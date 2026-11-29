@@ -188,3 +188,11 @@ icon!(
     PANEL_TOP_RIGHT,
     r#"<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="12" y="6" width="6" height="5" rx="1"/>"#
 );
+icon!(
+    MINIMIZE,
+    r#"<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>"#
+);
+icon!(
+    ERASER,
+    r#"<path d="m7 21-4.3-4.3a1 1 0 0 1 0-1.4l10-10a1 1 0 0 1 1.4 0l5.6 5.6a1 1 0 0 1 0 1.4L13 21"/><path d="M22 21H7M5 11l9 9"/>"#
+);

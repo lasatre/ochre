@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Command {
+    /// Forgets the provider session, so the next message starts a fresh one (T3's `/clear`).
+    ResetProviderSession {
+        thread_id: ThreadId,
+    },
     RecordContextUsage {
         thread_id: ThreadId,
         used: u64,

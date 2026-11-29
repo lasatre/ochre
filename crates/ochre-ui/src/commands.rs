@@ -1,0 +1,384 @@
+//! T3's composer command menu (`chat/ComposerCommandMenu.tsx`): `/` for commands and `$` for
+//! skills, typed at the start of a word. Plus the rows compaction and fresh sessions leave in
+//! the timeline (`TimelineSystemDivider`).
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use rune::{El, Tx, col, el, row, text};
+use rune_kit::Kit;
+
+use crate::app::AppState;
+use crate::view::glyph;
+
+/// What picking a row does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Pick {
+    /// Replace the typed token with this text.
+    Insert(String),
+    /// `/model`: open the model picker.
+    Model,
+    /// `/clear`: the next message starts a fresh session.
+    Clear,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) description: String,
+    pub(crate) badge: Option<&'static str>,
+    pub(crate) pick: Pick,
+}
+
+/// The word being typed when it opens the menu: its byte range and text.
+pub(crate) fn trigger(text: &str, caret: usize) -> Option<(std::ops::Range<usize>, String)> {
+    let caret = caret.min(text.len());
+    let start = text[..caret].rfind(char::is_whitespace).map_or(0, |i| {
+        i + text[i..].chars().next().map_or(1, char::len_utf8)
+    });
+    let word = &text[start..caret];
+    let mut chars = word.chars();
+    match chars.next()? {
+        // A path such as `/src/main.rs` is not a command.
+        '/' if !word[1..].contains('/') => Some((start..caret, word.to_owned())),
+        // `$5` is an amount, not a skill.
+        '$' if !chars.next().is_some_and(|c| c.is_ascii_digit()) => {
+            Some((start..caret, word.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// T3's ranking: exact, prefix, word boundary, contains, then in-order letters.
+fn rank(name: &str, query: &str) -> Option<u32> {
+    let (name, query) = (name.to_lowercase(), query.to_lowercase());
+    if query.is_empty() || name == query {
+        return Some(0);
+    }
+    if name.starts_with(&query) {
+        return Some(2);
+    }
+    if name
+        .match_indices(&query)
+        .any(|(i, _)| name[..i].ends_with(['-', '_', ':', ' ']))
+    {
+        return Some(4);
+    }
+    if name.contains(&query) {
+        return Some(6);
+    }
+    let mut chars = name.chars();
+    query.chars().all(|q| chars.any(|c| c == q)).then_some(100)
+}
+
+/// Short descriptions for Claude Code's own commands (its `init` lists names only).
+fn describe(command: &str) -> &'static str {
+    match command {
+        "init" => "Create a CLAUDE.md for this project",
+        "review" => "Review a pull request",
+        "context" => "Show what is using the context window",
+        "cost" => "Show the token cost of this session",
+        "memory" => "Edit Claude's memory files",
+        "pr-comments" => "Get comments from a pull request",
+        "security-review" => "Review pending changes for security issues",
+        "todos" => "List the current todo items",
+        "autocompact" => "Set when the conversation compacts itself",
+        _ => "",
+    }
+}
+
+/// The menu for `token` (`/…` or `$…`). `at_start` is the token beginning the message; `rest`
+/// says whether anything else was typed (T3 offers `/compact` only alone).
+pub(crate) fn entries(
+    token: &str,
+    at_start: bool,
+    alone: bool,
+    has_messages: bool,
+    commands: &[String],
+    skills: &[(String, String)],
+) -> Vec<Entry> {
+    let (kind, query) = token.split_at(1);
+    let skill = |(name, description): &(String, String)| Entry {
+        name: name.clone(),
+        description: description.clone(),
+        badge: Some("Skill"),
+        pick: Pick::Insert(format!("${name} ")),
+    };
+    let mut all: Vec<Entry> = Vec::new();
+    if kind == "$" {
+        all.extend(skills.iter().map(skill));
+    } else {
+        all.push(Entry {
+            name: "model".into(),
+            description: "Switch response model for this thread".into(),
+            badge: None,
+            pick: Pick::Model,
+        });
+        if at_start {
+            if has_messages {
+                all.push(Entry {
+                    name: "clear".into(),
+                    description: "Start a fresh session; earlier messages stay visible".into(),
+                    badge: None,
+                    pick: Pick::Clear,
+                });
+            }
+            if alone {
+                all.push(Entry {
+                    name: "compact".into(),
+                    description: "Summarize the conversation and reduce context usage".into(),
+                    badge: None,
+                    pick: Pick::Insert("/compact ".into()),
+                });
+            }
+            let skill_names: Vec<&str> = skills.iter().map(|(n, _)| n.as_str()).collect();
+            all.extend(
+                commands
+                    .iter()
+                    .filter(|c| !matches!(c.as_str(), "model" | "clear" | "compact"))
+                    .filter(|c| !skill_names.contains(&c.as_str()))
+                    .map(|c| Entry {
+                        name: c.clone(),
+                        description: describe(c).into(),
+                        badge: None,
+                        pick: Pick::Insert(format!("/{c} ")),
+                    }),
+            );
+        }
+        all.extend(skills.iter().map(skill));
+    }
+    let mut ranked: Vec<(u32, usize, Entry)> = all
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, e)| rank(&e.name, query).map(|r| (r, i, e)))
+        .collect();
+    ranked.sort_by_key(|(r, i, _)| (*r, *i));
+    ranked.into_iter().map(|(_, _, e)| e).collect()
+}
+
+/// Skill descriptions from their `SKILL.md` front matter: the user's and the project's skills.
+pub(crate) fn skill_descriptions(project_root: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|h| std::path::PathBuf::from(h).join(".claude"))
+        });
+    let roots = [
+        config.map(|c| c.join("skills")),
+        Some(project_root.join(".claude").join("skills")),
+    ];
+    for root in roots.into_iter().flatten() {
+        let Ok(dirs) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for dir in dirs.flatten() {
+            let Ok(text) = std::fs::read_to_string(dir.path().join("SKILL.md")) else {
+                continue;
+            };
+            let name = dir.file_name().to_string_lossy().into_owned();
+            if let Some(d) = front_matter(&text, "description") {
+                out.entry(name).or_insert(d);
+            }
+        }
+    }
+    out
+}
+
+fn front_matter(text: &str, key: &str) -> Option<String> {
+    let body = text.strip_prefix("---")?;
+    let end = body.find("\n---")?;
+    body[..end].lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        (k.trim() == key).then(|| v.trim().trim_matches(['"', '\'']).to_owned())
+    })
+}
+
+/// The menu above the composer input.
+pub(crate) fn menu(state: &AppState, list: &[Entry], kit: &Kit) -> El {
+    let active = state.command_active.min(list.len().saturating_sub(1));
+    let mut rows = col().w_full().gap(1.0);
+    for (index, entry) in list.iter().enumerate() {
+        let pick = entry.pick.clone();
+        rows = rows.child(
+            row()
+                .key(format!("command-{index}"))
+                .role("option")
+                .label(entry.name.clone())
+                .w_full()
+                .h(28.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.sm)
+                .fill(if index == active {
+                    kit.c.layer_03
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .on_hover(move |state: &mut AppState| state.command_active = index)
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.pick_command(pick.clone(), tx)
+                })
+                .child(
+                    text(format!(
+                        "{}{}",
+                        if entry.badge.is_some() { "$" } else { "/" },
+                        entry.name
+                    ))
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_base)
+                    .max_w(260.0)
+                    .truncate(),
+                )
+                .child(
+                    text(entry.description.clone())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .children(entry.badge.map(|b| {
+                    text(b)
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .px(6.0)
+                        .radius(kit.radius.sm)
+                        .fill(kit.c.text_base.alpha(0.07))
+                })),
+        );
+    }
+    if list.is_empty() {
+        rows = rows.child(
+            text("No matching command.")
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .px(8.0)
+                .py(6.0),
+        );
+    }
+    col()
+        .key("command-menu")
+        .w_full()
+        .padding(6.0)
+        .radius(kit.radius.lg)
+        .fill(kit.c.surface_float)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            col()
+                .w_full()
+                .max_h(288.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(rows),
+        )
+}
+
+/// T3's compaction counts: `968K`, `21.9K`, `1.25M`.
+pub(crate) fn compact_tokens(n: u64) -> String {
+    let (value, unit) = match n {
+        n if n < 1000 => return n.to_string(),
+        n if n < 1_000_000 => (n as f64 / 1e3, "K"),
+        n if n < 1_000_000_000 => (n as f64 / 1e6, "M"),
+        n => (n as f64 / 1e9, "B"),
+    };
+    let digits = if value < 10.0 {
+        2
+    } else if value < 100.0 {
+        1
+    } else {
+        0
+    };
+    let s = format!("{value:.digits$}");
+    let s = if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    };
+    format!("{s}{unit}")
+}
+
+/// T3's centered divider row: rules on both sides of a small label.
+pub(crate) fn divider(key: String, icon: &'static rune::Icon, label: String, kit: &Kit) -> El {
+    let rule = || {
+        el().grow(1.0)
+            .h(1.0)
+            .fill(kit.c.border_base.alpha(0.7 * kit.c.border_base.a))
+    };
+    row()
+        .key(key)
+        .role("separator")
+        .w_full()
+        .py(4.0)
+        .gap(12.0)
+        .center_y()
+        .child(rule())
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(glyph(icon, 12.0, kit.c.text_muted))
+                .child(text(label).font(kit.ty.small).color(kit.c.text_muted)),
+        )
+        .child(rule())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn triggers_start_words_and_skip_paths_and_amounts() {
+        assert_eq!(trigger("/com", 4).map(|t| t.1), Some("/com".into()));
+        assert_eq!(trigger("fix it $rev", 11).map(|t| t.1), Some("$rev".into()));
+        assert_eq!(trigger("see /src/main.rs", 16), None);
+        assert_eq!(trigger("costs $5", 8), None);
+        assert_eq!(trigger("a/b", 3), None);
+    }
+
+    #[test]
+    fn menus_rank_and_offer_t3s_built_ins() {
+        let skills = vec![("review-pr".to_owned(), "Review a PR".to_owned())];
+        let commands = vec![
+            "compact".to_owned(),
+            "init".to_owned(),
+            "review-pr".to_owned(),
+        ];
+        let names = |t: &str, start, alone, msgs| -> Vec<String> {
+            entries(t, start, alone, msgs, &commands, &skills)
+                .into_iter()
+                .map(|e| e.name)
+                .collect()
+        };
+        assert_eq!(
+            names("/", true, true, true),
+            ["model", "clear", "compact", "init", "review-pr"]
+        );
+        assert_eq!(
+            names("/", true, false, false),
+            ["model", "init", "review-pr"]
+        );
+        assert_eq!(
+            names("/", false, false, true),
+            ["model", "review-pr"],
+            "mid-message: model and skills"
+        );
+        assert_eq!(names("/in", true, true, true), ["init"]);
+        assert_eq!(names("$rev", false, false, true), ["review-pr"]);
+        assert_eq!(compact_tokens(968_000), "968K");
+        assert_eq!(compact_tokens(21_900), "21.9K");
+        assert_eq!(compact_tokens(1_250_000), "1.25M");
+        assert_eq!(compact_tokens(950), "950");
+        assert_eq!(
+            front_matter(
+                "---\nname: x\ndescription: \"Does x\"\n---\nbody",
+                "description"
+            )
+            .as_deref(),
+            Some("Does x")
+        );
+    }
+}

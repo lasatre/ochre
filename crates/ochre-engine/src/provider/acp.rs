@@ -892,6 +892,7 @@ mod tests {
             extra_args: vec![],
             binary: "opencode".into(),
             attachments: std::env::temp_dir(),
+            skills: Vec::new(),
         }
     }
 

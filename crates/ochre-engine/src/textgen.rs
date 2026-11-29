@@ -175,6 +175,74 @@ fn clean(title: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.chars().take(80).collect())
 }
 
+/// Claude Code's slash commands and skills without starting a conversation: a session told
+/// `/compact` with nothing to compact reports its `init` and answers locally, with no model call.
+pub async fn probe_catalog(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+) -> Option<crate::provider::Catalog> {
+    use tokio::io::AsyncBufReadExt;
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        MODEL,
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+    ])
+    .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    .current_dir(cwd)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let run = async {
+        let mut child = cmd.spawn().ok()?;
+        let mut stdin = child.stdin.take()?;
+        let message = json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "text", "text": "/compact" }] },
+            "parent_tool_use_id": null,
+            "session_id": "",
+        });
+        stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .ok()?;
+        let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v["type"] == "system" && v["subtype"] == "init" {
+                let names = |k: &str| -> Vec<String> {
+                    v[k].as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| n.as_str().map(str::to_owned))
+                        .collect()
+                };
+                return Some(crate::provider::Catalog {
+                    commands: names("slash_commands"),
+                    skills: names("skills"),
+                });
+            }
+        }
+        None
+    };
+    tokio::time::timeout(TIMEOUT, run).await.ok().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

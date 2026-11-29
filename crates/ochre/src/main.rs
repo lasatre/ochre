@@ -117,6 +117,9 @@ enum ThreadCmd {
         /// Join the running turn instead of queueing behind it (Claude Code).
         #[arg(long)]
         steer: bool,
+        /// Start a fresh provider session first, like /clear (earlier messages stay visible).
+        #[arg(long)]
+        fresh: bool,
         #[arg(long)]
         wait: bool,
         #[arg(long, default_value_t = 600.0)]
@@ -288,12 +291,13 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             thread,
             text,
             steer,
+            fresh,
             wait,
             timeout,
         }) => {
             let v = call(
                 "thread_send",
-                json!({ "thread_id": thread, "text": text, "steer": steer }),
+                json!({ "thread_id": thread, "text": text, "steer": steer, "fresh": fresh }),
             )
             .await?;
             (v, wait.then(|| (json!(thread), timeout)))

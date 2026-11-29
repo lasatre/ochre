@@ -138,6 +138,16 @@ pub(crate) struct Browse {
 }
 
 pub(crate) struct AppState {
+    /// The highlighted row of the command menu.
+    pub(crate) command_active: usize,
+    /// The menu token Esc dismissed (it stays closed until the token changes).
+    pub(crate) command_dismissed: Option<String>,
+    /// Threads whose next message starts a fresh provider session (T3's `/clear`).
+    pub(crate) fresh_armed: BTreeSet<ThreadId>,
+    /// Threads where the idle-compaction offer was turned to "Keep".
+    pub(crate) keep_history: BTreeSet<ThreadId>,
+    /// Skill descriptions for the open project, read from `SKILL.md` files.
+    pub(crate) skill_descriptions: Option<(String, std::collections::HashMap<String, String>)>,
     /// Files saved for the next message (T3's composer attachments).
     pub(crate) pending: Vec<crate::attachments::Pending>,
     pub(crate) thumbs: crate::attachments::Thumbnails,
@@ -243,6 +253,11 @@ impl AppState {
         picker_model.replace_text(settings.default_model.as_deref().unwrap_or(""));
         let memory = crate::composer_memory::ComposerMemory::open(&ochre.config().home);
         let mut state = Self {
+            command_active: 0,
+            command_dismissed: None,
+            fresh_armed: BTreeSet::new(),
+            keep_history: BTreeSet::new(),
+            skill_descriptions: None,
             pending: Vec::new(),
             thumbs: Default::default(),
             lightbox: None,
@@ -409,6 +424,7 @@ impl AppState {
                         });
                     entry.text.push_str(&text);
                 }
+                Incoming::Update(Update::Catalog) => changed = true,
                 Incoming::Update(Update::Terminal { thread_id }) => {
                     if self.terminal_open && self.selected.as_ref() == Some(&thread_id) {
                         self.terminal_dirty = true;
@@ -958,6 +974,12 @@ impl AppState {
     pub(crate) fn composer_changed(&mut self) {
         // T3 closes the stash list on any prompt change.
         self.stash_open = false;
+        self.command_active = 0;
+        if crate::commands::trigger(&self.composer.text, self.composer.focus).is_some() {
+            self.load_skill_descriptions();
+        } else {
+            self.command_dismissed = None;
+        }
         if let Some(key) = self.draft_key() {
             let text = self.composer.text.clone();
             self.memory.set_draft(&key, &text);
@@ -1005,6 +1027,155 @@ impl AppState {
         self.composer.replace_text(&recalled);
         self.history = next.map(|p| (p, recalled));
         true
+    }
+
+    /// The command menu for what is being typed: the token's range and its rows.
+    pub(crate) fn command_menu(
+        &self,
+    ) -> Option<(std::ops::Range<usize>, Vec<crate::commands::Entry>)> {
+        let text = &self.composer.text;
+        let (range, token) = crate::commands::trigger(text, self.composer.focus)?;
+        if self.command_dismissed.as_deref() == Some(token.as_str()) {
+            return None;
+        }
+        let catalog = self.ochre.catalog().unwrap_or_default();
+        let descriptions = self.skill_descriptions.as_ref().map(|(_, d)| d);
+        let skills: Vec<(String, String)> = catalog
+            .skills
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let short = s.rsplit(':').next().unwrap_or(s);
+                let d = descriptions
+                    .and_then(|d| d.get(s).or_else(|| d.get(short)))
+                    .cloned()
+                    .unwrap_or_default();
+                (s.clone(), d)
+            })
+            .collect();
+        let at_start = text[..range.start].trim().is_empty();
+        let alone = text[range.end..].trim().is_empty() && at_start && self.pending.is_empty();
+        let has_messages = self.thread.as_ref().is_some_and(|t| !t.items.is_empty());
+        let entries = crate::commands::entries(
+            &token,
+            at_start,
+            alone,
+            has_messages,
+            &catalog.commands,
+            &skills,
+        );
+        Some((range, entries))
+    }
+
+    /// Loads skill descriptions for the open project once a menu token appears.
+    fn load_skill_descriptions(&mut self) {
+        let root = self
+            .thread
+            .as_ref()
+            .map(|t| t.summary.thread.project_id.clone())
+            .or_else(|| self.draft_project.clone())
+            .and_then(|id| self.projects.iter().find(|p| p.id == id))
+            .map(|p| p.root.clone());
+        let Some(root) = root else {
+            return;
+        };
+        if self
+            .skill_descriptions
+            .as_ref()
+            .is_some_and(|(r, _)| *r == root)
+        {
+            return;
+        }
+        let descriptions = crate::commands::skill_descriptions(std::path::Path::new(&root));
+        self.skill_descriptions = Some((root, descriptions));
+    }
+
+    pub(crate) fn pick_command(&mut self, pick: crate::commands::Pick, tx: &mut Tx) {
+        let Some((range, _)) = self.command_menu() else {
+            return;
+        };
+        let mut text = self.composer.text.clone();
+        let insert = match &pick {
+            crate::commands::Pick::Insert(s) => s.clone(),
+            _ => String::new(),
+        };
+        text.replace_range(range, &insert);
+        self.composer.replace_text(text);
+        self.composer_changed();
+        self.command_active = 0;
+        match pick {
+            crate::commands::Pick::Model => self.toggle_picker(),
+            crate::commands::Pick::Clear => self.arm_fresh(),
+            crate::commands::Pick::Insert(_) => {}
+        }
+        tx.focus("composer", false);
+    }
+
+    /// Up/Down/Enter/Tab/Esc while the command menu is open.
+    pub(crate) fn command_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let Some((_, list)) = self.command_menu() else {
+            return false;
+        };
+        match event.key {
+            RuneKey::Up => {
+                self.command_active = self.command_active.saturating_sub(1);
+                true
+            }
+            RuneKey::Down => {
+                self.command_active = (self.command_active + 1).min(list.len().saturating_sub(1));
+                true
+            }
+            RuneKey::Enter | RuneKey::Tab if !list.is_empty() => {
+                let pick = list[self.command_active.min(list.len() - 1)].pick.clone();
+                self.pick_command(pick, tx);
+                true
+            }
+            RuneKey::Escape => {
+                self.command_dismissed =
+                    crate::commands::trigger(&self.composer.text, self.composer.focus)
+                        .map(|(_, token)| token);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// T3's `/clear`: arms the open thread; its next message starts a fresh session.
+    pub(crate) fn arm_fresh(&mut self) {
+        if let Some(thread_id) = self.selected.clone() {
+            self.fresh_armed.insert(thread_id);
+        }
+    }
+
+    /// T3's idle compaction offer ("When you return"): a big context left idle past the
+    /// prompt cache's life. Returns the context size.
+    pub(crate) fn idle_compaction(&self) -> Option<u64> {
+        let thread = self.thread.as_ref()?;
+        let t = &thread.summary.thread;
+        let context = t.context.as_ref()?;
+        let idle = now_ms() - context.at >= 70 * 60_000;
+        (t.provider == ProviderKind::ClaudeCode
+            && !self.is_running()
+            && context.used >= 200_000
+            && idle)
+            .then_some(context.used)
+    }
+
+    /// Whether the next send compacts first (the offer, unless turned to "Keep").
+    pub(crate) fn compacts_first(&self) -> bool {
+        self.idle_compaction().is_some()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|t| !self.keep_history.contains(t))
+    }
+
+    pub(crate) fn toggle_keep_history(&mut self) {
+        if let Some(thread_id) = self.selected.clone()
+            && !self.keep_history.remove(&thread_id)
+        {
+            self.keep_history.insert(thread_id);
+        }
     }
 
     /// T3's Ctrl+S: stash what's typed; with nothing typed, restore a lone entry or open the list.
@@ -1145,7 +1316,37 @@ impl AppState {
         self.composer_changed();
         self.error = None;
         if let Some(thread_id) = self.selected.clone() {
+            if prompt.trim() == "/clear" {
+                // T3 sends nothing: the next message starts the fresh session.
+                self.fresh_armed.insert(thread_id);
+                return;
+            }
             let ochre = self.ochre.clone();
+            if self.fresh_armed.remove(&thread_id) {
+                self.spawn_unit(async move {
+                    ochre
+                        .send_fresh(&thread_id, &prompt)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                });
+                return;
+            }
+            if self.compacts_first() {
+                // T3's "Compact and send": /compact first, the message queued behind it.
+                self.spawn_unit(async move {
+                    ochre
+                        .send(&thread_id, "/compact")
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    ochre
+                        .send(&thread_id, &prompt)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                });
+                return;
+            }
             let steer = self.is_running() && self.steers(opposite);
             self.spawn_unit(async move {
                 if steer {

@@ -59,6 +59,15 @@ pub struct SessionConfig {
     pub binary: PathBuf,
     /// Where message attachments live (`<home>/attachments`).
     pub attachments: PathBuf,
+    /// Skills the provider knows, for `$skill` in messages (Claude Code).
+    pub skills: Vec<String>,
+}
+
+/// A provider's slash commands and skills (Claude Code's `init`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Catalog {
+    pub commands: Vec<String>,
+    pub skills: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -85,6 +94,8 @@ pub enum SessionInput {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionOutput {
     SessionId(String),
+    /// The provider's slash commands and skills, as its session reported them.
+    Catalog(Catalog),
     /// Tokens in the context now, and the model's window when reported.
     ContextUsage {
         used: u64,

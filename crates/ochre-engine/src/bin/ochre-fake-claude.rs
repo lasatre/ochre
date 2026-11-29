@@ -160,6 +160,11 @@ impl Fake {
                 }
             }
             self.result(None);
+        } else if prompt.trim() == "/compact" {
+            emit(&json!({ "type": "system", "subtype": "status", "status": "compacting" }));
+            emit(&json!({ "type": "system", "subtype": "compact_boundary",
+                "compact_metadata": { "trigger": "manual", "pre_tokens": 968000, "post_tokens": 21900 } }));
+            self.result(None);
         } else if prompt.trim() == "limit" {
             let resets = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
