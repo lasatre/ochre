@@ -1,0 +1,417 @@
+//! Attachments in the composer and the timeline, after T3's `ComposerAttachmentStrip.tsx`,
+//! `TimelineUserMessageRow.tsx` and `ExpandedImageDialog.tsx`: pending files as 64px tiles or
+//! rows, sent images above the message, and a lightbox.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use rune::{Color, El, Key, Pixels, SurfaceFit, Tx, col, el, row, text};
+use rune_kit::Kit;
+
+use crate::app::AppState;
+use crate::icons;
+use crate::view::glyph;
+
+/// T3's large-paste threshold (`PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES`).
+pub(crate) const LARGE_PASTE: usize = 32 * 1024;
+/// T3's file limit (`PROVIDER_SEND_TURN_MAX_FILE_BYTES`).
+pub(crate) const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// A file saved for the next message.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Pending {
+    /// Its name in the attachments folder.
+    pub(crate) file: String,
+    pub(crate) name: String,
+    pub(crate) size: u64,
+}
+
+impl Pending {
+    pub(crate) fn image(&self) -> bool {
+        ochre_engine::provider::attachments::image_type(&self.file).is_some()
+    }
+
+    /// The message link T3 sends for it.
+    pub(crate) fn link(&self) -> String {
+        let bang = if self.image() { "!" } else { "" };
+        format!(
+            "{bang}[{}](attachment:{})",
+            self.name.replace(['[', ']'], ""),
+            self.file
+        )
+    }
+}
+
+/// Appends the pending files' links to what was typed.
+pub(crate) fn message_with(text: &str, pending: &[Pending]) -> String {
+    let links: Vec<String> = pending.iter().map(Pending::link).collect();
+    match (text.trim().is_empty(), links.is_empty()) {
+        (_, true) => text.to_owned(),
+        (true, false) => links.join(" "),
+        (false, false) => format!("{}\n\n{}", text.trim_end(), links.join(" ")),
+    }
+}
+
+/// A unique `pasted-text.txt`, `pasted-text-2.txt`, ... among `pending` (T3's names).
+pub(crate) fn pasted_name(pending: &[Pending]) -> String {
+    let taken = |n: &str| pending.iter().any(|p| p.name.eq_ignore_ascii_case(n));
+    if !taken("pasted-text.txt") {
+        return "pasted-text.txt".into();
+    }
+    (2..)
+        .map(|i| format!("pasted-text-{i}.txt"))
+        .find(|n| !taken(n))
+        .unwrap_or_default()
+}
+
+pub(crate) fn human_size(bytes: u64) -> String {
+    match bytes {
+        b if b < 1024 => format!("{b} B"),
+        b if b < 1024 * 1024 => format!("{:.1} KB", b as f64 / 1024.0),
+        b => format!("{:.1} MB", b as f64 / 1024.0 / 1024.0),
+    }
+}
+
+/// Decoded images by path, filled off the UI thread; `Pixels` redraws when it arrives.
+#[derive(Clone, Default)]
+pub(crate) struct Thumbnails(Rc<RefCell<HashMap<(PathBuf, u32), Pixels>>>);
+
+impl Thumbnails {
+    /// The image at `path`, at most `edge` pixels on its longer side.
+    pub(crate) fn get(&self, path: &Path, edge: u32) -> Pixels {
+        let key = (path.to_path_buf(), edge);
+        if let Some(p) = self.0.borrow().get(&key) {
+            return p.clone();
+        }
+        let pixels = Pixels::new();
+        self.0.borrow_mut().insert(key, pixels.clone());
+        let (path, target) = (path.to_path_buf(), pixels.clone());
+        std::thread::spawn(move || {
+            if let Ok(img) = image::open(&path) {
+                let img = if img.width().max(img.height()) > edge {
+                    img.thumbnail(edge, edge)
+                } else {
+                    img
+                };
+                let rgba = img.to_rgba8();
+                target.set(rgba.width(), rgba.height(), rgba.into_raw());
+            }
+        });
+        pixels
+    }
+}
+
+fn tile_close(label: String, on_press: impl Fn(&mut AppState) + 'static) -> El {
+    // T3's `media-close`: a dark round button in the tile's corner.
+    el().role("button")
+        .label(label.clone())
+        .help(label)
+        .size(20.0, 20.0)
+        .center()
+        .radius(10.0)
+        .fill(Color::BLACK.alpha(0.65))
+        .border(1.0, Color::WHITE.alpha(0.2))
+        .on_press(on_press)
+        .child(glyph(&icons::CLOSE, 11.0, Color::WHITE))
+}
+
+/// The pending attachments above the composer input.
+pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
+    if state.pending.is_empty() {
+        return None;
+    }
+    let dir = state.ochre.attachments_dir();
+    let mut media = row().w_full().gap(8.0).wrap();
+    let mut files = col().w_full().gap(4.0);
+    for p in &state.pending {
+        let file = p.file.clone();
+        let remove = move |state: &mut AppState| state.pending.retain(|x| x.file != file);
+        if p.image() {
+            let pixels = state.thumbs.get(&dir.join(&p.file), 256);
+            media = media.child(
+                el().key(format!("pending-{}", p.file))
+                    .size(64.0, 64.0)
+                    .radius(8.0)
+                    .border(1.0, kit.c.border_base)
+                    .fill(kit.c.bg_base)
+                    .pixels_fit(&pixels, SurfaceFit::Fill)
+                    .child(
+                        el().absolute(42.0, 2.0)
+                            .child(tile_close(format!("Remove {}", p.name), remove)),
+                    ),
+            );
+        } else {
+            files = files.child(
+                row()
+                    .key(format!("pending-{}", p.file))
+                    .w_full()
+                    .h(26.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(glyph(&icons::FILE_TEXT, 14.0, kit.c.icon_muted))
+                    .child(
+                        text(p.name.clone())
+                            .font(kit.ty.ui)
+                            .color(kit.c.text_base)
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(
+                        text(human_size(p.size))
+                            .font(kit.ty.small)
+                            .color(kit.c.text_faint),
+                    )
+                    .child(
+                        el().role("button")
+                            .label(format!("Remove {}", p.name))
+                            .size(20.0, 20.0)
+                            .center()
+                            .radius(kit.radius.sm)
+                            .hover(kit.c.hover)
+                            .on_press(remove)
+                            .child(glyph(&icons::CLOSE, 11.0, kit.c.icon_faint)),
+                    ),
+            );
+        }
+    }
+    Some(col().w_full().gap(8.0).pb(8.0).child(media).child(files))
+}
+
+/// What a sent message carries, above its bubble (T3): one image 192px tall at its own width,
+/// more in a two-column collage, and a card per other file ("TXT · 12 B"). Images open the
+/// lightbox; cards open the file.
+pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option<El> {
+    use ochre_engine::provider::attachments::{image_type, references};
+    let refs = references(source);
+    if refs.is_empty() {
+        return None;
+    }
+    let dir = state.ochre.attachments_dir();
+    let gallery: Vec<(String, String)> = refs
+        .iter()
+        .filter(|r| image_type(&r.file).is_some())
+        .map(|r| (r.file.clone(), r.label.clone()))
+        .collect();
+    let open = |index: usize| {
+        let gallery = gallery.clone();
+        move |state: &mut AppState, tx: &mut Tx| {
+            state.lightbox = Some((gallery.clone(), index));
+            tx.focus_when_shown("lightbox", true);
+        }
+    };
+    let mut out = col().w_full().items_end().gap(8.0);
+    match gallery.len() {
+        0 => {}
+        1 => {
+            let pixels = state.thumbs.get(&dir.join(&gallery[0].0), 640);
+            out = out.child(
+                el().key(format!("media-{}", gallery[0].0))
+                    .role("button")
+                    .label(format!("Preview {}", gallery[0].1))
+                    .h(192.0)
+                    .min_w(96.0)
+                    .max_w(560.0)
+                    .radius(16.0)
+                    .pixels_fit(&pixels, SurfaceFit::Fit)
+                    .border(1.0, kit.c.text_base.alpha(0.12))
+                    .on_press_tx(open(0)),
+            );
+        }
+        n => {
+            let mut grid = col().w(320.0).gap(1.0).radius(16.0).clip_rounded(16.0);
+            for pair in (0..n).collect::<Vec<_>>().chunks(2) {
+                let mut line = row().w_full().gap(1.0);
+                for &i in pair {
+                    let pixels = state.thumbs.get(&dir.join(&gallery[i].0), 480);
+                    line = line.child(
+                        el().key(format!("media-{}", gallery[i].0))
+                            .role("button")
+                            .label(format!("Preview {}", gallery[i].1))
+                            .grow(1.0)
+                            .h(if n == 2 { 192.0 } else { 96.0 })
+                            .fill(kit.c.layer_02)
+                            .pixels_fit(&pixels, SurfaceFit::Fill)
+                            .on_press_tx(open(i)),
+                    );
+                }
+                grid = grid.child(line);
+            }
+            out = out.child(grid);
+        }
+    }
+    for r in refs.iter().filter(|r| image_type(&r.file).is_none()) {
+        let path = dir.join(&r.file);
+        let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+        let ext = r
+            .file
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_uppercase())
+            .unwrap_or_default();
+        let subtitle = match size {
+            Some(size) => format!("{ext} · {}", human_size(size)),
+            None => "Unavailable".into(),
+        };
+        let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+        out = out.child(
+            row()
+                .key(format!("file-{}", r.file))
+                .role("button")
+                .label(format!("Open {}", r.label))
+                .w(256.0)
+                .py(8.0)
+                .pl(8.0)
+                .pr(4.0)
+                .gap(8.0)
+                .center_y()
+                .radius(16.0)
+                .fill(kit.c.layer_02)
+                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                    let _ = tx.open_url(&url);
+                })
+                .child(
+                    el().size(36.0, 36.0)
+                        .center()
+                        .radius(8.0)
+                        .fill(kit.c.bg_base.alpha(0.6))
+                        .child(glyph(&icons::FILE_TEXT, 16.0, kit.c.icon_muted)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(
+                            text(r.label.clone())
+                                .font(kit.ty.ui_medium)
+                                .color(kit.c.text_base)
+                                .truncate(),
+                        )
+                        .child(text(subtitle).font(kit.ty.small).color(kit.c.text_muted)),
+                ),
+        );
+    }
+    Some(out)
+}
+
+/// T3's lightbox: the image large on a dark backdrop, its name and place, arrows and close.
+pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some((gallery, index)) = &state.lightbox else {
+        return;
+    };
+    let (file, name) = &gallery[*index];
+    let pixels = state
+        .thumbs
+        .get(&state.ochre.attachments_dir().join(file), 2000);
+    let count = gallery.len();
+    let nav = |icon: &'static rune::Icon, label: &'static str, step: isize| {
+        el().role("button")
+            .label(label)
+            .size(40.0, 40.0)
+            .center()
+            .radius(20.0)
+            .fill(Color::BLACK.alpha(0.5))
+            .hover(Color::BLACK.alpha(0.7))
+            .on_press(move |state: &mut AppState| state.lightbox_step(step))
+            .child(glyph(icon, 20.0, Color::WHITE))
+    };
+    overlays.push(
+        col()
+            .key("lightbox")
+            .role("dialog")
+            .label("Image preview")
+            .focusable(true)
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .padding(24.0)
+            .gap(8.0)
+            .center()
+            .fill(Color::BLACK.alpha(0.85))
+            .on_key(|state: &mut AppState, event, _| match event.key {
+                Key::Escape => {
+                    state.lightbox = None;
+                    true
+                }
+                Key::Left => {
+                    state.lightbox_step(-1);
+                    true
+                }
+                Key::Right => {
+                    state.lightbox_step(1);
+                    true
+                }
+                _ => false,
+            })
+            .child(
+                row().w_full().child(el().grow(1.0)).child(
+                    el().role("button")
+                        .label("Close image preview")
+                        .key("lightbox-close")
+                        .size(32.0, 32.0)
+                        .center()
+                        .radius(16.0)
+                        .fill(Color::BLACK.alpha(0.65))
+                        .border(1.0, Color::WHITE.alpha(0.2))
+                        .on_press(|state: &mut AppState| state.lightbox = None)
+                        .child(glyph(&icons::CLOSE, 16.0, Color::WHITE)),
+                ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .gap(12.0)
+                    .center_y()
+                    .children((count > 1).then(|| nav(&icons::ARROW_LEFT, "Previous media", -1)))
+                    .child(el().grow(1.0).h_full().pixels_fit(&pixels, SurfaceFit::Fit))
+                    .children((count > 1).then(|| nav(&icons::ARROW_RIGHT, "Next media", 1))),
+            )
+            .child(
+                text(if count > 1 {
+                    format!("{name} ({}/{count})", index + 1)
+                } else {
+                    name.clone()
+                })
+                .font(kit.ty.small)
+                .color(Color::WHITE.alpha(0.8)),
+            ),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(name: &str, file: &str) -> Pending {
+        Pending {
+            file: file.into(),
+            name: name.into(),
+            size: 3,
+        }
+    }
+
+    #[test]
+    fn messages_carry_t3_style_links() {
+        let list = [pending("shot.png", "a.png"), pending("notes.txt", "b.txt")];
+        assert_eq!(
+            message_with("look", &list),
+            "look\n\n![shot.png](attachment:a.png) [notes.txt](attachment:b.txt)"
+        );
+        assert_eq!(
+            message_with("", &list[..1]),
+            "![shot.png](attachment:a.png)"
+        );
+        assert_eq!(message_with("hi", &[]), "hi");
+        assert_eq!(pasted_name(&[]), "pasted-text.txt");
+        assert_eq!(
+            pasted_name(&[pending("pasted-text.txt", "x")]),
+            "pasted-text-2.txt"
+        );
+        assert_eq!(human_size(2048), "2.0 KB");
+    }
+}

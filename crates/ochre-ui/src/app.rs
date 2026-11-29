@@ -55,6 +55,8 @@ pub(crate) struct DiffPanel {
 }
 
 pub(crate) enum Incoming {
+    /// Files saved as attachments, or why not.
+    Attached(Result<Vec<crate::attachments::Pending>, String>),
     Update(Update),
     ImportFinished(String),
     ProviderStatus(ochre_engine::ProviderStatus),
@@ -136,6 +138,13 @@ pub(crate) struct Browse {
 }
 
 pub(crate) struct AppState {
+    /// Files saved for the next message (T3's composer attachments).
+    pub(crate) pending: Vec<crate::attachments::Pending>,
+    pub(crate) thumbs: crate::attachments::Thumbnails,
+    /// The lightbox: `(file, label)` of each image and the one shown.
+    pub(crate) lightbox: Option<(Vec<(String, String)>, usize)>,
+    /// Files are being dragged over the chat (T3's drop overlay).
+    pub(crate) drop_hover: bool,
     /// Drafts and the stash (T3's composer memory).
     pub(crate) memory: crate::composer_memory::ComposerMemory,
     /// ↑/↓ browsing: how far back from the newest prompt, and the text recalled there.
@@ -234,6 +243,10 @@ impl AppState {
         picker_model.replace_text(settings.default_model.as_deref().unwrap_or(""));
         let memory = crate::composer_memory::ComposerMemory::open(&ochre.config().home);
         let mut state = Self {
+            pending: Vec::new(),
+            thumbs: Default::default(),
+            lightbox: None,
+            drop_hover: false,
             memory,
             history: None,
             stash_open: false,
@@ -421,6 +434,13 @@ impl AppState {
                             None if self.palette_open => self.palette_error = Some(error),
                             None => self.error = Some(error),
                         },
+                    }
+                }
+                Incoming::Attached(result) => {
+                    changed = true;
+                    match result {
+                        Ok(mut files) => self.pending.append(&mut files),
+                        Err(error) => self.error = Some(error),
                     }
                 }
                 Incoming::ProviderStatus(status) => {
@@ -1032,11 +1052,95 @@ impl AppState {
         capable && (steer != opposite)
     }
 
+    /// Saves files from disk as attachments (picker, drop, pasted files).
+    pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>) {
+        let ochre = self.ochre.clone();
+        self.save_attachments(move || {
+            paths
+                .into_iter()
+                .filter(|p| p.is_file())
+                .map(|path| {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "file".into());
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    if size == 0 {
+                        return Err(format!("'{name}' is empty or could not be read."));
+                    }
+                    if size > crate::attachments::MAX_FILE_BYTES {
+                        return Err(format!("'{name}' is too large to attach."));
+                    }
+                    let bytes = std::fs::read(&path)
+                        .map_err(|_| format!("'{name}' is empty or could not be read."))?;
+                    let file = ochre
+                        .save_attachment(&name, &bytes)
+                        .map_err(|e| e.to_string())?;
+                    Ok(crate::attachments::Pending { file, name, size })
+                })
+                .collect()
+        });
+    }
+
+    /// Saves in-memory bytes (a pasted image, a large paste) as an attachment.
+    pub(crate) fn attach_bytes(&mut self, name: String, bytes: Vec<u8>) {
+        let ochre = self.ochre.clone();
+        self.save_attachments(move || {
+            let size = bytes.len() as u64;
+            let file = ochre
+                .save_attachment(&name, &bytes)
+                .map_err(|e| e.to_string())?;
+            Ok(vec![crate::attachments::Pending { file, name, size }])
+        });
+    }
+
+    fn save_attachments(
+        &mut self,
+        work: impl FnOnce() -> Result<Vec<crate::attachments::Pending>, String> + Send + 'static,
+    ) {
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let _save = self.rt.spawn_blocking(move || {
+            if sender.send(Incoming::Attached(work())).is_ok() {
+                wake();
+            }
+        });
+    }
+
+    /// T3's composer paste: images and copied files attach; a paste of 32 KB or more becomes
+    /// `pasted-text.txt`. Anything else pastes as text.
+    pub(crate) fn composer_paste(&mut self, content: &rune::ClipboardContent) -> bool {
+        if let Some(image) = content.image() {
+            self.attach_bytes("image.png".into(), image.png().to_vec());
+            return true;
+        }
+        if !content.files().is_empty() {
+            self.attach_paths(content.files().to_vec());
+            return true;
+        }
+        let text = content.text();
+        if text.len() >= crate::attachments::LARGE_PASTE {
+            let name = crate::attachments::pasted_name(&self.pending);
+            self.attach_bytes(name, text.as_bytes().to_vec());
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn lightbox_step(&mut self, step: isize) {
+        if let Some((gallery, index)) = &mut self.lightbox {
+            let n = gallery.len() as isize;
+            *index = ((*index as isize + step).rem_euclid(n)) as usize;
+        }
+    }
+
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
-        let prompt = self.composer.text.clone();
-        if prompt.trim().is_empty() || self.launching {
+        let typed = self.composer.text.clone();
+        if (typed.trim().is_empty() && self.pending.is_empty()) || self.launching {
             return;
         }
+        let prompt = crate::attachments::message_with(&typed, &self.pending);
+        self.pending.clear();
         self.composer.replace_text("");
         self.composer_changed();
         self.error = None;
@@ -2329,7 +2433,7 @@ impl AppState {
 
     pub(crate) fn can_send(&self) -> bool {
         !self.launching
-            && !self.composer.text.trim().is_empty()
+            && (!self.composer.text.trim().is_empty() || !self.pending.is_empty())
             && (self.selected.is_some() || self.draft_project.is_some())
     }
 }

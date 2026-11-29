@@ -2595,6 +2595,7 @@ dependencies = [
 name = "ochre-engine"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "ochre-core",
  "ochre-git",
  "ochre-import",
@@ -2663,6 +2664,7 @@ name = "ochre-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "image",
  "ochre-core",
  "ochre-engine",
  "ochre-git",

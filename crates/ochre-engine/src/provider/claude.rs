@@ -437,10 +437,10 @@ pub fn answer(native_id: &str, decision: &RequestDecision, input: Value) -> Valu
 
 /// T3's steer: `priority: "next"` lands at the next model call; "now" would cancel running
 /// tools and report them as refused.
-pub fn steer_message(text: &str, uuid: &str) -> Value {
+pub fn steer_message(text: &str, uuid: &str, attachments: &std::path::Path) -> Value {
     json!({
         "type": "user",
-        "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+        "message": { "role": "user", "content": content(text, attachments) },
         "parent_tool_use_id": null,
         "priority": "next",
         "uuid": uuid,
@@ -459,10 +459,24 @@ impl Translator {
     }
 }
 
-fn user_message(text: &str) -> Value {
+/// A message's content blocks: its images as base64, then the text (T3's order).
+fn content(text: &str, attachments: &std::path::Path) -> Value {
+    let expanded = super::attachments::expand(text, attachments, true);
+    let mut blocks: Vec<Value> = expanded
+        .images
+        .into_iter()
+        .map(|(media_type, data)| {
+            json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } })
+        })
+        .collect();
+    blocks.push(json!({ "type": "text", "text": expanded.text }));
+    Value::Array(blocks)
+}
+
+fn user_message(text: &str, attachments: &std::path::Path) -> Value {
     json!({
         "type": "user",
-        "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+        "message": { "role": "user", "content": content(text, attachments) },
         "parent_tool_use_id": null,
         "session_id": "",
     })
@@ -595,7 +609,8 @@ async fn run(
             }
             if let Some(p) = proc.as_mut() {
                 tr.begin_turn(turn_id.clone());
-                if let Err(e) = write(&mut p.stdin, &user_message(&text)).await {
+                if let Err(e) = write(&mut p.stdin, &user_message(&text, &config.attachments)).await
+                {
                     fail_all(
                         &mut queue,
                         &mut tr,
@@ -637,7 +652,7 @@ async fn run(
                     let uuid = uuid::Uuid::new_v4().to_string();
                     if tr.begin_steer(&turn_id, &uuid)
                         && let Some(p) = proc.as_mut()
-                        && write(&mut p.stdin, &steer_message(&text, &uuid)).await.is_err()
+                        && write(&mut p.stdin, &steer_message(&text, &uuid, &config.attachments)).await.is_err()
                     {
                         proc = None;
                     }
@@ -884,6 +899,7 @@ mod tests {
             env: vec![],
             extra_args: vec![],
             binary: "claude".into(),
+            attachments: std::env::temp_dir(),
         };
         let a = args(&c).join(" ");
         assert!(

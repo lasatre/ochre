@@ -3,6 +3,7 @@
 //! beyond picking the adapter (docs/internals/03_providers.md).
 
 pub mod acp;
+pub mod attachments;
 pub mod claude;
 
 use ochre_core::{
@@ -56,6 +57,8 @@ pub struct SessionConfig {
     /// Extra arguments appended after the adapter's own (from Settings).
     pub extra_args: Vec<String>,
     pub binary: PathBuf,
+    /// Where message attachments live (`<home>/attachments`).
+    pub attachments: PathBuf,
 }
 
 #[derive(Debug)]

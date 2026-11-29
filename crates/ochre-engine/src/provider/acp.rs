@@ -738,6 +738,8 @@ async fn run(
                     checkpoint,
                 });
             }
+            // ACP gets text only: attachments arrive as their saved paths.
+            let text = super::attachments::expand(&text, &config.attachments, false).text;
             match tr.prompt(turn_id.clone(), &text) {
                 Some(msg) => {
                     if let Err(e) = write(&mut p.stdin, &msg).await {
@@ -889,6 +891,7 @@ mod tests {
             env: vec![],
             extra_args: vec![],
             binary: "opencode".into(),
+            attachments: std::env::temp_dir(),
         }
     }
 

@@ -203,10 +203,21 @@ fn main() {
         };
         match v["type"].as_str() {
             Some("user") => {
-                let prompt = v["message"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned();
+                // The text block follows any image blocks; images are counted in the echo.
+                let blocks = v["message"]["content"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let images = blocks.iter().filter(|b| b["type"] == "image").count();
+                let text = blocks
+                    .iter()
+                    .find_map(|b| b["text"].as_str())
+                    .unwrap_or_default();
+                let prompt = if images > 0 {
+                    format!("{text} [images={images}]")
+                } else {
+                    text.to_owned()
+                };
                 fake.turn(&prompt);
             }
             Some("control_request") => emit(&json!({

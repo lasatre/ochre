@@ -375,6 +375,7 @@ impl Ochre {
                 env,
                 extra_args: launch.args,
                 binary: launch.binary,
+                attachments: self.attachments_dir(),
             },
             self.inner.outputs.clone(),
         )
@@ -1041,6 +1042,23 @@ impl Ochre {
     /// Imports projects and threads from T3 Code's database (default
     /// `~/.t3/userdata/statev2.sqlite`). Reads a copy, never the live file. Safe to repeat:
     /// threads already imported are skipped.
+    /// Saves `bytes` as a message attachment named after `name` and returns its file name, for
+    /// a `[name](attachment:<file>)` link (T3 keeps attachments outside the workspace too).
+    pub fn save_attachment(&self, name: &str, bytes: &[u8]) -> Result<String, OchreError> {
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .filter(|e| {
+                !e.is_empty() && e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric())
+            })
+            .unwrap_or_else(|| "bin".into());
+        let file = format!("{}.{ext}", uuid::Uuid::now_v7());
+        let dir = self.attachments_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(&file), bytes)?;
+        Ok(file)
+    }
+
     /// Where message attachments live: `<home>/attachments`.
     pub fn attachments_dir(&self) -> std::path::PathBuf {
         self.config().home.join("attachments")

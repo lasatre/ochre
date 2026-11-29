@@ -53,6 +53,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     rollback_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
+    crate::attachments::lightbox(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
     rune_kit::root(root, overlays)
 }
@@ -435,7 +436,49 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .child(header)
         .child(body);
     if state.selected.is_some() || state.draft_project.is_some() {
-        main = main.child(composer(state, kit));
+        main = main
+            .child(composer(state, kit))
+            .on_drop_files(|state: &mut AppState, paths: &[std::path::PathBuf], _| {
+                state.drop_hover = false;
+                state.attach_paths(paths.to_vec());
+            })
+            .on_drop_hover(|state: &mut AppState, over: bool, _| state.drop_hover = over);
+        if state.drop_hover {
+            // T3's drop overlay: a dashed accent frame and a "Drop files to attach" pill.
+            main = main.child(
+                el().absolute(8.0, 8.0)
+                    .w_full()
+                    .h_full()
+                    .padding(8.0)
+                    .child(
+                        col()
+                            .w_full()
+                            .h_full()
+                            .center()
+                            .radius(16.0)
+                            .border(2.0, kit.c.bg_accent.alpha(0.6))
+                            .border_dash(8.0, 6.0)
+                            .fill(kit.c.bg_accent.alpha(0.035))
+                            .child(
+                                row()
+                                    .px(16.0)
+                                    .py(10.0)
+                                    .gap(8.0)
+                                    .center_y()
+                                    .radius(999.0)
+                                    .fill(kit.c.bg_base.alpha(0.95))
+                                    .border(1.0, kit.c.bg_accent.alpha(0.25))
+                                    .child(glyph(&icons::PAPERCLIP, 16.0, kit.c.bg_accent))
+                                    .child(
+                                        text("Drop files to attach")
+                                            .font(kit.ty.ui_medium)
+                                            .color(kit.c.text_base),
+                                    ),
+                            ),
+                    )
+                    .a11y_hidden(),
+            );
+        }
     }
     // The terminal sits under the composer across the whole column, as T3's bottom panel.
     if state.terminal_open && state.selected.is_some() {
@@ -772,6 +815,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 .items_end()
                 .gap(2.0)
                 .hover_group()
+                .children(crate::attachments::message_media(state, source, kit))
                 .child(
                     col()
                         .w_fit()
@@ -1622,6 +1666,7 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .disabled(state.launching)
         .on_edit(|state: &mut AppState| &mut state.composer)
         .on_change(|state: &mut AppState, _| state.composer_changed())
+        .on_input_paste(|state: &mut AppState, content, _| state.composer_paste(content))
         .on_key(|state: &mut AppState, event, _| {
             if matches!(event.key, Key::Escape) && state.stash_open {
                 state.stash_open = false;
@@ -1646,7 +1691,22 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         })
         .build(kit)
         .key("composer");
-    let mut footer = row().w_full().h(32.0).gap(4.0).center_y();
+    let mut footer = row().w_full().h(32.0).gap(4.0).center_y().child(
+        icon_action_tx(&icons::PAPERCLIP, "Attach files", kit, |_, tx| {
+            tx.open_files(
+                rune::FileDialogOptions {
+                    title: "Attach files".into(),
+                    ..Default::default()
+                },
+                |state: &mut AppState, picked, _| {
+                    if let Ok(Some(paths)) = picked {
+                        state.attach_paths(paths);
+                    }
+                },
+            );
+        })
+        .key("attach-files"),
+    );
     if state.thread.is_none() {
         // A draft chooses where it runs: the project folder or a new worktree.
         let worktree = state.draft_worktree;
@@ -1694,6 +1754,7 @@ fn composer(state: &AppState, kit: &Kit) -> El {
             .radius(12.0)
             .fill(kit.c.layer_01)
             .border(1.0, kit.c.border_base)
+            .children(crate::attachments::strip(state, kit))
             .child(input)
             .child(footer),
     );
