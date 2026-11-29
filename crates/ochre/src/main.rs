@@ -114,6 +114,9 @@ enum ThreadCmd {
     Send {
         thread: String,
         text: String,
+        /// Join the running turn instead of queueing behind it (Claude Code).
+        #[arg(long)]
+        steer: bool,
         #[arg(long)]
         wait: bool,
         #[arg(long, default_value_t = 600.0)]
@@ -284,10 +287,15 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Thread(ThreadCmd::Send {
             thread,
             text,
+            steer,
             wait,
             timeout,
         }) => {
-            let v = call("thread_send", json!({ "thread_id": thread, "text": text })).await?;
+            let v = call(
+                "thread_send",
+                json!({ "thread_id": thread, "text": text, "steer": steer }),
+            )
+            .await?;
             (v, wait.then(|| (json!(thread), timeout)))
         }
         Cmd::Thread(ThreadCmd::Wait { thread, timeout }) => {
