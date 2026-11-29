@@ -57,6 +57,7 @@ pub(crate) struct DiffPanel {
 pub(crate) enum Incoming {
     Update(Update),
     ImportFinished(String),
+    ProviderStatus(hermit_engine::ProviderStatus),
     Resync,
     ProjectCreated(Result<ProjectId, String>),
     ThreadLaunched {
@@ -87,6 +88,31 @@ pub(crate) struct SettingsEdits {
     pub(crate) worktrees: TextEdit,
     pub(crate) webhook_url: TextEdit,
     pub(crate) webhook_token: TextEdit,
+    /// Per provider: binary path, extra arguments (space-separated), env (`KEY=VALUE` lines).
+    pub(crate) providers: BTreeMap<ProviderKind, [TextEdit; 3]>,
+}
+
+fn provider_edits(settings: &Settings) -> BTreeMap<ProviderKind, [TextEdit; 3]> {
+    ProviderKind::SUPPORTED
+        .iter()
+        .map(|kind| {
+            let p = settings.provider(*kind);
+            let binary = p.binary.as_ref().map(|b| b.display().to_string());
+            let env: Vec<String> = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            (
+                *kind,
+                [
+                    seeded_edit(binary.as_deref()),
+                    seeded_edit(
+                        Some(&p.args.join(" "))
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.as_str()),
+                    ),
+                    seeded_edit(Some(env.join("\n")).as_deref().filter(|s| !s.is_empty())),
+                ],
+            )
+        })
+        .collect()
 }
 
 pub(crate) struct AppState {
@@ -124,6 +150,7 @@ pub(crate) struct AppState {
     pub(crate) settings_open: bool,
     /// The settings sub-page shown (index into `settings_view::PAGES`).
     pub(crate) settings_page: usize,
+    pub(crate) provider_status: BTreeMap<ProviderKind, hermit_engine::ProviderStatus>,
     pub(crate) settings: Settings,
     pub(crate) settings_edits: SettingsEdits,
     pub(crate) settings_error: Option<String>,
@@ -195,6 +222,7 @@ impl AppState {
             terminal_dirty: false,
             settings_open: false,
             settings_page: 0,
+            provider_status: BTreeMap::new(),
             settings_edits: SettingsEdits {
                 model: seeded_edit(settings.default_model.as_deref()),
                 worktrees: seeded_edit(
@@ -204,6 +232,7 @@ impl AppState {
                         .map(|path| path.display().to_string())
                         .as_deref(),
                 ),
+                providers: provider_edits(&settings),
                 webhook_url: seeded_edit(settings.webhook.as_ref().map(|hook| hook.url.as_str())),
                 webhook_token: seeded_edit(
                     settings
@@ -321,6 +350,10 @@ impl AppState {
                         }
                         Err(error) => self.error = Some(error),
                     }
+                }
+                Incoming::ProviderStatus(status) => {
+                    changed = true;
+                    self.provider_status.insert(status.provider, status);
                 }
                 Incoming::ImportFinished(line) => {
                     changed = true;
@@ -1075,6 +1108,29 @@ impl AppState {
     pub(crate) fn open_settings(&mut self) {
         self.settings_open = true;
         self.refresh_endpoint();
+        self.check_providers(false);
+    }
+
+    /// Fetches each provider's status off the UI thread (`refresh` re-runs the check).
+    pub(crate) fn check_providers(&mut self, refresh: bool) {
+        for kind in ProviderKind::SUPPORTED {
+            let (hermit, sender, wake) =
+                (self.hermit.clone(), self.sender.clone(), self.wake.clone());
+            let _operation = self.rt.spawn(async move {
+                let status = hermit.provider_status(kind, refresh).await;
+                if sender.send(Incoming::ProviderStatus(status)).is_ok() {
+                    wake();
+                }
+            });
+        }
+    }
+
+    pub(crate) fn toggle_provider_enabled(&mut self, kind: ProviderKind) {
+        let mut p = self.settings.provider(kind);
+        p.enabled = !p.enabled;
+        self.settings.providers.insert(kind, p);
+        self.save_settings();
+        self.check_providers(true);
     }
 
     pub(crate) fn close_settings(&mut self) {
@@ -1141,6 +1197,23 @@ impl AppState {
         self.settings.worktrees_dir =
             non_empty(self.settings_edits.worktrees.text.trim()).map(std::path::PathBuf::from);
         self.settings.webhook = self.webhook_from_edits();
+        for (kind, [binary, args, env]) in &self.settings_edits.providers {
+            let mut p = self.settings.provider(*kind);
+            p.binary = non_empty(binary.text.trim()).map(std::path::PathBuf::from);
+            p.args = args.text.split_whitespace().map(str::to_owned).collect();
+            p.env = env
+                .text
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+                .filter(|(k, _)| !k.is_empty())
+                .collect();
+            if p == hermit_engine::settings::ProviderSettings::default() {
+                self.settings.providers.remove(kind);
+            } else {
+                self.settings.providers.insert(*kind, p);
+            }
+        }
         match self.hermit.update_settings(self.settings.clone()) {
             Ok(()) => self.settings_error = None,
             Err(error) => self.settings_error = Some(error.to_string()),

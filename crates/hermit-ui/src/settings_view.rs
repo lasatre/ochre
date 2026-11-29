@@ -39,6 +39,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     let section = match PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]) {
         "General" => new_threads_section(state, kit, overlays),
         "Notifications" => webhook_section(state, kit),
+        "Providers" => providers_section(state, kit),
         "Connections" => connect_section(state, kit),
         _ => import_section(state, kit),
     };
@@ -102,7 +103,13 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 4] = ["General", "Notifications", "Connections", "Import"];
+pub(crate) const PAGES: [&str; 5] = [
+    "General",
+    "Providers",
+    "Notifications",
+    "Connections",
+    "Import",
+];
 
 fn error_banner(error: &str, kit: &Kit) -> El {
     row()
@@ -552,4 +559,113 @@ fn import_section(state: &AppState, kit: &Kit) -> El {
         );
     }
     section(kit, "Import", "Bring your existing history along.", rows)
+}
+
+// ---- Providers (T3's settings.providers) ----
+
+fn providers_section(state: &AppState, kit: &Kit) -> El {
+    let mut cards = col().w_full().gap(16.0);
+    for kind in ProviderKind::SUPPORTED {
+        let settings = state.settings.provider(kind);
+        let status = state.provider_status.get(&kind);
+        let (dot, line) = match status {
+            None => (kit.c.text_faint, "Checking…".to_owned()),
+            Some(s) if !s.enabled => (kit.c.text_faint, "Turned off".to_owned()),
+            Some(s) => match (&s.version, &s.message) {
+                (Some(v), None) => (kit.c.success.fg, format!("{v} · {}", s.binary)),
+                (_, Some(m)) => (kit.c.danger.fg, m.clone()),
+                (None, None) => (kit.c.warning.fg, "Installed; version unknown".to_owned()),
+            },
+        };
+        let Some([binary, args, env]) = state.settings_edits.providers.get(&kind) else {
+            continue;
+        };
+        let field =
+            |edit: &rune::TextEdit, label: &'static str, hint: &'static str, slot: usize| {
+                TextInput::new(edit)
+                    .label(label)
+                    .placeholder(hint)
+                    .width(Some(280.0))
+                    .on_edit(move |state: &mut AppState| {
+                        &mut state.settings_edits.providers.entry(kind).or_default()[slot]
+                    })
+                    .on_change(|state: &mut AppState, _| state.save_settings())
+                    .build(kit)
+            };
+        let (env_help, env_hint) = match kind {
+            ProviderKind::ClaudeCode => (
+                "One KEY=VALUE per line; CLAUDE_CONFIG_DIR picks another Claude account.",
+                r"CLAUDE_CONFIG_DIR=C:\Users\me\.claude-work",
+            ),
+            _ => ("One KEY=VALUE per line, passed to the CLI.", "KEY=value"),
+        };
+        let enabled = Switch::new(settings.enabled)
+            .web()
+            .label("Enabled")
+            .hide_label()
+            .on_toggle(move |state: &mut AppState| state.toggle_provider_enabled(kind))
+            .build(kit);
+        let status_row = row()
+            .gap(8.0)
+            .center_y()
+            .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
+            .child(
+                text(line)
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .wrap()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(
+                Button::new("Refresh")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|state: &mut AppState| state.check_providers(true))
+                    .build(kit),
+            );
+        cards = cards.child(section(
+            kit,
+            kind.label(),
+            "",
+            vec![
+                row().w_full().px(16.0).py(10.0).child(status_row.w_full()),
+                settings_row(
+                    kit,
+                    "Enabled",
+                    Some("Turned-off providers cannot start threads."),
+                    enabled,
+                ),
+                settings_row(
+                    kit,
+                    "Executable",
+                    Some("Empty finds it on PATH."),
+                    field(binary, "Executable", "On PATH", 0),
+                ),
+                settings_row(
+                    kit,
+                    "Extra arguments",
+                    Some("Added to every launch."),
+                    field(args, "Extra arguments", "--flag value", 1),
+                ),
+                settings_row(
+                    kit,
+                    "Environment",
+                    Some(env_help),
+                    rune_kit::TextArea::new(env)
+                        .label("Environment")
+                        .placeholder(env_hint)
+                        .width(Some(280.0))
+                        .auto_grow(1, 4)
+                        .on_edit(move |state: &mut AppState| {
+                            &mut state.settings_edits.providers.entry(kind).or_default()[2]
+                        })
+                        .on_change(|state: &mut AppState, _| state.save_settings())
+                        .build(kit),
+                ),
+            ],
+        ));
+    }
+    cards
 }
