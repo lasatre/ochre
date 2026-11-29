@@ -582,6 +582,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
             ),
         ItemKind::UserMessage { text: source } => {
+            let (body, refs) = split_context_refs(source);
             let turn_id = item.turn_id.clone();
             let action_id = item.turn_id.clone();
             col()
@@ -599,7 +600,32 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                         .padding(12.0)
                         .radius(16.0)
                         .fill(kit.c.layer_02)
-                        .child(text(source).font(kit.ty.ui).color(kit.c.text_base).wrap()),
+                        .gap(8.0)
+                        .children((!refs.is_empty()).then(|| {
+                            let mut chips = row().gap(6.0).wrap();
+                            for name in &refs {
+                                chips = chips.child(
+                                    row()
+                                        .h(24.0)
+                                        .px(8.0)
+                                        .gap(5.0)
+                                        .center_y()
+                                        .radius(kit.radius.md)
+                                        .fill(kit.c.bg_base.alpha(0.5))
+                                        .child(glyph(&icons::FILE, 12.0, kit.c.icon_muted))
+                                        .child(
+                                            text(name.clone())
+                                                .font(kit.ty.small)
+                                                .color(kit.c.text_muted),
+                                        ),
+                                );
+                            }
+                            chips
+                        }))
+                        .children(
+                            (!body.is_empty())
+                                .then(|| text(body).font(kit.ty.ui).color(kit.c.text_base).wrap()),
+                        ),
                 )
                 .children(state.can_rollback(&turn_id).then(|| {
                     row()
@@ -1680,8 +1706,58 @@ fn model_label(provider: hermit_core::ProviderKind, model: Option<&str>) -> Stri
     }
 }
 
+/// Pulls T3's composer references (`![image.png](t3-context://v1/image/…)`, also without the
+/// `!`) out of an imported message, returning the text without them and their labels.
+fn split_context_refs(source: &str) -> (String, Vec<String>) {
+    const SCHEME: &str = "](t3-context://";
+    let mut body = String::new();
+    let mut refs = Vec::new();
+    let mut rest = source;
+    while let Some(at) = rest.find(SCHEME) {
+        let (Some(open), Some(close)) =
+            (rest[..at].rfind('['), rest[at + SCHEME.len()..].find(')'))
+        else {
+            break;
+        };
+        let start = if rest[..open].ends_with('!') {
+            open - 1
+        } else {
+            open
+        };
+        body.push_str(&rest[..start]);
+        refs.push(rest[open + 1..at].to_owned());
+        rest = &rest[at + SCHEME.len() + close + 1..];
+    }
+    body.push_str(rest);
+    let body = body
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
+        .trim()
+        .to_owned();
+    (body, refs)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn t3_context_references_become_chips() {
+        let (body, refs) = super::split_context_refs(
+            "see this ![image.png](t3-context://v1/image/abc) and [notes.md](t3-context://v1/file/x)
+ok",
+        );
+        assert_eq!(
+            body,
+            "see this  and
+ok"
+        );
+        assert_eq!(refs, ["image.png", "notes.md"]);
+    }
+
     use super::{format_duration, project_initials};
 
     #[test]

@@ -9,15 +9,18 @@ newest). Codex is deferred.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
   `OPENCODE_CONFIG_CONTENT`).
-- `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (108 tests) pass.
+- `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (119 tests) pass.
 - UI is checked headlessly (`hermit ui --script dev/ui-scripts/<x>.json --snap out.png --at mark:end`,
   throwaway `HERMIT_HOME`); never with injected cursor or key events. Synthetic SetCursorPos input
   produced a false "settings won't scroll" report; `settings_body_scrolls_with_the_wheel` covers it.
 - Release zip: `packaging/package.ps1` -> `dist/hermit-0.1.0-windows-x64.zip`.
 
 ## Next
-Phase 0 and Phase 1 items 1.1-1.3 of [ROADMAP.md](ROADMAP.md) are done and polished after a
-headless review. Next is 1.4 (plan mode cards). Refine each item before moving on. Run `cargo test -p hermit-engine --test engine` after any engine change: it
+Phase 0 and Phase 1 items 1.1-1.3 of [ROADMAP.md](ROADMAP.md) are done. A UI pass then matched
+T3 more closely: its six themes (`crates/hermit-ui/resources/themes.json`, exported from T3's
+`themePalettes.ts`; "T3 Code"/"T3 Chat" renamed Hermit/Blossom for trademark reasons), Settings >
+Appearance, T3's sidebar sizes and dimming, the palette folder picker for adding projects, and
+back/forward/hide-sidebar. Next is 1.4 (plan mode cards). Refine each item before moving on. Run `cargo test -p hermit-engine --test engine` after any engine change: it
 drives the real engine with `hermit-fake-claude` in ~2 s.
 
 ## Try it
