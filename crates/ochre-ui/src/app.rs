@@ -139,6 +139,8 @@ pub(crate) struct AppState {
     pub(crate) back: Vec<Location>,
     pub(crate) forward: Vec<Location>,
     pub(crate) sidebar_hidden: bool,
+    /// The right panel shows T3's "Open a surface" launcher (when no diff fills it).
+    pub(crate) surfaces_open: bool,
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
     pub(crate) project_scope: Option<ProjectId>,
     pub(crate) ochre: Ochre,
@@ -229,6 +231,7 @@ impl AppState {
             back: Vec::new(),
             forward: Vec::new(),
             sidebar_hidden: false,
+            surfaces_open: false,
             project_scope: None,
             ochre,
             rt,
@@ -1272,6 +1275,26 @@ impl AppState {
             tx.focus("terminal-input", false);
         } else {
             tx.focus("composer", false);
+        }
+    }
+
+    /// Ends the thread's shell and hides the panel (T3's trash button).
+    pub(crate) fn close_terminal(&mut self, tx: &mut Tx) {
+        if let Some(thread_id) = &self.selected {
+            self.ochre.close_terminal(thread_id);
+        }
+        self.terminal_screen = None;
+        self.hide_terminal(tx);
+    }
+
+    /// The header's right-panel button: closes whatever fills the panel, else opens the
+    /// surface launcher.
+    pub(crate) fn toggle_right_panel(&mut self) {
+        if self.diff_panel.is_some() || self.surfaces_open {
+            self.diff_panel = None;
+            self.surfaces_open = false;
+        } else {
+            self.surfaces_open = true;
         }
     }
 

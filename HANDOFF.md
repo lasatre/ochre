@@ -9,7 +9,7 @@ newest). Codex is deferred.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
   `OPENCODE_CONFIG_CONTENT`).
-- `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (117 tests) pass.
+- `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (124 tests) pass.
 - UI is checked headlessly (`ochre ui --script dev/ui-scripts/<x>.json --snap out.png --at mark:end`,
   throwaway `OCHRE_HOME`); never with injected cursor or key events. Synthetic SetCursorPos input
   produced a false "settings won't scroll" report; `settings_body_scrolls_with_the_wheel` covers it.
@@ -20,7 +20,10 @@ Phase 0 and Phase 1 items 1.1-1.3 of [ROADMAP.md](ROADMAP.md) are done. A UI pas
 T3 more closely: its six themes (`crates/ochre-ui/resources/themes.json`, exported from T3's
 `themePalettes.ts`; "T3 Code"/"T3 Chat" renamed Ochre/Blossom for trademark reasons), Settings >
 Appearance, T3's sidebar sizes and dimming, the palette folder picker for adding projects, and
-back/forward/hide-sidebar. Next is 1.4 (plan mode cards). Refine each item before moving on. Run `cargo test -p ochre-engine --test engine` after any engine change: it
+back/forward/hide-sidebar. A second pass (2026-11-29) renamed the project Hermit -> Ochre (ADR-006; old data dirs migrate on
+launch) and added T3's palette views (Sources, New thread in..., New project, Git URL), its model
+picker, inline links for imported attachments, and the bottom terminal / right "Open a surface"
+panel. Next is 1.4 (plan mode cards). Refine each item before moving on. Run `cargo test -p ochre-engine --test engine` after any engine change: it
 drives the real engine with `ochre-fake-claude` in ~2 s.
 
 ## Try it

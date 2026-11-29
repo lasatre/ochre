@@ -43,8 +43,12 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         root.child(main_area(state, &kit))
     };
-    if state.diff_panel.is_some() && !state.settings_open {
-        root = root.child(diff_view::diff_panel(state, &kit));
+    if !state.settings_open {
+        if state.diff_panel.is_some() {
+            root = root.child(diff_view::diff_panel(state, &kit));
+        } else if state.surfaces_open {
+            root = root.child(surface_launcher(state, &kit));
+        }
     }
     rollback_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
@@ -86,6 +90,86 @@ fn thread_tool(
         .center()
         .opacity(0.4)
         .child(glyph(icon, 15.0, kit.c.icon_muted))
+}
+
+/// T3's empty right panel: "Open a surface", one row per surface Ochre has.
+fn surface_launcher(state: &AppState, kit: &Kit) -> El {
+    let has_thread = state.thread.is_some();
+    let surface = |icon: &'static Icon, label: &'static str, key: char| {
+        let mut row_el = row()
+            .key(format!("surface-{}", label.to_lowercase()))
+            .role("button")
+            .label(label)
+            .w(240.0)
+            .h(30.0)
+            .px(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(kit.radius.md)
+            .child(glyph(icon, 15.0, kit.c.icon_muted))
+            .child(text(label).font(kit.ty.ui_medium).color(kit.c.text_base))
+            .child(el().grow(1.0))
+            .child(
+                text(key.to_string())
+                    .font(kit.ty.small)
+                    .color(kit.c.text_faint)
+                    .px(5.0)
+                    .radius(kit.radius.sm)
+                    .fill(kit.c.text_base.alpha(0.06)),
+            );
+        if has_thread {
+            row_el = row_el.focusable(true).hover(kit.c.hover);
+        } else {
+            row_el = row_el
+                .opacity(0.4)
+                .help("Send the first message to start the thread");
+        }
+        row_el
+    };
+    let mut list = col().gap(2.0).items_center().child(
+        text("Open a surface")
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base)
+            .pb(8.0),
+    );
+    let terminal = surface(&icons::TERMINAL, "Terminal", 'T');
+    let diff = surface(&icons::DIFF, "Diff", 'D');
+    if has_thread {
+        list = list
+            .child(
+                terminal.on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_terminal(tx)),
+            )
+            .child(
+                diff.on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_diff_panel(tx)),
+            );
+    } else {
+        list = list.child(terminal).child(diff);
+    }
+    col()
+        .key("surface-launcher")
+        .w(420.0)
+        .h_full()
+        .center()
+        .fill(kit.c.bg_base)
+        .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
+        .focusable(true)
+        .on_key(|state: &mut AppState, event, tx| {
+            if state.thread.is_none() {
+                return false;
+            }
+            match &event.key {
+                Key::Text(c) if c.eq_ignore_ascii_case("t") => {
+                    state.toggle_terminal(tx);
+                    true
+                }
+                Key::Text(c) if c.eq_ignore_ascii_case("d") => {
+                    state.toggle_diff_panel(tx);
+                    true
+                }
+                _ => false,
+            }
+        })
+        .child(list)
 }
 
 fn icon_action_tx(
@@ -289,23 +373,19 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         }))
         .child(
             thread_tool(
-                &icons::PANEL,
-                "Toggle thread diff (Ctrl+D)",
-                state.thread.is_some(),
-                kit,
-                |state, tx| state.toggle_diff_panel(tx),
-            )
-            .key("toggle-diff"),
-        )
-        .child(
-            thread_tool(
-                &icons::TERMINAL,
-                "Toggle terminal (Ctrl+`)",
+                &icons::PANEL_BOTTOM,
+                "Toggle bottom panel: terminal (Ctrl+`)",
                 state.thread.is_some(),
                 kit,
                 |state, tx| state.toggle_terminal(tx),
             )
             .key("toggle-terminal"),
+        )
+        .child(
+            icon_action_tx(&icons::PANEL, "Toggle right panel", kit, |state, _| {
+                state.toggle_right_panel()
+            })
+            .key("toggle-right-panel"),
         );
 
     let body = if state.thread.is_some() {
@@ -354,11 +434,12 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .fill(kit.c.bg_base)
         .child(header)
         .child(body);
-    if state.terminal_open && state.selected.is_some() {
-        main = main.child(terminal_view::terminal_drawer(state, kit));
-    }
     if state.selected.is_some() || state.draft_project.is_some() {
         main = main.child(composer(state, kit));
+    }
+    // The terminal sits under the composer across the whole column, as T3's bottom panel.
+    if state.terminal_open && state.selected.is_some() {
+        main = main.child(terminal_view::terminal_drawer(state, kit));
     }
     main
 }

@@ -16,6 +16,6 @@ mod terminal;
 
 pub use error::TerminalError;
 pub use key::{Key, Modifiers, encode_key};
-pub use palette::Rgb;
+pub use palette::{DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, Rgb};
 pub use screen::{CellPoint, CursorInfo, CursorShape, Screen, ScreenCell, ScreenRow};
 pub use terminal::{SpawnOptions, Terminal, WakerFn};

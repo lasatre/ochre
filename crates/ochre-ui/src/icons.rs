@@ -139,3 +139,7 @@ icon!(
     r#"<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M7 10v4a3 3 0 0 0 3 3h4"/>"#
 );
 icon!(CHEVRON_UP, r#"<path d="m18 15-6-6-6 6"/>"#);
+icon!(
+    PANEL_BOTTOM,
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15h18"/>"#
+);

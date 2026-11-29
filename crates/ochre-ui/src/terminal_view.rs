@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use ochre_engine::terminal::{CursorShape, Rgb, ScreenCell, ScreenRow};
+use ochre_engine::terminal::{
+    CursorShape, DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, Rgb, ScreenCell, ScreenRow,
+};
 use rune::{Color, Cursor, Drag, El, GridRow, Phase, Span, col, el, row, text};
 use rune_kit::Kit;
 
@@ -11,38 +13,47 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
     let resize_handle = el()
         .key("terminal-resize")
         .w_full()
-        .h(7.0)
-        .fill(kit.c.bg_base)
+        .h(4.0)
+        .fill(kit.c.bg_deep)
         .hit()
         .cursor(Cursor::ResizeNs)
         .on_drag(|state: &mut AppState, drag: &mut Drag, _| resize_terminal_drawer(state, drag));
-    let header = row()
+    let tool = |icon: &'static rune::Icon, label: &'static str, key: &'static str| {
+        el().role("button")
+            .label(label)
+            .help(label)
+            .key(key)
+            .size(22.0, 22.0)
+            .center()
+            .radius(kit.radius.sm)
+            .hover(kit.c.hover)
+            .focusable(true)
+            .child(rune::icon(icon, 13.0).color(kit.c.icon_muted))
+    };
+    // T3 shows no title bar, only a few tools at the top right of the terminal.
+    let toolbar = row()
         .w_full()
-        .h(34.0)
-        .px(12.0)
-        .gap(7.0)
+        .h(26.0)
+        .px(8.0)
+        .gap(2.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
         .on_drag(|state: &mut AppState, drag: &mut Drag, _| resize_terminal_drawer(state, drag))
-        .child(rune::icon(&icons::TERMINAL, 14.0).color(kit.c.icon_muted))
-        .child(
-            text("Terminal")
-                .font(kit.ty.small_medium)
-                .color(kit.c.text_base),
-        )
-        .child(text("Ctrl+`").font(kit.ty.small).color(kit.c.text_faint))
         .child(el().grow(1.0))
         .child(
-            el().role("button")
-                .label("Hide terminal")
-                .help("Hide terminal (the shell keeps running)")
-                .size(26.0, 26.0)
-                .center()
-                .radius(kit.radius.md)
-                .hover(kit.c.hover)
-                .focusable(true)
-                .on_press_tx(|state: &mut AppState, tx| state.hide_terminal(tx))
-                .child(rune::icon(&icons::CHEVRON_DOWN, 14.0).color(kit.c.icon_muted)),
+            tool(
+                &icons::CHEVRON_DOWN,
+                "Hide terminal (Ctrl+`); the shell keeps running",
+                "terminal-hide",
+            )
+            .on_press_tx(|state: &mut AppState, tx| state.hide_terminal(tx)),
+        )
+        .child(
+            tool(
+                &icons::TRASH,
+                "Close terminal (ends the shell)",
+                "terminal-close",
+            )
+            .on_press_tx(|state: &mut AppState, tx| state.close_terminal(tx)),
         );
     let content = col()
         .key("terminal-surface")
@@ -59,10 +70,10 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
         .h(state.terminal_height)
         .shrink()
         .min_h(0.0)
-        .fill(kit.c.bg_base)
+        .fill(kit.c.bg_deep)
         .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
         .child(resize_handle)
-        .child(header)
+        .child(toolbar)
         .child(content)
 }
 
@@ -150,7 +161,13 @@ fn terminal_row(row: &ScreenRow, kit: &Kit) -> GridRow {
             source.push(cell.ch);
         }
         let first = &row.cells[start];
-        let mut span = Span::new(byte_start, source.len()).color(rgb(first.fg));
+        // The shell's default colours follow the theme, as T3 maps its terminal palette.
+        let fg = if first.fg == DEFAULT_FOREGROUND {
+            kit.c.text_base
+        } else {
+            rgb(first.fg)
+        };
+        let mut span = Span::new(byte_start, source.len()).color(fg);
         if first.bold {
             span = span.bold();
         }
@@ -158,10 +175,12 @@ fn terminal_row(row: &ScreenRow, kit: &Kit) -> GridRow {
             span = span.italic();
         }
         if first.underline {
-            span = span.underline(rgb(first.fg));
+            span = span.underline(fg);
         }
         spans.push(span);
-        fills.push((start, end, rgb(first.bg)));
+        if first.bg != DEFAULT_BACKGROUND {
+            fills.push((start, end, rgb(first.bg)));
+        }
         start = end;
     }
 
