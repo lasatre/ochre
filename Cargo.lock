@@ -1446,119 +1446,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "hermit"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "hermit-core",
- "hermit-engine",
- "hermit-mcp",
- "hermit-ui",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "winresource",
-]
-
-[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
-
-[[package]]
-name = "hermit-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "hermit-engine"
-version = "0.1.0"
-dependencies = [
- "hermit-core",
- "hermit-git",
- "hermit-import",
- "hermit-terminal",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "ureq",
- "uuid",
- "which",
- "win32job",
-]
-
-[[package]]
-name = "hermit-git"
-version = "0.1.0"
-dependencies = [
- "serde",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "hermit-import"
-version = "0.1.0"
-dependencies = [
- "hermit-core",
- "rusqlite",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "hermit-mcp"
-version = "0.1.0"
-dependencies = [
- "axum",
- "hermit-core",
- "hermit-engine",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "hermit-terminal"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "parking_lot",
- "portable-pty",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "hermit-ui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "hermit-core",
- "hermit-engine",
- "rune",
- "rune-kit",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
 
 [[package]]
 name = "hex"
@@ -2671,6 +2562,115 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "ochre"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ochre-core",
+ "ochre-engine",
+ "ochre-mcp",
+ "ochre-ui",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "winresource",
+]
+
+[[package]]
+name = "ochre-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "ochre-engine"
+version = "0.1.0"
+dependencies = [
+ "ochre-core",
+ "ochre-git",
+ "ochre-import",
+ "ochre-terminal",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "ureq",
+ "uuid",
+ "which",
+ "win32job",
+]
+
+[[package]]
+name = "ochre-git"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ochre-import"
+version = "0.1.0"
+dependencies = [
+ "ochre-core",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "ochre-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "ochre-core",
+ "ochre-engine",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ochre-terminal"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "parking_lot",
+ "portable-pty",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ochre-ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ochre-core",
+ "ochre-engine",
+ "rune",
+ "rune-kit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

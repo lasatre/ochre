@@ -1,0 +1,17 @@
+[package]
+name = "ochre-git"
+description = "Ochre git checkpoints: hidden-ref snapshots, diffs and restores via the git CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

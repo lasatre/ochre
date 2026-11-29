@@ -1,0 +1,21 @@
+//! Ochre's engine: durable store, effect worker, provider adapters and the [`Ochre`] facade
+//! that the UI, MCP server and CLI all call (ADR-007).
+
+pub mod checkpoints;
+pub mod models;
+mod notify;
+mod ochre;
+pub mod paths;
+pub mod process;
+pub mod provider;
+pub mod settings;
+pub mod store;
+pub mod textgen;
+
+pub use ochre::{
+    Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, ProviderStatus,
+    ThreadSummary, ThreadView, Update,
+};
+pub use ochre_core as core;
+pub use ochre_git as git;
+pub use ochre_terminal as terminal;

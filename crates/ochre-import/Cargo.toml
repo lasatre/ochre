@@ -1,0 +1,19 @@
+[package]
+name = "ochre-import"
+description = "One-time, read-only importer from T3 Code's statev2.sqlite into Ochre"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+ochre-core.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

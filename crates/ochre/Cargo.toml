@@ -1,0 +1,40 @@
+[package]
+name = "ochre"
+description = "Ochre: a native desktop home for coding agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+default-run = "ochre"
+
+[[bin]]
+name = "ochre"
+path = "src/main.rs"
+
+[[bin]]
+name = "ochre-app"
+path = "src/bin/ochre-app.rs"
+required-features = ["ui"]
+
+[features]
+# The rune desktop UI. `--no-default-features` builds a headless `ochre` (serve, mcp, CLI).
+default = ["ui"]
+ui = ["dep:ochre-ui"]
+
+[dependencies]
+ochre-core.workspace = true
+ochre-engine.workspace = true
+ochre-mcp.workspace = true
+ochre-ui = { path = "../ochre-ui", optional = true }
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[lints]
+workspace = true

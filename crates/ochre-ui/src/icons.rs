@@ -1,0 +1,106 @@
+use rune::Icon;
+
+macro_rules! icon {
+    ($name:ident, $body:expr) => {
+        pub(crate) static $name: Icon = Icon {
+            name: concat!("ochre-", stringify!($name)),
+            view: 24.0,
+            body: concat!(r#"<g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">"#, $body, "</g>"),
+        };
+    };
+}
+
+icon!(
+    SIDEBAR,
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#
+);
+icon!(ARROW_LEFT, r#"<path d="m15 18-6-6 6-6"/>"#);
+icon!(ARROW_RIGHT, r#"<path d="m9 18 6-6-6-6"/>"#);
+icon!(
+    SEARCH,
+    r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#
+);
+icon!(
+    FOLDER_PLUS,
+    r#"<path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6m-3-3h6"/>"#
+);
+icon!(
+    COMPOSE,
+    r#"<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/>"#
+);
+icon!(
+    SETTINGS,
+    r#"<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H3v-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V3h4v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1Z"/>"#
+);
+icon!(
+    PANEL,
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>"#
+);
+icon!(ARROW_UP, r#"<path d="M12 19V5m-5 5 5-5 5 5"/>"#);
+icon!(
+    PENCIL,
+    r#"<path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>"#
+);
+icon!(
+    STOP,
+    r#"<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>"#
+);
+icon!(CHEVRON_DOWN, r#"<path d="m6 9 6 6 6-6"/>"#);
+icon!(CHEVRON_RIGHT, r#"<path d="m9 18 6-6-6-6"/>"#);
+icon!(
+    SUBAGENT,
+    r#"<rect x="5" y="7" width="14" height="13" rx="2"/><path d="M12 3v4M8 12h.01M16 12h.01M9 16h6"/>"#
+);
+icon!(
+    ALERT,
+    r#"<path d="M10.3 3.7 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/>"#
+);
+icon!(
+    MESSAGE,
+    r#"<path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/>"#
+);
+icon!(CLOSE, r#"<path d="m6 6 12 12M18 6 6 18"/>"#);
+icon!(
+    TERMINAL,
+    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>"#
+);
+icon!(
+    DIFF,
+    r#"<path d="M8 3v18M8 7h8a4 4 0 0 1 4 4v10M8 17H6a3 3 0 0 1-3-3V3"/><path d="m16 18 4 4 4-4" transform="translate(-4 -1)"/>"#
+);
+icon!(
+    FOLDER,
+    r#"<path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>"#
+);
+icon!(
+    FILE,
+    r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/>"#
+);
+icon!(
+    ELLIPSIS,
+    r#"<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>"#
+);
+icon!(
+    ARCHIVE,
+    r#"<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8"/><path d="M10 12h4"/>"#
+);
+icon!(
+    TRASH,
+    r#"<path d="M4 7h16"/><path d="M10 11v6m4-6v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>"#
+);
+icon!(
+    EYE,
+    r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>"#
+);
+icon!(
+    EYE_OFF,
+    r#"<path d="M10.6 6A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17.6 17.6 0 0 1-3.3 3.9M6.5 6.7A17.3 17.3 0 0 0 2.5 12S6 18.5 12 18.5a9.5 9.5 0 0 0 5.3-1.6"/><path d="m3 3 18 18"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>"#
+);
+icon!(
+    COPY,
+    r#"<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2"/>"#
+);
+icon!(
+    UNARCHIVE,
+    r#"<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8"/><path d="M12 15V10m-2.5 2.5L12 10l2.5 2.5"/>"#
+);

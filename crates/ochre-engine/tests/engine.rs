@@ -1,0 +1,393 @@
+//! End-to-end engine tests: the real facade, store, worker and Claude adapter, driving the
+//! scripted `ochre-fake-claude` instead of a real model.
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+use ochre_core::*;
+use ochre_engine::{Config, LaunchThread, Ochre};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(30);
+
+struct Env {
+    ochre: Ochre,
+    project: ProjectId,
+    repo: PathBuf,
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(repo)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+async fn env() -> Env {
+    let home = tempfile::tempdir().unwrap();
+    let repo_dir = tempfile::tempdir().unwrap();
+    let repo = repo_dir.path().to_path_buf();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("readme.txt"), "hi\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+    })
+    .await
+    .unwrap();
+    let project = ochre
+        .create_project("", repo.to_str().unwrap())
+        .await
+        .unwrap();
+    Env {
+        ochre,
+        project,
+        repo,
+        _dirs: (home, repo_dir),
+    }
+}
+
+impl Env {
+    async fn launch(&self, prompt: &str) -> (ThreadId, ThreadActivity) {
+        let (thread, _) = self
+            .ochre
+            .launch_thread(LaunchThread {
+                project_id: self.project.clone(),
+                title: String::new(),
+                provider: ProviderKind::ClaudeCode,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: Some(prompt.into()),
+            })
+            .await
+            .unwrap();
+        let activity = self.ochre.wait(&thread, WAIT).await.unwrap();
+        (thread, activity)
+    }
+
+    async fn send(&self, thread: &ThreadId, prompt: &str) -> ThreadActivity {
+        self.ochre.send(thread, prompt).await.unwrap();
+        self.ochre.wait(thread, WAIT).await.unwrap()
+    }
+
+    fn last_text(&self, thread: &ThreadId) -> String {
+        let view = self.ochre.read_thread(thread).unwrap();
+        view.items
+            .iter()
+            .rev()
+            .find_map(|i| match &i.kind {
+                ItemKind::AssistantText { text } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// The generated title lands shortly after launch; waits for it (or the deadline).
+    async fn title_becomes(&self, thread: &ThreadId, want: &str) -> String {
+        self.title_within(thread, want, WAIT).await
+    }
+
+    async fn title_within(&self, thread: &ThreadId, want: &str, limit: Duration) -> String {
+        let deadline = tokio::time::Instant::now() + limit;
+        let mut rx = self.ochre.subscribe();
+        loop {
+            let title = self.ochre.read_thread(thread).unwrap().summary.thread.title;
+            if title == want || tokio::time::Instant::now() > deadline {
+                return title;
+            }
+            let _ = tokio::time::timeout_at(deadline, rx.recv()).await;
+        }
+    }
+
+    fn last_turn(&self, thread: &ThreadId) -> Turn {
+        self.ochre
+            .read_thread(thread)
+            .unwrap()
+            .turns
+            .last()
+            .cloned()
+            .unwrap()
+    }
+
+    /// Turn checkpoints land just after the turn ends; wait for the after-checkpoint.
+    async fn settled(&self, thread: &ThreadId) -> Turn {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let mut rx = self.ochre.subscribe();
+        loop {
+            let turn = self.last_turn(thread);
+            if turn.checkpoint_after.is_some() || tokio::time::Instant::now() > deadline {
+                return turn;
+            }
+            let _ = tokio::time::timeout_at(deadline, rx.recv()).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn adding_a_folder_that_is_already_a_project_opens_that_project() {
+    let e = env().await;
+    let again = format!("{}/./", e.repo.display());
+    let reopened = e.ochre.create_project("", &again).await.unwrap();
+    assert_eq!(reopened, e.project);
+    assert_eq!(e.ochre.list_projects().len(), 1);
+}
+
+#[tokio::test]
+async fn a_turn_streams_completes_and_records_the_session() {
+    let e = env().await;
+    let (thread, activity) = e.launch("hello there").await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    assert_eq!(e.last_text(&thread), "echo: hello there [resume-at=none]");
+    assert_eq!(e.last_turn(&thread).status, TurnStatus::Completed);
+    let t = e.ochre.read_thread(&thread).unwrap();
+    assert!(t.summary.thread.provider_session_id.is_some());
+    let _ = t;
+    assert_eq!(
+        e.title_becomes(&thread, "Fake Generated Title").await,
+        "Fake Generated Title"
+    );
+}
+
+#[tokio::test]
+async fn approving_a_write_changes_the_workspace_and_the_turn_diff_shows_it() {
+    let e = env().await;
+    let (thread, activity) = e.launch("write:new.txt").await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    assert!(matches!(request.kind, RequestKind::ToolApproval { .. }));
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert!(e.repo.join("new.txt").exists());
+    let turn = e.settled(&thread).await;
+    let files = e.ochre.diff(&thread, Some(&turn.id)).await.unwrap();
+    assert_eq!(
+        files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        ["new.txt"]
+    );
+}
+
+#[tokio::test]
+async fn denying_a_write_leaves_the_workspace_alone() {
+    let e = env().await;
+    let (thread, _) = e.launch("write:nope.txt").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Deny { message: None })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert!(!e.repo.join("nope.txt").exists());
+    assert_eq!(e.last_text(&thread), "not allowed");
+}
+
+#[tokio::test]
+async fn questions_are_answered_not_approved() {
+    let e = env().await;
+    let (thread, activity) = e.launch("ask").await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let RequestKind::Questions { questions } = &request.kind else {
+        panic!("expected questions, got {:?}", request.kind);
+    };
+    assert_eq!(questions[0].options.len(), 2);
+    assert!(
+        e.ochre
+            .respond(&request.id, RequestDecision::Allow)
+            .await
+            .is_err()
+    );
+    let answers = [("Which color?".to_owned(), "Blue".to_owned())]
+        .into_iter()
+        .collect();
+    e.ochre
+        .respond(&request.id, RequestDecision::Answer { answers })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "you picked Blue");
+}
+
+#[tokio::test]
+async fn a_provider_error_fails_the_turn_with_its_message() {
+    let e = env().await;
+    let (thread, _) = e.launch("fail").await;
+    assert_eq!(
+        e.last_turn(&thread).status,
+        TurnStatus::Failed {
+            message: "boom".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn interrupt_stops_a_running_turn() {
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("hang".into()),
+        })
+        .await
+        .unwrap();
+    // Wait until the provider has the turn, then stop it.
+    let mut rx = e.ochre.subscribe();
+    while e.last_turn(&thread).status != TurnStatus::Running {
+        tokio::time::timeout(WAIT, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    e.ochre.interrupt(&thread).await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(e.last_turn(&thread).status, TurnStatus::Interrupted);
+    // The session keeps working after an interrupt.
+    assert_eq!(e.send(&thread, "again").await, ThreadActivity::Idle);
+    assert!(e.last_text(&thread).starts_with("echo: again"));
+}
+
+#[tokio::test]
+async fn rollback_restores_files_and_resumes_at_the_previous_turn() {
+    let e = env().await;
+    let (thread, _) = e.launch("first").await;
+    let first = e.settled(&thread).await;
+    e.ochre.send(&thread, "write:later.txt").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let second = e.settled(&thread).await;
+    assert!(e.repo.join("later.txt").exists());
+
+    e.ochre.rollback(&thread, &second.id).await.unwrap();
+    assert!(
+        !e.repo.join("later.txt").exists(),
+        "the file the undone turn wrote is gone"
+    );
+    assert_eq!(e.ochre.read_thread(&thread).unwrap().turns.len(), 1);
+
+    e.send(&thread, "after").await;
+    let cursor = first.provider_cursor.unwrap();
+    assert_eq!(
+        e.last_text(&thread),
+        format!("echo: after [resume-at={cursor}]")
+    );
+}
+
+#[tokio::test]
+async fn a_restart_resumes_the_cut_short_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let config = Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+    };
+    let repo = tempfile::tempdir().unwrap();
+    let thread = {
+        let ochre = Ochre::open(config.clone()).await.unwrap();
+        let project = ochre
+            .create_project("", repo.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let (thread, _) = ochre
+            .launch_thread(LaunchThread {
+                project_id: project,
+                title: String::new(),
+                provider: ProviderKind::ClaudeCode,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: Some("write:x.txt".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            ochre.wait(&thread, WAIT).await.unwrap(),
+            ThreadActivity::WaitingOnRequest
+        );
+        thread
+    };
+    // A second engine over the same data stands in for Ochre starting again.
+    let ochre = Ochre::open(config).await.unwrap();
+    assert_eq!(
+        ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    let view = ochre.read_thread(&thread).unwrap();
+    assert!(matches!(view.turns[0].status, TurnStatus::Failed { .. }));
+    assert!(
+        view.requests.iter().all(|r| r.decision.is_some()),
+        "open requests are settled"
+    );
+    assert!(view.turns[1].continuation && view.turns[1].status == TurnStatus::Completed);
+    let reply = view.items.iter().rev().find_map(|i| match &i.kind {
+        ItemKind::AssistantText { text } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(
+        reply
+            .unwrap()
+            .starts_with("echo: Continue where you left off.")
+    );
+}
+
+#[tokio::test]
+async fn titles_are_generated_and_regenerated_but_never_over_a_rename() {
+    let e = env().await;
+    let (thread, _) = e.launch("make the settings page scroll").await;
+    assert_eq!(
+        e.title_becomes(&thread, "Fake Generated Title").await,
+        "Fake Generated Title"
+    );
+    assert_eq!(
+        e.ochre.regenerate_title(&thread).await.unwrap(),
+        "Regenerated Fake Title"
+    );
+
+    // A user's rename made before the generated title lands is kept.
+    let (renamed, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("another task".into()),
+        })
+        .await
+        .unwrap();
+    e.ochre.rename_thread(&renamed, "Mine").await.unwrap();
+    e.ochre.wait(&renamed, WAIT).await.unwrap();
+    // The fake answers in milliseconds; a few seconds without a change shows the rename held.
+    let held = e
+        .title_within(&renamed, "never", Duration::from_secs(3))
+        .await;
+    assert_eq!(held, "Mine");
+}

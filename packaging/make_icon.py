@@ -1,6 +1,6 @@
-"""Generate crates/hermit/assets/hermit.ico for the Hermit Windows builds.
+"""Generate crates/ochre/assets/ochre.ico for the Ochre Windows builds.
 
-Draws the same flat hermit-crab artwork as assets/hermit.svg directly with
+Draws the same flat ochre-crab artwork as assets/ochre.svg directly with
 Pillow (no SVG rasterizer needed) on a large canvas, then writes a
 multi-size .ico containing 16, 24, 32, 48, 64 and 256 px frames.
 
@@ -9,7 +9,7 @@ Requires: Pillow (python -m pip install pillow)
 Usage:
     python packaging/make_icon.py [output.ico]
 
-The default output is <rust-root>/crates/hermit/assets/hermit.ico.
+The default output is <rust-root>/crates/ochre/assets/ochre.ico.
 """
 
 import math
@@ -19,7 +19,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 # Design grid: every coordinate below lives on a 64x64 canvas, matching
-# assets/hermit.svg. It is rendered at SUPERSAMPLE * 64 px, then reduced.
+# assets/ochre.svg. It is rendered at SUPERSAMPLE * 64 px, then reduced.
 GRID = 64.0
 SUPERSAMPLE = 16
 ICO_SIZES = [16, 24, 32, 48, 64, 256]
@@ -84,7 +84,7 @@ def render(scale):
 
 def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else (
-        Path(__file__).resolve().parent.parent / "crates" / "hermit" / "assets" / "hermit.ico"
+        Path(__file__).resolve().parent.parent / "crates" / "ochre" / "assets" / "ochre.ico"
     )
     big = render(GRID * SUPERSAMPLE)  # 1024 px master
     master = big.resize((ICO_SIZES[-1], ICO_SIZES[-1]), Image.LANCZOS)

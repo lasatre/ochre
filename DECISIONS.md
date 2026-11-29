@@ -1,6 +1,6 @@
-# Hermit: architecture decisions
+# Ochre: architecture decisions
 
-Hermit is the Rust port of T3 Code's desktop app. The TypeScript tree stays in this repo as
+Ochre is the Rust port of T3 Code's desktop app. The TypeScript tree stays in this repo as
 reference only. Decisions are numbered in order and never renumbered; a changed decision gets a new
 ADR that supersedes the old one.
 
@@ -9,7 +9,7 @@ Status: accepted (2026-11-28)
 Context: T3 Code's desktop app is the model. Today that is Electron + a bundled Node
 server (`apps/server`) that owns providers, git, checkpoints and state. The
 mobile app and the standalone server are left out.
-Decision: Hermit is one Rust binary. The orchestration engine (the part of `apps/server` that runs
+Decision: Ochre is one Rust binary. The orchestration engine (the part of `apps/server` that runs
 harnesses, threads, checkpoints, git, terminals) is ported and runs in-process. Dropped: hosting the
 web app, remote/relay/T3 Connect, guest links, mobile, marketing site.
 Consequences: No WebSocket wire contract to keep. Pure logic from `packages/contracts`,
@@ -32,8 +32,8 @@ rules carry over unchanged).
 
 ## ADR-004: Own data directory, never write to ~/.t3
 Status: accepted (2026-11-28)
-Decision: Hermit stores state in `<data_dir>/hermit` (`%APPDATA%\hermit` on Windows,
-`~/.local/share/hermit`, `~/Library/Application Support/hermit`), overridable with `HERMIT_HOME`.
+Decision: Ochre stores state in `<data_dir>/ochre` (`%APPDATA%\ochre` on Windows,
+`~/.local/share/ochre`, `~/Library/Application Support/ochre`), overridable with `OCHRE_HOME`.
 A later, optional one-time import reads `~/.t3/userdata/statev2.sqlite` read-only.
 
 ## ADR-005: Faithful logic, native UI
@@ -44,14 +44,15 @@ same features and layout as the desktop app, not pixel-copied.
 
 ## ADR-006: Name
 Status: accepted (2026-11-28)
-Decision: The project is **Hermit** (a hermit crab lives in other creatures' shells, as Hermit lives
-in other agents' harnesses). Binary `hermit`, crates `hermit-*`, env prefix `HERMIT_`.
+Decision: The project is **Ochre**, renamed from Hermit on 2026-11-29 because "Hermit" is already
+the name of an existing project. Binary `ochre`, crates `ochre-*`, env prefix `OCHRE_`, data dir
+`<data dir>/ochre`, git refs `refs/ochre/...`.
 Consequences: T3 Code trademarks and branding are not used (TRADEMARK.md).
 
 ## ADR-007: One service layer, three front ends
 Status: accepted (2026-11-28)
-Context: LLM tools such as OpenClaw should be able to drive Hermit (research/openclaw-integration.md).
-Decision: Every user capability is a method on `hermit_engine::Hermit` (the service facade). The UI,
+Context: LLM tools such as OpenClaw should be able to drive Ochre (research/openclaw-integration.md).
+Decision: Every user capability is a method on `ochre_engine::Ochre` (the service facade). The UI,
 the MCP server and the CLI are thin callers of the same methods; none holds logic of its own.
 Consequences: A feature is not done until it is reachable from all three, or one is explicitly
 excluded in its doc comment.
@@ -70,10 +71,10 @@ Decision: The Cargo workspace is `rust/`. It may move to its own repo later.
 Status: accepted (2026-11-28)
 Context: rust/research/rune-ui.md. rune has streaming markdown, diff view, virtual lists, IME and
 AccessKit, but is pre-release, not on crates.io, and has no terminal widget.
-Decision: `hermit-ui` depends on rune by pinned git rev with its `[patch.crates-io]` block in the
+Decision: `ochre-ui` depends on rune by pinned git rev with its `[patch.crates-io]` block in the
 workspace root. The terminal pane is built on `alacritty_terminal` + `portable-pty`. Fallback if
 rune blocks us: gpui.
-Consequences: rune is isolated in `hermit-ui`; every other crate builds and tests without it.
+Consequences: rune is isolated in `ochre-ui`; every other crate builds and tests without it.
 
 ## ADR-011: Async split
 Status: accepted (2026-11-28)
@@ -85,14 +86,14 @@ wake hook.
 ## ADR-012: Agent surface for OpenClaw and other tools
 Status: accepted (2026-11-28)
 Decision:
-- MCP server: `hermit mcp` (stdio) and Streamable HTTP on `127.0.0.1` with a static bearer token
+- MCP server: `ochre mcp` (stdio) and Streamable HTTP on `127.0.0.1` with a static bearer token
   stored in the data dir. Tools: `project_list`, `project_create`, `thread_list`, `thread_launch`,
   `thread_send`, `thread_wait`, `thread_read`, `thread_interrupt`, `request_list`,
   `request_respond`. Read-only tools carry `readOnlyHint`. Server instructions stay under 2,000
   characters.
-- CLI: `hermit <noun> <verb> --json` with stable exit codes (0 ok, 1 error, 2 usage, 3 waiting on
+- CLI: `ochre <noun> <verb> --json` with stable exit codes (0 ok, 1 error, 2 usage, 3 waiting on
   approval, 4 timeout).
-- A `skills/hermit/SKILL.md` teaching launch -> wait -> read -> respond.
+- A `skills/ochre/SKILL.md` teaching launch -> wait -> read -> respond.
 - Optional outbound webhook (off by default) posting `{thread_id, status}` only, never thread
   content, e.g. to OpenClaw `/hooks/wake`.
 - No native OpenClaw plugin, no Gateway protocol client.
@@ -108,18 +109,18 @@ Status: accepted (2026-11-28)
 Context: docs/internals/01_architecture.md.
 Decision: Keep command -> pure decider -> events + projections + outbox committed in one SQLite
 transaction -> effect worker runs I/O after commit and feeds results back as commands. Command
-acceptance means intent committed. Checkpoints are hidden git refs (`refs/hermit/checkpoints/...`).
+acceptance means intent committed. Checkpoints are hidden git refs (`refs/ochre/checkpoints/...`).
 
 ## ADR-015: One engine owner per data dir; MCP by hand
 Status: accepted (2026-11-28). Supersedes the `rmcp` part of ADR-013.
 Context: The desktop app, the CLI and agents' MCP connections would otherwise each open the
 engine on the same database and race to drive the same provider sessions.
-Decision: The process holding `<home>/owner.lock` (the desktop app or `hermit serve`) runs the
+Decision: The process holding `<home>/owner.lock` (the desktop app or `ochre serve`) runs the
 engine and serves MCP over HTTP on 127.0.0.1, writing `<home>/endpoint.json` (port, token, pid).
-`hermit mcp` (stdio) and every CLI command forward to it, starting a detached `hermit serve` when
+`ochre mcp` (stdio) and every CLI command forward to it, starting a detached `ochre serve` when
 none is running. The bearer token (`<home>/mcp-token`) persists across restarts; requests with an
 `Origin` header are refused. MCP JSON-RPC (initialize, ping, tools/list, tools/call) is written by
-hand in `hermit-mcp`: it is ~200 lines and avoids tracking an SDK.
+hand in `ochre-mcp`: it is ~200 lines and avoids tracking an SDK.
 Consequences: The CLI and MCP never diverge (the CLI calls the MCP tools). Streaming
 notifications to MCP clients (SSE) are not offered yet; agents poll with `thread_wait`.
 
@@ -139,7 +140,7 @@ Decision: `settings.json` (default provider/model/permission mode, worktrees fol
 changed only from the UI. MCP and the CLI read the defaults but cannot change them, so a connected
 agent cannot raise its own permission defaults or redirect notifications.
 
-## ADR-018: Hermit is its own repository
+## ADR-018: Ochre is its own repository
 Status: accepted (2026-11-29). Supersedes ADR-009.
 Decision: The workspace moved out of T3 Code's tree into its own git repository. T3 Code stays a
 read-only behavior reference in a sibling checkout; doc and comment paths like `apps/...` or

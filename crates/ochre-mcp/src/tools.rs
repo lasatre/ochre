@@ -1,0 +1,403 @@
+//! The tool set of ADR-012. The CLI calls these same tools, so MCP and CLI JSON never drift.
+
+use ochre_core::*;
+use ochre_engine::{LaunchThread, Ochre};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+pub struct ToolError(pub String);
+
+impl<E: std::fmt::Display> From<E> for ToolError {
+    fn from(e: E) -> Self {
+        ToolError(e.to_string())
+    }
+}
+
+fn tool(
+    name: &str,
+    description: &str,
+    read_only: bool,
+    properties: Value,
+    required: &[&str],
+) -> Value {
+    let destructive = matches!(name, "thread_delete" | "thread_rollback");
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": properties, "required": required },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": destructive },
+    })
+}
+
+pub fn definitions() -> Vec<Value> {
+    let thread = json!({ "type": "string", "description": "Thread id" });
+    vec![
+        tool(
+            "project_list",
+            "List projects (workspace folders) Ochre knows.",
+            true,
+            json!({}),
+            &[],
+        ),
+        tool(
+            "project_create",
+            "Add a project for a folder on this machine.",
+            false,
+            json!({ "root": { "type": "string", "description": "Absolute folder path" }, "name": { "type": "string" } }),
+            &["root"],
+        ),
+        tool(
+            "thread_list",
+            "List threads, newest activity first, with activity (idle, running, waiting-on-request).",
+            true,
+            json!({ "project_id": { "type": "string" }, "include_archived": { "type": "boolean" } }),
+            &[],
+        ),
+        tool(
+            "thread_launch",
+            "Start a coding-agent thread in a project, optionally with a first prompt. Returns thread_id.",
+            false,
+            json!({
+                "project_id": { "type": "string" },
+                "prompt": { "type": "string" },
+                "title": { "type": "string" },
+                "provider": { "type": "string", "enum": ["claude-code", "open-code"], "description": "Defaults to the user's default provider" },
+                "model": { "type": "string" },
+                "model_options": { "type": "object", "description": "Per-model options from provider_models, e.g. {\"effort\": \"high\"}" },
+                "worktree": { "type": "boolean", "description": "Work in a new git worktree instead of the project checkout" },
+                "base_ref": { "type": "string", "description": "With worktree: ref to branch from (default: current branch)" },
+                "branch": { "type": "string", "description": "With worktree: branch name (default: a temporary ochre/<hex>)" },
+                "permission_mode": { "type": "string", "enum": ["supervised", "accept-edits", "full-access", "plan"], "description": "Defaults to the user's default; prefer supervised" },
+            }),
+            &["project_id"],
+        ),
+        tool(
+            "thread_send",
+            "Send a message to a thread. It queues behind a running turn.",
+            false,
+            json!({ "thread_id": thread, "text": { "type": "string" } }),
+            &["thread_id", "text"],
+        ),
+        tool(
+            "thread_wait",
+            "Wait until the thread is idle or waits on a request (max 600 s). Returns its activity.",
+            true,
+            json!({ "thread_id": thread, "timeout_seconds": { "type": "number", "default": 120 } }),
+            &["thread_id"],
+        ),
+        tool(
+            "thread_read",
+            "Read a thread: turns and items. `after_item` returns only newer items.",
+            true,
+            json!({ "thread_id": thread, "after_item": { "type": "string" }, "last": { "type": "integer", "description": "Only the last N items" } }),
+            &["thread_id"],
+        ),
+        tool(
+            "thread_interrupt",
+            "Stop the thread's running and queued turns.",
+            false,
+            json!({ "thread_id": thread }),
+            &["thread_id"],
+        ),
+        tool(
+            "request_list",
+            "List pending approval requests, for one thread or all.",
+            true,
+            json!({ "thread_id": thread }),
+            &[],
+        ),
+        tool(
+            "request_respond",
+            "Answer a pending request: allow/deny a tool approval, or answer an agent's questions.",
+            false,
+            json!({
+                "request_id": { "type": "string" },
+                "decision": { "type": "string", "enum": ["allow", "deny", "answer"], "description": "answer for question requests (kind questions)" },
+                "answers": { "type": "object", "description": "With answer: question text -> answer (an option label or free text)" },
+                "message": { "type": "string", "description": "Reason shown to the agent on deny" },
+            }),
+            &["request_id", "decision"],
+        ),
+        tool(
+            "thread_update",
+            "Rename a thread, or archive/unarchive it (archived threads leave the default list).",
+            false,
+            json!({ "thread_id": thread, "title": { "type": "string" }, "archived": { "type": "boolean" } }),
+            &["thread_id"],
+        ),
+        tool(
+            "thread_diff",
+            "Files the agent changed: one turn (`turn_id`) or the whole thread. Set `patch` for unified diffs.",
+            true,
+            json!({ "thread_id": thread, "turn_id": { "type": "string" }, "patch": { "type": "boolean", "default": false } }),
+            &["thread_id"],
+        ),
+        tool(
+            "thread_rollback",
+            "Undo a turn and every later one: restores the files and rewinds the agent's conversation. Ask the user first.",
+            false,
+            json!({ "thread_id": thread, "turn_id": { "type": "string", "description": "The first turn to undo" } }),
+            &["thread_id", "turn_id"],
+        ),
+        tool(
+            "thread_fork",
+            "Start a new thread that continues from a turn of an existing one (same project files, branched agent memory).",
+            false,
+            json!({ "thread_id": thread, "turn_id": { "type": "string", "description": "Last turn to keep" }, "title": { "type": "string" } }),
+            &["thread_id", "turn_id"],
+        ),
+        tool(
+            "import_t3",
+            "Import projects and threads from T3 Code on this machine (reads a copy; repeating adds nothing new).",
+            false,
+            json!({ "path": { "type": "string", "description": "statev2.sqlite; defaults to ~/.t3/userdata/statev2.sqlite" } }),
+            &[],
+        ),
+        tool(
+            "provider_status",
+            "Which agent CLIs are installed and enabled (passive `--version` check; cached unless refresh).",
+            true,
+            json!({ "refresh": { "type": "boolean", "default": false } }),
+            &[],
+        ),
+        tool(
+            "thread_regenerate_title",
+            "Generate a better title for a thread from its messages (one cheap model call).",
+            false,
+            json!({ "thread_id": thread }),
+            &["thread_id"],
+        ),
+        tool(
+            "provider_models",
+            "Models a provider offers, with their options (e.g. effort), for thread_launch.",
+            true,
+            json!({ "provider": { "type": "string", "enum": ["claude-code", "open-code"] } }),
+            &["provider"],
+        ),
+        tool(
+            "thread_delete",
+            "Delete a thread and its history. Cannot be undone; ask the user first.",
+            false,
+            json!({ "thread_id": thread }),
+            &["thread_id"],
+        ),
+    ]
+}
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
+    args[key]
+        .as_str()
+        .ok_or_else(|| ToolError(format!("missing string argument `{key}`")))
+}
+
+pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, ToolError> {
+    Ok(match name {
+        "project_list" => json!({ "projects": ochre.list_projects() }),
+        "project_create" => {
+            let id = ochre
+                .create_project(args["name"].as_str().unwrap_or(""), str_arg(args, "root")?)
+                .await?;
+            json!({ "project_id": id })
+        }
+        "thread_list" => {
+            let project = args["project_id"].as_str().map(ProjectId::from);
+            let include = args["include_archived"].as_bool().unwrap_or(false);
+            json!({ "threads": ochre.list_threads(project.as_ref(), include) })
+        }
+        "thread_launch" => {
+            // Missing choices fall back to the user's defaults from Settings.
+            let defaults = ochre.settings();
+            let provider: ProviderKind = match args.get("provider").filter(|v| !v.is_null()) {
+                Some(v) => serde_json::from_value(v.clone())
+                    .map_err(|e| ToolError(format!("`provider`: {e}")))?,
+                None => defaults.default_provider,
+            };
+            let permission_mode: PermissionMode =
+                match args.get("permission_mode").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone())
+                        .map_err(|e| ToolError(format!("`permission_mode`: {e}")))?,
+                    None => defaults.default_permission_mode,
+                };
+            let model = args["model"].as_str().map(str::to_owned).or_else(|| {
+                (provider == defaults.default_provider)
+                    .then_some(defaults.default_model)
+                    .flatten()
+            });
+            let launch = LaunchThread {
+                project_id: str_arg(args, "project_id")?.into(),
+                title: args["title"].as_str().unwrap_or("").into(),
+                provider,
+                model,
+                model_options: args["model_options"]
+                    .as_object()
+                    .map(|o| {
+                        o.iter()
+                            .map(|(k, v)| {
+                                (
+                                    k.clone(),
+                                    v.as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| v.to_string()),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                permission_mode,
+                prompt: args["prompt"].as_str().map(str::to_owned),
+            };
+            let worktree =
+                args["worktree"]
+                    .as_bool()
+                    .unwrap_or(false)
+                    .then(|| ochre_engine::NewWorktree {
+                        base_ref: args["base_ref"].as_str().map(str::to_owned),
+                        branch: args["branch"].as_str().map(str::to_owned),
+                    });
+            let (thread_id, turn_id) = ochre.launch_thread_in(launch, worktree).await?;
+            json!({ "thread_id": thread_id, "turn_id": turn_id })
+        }
+        "thread_send" => {
+            let turn = ochre
+                .send(&str_arg(args, "thread_id")?.into(), str_arg(args, "text")?)
+                .await?;
+            json!({ "turn_id": turn })
+        }
+        "thread_wait" => {
+            let secs = args["timeout_seconds"]
+                .as_f64()
+                .unwrap_or(120.0)
+                .clamp(0.0, 600.0);
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let activity = ochre.wait(&thread, Duration::from_secs_f64(secs)).await?;
+            json!({ "activity": activity, "pending_requests": ochre.pending_requests(Some(&thread)) })
+        }
+        "thread_read" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let mut view = ochre
+                .read_thread(&thread)
+                .ok_or_else(|| ToolError(format!("not found: thread {thread}")))?;
+            if let Some(after) = args["after_item"].as_str() {
+                view.items.retain(|i| i.id.as_str() > after);
+            }
+            if let Some(last) = args["last"].as_u64() {
+                let skip = view.items.len().saturating_sub(last as usize);
+                view.items.drain(..skip);
+            }
+            serde_json::to_value(view)?
+        }
+        "thread_interrupt" => {
+            ochre.interrupt(&str_arg(args, "thread_id")?.into()).await?;
+            json!({ "ok": true })
+        }
+        "request_list" => {
+            let thread = args["thread_id"].as_str().map(ThreadId::from);
+            json!({ "requests": ochre.pending_requests(thread.as_ref()) })
+        }
+        "request_respond" => {
+            let decision = match str_arg(args, "decision")? {
+                "allow" => RequestDecision::Allow,
+                "answer" => {
+                    let answers = args["answers"]
+                        .as_object()
+                        .ok_or_else(|| {
+                            ToolError("`answers` must map each question to its answer".into())
+                        })?
+                        .iter()
+                        .map(|(q, a)| {
+                            (
+                                q.clone(),
+                                a.as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| a.to_string()),
+                            )
+                        })
+                        .collect();
+                    RequestDecision::Answer { answers }
+                }
+                "deny" => RequestDecision::Deny {
+                    message: args["message"].as_str().map(str::to_owned),
+                },
+                other => {
+                    return Err(ToolError(format!(
+                        "`decision` must be allow, deny or answer, not {other}"
+                    )));
+                }
+            };
+            ochre
+                .respond(&str_arg(args, "request_id")?.into(), decision)
+                .await?;
+            json!({ "ok": true })
+        }
+        "thread_update" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            if let Some(title) = args["title"].as_str() {
+                ochre.rename_thread(&thread, title).await?;
+            }
+            if let Some(archived) = args["archived"].as_bool() {
+                ochre.set_archived(&thread, archived).await?;
+            }
+            json!({ "ok": true })
+        }
+        "thread_diff" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let turn = args["turn_id"].as_str().map(TurnId::from);
+            let mut files = ochre.diff(&thread, turn.as_ref()).await?;
+            if !args["patch"].as_bool().unwrap_or(false) {
+                files.iter_mut().for_each(|f| f.patch.clear());
+            }
+            let additions: u64 = files.iter().map(|f| f.additions).sum();
+            let deletions: u64 = files.iter().map(|f| f.deletions).sum();
+            json!({ "files": files, "additions": additions, "deletions": deletions })
+        }
+        "thread_rollback" => {
+            ochre
+                .rollback(
+                    &str_arg(args, "thread_id")?.into(),
+                    &str_arg(args, "turn_id")?.into(),
+                )
+                .await?;
+            json!({ "ok": true })
+        }
+        "thread_fork" => {
+            let id = ochre
+                .fork_thread(
+                    &str_arg(args, "thread_id")?.into(),
+                    &str_arg(args, "turn_id")?.into(),
+                    args["title"].as_str().unwrap_or(""),
+                )
+                .await?;
+            json!({ "thread_id": id })
+        }
+        "import_t3" => {
+            let path = args["path"].as_str().map(std::path::PathBuf::from);
+            serde_json::to_value(ochre.import_t3(path).await?)?
+        }
+        "provider_status" => {
+            let refresh = args["refresh"].as_bool().unwrap_or(false);
+            let mut providers = vec![];
+            for kind in ProviderKind::SUPPORTED {
+                providers.push(ochre.provider_status(kind, refresh).await);
+            }
+            json!({ "providers": providers })
+        }
+        "thread_regenerate_title" => {
+            let title = ochre
+                .regenerate_title(&str_arg(args, "thread_id")?.into())
+                .await?;
+            json!({ "title": title })
+        }
+        "provider_models" => {
+            let kind: ProviderKind = serde_json::from_value(args["provider"].clone())
+                .map_err(|e| ToolError(format!("`provider`: {e}")))?;
+            json!({ "models": ochre_engine::models::catalog(kind) })
+        }
+        "thread_delete" => {
+            ochre
+                .delete_thread(&str_arg(args, "thread_id")?.into())
+                .await?;
+            json!({ "ok": true })
+        }
+        other => return Err(ToolError(format!("unknown tool {other}"))),
+    })
+}

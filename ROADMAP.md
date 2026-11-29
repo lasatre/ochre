@@ -1,4 +1,4 @@
-# Hermit roadmap: what T3 Code has that Hermit does not
+# Ochre roadmap: what T3 Code has that Ochre does not
 
 Gap analysis of 2026-11-29 against T3's user docs (`docs/user/*.md`) and the server, web and
 desktop source. [MAP.md](MAP.md) is the record of what is done; this file is the order for what
@@ -11,8 +11,8 @@ them; daily-driver value before breadth; XL items only on purpose. Each phase en
 ## Phase 0: correctness and safety net - done 2026-11-29
 
 All five items shipped: question panel (`RequestKind::Questions`, answers via UI, MCP
-`request_respond decision:answer`, `hermit request answer`), failure/stopped rows in the timeline,
-`hermit-fake-claude` + `tests/engine.rs` (8 end-to-end tests, ~2 s), window driven by real mouse
+`request_respond decision:answer`, `ochre request answer`), failure/stopped rows in the timeline,
+`ochre-fake-claude` + `tests/engine.rs` (8 end-to-end tests, ~2 s), window driven by real mouse
 input (fixed: settings did not scroll → T3-style sub-pages; picking a thread from Settings did not
 leave Settings), and restart continuation (T3's prompt and 3-in-5-minutes loop guard; queued
 turns are requeued).
@@ -70,7 +70,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 | 3.2 | Secrets store + 1Password `op://` refs + `request_secret` card | M | — | `server/secrets/*`, `SecretRequestRecord` |
 | 3.3 | MCP events: SSE stream + webhook subscriptions to turn/approval milestones (end polling) | M | — | `mcp/McpWebhookTransport.ts`, `server/milestones` |
 | 3.4 | More outside-agent tools: thread search, configure, send attachments, project update/clone, worktree status | M | 1.8 | `mcp/toolkits/*` |
-| 3.5 | In-thread Hermit MCP for running agents + delegated subagents (child threads, other model, worktree, capped mode) | L | 3.1, 0.3 | `OrchestratorMcpService.ts`, `orchestration-v2/Delegated*` |
+| 3.5 | In-thread Ochre MCP for running agents + delegated subagents (child threads, other model, worktree, capped mode) | L | 3.1, 0.3 | `OrchestratorMcpService.ts`, `orchestration-v2/Delegated*` |
 | 3.6 | Subagent view (Claude Task children) + child approvals in parent | M | 3.5 | `ProviderSubagentBar.tsx`, `ChildThreadApprovals.tsx` |
 | 3.7 | Scheduled tasks (timer, webhook trigger, dedupe) | L | 3.3 | `server/scheduledTasks`, `scheduling/Scheduler.ts` |
 | 3.8 | PR watch: wake the thread on CI, review comments, merge | M | 2.7, 3.7 | `PullRequestWatchService.ts`, `PullRequestSyncReactor.ts` |
@@ -84,7 +84,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 | 4.3 | Appearance: theme picker, manual light/dark, Mermaid and math in Markdown | M | appearance.md |
 | 4.4 | Keybindings editor + JSON file with `when` contexts; F6 area cycling, Ctrl+1..9, F2 rename | M | `keybindings.ts` |
 | 4.5 | Welcome/onboarding: detect agents, sign in, offer the T3 import | M | `routes/welcome.tsx` |
-| 4.6 | Diagnostics (child processes, logs), keep-awake while agents run, `hermit doctor` | M | `server/diagnostics`, `background/KeepAwake.ts` |
+| 4.6 | Diagnostics (child processes, logs), keep-awake while agents run, `ochre doctor` | M | `server/diagnostics`, `background/KeepAwake.ts` |
 | 4.7 | Side chats (`/side`), multi-model send, scratch threads, triage | M | thread-sidebar.md, triage.md |
 | 4.8 | Provider switch mid-thread with portable context handoff | L | `ProviderSwitchService.ts`, `ContextHandoffService.ts` |
 | 4.9 | i18n (T3's translation catalogs), MSI/winget packaging | M | `apps/web/src/i18n` |
@@ -114,6 +114,6 @@ infrastructure, macOS-only features (default browser, APFS checkout cache).
   model picking, slash commands, compaction, MCP injection, branch names and commit messages.
 - **Chat before git:** T3 users spend most of their time in the thread; the git items mostly
   reuse pieces from Phase 1 (titles → branch names → commit text).
-- **Agent platform after both:** delegation and scheduling are what make Hermit good for
+- **Agent platform after both:** delegation and scheduling are what make Ochre good for
   OpenClaw, but they need instances, secrets, attachments and a test harness to be safe.
 - **XL items last and one at a time:** each would stall everything else if started early.

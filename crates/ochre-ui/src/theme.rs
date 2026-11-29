@@ -1,0 +1,334 @@
+//! Themes ported from T3's `packages/shared/src/themePalettes.ts` (exported to
+//! `resources/themes.json`), mapped onto rune-kit's tokens the way T3's `index.css` maps theme
+//! roles onto its CSS variables.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use ochre_engine::settings::{Appearance, ColorScheme};
+use rune::{Color, TextStyle, color::hex, oklch};
+use rune_kit::{Kit, Radius, StateColors};
+use serde::Deserialize;
+
+pub(crate) fn color(value: &str) -> Color {
+    hex(value).unwrap_or(Color::BLACK)
+}
+
+/// A theme color as T3 writes it: `#rrggbb` or `oklch(l c h)`.
+fn parse(value: &str) -> Option<Color> {
+    if let Some(inner) = value
+        .strip_prefix("oklch(")
+        .and_then(|v| v.strip_suffix(')'))
+    {
+        let mut parts = inner.split_whitespace().map(str::parse::<f32>);
+        let (Some(Ok(l)), Some(Ok(c)), Some(Ok(h))) = (parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        return Some(oklch(l, c, h));
+    }
+    hex(value)
+}
+
+#[derive(Deserialize)]
+struct RawTheme {
+    id: String,
+    label: String,
+    light: BTreeMap<String, String>,
+    dark: BTreeMap<String, String>,
+}
+
+pub(crate) struct Theme {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) light: Roles,
+    pub(crate) dark: Roles,
+}
+
+/// One appearance of a theme: T3's color roles (`canvas`, `sidebarRowActive`, ...).
+pub(crate) struct Roles(BTreeMap<String, Color>);
+
+impl Roles {
+    pub(crate) fn get(&self, role: &str) -> Color {
+        self.0.get(role).copied().unwrap_or(Color::BLACK)
+    }
+}
+
+pub(crate) fn themes() -> &'static [Theme] {
+    static THEMES: OnceLock<Vec<Theme>> = OnceLock::new();
+    THEMES.get_or_init(|| {
+        let raw: Vec<RawTheme> =
+            serde_json::from_str(include_str!("../resources/themes.json")).unwrap_or_default();
+        let roles = |m: BTreeMap<String, String>| {
+            Roles(
+                m.into_iter()
+                    .filter_map(|(k, v)| parse(&v).map(|c| (k, c)))
+                    .collect(),
+            )
+        };
+        raw.into_iter()
+            .map(|t| Theme {
+                id: t.id,
+                label: t.label,
+                light: roles(t.light),
+                dark: roles(t.dark),
+            })
+            .collect()
+    })
+}
+
+/// One half of a theme, for previews.
+pub(crate) fn roles(id: &str, dark: bool) -> &'static Roles {
+    let t = theme(id);
+    if dark { &t.dark } else { &t.light }
+}
+
+fn theme(id: &str) -> &'static Theme {
+    let all = themes();
+    all.iter().find(|t| t.id == id).unwrap_or(&all[0])
+}
+
+/// The sidebar's own colors (T3's `--sidebar-*`).
+#[derive(Clone)]
+pub(crate) struct Side {
+    pub(crate) bg: Color,
+    pub(crate) fg: Color,
+    pub(crate) muted: Color,
+    pub(crate) row_hover: Color,
+    pub(crate) row_active: Color,
+    pub(crate) border: Color,
+    pub(crate) icon: Color,
+}
+
+/// Everything the view needs to draw the chosen appearance.
+#[derive(Clone)]
+pub(crate) struct Look {
+    pub(crate) kit: Kit,
+    pub(crate) side: Side,
+    /// T3's `--secondary-label`: project names, times, counts.
+    pub(crate) secondary_label: Color,
+}
+
+pub(crate) fn is_dark(appearance: &Appearance, system_dark: bool) -> bool {
+    match appearance.color_scheme {
+        ColorScheme::System => system_dark,
+        ColorScheme::Light => false,
+        ColorScheme::Dark => true,
+    }
+}
+
+/// T3's contrast slider: below 100 text fades toward its background, above it moves toward
+/// black/white (`appearanceContrast.ts`, `--contrast-*` in `index.css`).
+struct Contrast {
+    base: f32,
+    boost: f32,
+    target: Color,
+}
+
+impl Contrast {
+    fn new(value: u16, dark: bool) -> Self {
+        let value = f32::from(value.clamp(50, 200)) / 100.0;
+        Self {
+            base: value.min(1.0),
+            boost: (value - 1.0).max(0.0),
+            target: if dark { Color::WHITE } else { Color::BLACK },
+        }
+    }
+
+    fn text(&self, fg: Color, bg: Color) -> Color {
+        mix_oklab(mix_oklab(bg, fg, self.base), self.target, self.boost)
+    }
+
+    fn line(&self, line: Color, fg: Color) -> Color {
+        line.alpha(line.a * self.base).mix(fg, self.boost / 4.0)
+    }
+}
+
+pub(crate) fn mix_oklab(a: Color, b: Color, t: f32) -> Color {
+    if t <= 0.0 {
+        return a;
+    }
+    let (x, y) = (a.to_oklab(), b.to_oklab());
+    Color::from_oklab(std::array::from_fn(|i| x[i] + (y[i] - x[i]) * t))
+}
+
+fn role(fg: Color, bg: Color) -> StateColors {
+    StateColors {
+        bg,
+        fg,
+        border: fg.alpha(0.24),
+        icon: fg,
+    }
+}
+
+pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
+    let dark = is_dark(appearance, system_dark);
+    let t = theme(if dark {
+        &appearance.dark_theme
+    } else {
+        &appearance.light_theme
+    });
+    let r = if dark { &t.dark } else { &t.light };
+    let k = Contrast::new(appearance.contrast, dark);
+
+    let canvas = r.get("canvas");
+    let surface = r.get("surface");
+    let text = k.text(r.get("text"), canvas);
+    let muted = k.text(r.get("mutedForeground"), canvas);
+    let secondary_label = k.text(r.get("secondaryLabel"), canvas);
+    let icon_muted = k.text(r.get("iconMuted"), canvas);
+    let border = k.line(r.get("border"), text);
+    let input = k.line(r.get("input"), text);
+    let accent_surface = k.line(r.get("accentSurface"), text);
+    let action = r.get("messageAction");
+    let focus = r.get("focus");
+
+    let mut kit = Kit::neutral(dark);
+    let c = &mut kit.c;
+    c.page = canvas;
+    // T3's `.dialog-backdrop`: the background at 64% (dark) or 60% (light).
+    c.scrim = canvas.alpha(if dark { 0.64 } else { 0.60 });
+    c.bg_base = canvas;
+    c.bg_deep = canvas;
+    c.layer_01 = surface;
+    c.layer_02 = r.get("messageSurface");
+    c.layer_03 = accent_surface;
+    c.layer_04 = border;
+    c.bg_inverse = text;
+    c.bg_contrast = text;
+    c.bg_button_neutral = surface;
+    c.bg_icon_button_contrast = action;
+    c.bg_accent = action;
+    c.submit_fg = r.get("messageActionForeground");
+    c.submit_icon = c.submit_fg;
+    c.text_base = text;
+    c.text_muted = muted;
+    c.text_faint = secondary_label;
+    c.text_inverse = canvas;
+    c.text_contrast = if dark { text } else { Color::WHITE };
+    c.text_accent = r.get("accent");
+    c.icon_base = text;
+    c.icon_muted = icon_muted;
+    c.icon_faint = icon_muted.alpha(0.72);
+    c.icon_inverse = canvas;
+    c.icon_contrast = c.text_contrast;
+    c.icon_accent = c.text_accent;
+    c.border_muted = border;
+    c.border_base = border;
+    c.border_strong = input;
+    c.border_focus = focus;
+    c.hover = accent_surface;
+    c.pressed = mix_oklab(accent_surface, text, 0.06);
+    c.success = role(
+        color(if dark { "#34d399" } else { "#047857" }),
+        color(if dark { "#34d399" } else { "#047857" }).alpha(0.10),
+    );
+    c.warning = role(r.get("warningForeground"), r.get("warningSurface"));
+    c.danger = role(r.get("errorForeground"), r.get("errorSurface"));
+    let info = color(if dark { "#60a5fa" } else { "#2563eb" });
+    c.info = role(info, info.alpha(0.10));
+    c.surface_base = surface;
+    c.surface_weak = accent_surface;
+    c.surface_hover = accent_surface;
+    c.surface_raised = r.get("surfaceRaised");
+    c.surface_raised_base = c.surface_raised;
+    c.surface_raised_hover = accent_surface;
+    c.surface_float = r.get("surfaceOverlay");
+    c.surface_disabled = accent_surface;
+    c.border_weak = border;
+    c.border_hover = input;
+    c.border_active = focus;
+    c.border_disabled = border;
+    c.text_strong = text;
+    c.text_weak = muted;
+    c.text_invert_strong = canvas;
+    c.icon_weaker = c.icon_faint;
+    c.std_border = input;
+    c.std_icon = icon_muted;
+    c.std_icon_invert = canvas;
+    c.std_icon_strong = text;
+    c.std_text = text;
+    typography(&mut kit);
+
+    let side_bg = r.get("sidebar");
+    let side_fg = k.text(r.get("sidebarForeground"), side_bg);
+    let side_muted = k.text(r.get("sidebarMutedForeground"), side_bg);
+    let side = Side {
+        bg: side_bg,
+        fg: side_fg,
+        muted: side_muted,
+        row_hover: r.get("sidebarRowHover"),
+        row_active: r.get("sidebarRowActive"),
+        border: k.line(r.get("sidebarBorder"), side_fg),
+        // `--sidebar-icon-color`: the muted foreground 85% over the sidebar.
+        icon: side_bg.mix(side_muted, 0.85),
+    };
+    Look {
+        kit,
+        side,
+        secondary_label,
+    }
+}
+
+fn typography(kit: &mut Kit) {
+    let ui = TextStyle::new(14.0, 400.0).lh(20.0);
+    let small = TextStyle::new(12.0, 400.0).lh(16.0);
+    kit.ty.ui = ui;
+    kit.ty.ui_medium = TextStyle {
+        weight: 500.0,
+        ..ui
+    };
+    kit.ty.ui_compact = ui.lh(20.0);
+    kit.ty.small = small;
+    kit.ty.small_medium = TextStyle {
+        weight: 500.0,
+        ..small
+    };
+    kit.ty.body = ui.lh(22.4);
+    kit.ty.body_medium = TextStyle {
+        weight: 500.0,
+        ..kit.ty.body
+    };
+    kit.ty.text_small = ui;
+    kit.ty.text_small_medium = TextStyle {
+        weight: 500.0,
+        ..ui
+    };
+    kit.ty.text_xsmall = small.lh(18.0);
+    kit.ty.text_xsmall_medium = TextStyle {
+        weight: 500.0,
+        ..kit.ty.text_xsmall
+    };
+    kit.ty.mono = TextStyle::new(12.0, 400.0).mono().lh(18.0);
+    kit.radius = Radius {
+        xs: 2.0,
+        sm: 4.0,
+        md: 6.0,
+        lg: 8.0,
+        xl: 12.0,
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_parses_every_role_in_both_appearances() {
+        let all = themes();
+        assert_eq!(all.len(), 6);
+        for t in all {
+            assert_eq!(t.light.0.len(), 61, "{} light", t.id);
+            assert_eq!(t.dark.0.len(), 61, "{} dark", t.id);
+        }
+    }
+
+    #[test]
+    fn contrast_100_keeps_the_theme_and_lower_fades_text() {
+        let a = Appearance::default();
+        let plain = look(&a, true);
+        assert_eq!(plain.kit.c.text_base.hex(), "#f5f5f5ff");
+        let faded = look(&Appearance { contrast: 50, ..a }, true);
+        assert!(faded.kit.c.text_base.luminance() < plain.kit.c.text_base.luminance());
+    }
+}

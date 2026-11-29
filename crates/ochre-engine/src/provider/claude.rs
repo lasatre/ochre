@@ -1,0 +1,764 @@
+//! Claude Code over its stream-json print mode: one long-lived `claude -p` process per thread,
+//! user messages on stdin, the control protocol (`control_request`/`control_response`) for tool
+//! approvals and interrupts.
+
+use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
+use crate::checkpoints::capture;
+use ochre_core::*;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::mpsc;
+
+pub const CAPABILITIES: Capabilities = Capabilities {
+    permission_modes: &[
+        PermissionMode::Supervised,
+        PermissionMode::AcceptEdits,
+        PermissionMode::FullAccess,
+        PermissionMode::Plan,
+    ],
+    interrupt: true,
+    resume: true,
+    rollback: true,
+};
+
+pub fn args(config: &SessionConfig) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    a.push(
+        match config.permission_mode {
+            PermissionMode::Supervised => "manual",
+            PermissionMode::AcceptEdits => "acceptEdits",
+            PermissionMode::FullAccess => "bypassPermissions",
+            PermissionMode::Plan => "plan",
+        }
+        .into(),
+    );
+    if config.permission_mode == PermissionMode::FullAccess {
+        a.push("--allow-dangerously-skip-permissions".into());
+    }
+    if let Some(model) = &config.model {
+        a.extend(["--model".into(), model.clone()]);
+    }
+    a.extend(crate::models::claude_option_args(
+        config.model.as_deref(),
+        &config.model_options,
+    ));
+    if let Some(id) = &config.resume {
+        a.extend(["--resume".into(), id.clone()]);
+        if let Some(at) = &config.resume_at {
+            a.extend(["--resume-session-at".into(), at.clone()]);
+        }
+        if config.fork {
+            a.push("--fork-session".into());
+        }
+    }
+    a
+}
+
+/// Pure translation of Claude's stdout lines. Separate from the process so fixtures can drive it.
+pub struct Translator {
+    thread_id: ThreadId,
+    turn: Option<TurnId>,
+    text_item: Option<ItemId>,
+    tools: HashMap<String, (ItemId, String, Value, Millis)>,
+    /// Inputs of pending approvals, echoed back as `updatedInput` on allow.
+    approvals: HashMap<String, Value>,
+    /// The last top-level assistant message of the current turn (`--resume-session-at` target).
+    cursor: Option<String>,
+}
+
+/// Something the translator wants done: report to the engine or write to Claude's stdin.
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Out(SessionOutput),
+    Write(Value),
+}
+
+impl Translator {
+    pub fn new(thread_id: ThreadId) -> Self {
+        Self {
+            thread_id,
+            turn: None,
+            text_item: None,
+            tools: HashMap::new(),
+            approvals: HashMap::new(),
+            cursor: None,
+        }
+    }
+
+    pub fn begin_turn(&mut self, turn_id: TurnId) {
+        self.turn = Some(turn_id);
+        self.text_item = None;
+        self.cursor = None;
+    }
+
+    pub fn current_turn(&self) -> Option<&TurnId> {
+        self.turn.as_ref()
+    }
+
+    pub fn take_approval_input(&mut self, native_id: &str) -> Value {
+        self.approvals
+            .remove(native_id)
+            .unwrap_or_else(|| json!({}))
+    }
+
+    fn item(&self, turn_id: &TurnId, id: ItemId, kind: ItemKind, now: Millis) -> Action {
+        Action::Out(SessionOutput::Item(Item {
+            id,
+            thread_id: self.thread_id.clone(),
+            turn_id: turn_id.clone(),
+            kind,
+            created_at: now,
+        }))
+    }
+
+    pub fn on_line(&mut self, line: &str, now: Millis) -> Vec<Action> {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            tracing::debug!(line, "claude: non-JSON stdout line");
+            return vec![];
+        };
+        let mut out = vec![];
+        match v["type"].as_str().unwrap_or_default() {
+            "system" if v["subtype"] == "init" => {
+                if let Some(id) = v["session_id"].as_str() {
+                    out.push(Action::Out(SessionOutput::SessionId(id.to_owned())));
+                }
+            }
+            "control_request" => self.on_control_request(&v, now, &mut out),
+            _ => {}
+        }
+        let Some(turn_id) = self.turn.clone() else {
+            return out;
+        };
+        match v["type"].as_str().unwrap_or_default() {
+            "stream_event" if v["parent_tool_use_id"].is_null() => {
+                let e = &v["event"];
+                match e["type"].as_str().unwrap_or_default() {
+                    "content_block_start" if e["content_block"]["type"] == "text" => {
+                        self.text_item = Some(ItemId::new());
+                    }
+                    "content_block_delta" if e["delta"]["type"] == "text_delta" => {
+                        let item_id = self.text_item.get_or_insert_with(ItemId::new).clone();
+                        if let Some(text) = e["delta"]["text"].as_str() {
+                            out.push(Action::Out(SessionOutput::TextDelta {
+                                turn_id,
+                                item_id,
+                                text: text.to_owned(),
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Subagent traffic (non-null parent_tool_use_id) stays inside its Task tool call.
+            "assistant" if v["parent_tool_use_id"].is_null() => {
+                if let Some(uuid) = v["uuid"].as_str() {
+                    self.cursor = Some(uuid.to_owned());
+                }
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    match block["type"].as_str().unwrap_or_default() {
+                        "text" => {
+                            let text = block["text"].as_str().unwrap_or_default().to_owned();
+                            let id = self.text_item.take().unwrap_or_default();
+                            if !text.is_empty() {
+                                out.push(self.item(
+                                    &turn_id,
+                                    id,
+                                    ItemKind::AssistantText { text },
+                                    now,
+                                ));
+                            }
+                        }
+                        "thinking" => {
+                            let text = block["thinking"].as_str().unwrap_or_default();
+                            if !text.is_empty() {
+                                out.push(self.item(
+                                    &turn_id,
+                                    ItemId::new(),
+                                    ItemKind::Reasoning {
+                                        text: text.to_owned(),
+                                    },
+                                    now,
+                                ));
+                            }
+                        }
+                        "tool_use" => {
+                            let call_id = block["id"].as_str().unwrap_or_default().to_owned();
+                            let name = block["name"].as_str().unwrap_or_default().to_owned();
+                            let input = block["input"].clone();
+                            let id = ItemId::new();
+                            self.tools.insert(
+                                call_id.clone(),
+                                (id.clone(), name.clone(), input.clone(), now),
+                            );
+                            out.push(self.item(
+                                &turn_id,
+                                id,
+                                ItemKind::ToolCall {
+                                    call_id,
+                                    name,
+                                    input,
+                                    output: None,
+                                    is_error: false,
+                                },
+                                now,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "user" if v["parent_tool_use_id"].is_null() => {
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] != "tool_result" {
+                        continue;
+                    }
+                    let call_id = block["tool_use_id"].as_str().unwrap_or_default();
+                    let Some((id, name, input, created)) = self.tools.remove(call_id) else {
+                        continue;
+                    };
+                    out.push(Action::Out(SessionOutput::Item(Item {
+                        id,
+                        thread_id: self.thread_id.clone(),
+                        turn_id: turn_id.clone(),
+                        kind: ItemKind::ToolCall {
+                            call_id: call_id.to_owned(),
+                            name,
+                            input,
+                            output: Some(tool_result_text(&block["content"])),
+                            is_error: block["is_error"].as_bool().unwrap_or(false),
+                        },
+                        created_at: created,
+                    })));
+                }
+            }
+            "result" => {
+                let status =
+                    if v["is_error"].as_bool().unwrap_or(false) || v["subtype"] != "success" {
+                        let message = v["result"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                v["errors"]
+                                    .as_array()
+                                    .and_then(|e| e.first())
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "Claude Code ended the turn with {}.",
+                                    v["subtype"].as_str().unwrap_or("an error")
+                                )
+                            });
+                        TurnStatus::Failed { message }
+                    } else {
+                        TurnStatus::Completed
+                    };
+                self.turn = None;
+                self.text_item = None;
+                self.tools.clear();
+                if let Some(cursor) = self.cursor.take() {
+                    out.push(Action::Out(SessionOutput::TurnCursor {
+                        turn_id: turn_id.clone(),
+                        cursor,
+                    }));
+                }
+                out.push(Action::Out(SessionOutput::TurnFinished { turn_id, status }));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn on_control_request(&mut self, v: &Value, now: Millis, out: &mut Vec<Action>) {
+        let native_id = v["request_id"].as_str().unwrap_or_default().to_owned();
+        let req = &v["request"];
+        match (req["subtype"].as_str(), &self.turn) {
+            (Some("can_use_tool"), Some(turn_id)) => {
+                let input = req["input"].clone();
+                self.approvals.insert(native_id.clone(), input.clone());
+                let tool_name = req["tool_name"].as_str().unwrap_or_default().to_owned();
+                // AskUserQuestion goes through the permission prompt too, but it wants answers,
+                // not a yes/no: approving it without answers leaves the agent with nothing.
+                let kind = match questions(&tool_name, &input) {
+                    Some(questions) => RequestKind::Questions { questions },
+                    None => RequestKind::ToolApproval { tool_name, input },
+                };
+                out.push(Action::Out(SessionOutput::Request(Request {
+                    id: RequestId::new(),
+                    thread_id: self.thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                    native_id,
+                    kind,
+                    decision: None,
+                    created_at: now,
+                })));
+            }
+            (subtype, _) => {
+                // Every request must get an answer, or Claude waits forever.
+                out.push(Action::Write(json!({
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "error",
+                        "request_id": native_id,
+                        "error": format!("Ochre does not handle {}", subtype.unwrap_or("this request")),
+                    }
+                })));
+            }
+        }
+    }
+}
+
+fn tool_result_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// `AskUserQuestion`'s questions, or `None` for any other tool.
+fn questions(tool_name: &str, input: &Value) -> Option<Vec<Question>> {
+    if tool_name != "AskUserQuestion" {
+        return None;
+    }
+    let list = input["questions"].as_array()?;
+    let questions: Vec<Question> = list
+        .iter()
+        .filter_map(|q| {
+            let question = q["question"].as_str()?.to_owned();
+            Some(Question {
+                question,
+                header: q["header"].as_str().unwrap_or_default().to_owned(),
+                options: q["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| {
+                        Some(QuestionOption {
+                            label: o["label"].as_str()?.to_owned(),
+                            description: o["description"].as_str().unwrap_or_default().to_owned(),
+                        })
+                    })
+                    .collect(),
+                multi_select: q["multiSelect"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect();
+    (!questions.is_empty()).then_some(questions)
+}
+
+pub fn answer(native_id: &str, decision: &RequestDecision, input: Value) -> Value {
+    let response = match decision {
+        RequestDecision::Allow => json!({ "behavior": "allow", "updatedInput": input }),
+        // As the Agent SDK does: the original questions plus `answers` (question -> answer).
+        RequestDecision::Answer { answers } => json!({
+            "behavior": "allow",
+            "updatedInput": { "questions": input["questions"].clone(), "answers": answers },
+        }),
+        RequestDecision::Deny { message } => json!({
+            "behavior": "deny",
+            "message": message.clone().unwrap_or_else(|| "The user declined this tool call.".into()),
+        }),
+    };
+    json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": native_id, "response": response }
+    })
+}
+
+fn user_message(text: &str) -> Value {
+    json!({
+        "type": "user",
+        "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+        "parent_tool_use_id": null,
+        "session_id": "",
+    })
+}
+
+pub fn spawn(
+    config: SessionConfig,
+    out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+) -> mpsc::UnboundedSender<SessionInput> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(run(config, rx, out));
+    tx
+}
+
+struct Proc {
+    child: Child,
+    stdin: ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stderr_tail: std::sync::Arc<std::sync::Mutex<VecDeque<String>>>,
+}
+
+fn start(config: &SessionConfig) -> std::io::Result<Proc> {
+    let mut cmd = Command::new(&config.binary);
+    cmd.args(args(config))
+        .args(&config.extra_args)
+        .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(&config.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW: no console flashes from a GUI parent.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn()?;
+    let missing = || std::io::Error::other("child stdio missing");
+    let stdin = child.stdin.take().ok_or_else(missing)?;
+    let stdout = child.stdout.take().ok_or_else(missing)?;
+    let stderr = child.stderr.take().ok_or_else(missing)?;
+    let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(VecDeque::new()));
+    let tail = stderr_tail.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            tracing::debug!(%line, "claude stderr");
+            if let Ok(mut t) = tail.lock() {
+                if t.len() == 20 {
+                    t.pop_front();
+                }
+                t.push_back(line);
+            }
+        }
+    });
+    Ok(Proc {
+        child,
+        stdin,
+        lines: BufReader::new(stdout).lines(),
+        stderr_tail,
+    })
+}
+
+async fn write(stdin: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
+    let mut line = v.to_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await?;
+    stdin.flush().await
+}
+
+async fn run(
+    config: SessionConfig,
+    mut rx: mpsc::UnboundedReceiver<SessionInput>,
+    out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+) {
+    let thread_id = config.thread_id.clone();
+    let send = |o: SessionOutput| {
+        let _ = out.send((thread_id.clone(), o));
+    };
+    let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
+    let mut tr = Translator::new(thread_id.clone());
+    let mut proc: Option<Proc> = None;
+    let fail_all =
+        |queue: &mut VecDeque<(TurnId, String)>, tr: &mut Translator, message: String| {
+            let current = tr.current_turn().cloned();
+            for turn_id in current.into_iter().chain(queue.drain(..).map(|(t, _)| t)) {
+                send(SessionOutput::TurnFinished {
+                    turn_id,
+                    status: TurnStatus::Failed {
+                        message: message.clone(),
+                    },
+                });
+            }
+            tr.turn = None;
+        };
+
+    loop {
+        // Start the next queued turn once the previous one finished.
+        if tr.current_turn().is_none()
+            && let Some((turn_id, text)) = queue.pop_front()
+        {
+            if proc.is_none() {
+                match start(&config) {
+                    Ok(p) => proc = Some(p),
+                    Err(e) => {
+                        let message = format!(
+                            "Could not start Claude Code ({}): {e}",
+                            config.binary.display()
+                        );
+                        send(SessionOutput::TurnFinished {
+                            turn_id,
+                            status: TurnStatus::Failed {
+                                message: message.clone(),
+                            },
+                        });
+                        fail_all(&mut queue, &mut tr, message);
+                        continue;
+                    }
+                }
+            }
+            if proc.is_some()
+                && let Some(checkpoint) =
+                    capture(&config.cwd, &thread_id, &turn_id, CheckpointPhase::Before).await
+            {
+                send(SessionOutput::Checkpoint {
+                    turn_id: turn_id.clone(),
+                    phase: CheckpointPhase::Before,
+                    checkpoint,
+                });
+            }
+            if let Some(p) = proc.as_mut() {
+                tr.begin_turn(turn_id.clone());
+                if let Err(e) = write(&mut p.stdin, &user_message(&text)).await {
+                    fail_all(
+                        &mut queue,
+                        &mut tr,
+                        format!("Claude Code closed its input: {e}"),
+                    );
+                    proc = None;
+                    continue;
+                }
+                send(SessionOutput::TurnStarted(turn_id));
+            }
+        }
+
+        let line = async {
+            match proc.as_mut() {
+                Some(p) => p.lines.next_line().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            input = rx.recv() => match input {
+                None | Some(SessionInput::Stop) => break,
+                Some(SessionInput::Turn { turn_id, text }) => queue.push_back((turn_id, text)),
+                Some(SessionInput::Interrupt { turn_id }) => {
+                    queue.retain(|(t, _)| t != &turn_id);
+                    if tr.current_turn() == Some(&turn_id)
+                        && let Some(p) = proc.as_mut()
+                    {
+                        let req = json!({
+                            "type": "control_request",
+                            "request_id": uuid::Uuid::now_v7().to_string(),
+                            "request": { "subtype": "interrupt" },
+                        });
+                        if write(&mut p.stdin, &req).await.is_err() {
+                            proc = None;
+                        }
+                    }
+                }
+                Some(SessionInput::Answer { native_id, decision }) => {
+                    let input = tr.take_approval_input(&native_id);
+                    if let Some(p) = proc.as_mut()
+                        && write(&mut p.stdin, &answer(&native_id, &decision, input)).await.is_err()
+                    {
+                        proc = None;
+                    }
+                }
+            },
+            line = line => match line {
+                Ok(Some(line)) => {
+                    for action in tr.on_line(&line, now_ms()) {
+                        match action {
+                            Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
+                                send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
+                                if let Some(checkpoint) =
+                                    capture(&config.cwd, &thread_id, &turn_id, CheckpointPhase::After).await
+                                {
+                                    send(SessionOutput::Checkpoint { turn_id, phase: CheckpointPhase::After, checkpoint });
+                                }
+                            }
+                            Action::Out(o) => send(o),
+                            Action::Write(v) => {
+                                if let Some(p) = proc.as_mut() {
+                                    let _ = write(&mut p.stdin, &v).await;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    let mut p = proc.take();
+                    let code = match p.as_mut() {
+                        Some(p) => p.child.wait().await.ok().and_then(|s| s.code()),
+                        None => None,
+                    };
+                    let tail = p
+                        .and_then(|p| p.stderr_tail.lock().ok().map(|t| t.iter().cloned().collect::<Vec<_>>().join("\n")))
+                        .unwrap_or_default();
+                    let mut message = format!("Claude Code exited (code {}).", code.map_or("unknown".into(), |c| c.to_string()));
+                    if !tail.is_empty() {
+                        message.push('\n');
+                        message.push_str(&tail);
+                    }
+                    if tr.current_turn().is_some() {
+                        let current = tr.current_turn().cloned();
+                        if let Some(turn_id) = current {
+                            send(SessionOutput::TurnFinished { turn_id, status: TurnStatus::Failed { message } });
+                        }
+                        tr.turn = None;
+                    }
+                }
+            }
+        }
+    }
+    let message = "The session stopped.".to_owned();
+    fail_all(&mut queue, &mut tr, message);
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    const FIXTURE: &str = include_str!("../../fixtures/claude-approval-turn.jsonl");
+
+    #[test]
+    fn translates_recorded_turn() {
+        let thread = ThreadId::new();
+        let mut tr = Translator::new(thread);
+        let turn = TurnId::new();
+        tr.begin_turn(turn.clone());
+        let actions: Vec<_> = FIXTURE.lines().flat_map(|l| tr.on_line(l, 1)).collect();
+        let outs: Vec<_> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Out(o) => Some(o),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(outs[0], SessionOutput::SessionId(_)));
+        let requests = outs
+            .iter()
+            .filter(|o| matches!(o, SessionOutput::Request(_)))
+            .count();
+        assert_eq!(requests, 1);
+        let tool_items = outs
+            .iter()
+            .filter(|o| {
+                matches!(
+                    o,
+                    SessionOutput::Item(Item {
+                        kind: ItemKind::ToolCall {
+                            output: Some(_),
+                            is_error: true,
+                            ..
+                        },
+                        ..
+                    })
+                )
+            })
+            .count();
+        assert_eq!(tool_items, 3, "each tool_use gets its result");
+        let deltas: String = outs
+            .iter()
+            .filter_map(|o| match o {
+                SessionOutput::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let final_text = outs
+            .iter()
+            .find_map(|o| match o {
+                SessionOutput::Item(Item {
+                    kind: ItemKind::AssistantText { text },
+                    ..
+                }) => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(deltas, final_text, "streamed text equals the recorded item");
+        assert!(matches!(
+            outs.last().unwrap(),
+            SessionOutput::TurnFinished {
+                status: TurnStatus::Completed,
+                ..
+            }
+        ));
+        assert!(tr.current_turn().is_none());
+    }
+
+    #[test]
+    fn answers_unknown_control_requests() {
+        let mut tr = Translator::new(ThreadId::new());
+        let acts = tr.on_line(
+            r#"{"type":"control_request","request_id":"x","request":{"subtype":"hook_callback"}}"#,
+            1,
+        );
+        assert!(matches!(&acts[..], [Action::Write(v)] if v["response"]["subtype"] == "error"));
+    }
+
+    #[test]
+    fn ask_user_question_becomes_questions_and_answers_go_back_in_updated_input() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let line = r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red","description":"warm"},{"label":"Blue"}],"multiSelect":false}]}}}"#;
+        let acts = tr.on_line(line, 1);
+        let Some(Action::Out(SessionOutput::Request(r))) = acts.first() else {
+            panic!("expected a request, got {acts:?}");
+        };
+        let RequestKind::Questions { questions } = &r.kind else {
+            panic!("expected questions, got {:?}", r.kind);
+        };
+        assert_eq!(questions[0].options.len(), 2);
+        assert_eq!(questions[0].header, "Color");
+        let input = tr.take_approval_input("q1");
+        let answers = [("Which color?".to_owned(), "Blue".to_owned())]
+            .into_iter()
+            .collect();
+        let v = answer("q1", &RequestDecision::Answer { answers }, input);
+        let updated = &v["response"]["response"]["updatedInput"];
+        assert_eq!(v["response"]["response"]["behavior"], "allow");
+        assert_eq!(updated["answers"]["Which color?"], "Blue");
+        assert_eq!(updated["questions"][0]["question"], "Which color?");
+    }
+
+    #[test]
+    fn allow_echoes_input() {
+        let v = answer("r1", &RequestDecision::Allow, json!({"a": 1}));
+        assert_eq!(v["response"]["response"]["updatedInput"]["a"], 1);
+        let v = answer("r1", &RequestDecision::Deny { message: None }, json!({}));
+        assert_eq!(v["response"]["response"]["behavior"], "deny");
+    }
+
+    #[test]
+    fn args_map_modes() {
+        let mut c = SessionConfig {
+            thread_id: ThreadId::new(),
+            cwd: ".".into(),
+            model: Some("haiku".into()),
+            model_options: Default::default(),
+            permission_mode: PermissionMode::FullAccess,
+            resume: Some("s1".into()),
+            resume_at: None,
+            fork: false,
+            env: vec![],
+            extra_args: vec![],
+            binary: "claude".into(),
+        };
+        let a = args(&c).join(" ");
+        assert!(
+            a.contains("--permission-mode bypassPermissions --allow-dangerously-skip-permissions")
+        );
+        assert!(a.ends_with("--model haiku --resume s1"));
+        c.permission_mode = PermissionMode::Supervised;
+        assert!(args(&c).join(" ").contains("--permission-mode manual"));
+    }
+}

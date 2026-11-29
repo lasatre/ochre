@@ -1,0 +1,650 @@
+//! Integration tests for thread worktrees: real temp repositories, real `git`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use ochre_git::{
+    CheckpointError, FileStatus, WorktreeError, capture, check_base, checkpoint_ref,
+    create_worktree, default_base, diff, is_temporary_branch, list_worktrees, remove_worktree,
+    rename_branch, restore,
+};
+
+fn run_git(ws: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(ws)
+        .args(args)
+        .output()
+        .expect("git should run");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn write_file(ws: &Path, name: &str, content: &str) {
+    let path = ws.join(name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create parent dir");
+    }
+    fs::write(path, content).expect("write file");
+}
+
+fn repo() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let path = dir.path().to_path_buf();
+    run_git(dir.path(), &["init", "-q", "-b", "main"]);
+    run_git(dir.path(), &["config", "core.autocrlf", "false"]);
+    run_git(dir.path(), &["config", "user.email", "ochre@example.com"]);
+    run_git(dir.path(), &["config", "user.name", "Ochre Test"]);
+    (dir, path)
+}
+
+fn commit_all(ws: &Path) {
+    run_git(ws, &["add", "-A"]);
+    run_git(ws, &["commit", "-q", "-m", "user commit"]);
+}
+
+fn branches(ws: &Path) -> Vec<String> {
+    run_git(
+        ws,
+        &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
+    )
+    .lines()
+    .filter(|name| !name.is_empty())
+    .map(str::to_owned)
+    .collect()
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left == right,
+    }
+}
+
+#[test]
+fn create_from_current_branch_and_default_base() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+
+    assert_eq!(default_base(&ws).expect("default base"), "main");
+
+    let worktrees_dir = dir.path().join("worktrees");
+    let worktree =
+        create_worktree(&ws, &worktrees_dir, "main", None).expect("create from current branch");
+    assert_eq!(worktree.base_ref, "main");
+    assert!(is_temporary_branch(&worktree.branch), "{}", worktree.branch);
+    assert!(worktree.branch.starts_with("ochre/"), "{}", worktree.branch);
+    assert!(
+        worktree.path.starts_with(&worktrees_dir),
+        "{:?}",
+        worktree.path
+    );
+    // The worktree folder sits under the repository's own name, like T3's layout.
+    assert_eq!(
+        worktree.path.parent().and_then(Path::file_name),
+        ws.file_name(),
+        "{:?}",
+        worktree.path
+    );
+    assert!(worktree.path.join("hello.txt").exists());
+    assert_eq!(
+        run_git(&worktree.path, &["rev-parse", "HEAD"]).trim(),
+        head_sha(&ws),
+        "the worktree starts at the base's tip"
+    );
+    assert_eq!(
+        run_git(&worktree.path, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        worktree.branch
+    );
+}
+
+fn head_sha(ws: &Path) -> String {
+    run_git(ws, &["rev-parse", "HEAD"]).trim().to_owned()
+}
+
+#[test]
+fn create_from_explicit_branch() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    run_git(&ws, &["branch", "feature/x"]);
+
+    let worktree = create_worktree(
+        &ws,
+        &dir.path().join("worktrees"),
+        "feature/x",
+        Some("work/from-feature"),
+    )
+    .expect("create from explicit branch");
+    assert_eq!(worktree.branch, "work/from-feature");
+    assert_eq!(worktree.base_ref, "feature/x");
+    assert!(worktree.path.join("hello.txt").exists());
+    assert!(branches(&ws).contains(&"work/from-feature".to_owned()));
+}
+
+#[test]
+fn create_in_repo_without_commits_fails_clearly() {
+    let (dir, ws) = repo();
+
+    // T3 also lets an empty repository pass early validation; creation reports the failure.
+    check_base(&ws, "main").expect("empty repo accepts any base");
+
+    let error = create_worktree(&ws, &dir.path().join("worktrees"), "main", None)
+        .expect_err("must fail without commits");
+    assert!(matches!(error, WorktreeError::NoCommits { .. }), "{error}");
+}
+
+#[test]
+fn temporary_name_is_generated_and_promoted() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+
+    let worktree = create_worktree(&ws, &dir.path().join("worktrees"), "main", None)
+        .expect("create with temporary branch");
+    assert!(is_temporary_branch(&worktree.branch));
+    let temporary = worktree.branch.clone();
+
+    let renamed = rename_branch(&worktree.path, "feature/promoted").expect("rename");
+    assert_eq!(renamed, "feature/promoted");
+    assert_eq!(
+        run_git(&worktree.path, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "feature/promoted"
+    );
+    assert!(!branches(&ws).contains(&temporary), "the old name is gone");
+    assert!(branches(&ws).contains(&"feature/promoted".to_owned()));
+}
+
+#[test]
+fn rename_flattens_when_blocked_and_suffixes_when_taken() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    // `feature` exists, so `feature/promoted` would nest under it and Git cannot create that ref.
+    run_git(&ws, &["branch", "feature"]);
+
+    let first = create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+    let renamed = rename_branch(&first.path, "feature/promoted").expect("rename flattens");
+    assert_eq!(renamed, "feature-promoted");
+
+    // The flattened name is now taken, so the second rename takes the first free suffix.
+    let second = create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+    let renamed = rename_branch(&second.path, "feature/promoted").expect("rename suffixes");
+    assert_eq!(renamed, "feature-promoted-1");
+}
+
+#[test]
+fn rename_exhausts_suffixes() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let mut taken: Vec<String> = vec!["taken".to_owned()];
+    taken.extend((1..=100).map(|suffix| format!("taken-{suffix}")));
+    for name in &taken {
+        run_git(&ws, &["branch", name]);
+    }
+
+    let worktree =
+        create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+    let error = rename_branch(&worktree.path, "taken").expect_err("no name left");
+    assert!(
+        matches!(error, WorktreeError::BranchNameUnavailable { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn rename_refuses_detached_head_and_option_like_names() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let worktree =
+        create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+
+    let error = rename_branch(&worktree.path, "-bad").expect_err("option-like name");
+    assert!(matches!(error, WorktreeError::InvalidRef { .. }), "{error}");
+
+    run_git(&worktree.path, &["checkout", "-q", "--detach"]);
+    let error = rename_branch(&worktree.path, "feature/x").expect_err("detached HEAD");
+    assert!(
+        matches!(error, WorktreeError::DetachedHead { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn rename_to_same_name_is_a_no_op() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let worktree =
+        create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+
+    assert_eq!(
+        rename_branch(&worktree.path, &worktree.branch).expect("no-op"),
+        worktree.branch
+    );
+}
+
+#[test]
+fn two_worktrees_from_the_same_base() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let worktrees_dir = dir.path().join("worktrees");
+
+    let first = create_worktree(&ws, &worktrees_dir, "main", None).expect("create first");
+    let second = create_worktree(&ws, &worktrees_dir, "main", None).expect("create second");
+
+    assert_ne!(first.path, second.path, "paths are unique");
+    assert_ne!(first.branch, second.branch, "branches are unique");
+    assert!(first.path.join("hello.txt").exists());
+    assert!(second.path.join("hello.txt").exists());
+
+    let listed = list_worktrees(&ws).expect("list");
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    assert!(
+        listed
+            .iter()
+            .any(|entry| same_path(&entry.path, &first.path))
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|entry| same_path(&entry.path, &second.path))
+    );
+}
+
+#[test]
+fn removal_refuses_changes_then_forces() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let worktree =
+        create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+    write_file(&worktree.path, "dirty.txt", "uncommitted\n");
+
+    let error = remove_worktree(&ws, &worktree.path, false, false).expect_err("dirty removal");
+    assert!(
+        matches!(error, WorktreeError::WorktreeDirty { .. }),
+        "{error}"
+    );
+    assert!(worktree.path.exists(), "the worktree is kept");
+    assert!(list_worktrees(&ws).expect("list").len() >= 2);
+
+    remove_worktree(&ws, &worktree.path, true, true).expect("forced removal");
+    assert!(!worktree.path.exists());
+    assert!(
+        !branches(&ws).contains(&worktree.branch),
+        "temporary branch deleted"
+    );
+
+    // Outside Git can remove worktrees; removing one that is already gone is a no-op.
+    remove_worktree(&ws, &worktree.path, false, false).expect("already gone is a no-op");
+}
+
+#[test]
+fn removal_without_force_allows_a_clean_worktree_and_keeps_permanent_branches() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let worktree = create_worktree(
+        &ws,
+        &dir.path().join("worktrees"),
+        "main",
+        Some("work/keep"),
+    )
+    .expect("create");
+
+    remove_worktree(&ws, &worktree.path, true, false).expect("clean removal without force");
+    assert!(!worktree.path.exists());
+    assert!(
+        branches(&ws).contains(&"work/keep".to_owned()),
+        "a named branch survives removal even when branch deletion is requested"
+    );
+}
+
+#[test]
+fn list_parses_paths_with_spaces_and_lock_state() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let ws = dir.path().join("my repo");
+    fs::create_dir_all(&ws).expect("mkdir");
+    run_git(&ws, &["init", "-q", "-b", "main"]);
+    run_git(&ws, &["config", "core.autocrlf", "false"]);
+    run_git(&ws, &["config", "user.email", "ochre@example.com"]);
+    run_git(&ws, &["config", "user.name", "Ochre Test"]);
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+
+    let worktrees_dir = dir.path().join("work trees");
+    let worktree =
+        create_worktree(&ws, &worktrees_dir, "main", Some("work/deep/name")).expect("create");
+
+    let listed = list_worktrees(&ws).expect("list");
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    let main = listed
+        .iter()
+        .find(|entry| entry.branch.as_deref() == Some("main"))
+        .expect("main checkout listed");
+    assert!(same_path(&main.path, &ws), "{:?} vs {:?}", main.path, ws);
+    assert_eq!(main.head.as_deref(), Some(head_sha(&ws).as_str()));
+    assert!(!main.bare && !main.locked && !main.prunable && !main.detached);
+
+    let linked = listed
+        .iter()
+        .find(|entry| entry.branch.as_deref() == Some("work/deep/name"))
+        .expect("linked worktree listed");
+    assert!(same_path(&linked.path, &worktree.path), "{:?}", linked.path);
+    assert!(!linked.locked);
+
+    run_git(
+        &ws,
+        &["worktree", "lock", "--", &worktree.path.to_string_lossy()],
+    );
+    let locked = list_worktrees(&ws)
+        .expect("list")
+        .into_iter()
+        .find(|entry| same_path(&entry.path, &worktree.path))
+        .expect("locked entry");
+    assert!(locked.locked);
+}
+
+#[test]
+fn branch_conflicts_are_refused_before_git() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    run_git(&ws, &["branch", "feature"]);
+    run_git(&ws, &["branch", "nested/child"]);
+
+    // Git cannot create a ref whose path is a parent or child of an existing ref.
+    let error = create_worktree(
+        &ws,
+        &dir.path().join("worktrees"),
+        "main",
+        Some("feature/x"),
+    )
+    .expect_err("child conflict");
+    assert!(
+        matches!(
+            error,
+            WorktreeError::BranchRefConflict {
+                ref conflicting_branch,
+                ..
+            } if conflicting_branch == "feature"
+        ),
+        "{error}"
+    );
+
+    let error = create_worktree(&ws, &dir.path().join("worktrees"), "main", Some("nested"))
+        .expect_err("parent conflict");
+    assert!(
+        matches!(
+            error,
+            WorktreeError::BranchRefConflict {
+                ref conflicting_branch,
+                ..
+            } if conflicting_branch == "nested/child"
+        ),
+        "{error}"
+    );
+
+    let error = create_worktree(&ws, &dir.path().join("worktrees"), "main", Some("main"))
+        .expect_err("existing branch");
+    assert!(
+        matches!(error, WorktreeError::BranchExists { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn temporary_name_flattens_when_ochre_is_a_branch() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    run_git(&ws, &["branch", "ochre"]);
+
+    let worktree =
+        create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+    assert!(
+        worktree.branch.starts_with("ochre-"),
+        "flattened away from refs/heads/ochre: {}",
+        worktree.branch
+    );
+    assert!(is_temporary_branch(&worktree.branch));
+    assert!(worktree.path.join("hello.txt").exists());
+}
+
+#[test]
+fn explicit_temporary_name_is_flattened_not_refused() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    run_git(&ws, &["branch", "ochre"]);
+
+    let worktree = create_worktree(
+        &ws,
+        &dir.path().join("worktrees"),
+        "main",
+        Some("ochre/abcdef12"),
+    )
+    .expect("explicit temporary name flattens instead of colliding");
+    assert_eq!(worktree.branch, "ochre-abcdef12");
+}
+
+#[test]
+fn check_base_reports_missing_refs_and_special_bases() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+
+    check_base(&ws, "main").expect("a branch resolves");
+
+    let error = check_base(&ws, "no-such-branch").expect_err("missing base");
+    assert!(
+        matches!(error, WorktreeError::BaseRefDoesNotResolve { .. }),
+        "{error}"
+    );
+
+    // `:/text` is a commit search, which cannot be asked for a commit type.
+    check_base(&ws, ":/user commit").expect("commit searches are never probed");
+
+    // A base equal to `-` reads as the previous checkout.
+    let error = check_base(&ws, "-").expect_err("no previous checkout yet");
+    assert!(
+        matches!(error, WorktreeError::BaseRefDoesNotResolve { .. }),
+        "{error}"
+    );
+    run_git(&ws, &["checkout", "-q", "-b", "other"]);
+    check_base(&ws, "-").expect("the previous checkout resolves");
+
+    let error = check_base(&ws, "-x").expect_err("option-like base");
+    assert!(matches!(error, WorktreeError::InvalidRef { .. }), "{error}");
+
+    let plain = tempfile::TempDir::new().expect("temp dir");
+    let error = check_base(plain.path(), "main").expect_err("not a repository");
+    assert!(
+        matches!(
+            error,
+            WorktreeError::Git(CheckpointError::NotARepository(_))
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn create_refuses_option_like_names_and_missing_bases() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+
+    let error = create_worktree(&ws, &dir.path().join("worktrees"), "-x", None)
+        .expect_err("option-like base");
+    assert!(matches!(error, WorktreeError::InvalidRef { .. }), "{error}");
+
+    let error = create_worktree(&ws, &dir.path().join("worktrees"), "main", Some("-bad"))
+        .expect_err("option-like branch");
+    assert!(matches!(error, WorktreeError::InvalidRef { .. }), "{error}");
+
+    let error = create_worktree(&ws, &dir.path().join("worktrees"), "no-such-branch", None)
+        .expect_err("missing base");
+    assert!(
+        matches!(error, WorktreeError::BaseRefDoesNotResolve { .. }),
+        "{error}"
+    );
+
+    // A filesystem root is refused the way T3 refuses drive roots.
+    let root = if cfg!(windows) {
+        PathBuf::from("C:\\")
+    } else {
+        PathBuf::from("/")
+    };
+    let error = create_worktree(&ws, &root, "main", None).expect_err("root worktree dir");
+    assert!(
+        matches!(error, WorktreeError::InvalidWorktreesDir { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn create_from_previous_checkout_dash() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let main_tip = head_sha(&ws);
+    run_git(&ws, &["checkout", "-q", "-b", "topic"]);
+
+    // `git worktree add` reads `-` as the previous checkout, so `@{-1}` is main.
+    let worktree = create_worktree(&ws, &dir.path().join("worktrees"), "-", None)
+        .expect("create from previous checkout");
+    assert_eq!(worktree.base_ref, "-");
+    assert_eq!(
+        run_git(&worktree.path, &["rev-parse", "HEAD"]).trim(),
+        main_tip
+    );
+}
+
+#[test]
+fn default_base_follows_the_current_branch_then_the_remote_default() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    assert_eq!(default_base(&ws).expect("default base"), "main");
+
+    run_git(&ws, &["checkout", "-q", "-b", "topic"]);
+    assert_eq!(default_base(&ws).expect("default base"), "topic");
+
+    // A remote's default branch takes over once HEAD is detached and the local branch is gone.
+    let origin = dir.path().join("origin.git");
+    run_git(
+        dir.path(),
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            &origin.to_string_lossy(),
+        ],
+    );
+    run_git(&ws, &["remote", "add", "origin", &origin.to_string_lossy()]);
+    run_git(&ws, &["push", "-q", "origin", "main"]);
+    run_git(&ws, &["remote", "set-head", "origin", "main"]);
+    run_git(&ws, &["checkout", "-q", "--detach"]);
+    run_git(&ws, &["branch", "-D", "main"]);
+    run_git(&ws, &["branch", "-D", "topic"]);
+
+    assert_eq!(default_base(&ws).expect("default base"), "origin/main");
+
+    // git worktree add accepts a remote-tracking branch as the base.
+    let worktree = create_worktree(&ws, &dir.path().join("worktrees"), "origin/main", None)
+        .expect("create from remote-tracking base");
+    assert_eq!(worktree.base_ref, "origin/main");
+    assert!(worktree.path.join("hello.txt").exists());
+}
+
+#[test]
+fn create_from_an_untracked_subfolder_is_refused() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    // `sub` was never committed, so it only sits inside the repository.
+    let sub = ws.join("sub");
+    fs::create_dir_all(&sub).expect("mkdir");
+    write_file(&sub, "inner.txt", "inner\n");
+
+    let error = create_worktree(&sub, &dir.path().join("worktrees"), "main", None)
+        .expect_err("untracked subfolder");
+    assert!(
+        matches!(error, WorktreeError::UntrackedSubfolder { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn checkpoints_work_inside_a_worktree() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let worktree =
+        create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+    let head_before = head_sha(&ws);
+
+    let c0 = capture(&worktree.path, &checkpoint_ref("t1", "t0")).expect("capture in worktree");
+    write_file(&worktree.path, "hello.txt", "two\n");
+    write_file(&worktree.path, "fresh.txt", "new\n");
+    let c1 = capture(&worktree.path, &checkpoint_ref("t1", "t1")).expect("capture again");
+
+    let changes = diff(&worktree.path, &c0, Some(&c1)).expect("diff in worktree");
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(changes[0].path, "fresh.txt");
+    assert_eq!(changes[0].status, FileStatus::Added);
+    assert_eq!(changes[1].path, "hello.txt");
+    assert_eq!(changes[1].status, FileStatus::Modified);
+
+    restore(&worktree.path, &c0).expect("restore in worktree");
+    assert_eq!(
+        fs::read_to_string(worktree.path.join("hello.txt")).expect("read"),
+        "one\n"
+    );
+    assert!(!worktree.path.join("fresh.txt").exists());
+    assert_eq!(run_git(&worktree.path, &["status", "--porcelain"]), "");
+
+    // The captures never touched the main checkout.
+    assert_eq!(head_sha(&ws), head_before);
+}
+
+#[test]
+fn temporary_branch_name_helpers_match_t3_shapes() {
+    use ochre_git::{build_temporary_branch_name, flatten_temporary_branch_name};
+
+    let built = build_temporary_branch_name(|_| "ABCDEF1234567890".to_owned());
+    assert_eq!(built, "ochre/abcdef12");
+
+    assert!(is_temporary_branch("ochre/abcdef12"));
+    assert!(is_temporary_branch("OCHRE-ABCDEF12 "));
+    assert!(is_temporary_branch(
+        "ochre/abcdef12-4a1b-4c2d-89ab-0123456789ab"
+    ));
+    assert!(!is_temporary_branch("ochre"));
+    assert!(!is_temporary_branch("ochre/abcdef1"));
+    assert!(!is_temporary_branch("ochre/abcdef123"));
+    assert!(!is_temporary_branch(
+        "ochre/abcdef12-1a1b-1c1d-11ab-0123456789ab"
+    ));
+    assert!(!is_temporary_branch("other/abcdef12"));
+
+    assert_eq!(
+        flatten_temporary_branch_name("ochre/AbcDef12"),
+        "ochre-abcdef12"
+    );
+    assert_eq!(
+        flatten_temporary_branch_name(" ochre-abcdef12 "),
+        "ochre-abcdef12"
+    );
+}

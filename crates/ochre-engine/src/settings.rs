@@ -1,0 +1,157 @@
+//! Environment settings, stored as `<home>/settings.json`. Settings are a UI capability only:
+//! they are deliberately not exposed over MCP, so a connected agent cannot raise the default
+//! permission mode or redirect notifications (ADR-007 exclusion).
+
+use ochre_core::{PermissionMode, ProviderKind};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Defaults for new threads.
+    pub default_provider: ProviderKind,
+    pub default_model: Option<String>,
+    pub default_permission_mode: PermissionMode,
+    /// Where thread worktrees are created; `<home>/worktrees` when `None`.
+    pub worktrees_dir: Option<PathBuf>,
+    /// Posts a short notice when a thread finishes or needs a response (ADR-012).
+    pub webhook: Option<Webhook>,
+    /// How each provider's CLI is launched (T3's provider instance settings).
+    pub providers: BTreeMap<ProviderKind, ProviderSettings>,
+    /// Name new threads with a short generated title (one cheap Claude call per thread).
+    pub auto_titles: bool,
+    /// How the desktop app looks (T3's Appearance settings).
+    pub appearance: Appearance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub color_scheme: ColorScheme,
+    /// Theme ids from the app's theme list, one for each half of the color scheme.
+    pub light_theme: String,
+    pub dark_theme: String,
+    /// 50-200; 100 is the theme as designed.
+    pub contrast: u16,
+    pub chat_width: ChatWidth,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            color_scheme: ColorScheme::System,
+            light_theme: "default".into(),
+            dark_theme: "default".into(),
+            contrast: 100,
+            chat_width: ChatWidth::Comfortable,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorScheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChatWidth {
+    #[default]
+    Comfortable,
+    Wide,
+    Full,
+}
+
+/// One provider's launch settings. Missing entries mean the defaults.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderSettings {
+    pub enabled: bool,
+    /// The executable; looked up on PATH when `None`.
+    pub binary: Option<PathBuf>,
+    /// Extra arguments appended to every launch.
+    pub args: Vec<String>,
+    /// Extra environment for the CLI, e.g. `CLAUDE_CONFIG_DIR` for a second Claude account.
+    pub env: BTreeMap<String, String>,
+}
+
+impl Default for ProviderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            binary: None,
+            args: vec![],
+            env: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn provider(&self, kind: ProviderKind) -> ProviderSettings {
+        self.providers.get(&kind).cloned().unwrap_or_default()
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            default_provider: ProviderKind::ClaudeCode,
+            default_model: None,
+            default_permission_mode: PermissionMode::Supervised,
+            worktrees_dir: None,
+            webhook: None,
+            providers: BTreeMap::new(),
+            auto_titles: true,
+            appearance: Appearance::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Webhook {
+    /// e.g. OpenClaw's `http://127.0.0.1:18789/hooks/wake`.
+    pub url: String,
+    /// Sent as `Authorization: Bearer <token>`.
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default = "yes")]
+    pub on_idle: bool,
+    #[serde(default = "yes")]
+    pub on_waiting: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+pub(crate) fn path(home: &Path) -> PathBuf {
+    home.join("settings.json")
+}
+
+/// Missing or unreadable settings fall back to defaults; a broken file is kept aside, not lost.
+pub(crate) fn load(home: &Path) -> Settings {
+    let p = path(home);
+    let Ok(bytes) = std::fs::read(&p) else {
+        return Settings::default();
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(error = %e, "settings.json does not parse; using defaults");
+            let _ = std::fs::rename(&p, home.join("settings.invalid.json"));
+            Settings::default()
+        }
+    }
+}
+
+pub(crate) fn save(home: &Path, settings: &Settings) -> std::io::Result<()> {
+    let tmp = home.join("settings.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
+    std::fs::rename(tmp, path(home))
+}

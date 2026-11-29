@@ -1,0 +1,31 @@
+[package]
+name = "ochre-engine"
+description = "Ochre's engine: store, effect worker, provider adapters and the service facade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ochre-core.workspace = true
+ochre-git = { path = "../ochre-git" }
+ochre-terminal = { path = "../ochre-terminal" }
+ochre-import = { path = "../ochre-import" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+rusqlite.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+which = "8"
+ureq = "3"
+
+[target.'cfg(windows)'.dependencies]
+win32job = "2"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
