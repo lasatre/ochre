@@ -47,6 +47,23 @@ pub fn definitions() -> Vec<Value> {
             &["root"],
         ),
         tool(
+            "project_new",
+            "Start a new Git repository from a name (in Ochre's projects folder) and add it as a project.",
+            false,
+            json!({ "name": { "type": "string", "description": "Folder name for the new repository" } }),
+            &["name"],
+        ),
+        tool(
+            "project_clone",
+            "Clone a Git URL into a parent folder and add the clone as a project.",
+            false,
+            json!({
+                "url": { "type": "string" },
+                "parent": { "type": "string", "description": "Absolute folder the clone goes inside" }
+            }),
+            &["url", "parent"],
+        ),
+        tool(
             "thread_list",
             "List threads, newest activity first, with activity (idle, running, waiting-on-request).",
             true,
@@ -199,6 +216,12 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .await?;
             json!({ "project_id": id })
         }
+        "project_new" => json!({ "project_id": ochre.new_project(str_arg(args, "name")?).await? }),
+        "project_clone" => json!({
+            "project_id": ochre
+                .clone_project(str_arg(args, "url")?, str_arg(args, "parent")?)
+                .await?
+        }),
         "thread_list" => {
             let project = args["project_id"].as_str().map(ProjectId::from);
             let include = args["include_archived"].as_bool().unwrap_or(false);

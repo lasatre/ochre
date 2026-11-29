@@ -141,6 +141,38 @@ async fn adding_a_folder_that_is_already_a_project_opens_that_project() {
 }
 
 #[tokio::test]
+async fn new_projects_are_fresh_repositories_and_clones_add_the_clone() {
+    let e = env().await;
+    let fresh = e.ochre.new_project("scratch").await.unwrap();
+    let project = e
+        .ochre
+        .list_projects()
+        .into_iter()
+        .find(|p| p.id == fresh)
+        .unwrap();
+    assert!(Path::new(&project.root).join(".git").exists());
+    assert!(
+        e.ochre.new_project("scratch").await.is_err(),
+        "names are not reused"
+    );
+    assert!(e.ochre.new_project("../escape").await.is_err());
+
+    let parent = tempfile::tempdir().unwrap();
+    let cloned = e
+        .ochre
+        .clone_project(&e.repo.to_string_lossy(), &parent.path().to_string_lossy())
+        .await
+        .unwrap();
+    let clone = e
+        .ochre
+        .list_projects()
+        .into_iter()
+        .find(|p| p.id == cloned)
+        .unwrap();
+    assert!(Path::new(&clone.root).join("readme.txt").exists());
+}
+
+#[tokio::test]
 async fn a_turn_streams_completes_and_records_the_session() {
     let e = env().await;
     let (thread, activity) = e.launch("hello there").await;

@@ -444,6 +444,39 @@ impl Ochre {
         Ok(project_id)
     }
 
+    /// T3's "New project": a fresh repository named `name` under `<home>/projects`, added as a
+    /// project.
+    pub async fn new_project(&self, name: &str) -> Result<ProjectId, OchreError> {
+        let name = name.trim();
+        if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+            return Err(CommandError::Invalid(format!("`{name}` is not a folder name")).into());
+        }
+        let dir = self.config().home.join("projects").join(name);
+        if dir.exists() {
+            return Err(CommandError::Conflict(format!("{} already exists", dir.display())).into());
+        }
+        let init = dir.clone();
+        tokio::task::spawn_blocking(move || ochre_git::init_repo(&init))
+            .await
+            .map_err(|e| CommandError::Invalid(e.to_string()))?
+            .map_err(|e| CommandError::Invalid(e.to_string()))?;
+        self.create_project(name, &dir.to_string_lossy()).await
+    }
+
+    /// T3's "Git URL": clones `url` into `parent/<repository name>` and adds it as a project.
+    pub async fn clone_project(&self, url: &str, parent: &str) -> Result<ProjectId, OchreError> {
+        let (url, parent) = (url.to_owned(), std::path::PathBuf::from(parent));
+        let dir = tokio::task::spawn_blocking(move || ochre_git::clone_repo(&url, &parent))
+            .await
+            .map_err(|e| CommandError::Invalid(e.to_string()))?
+            .map_err(|e| CommandError::Invalid(e.to_string()))?;
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.create_project(&name, &dir.to_string_lossy()).await
+    }
+
     pub async fn delete_project(&self, project_id: &ProjectId) -> Result<(), OchreError> {
         self.dispatch(Command::DeleteProject {
             project_id: project_id.clone(),

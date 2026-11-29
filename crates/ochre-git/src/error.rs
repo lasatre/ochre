@@ -51,6 +51,9 @@ pub enum CheckpointError {
         #[source]
         source: std::io::Error,
     },
+    /// Making a project folder (new repository or clone) failed.
+    #[error("{0}")]
+    Project(String),
 }
 
 /// Errors for the thread-worktree operations, ported from T3 Code's
