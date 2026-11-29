@@ -1109,3 +1109,59 @@ pub fn fetch_worktree_base(repo: &Path, base: &str) -> Result<Option<String>, Wo
     let remote_ref = format!("{remote}/{branch}");
     Ok(has_commit(repo, &format!("refs/remotes/{remote_ref}"))?.then_some(remote_ref))
 }
+
+/// Where picking a ref leaves a thread or draft (T3's `resolveBranchSelectionTarget`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectionTarget {
+    /// The folder to check the ref out in; unused when `reuse` is set.
+    pub checkout_cwd: PathBuf,
+    /// The worktree the thread works in afterwards; `None` is the project folder.
+    pub next_worktree: Option<PathBuf>,
+    /// The ref is already checked out in `next_worktree` (or the project folder): move there
+    /// instead of checking out.
+    pub reuse: bool,
+}
+
+/// A ref checked out in another worktree moves the thread there (back to the project folder
+/// when that is the project's own checkout). Otherwise the ref is checked out where the thread
+/// is, except that the default branch picked from a worktree returns to the project folder.
+pub fn selection_target(
+    project_root: &Path,
+    active_worktree: Option<&Path>,
+    picked: &GitRef,
+) -> SelectionTarget {
+    if let Some(path) = picked.worktree_path.as_deref().map(Path::new) {
+        let next = (!same_dir(path, project_root)).then(|| path.to_path_buf());
+        return SelectionTarget {
+            checkout_cwd: path.to_path_buf(),
+            next_worktree: next,
+            reuse: true,
+        };
+    }
+    let next = active_worktree
+        .filter(|_| !picked.default)
+        .map(Path::to_path_buf);
+    SelectionTarget {
+        checkout_cwd: next.clone().unwrap_or_else(|| project_root.to_path_buf()),
+        next_worktree: next,
+        reuse: false,
+    }
+}
+
+/// The branch checked out at `path`, `None` when detached.
+pub fn checked_out_branch(path: &Path) -> Result<Option<String>, WorktreeError> {
+    Ok(current_branch(path)?)
+}
+
+/// Whether `path` is a linked worktree of the repository at `repo` (not its main checkout).
+pub fn is_linked_worktree_of(repo: &Path, path: &Path) -> Result<bool, WorktreeError> {
+    let root = repository_root(repo)?;
+    Ok(list_worktrees(repo)?
+        .iter()
+        .any(|w| same_dir(&w.path, path) && !same_dir(&w.path, &root)))
+}
+
+/// Same folder, ignoring case, separators and a trailing slash (Windows paths).
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    same_dir(a, b)
+}

@@ -83,6 +83,12 @@ pub enum Command {
         thread_id: ThreadId,
         branch: String,
     },
+    /// The thread now works in another worktree, or the project folder (`None`): T3's pick of
+    /// a ref checked out elsewhere. Refused while a turn runs; the provider session restarts.
+    SetThreadWorktree {
+        thread_id: ThreadId,
+        worktree: Option<WorktreeRef>,
+    },
     /// Pin, settle or snooze a thread (T3's sidebar shelves).
     SetThreadShelf {
         thread_id: ThreadId,

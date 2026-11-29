@@ -763,3 +763,37 @@ fn rename_from_a_temporary_branch_keeps_the_prefix_folder() {
     let renamed = rename_branch(&wt.path, &generated_branch_name("fix login")).expect("rename");
     assert_eq!(renamed, "ochre/fix-login");
 }
+
+#[test]
+fn picking_a_ref_moves_like_t3s_branch_picker() {
+    use ochre_git::{GitRef, selection_target};
+    let root = Path::new("C:/src/app");
+    let wt = Path::new("C:/wt/app-fix");
+    let r = |name: &str, default: bool, worktree: Option<&str>| GitRef {
+        name: name.into(),
+        remote: false,
+        current: false,
+        default,
+        worktree_path: worktree.map(str::to_owned),
+    };
+    // Checked out in another worktree: move there, no checkout.
+    let t = selection_target(root, None, &r("fix", false, Some("C:/wt/app-fix")));
+    assert_eq!((t.next_worktree.as_deref(), t.reuse), (Some(wt), true));
+    // Checked out in the project's own folder: back to the project folder.
+    let t = selection_target(root, Some(wt), &r("main", true, Some(r"C:\src\app\")));
+    assert_eq!((t.next_worktree, t.reuse), (None, true));
+    // The default branch from a worktree: checked out in the project folder.
+    let t = selection_target(root, Some(wt), &r("main", true, None));
+    assert_eq!(
+        (t.checkout_cwd.as_path(), t.next_worktree, t.reuse),
+        (root, None, false)
+    );
+    // Any other branch: checked out where the thread is.
+    let t = selection_target(root, Some(wt), &r("dev", false, None));
+    assert_eq!(
+        (t.checkout_cwd.as_path(), t.next_worktree.as_deref()),
+        (wt, Some(wt))
+    );
+    let t = selection_target(root, None, &r("dev", false, None));
+    assert_eq!((t.checkout_cwd.as_path(), t.next_worktree), (root, None));
+}

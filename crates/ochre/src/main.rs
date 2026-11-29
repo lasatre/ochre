@@ -63,8 +63,12 @@ enum GitCmd {
         project: String,
         #[arg(long)]
         thread: Option<String>,
+        /// Without --thread: list from this existing worktree of the project.
+        #[arg(long)]
+        worktree_path: Option<String>,
     },
-    /// Check out a branch (a remote branch checks out its local twin); `--create` makes it first.
+    /// Pick a branch as the branch picker does (may move a thread to the worktree that has it);
+    /// `--create` makes it first.
     Switch {
         project: String,
         #[arg(name = "ref")]
@@ -130,6 +134,9 @@ enum ThreadCmd {
         /// With --worktree: fetch the base branch's remote and start from it.
         #[arg(long)]
         start_from_origin: bool,
+        /// With --worktree: work in this existing worktree of the project instead.
+        #[arg(long)]
+        worktree_path: Option<String>,
         /// Wait until the turn ends or needs a response.
         #[arg(long)]
         wait: bool,
@@ -309,6 +316,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             base,
             branch,
             start_from_origin,
+            worktree_path,
             wait,
             timeout,
         }) => {
@@ -317,7 +325,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 json!({ "project_id": project, "prompt": prompt, "title": title, "provider": provider,
                         "model": model, "permission_mode": permission_mode,
                         "worktree": worktree, "base_ref": base, "branch": branch,
-                        "start_from_origin": start_from_origin }),
+                        "start_from_origin": start_from_origin, "worktree_path": worktree_path }),
             )
             .await?;
             let wait = (wait && prompt.is_some()).then(|| (v["thread_id"].clone(), timeout));
@@ -397,10 +405,14 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
-        Cmd::Git(GitCmd::Refs { project, thread }) => (
+        Cmd::Git(GitCmd::Refs {
+            project,
+            thread,
+            worktree_path,
+        }) => (
             call(
                 "git_refs",
-                json!({ "project_id": project, "thread_id": thread }),
+                json!({ "project_id": project, "thread_id": thread, "worktree_path": worktree_path }),
             )
             .await?,
             None,

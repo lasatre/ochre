@@ -142,6 +142,24 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
+        Command::SetThreadWorktree {
+            thread_id,
+            worktree,
+        } => {
+            if state.open_turn(thread_id).is_some() {
+                return Err(CommandError::Conflict(
+                    "Stop the current turn to switch worktrees.".into(),
+                ));
+            }
+            let mut t = thread(state, thread_id)?.clone();
+            if t.worktree != *worktree {
+                t.worktree = worktree.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+                d.effects.push(Effect::StopSession {
+                    thread_id: thread_id.clone(),
+                });
+            }
+        }
         Command::SetThreadShelf { thread_id, shelf } => {
             let mut t = thread(state, thread_id)?.clone();
             if &t.shelf != shelf {

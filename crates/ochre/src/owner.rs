@@ -63,7 +63,7 @@ fn refuse_other_binaries(endpoint: &Endpoint, mine: &Config) -> anyhow::Result<(
     ] {
         if theirs != ours {
             bail!(
-                "the running Ochre (pid {}) has {var} {}, but this command has {}; stop it or                  run with the same {var}",
+                "the running Ochre (pid {}) has {var} {}, but this command has {}; stop it or run with the same {var}",
                 endpoint.pid,
                 show(theirs),
                 show(ours)

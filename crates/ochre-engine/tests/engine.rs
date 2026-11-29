@@ -669,3 +669,78 @@ async fn a_new_worktree_branch_is_named_from_the_first_message() {
     assert_eq!(branch, want);
     e.ochre.wait(&thread, WAIT).await.unwrap();
 }
+
+#[tokio::test]
+async fn picking_a_branch_from_another_worktree_moves_the_thread_there_and_back() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let side_dir = tempfile::tempdir().unwrap();
+    let side = side_dir.path().join("side");
+    git(
+        &e.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            side.to_str().unwrap(),
+        ],
+    );
+
+    let picked = e
+        .ochre
+        .switch_ref(&e.project, Some(&thread), None, "side", false)
+        .await
+        .unwrap();
+    assert_eq!(picked.branch, "side");
+    let moved = e
+        .ochre
+        .read_thread(&thread)
+        .unwrap()
+        .summary
+        .thread
+        .worktree
+        .unwrap();
+    assert!(ochre_engine::git::same_folder(
+        Path::new(&moved.path),
+        &side
+    ));
+    assert_eq!(moved.branch, "side");
+    // The session restarts in the new folder and the conversation carries on.
+    assert_eq!(e.send(&thread, "again").await, ThreadActivity::Idle);
+    assert!(e.last_text(&thread).starts_with("echo: again"));
+
+    let default = e
+        .ochre
+        .refs(&e.project, Some(&thread), None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.default && !r.remote)
+        .unwrap()
+        .name;
+    let back = e
+        .ochre
+        .switch_ref(&e.project, Some(&thread), None, &default, false)
+        .await
+        .unwrap();
+    assert_eq!(back.worktree_path, None);
+    assert!(
+        e.ochre
+            .read_thread(&thread)
+            .unwrap()
+            .summary
+            .thread
+            .worktree
+            .is_none()
+    );
+
+    // A draft listing from a folder that is no worktree of the project is refused.
+    assert!(
+        e.ochre
+            .refs(&e.project, None, Some(side_dir.path().to_str().unwrap()))
+            .await
+            .is_err()
+    );
+}

@@ -94,6 +94,7 @@ pub fn definitions() -> Vec<Value> {
                 "worktree": { "type": "boolean", "description": "Work in a new git worktree instead of the project checkout" },
                 "base_ref": { "type": "string", "description": "With worktree: ref to branch from (default: current branch)" },
                 "start_from_origin": { "type": "boolean", "description": "With worktree: fetch the base branch's remote and start from it" },
+                "worktree_path": { "type": "string", "description": "With worktree: work in this existing worktree of the project instead of creating one" },
                 "branch": { "type": "string", "description": "With worktree: branch name (default: a temporary ochre/<hex>)" },
                 "permission_mode": { "type": "string", "enum": ["supervised", "accept-edits", "full-access", "plan"], "description": "Defaults to the user's default; prefer supervised" },
             }),
@@ -133,12 +134,16 @@ pub fn definitions() -> Vec<Value> {
             "git_refs",
             "List the branches of a project's folder, or of a thread's worktree or folder: name, remote, current, default, and the other worktree a branch is checked out in.",
             true,
-            json!({ "project_id": { "type": "string" }, "thread_id": thread }),
+            json!({
+                "project_id": { "type": "string" },
+                "thread_id": thread,
+                "worktree_path": { "type": "string", "description": "Without a thread: an existing worktree of the project to list from" }
+            }),
             &["project_id"],
         ),
         tool(
             "git_switch_ref",
-            "Check out a branch in a project's folder or a thread's worktree or folder (a remote branch checks out its local twin). With `create`, make the branch at HEAD first. Refused while the thread is working.",
+            "Pick a branch as T3's branch picker does: a branch checked out in another worktree moves the thread into that worktree; the default branch picked from a worktree returns the thread to the project folder; any other branch is checked out where the thread works (a remote branch as its local twin). With `create`, make the branch at HEAD first. Refused while the thread is working. Returns the branch and the worktree the thread now works in.",
             false,
             json!({
                 "project_id": { "type": "string" },
@@ -346,6 +351,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         base_ref: args["base_ref"].as_str().map(str::to_owned),
                         branch: args["branch"].as_str().map(str::to_owned),
                         start_from_origin: args["start_from_origin"].as_bool().unwrap_or(false),
+                        path: args["worktree_path"].as_str().map(str::to_owned),
                     });
             let (thread_id, turn_id) = ochre.launch_thread_in(launch, worktree).await?;
             json!({ "thread_id": thread_id, "turn_id": turn_id })
@@ -388,21 +394,26 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         "git_refs" => {
             let thread = args["thread_id"].as_str().map(ThreadId::from);
             let refs = ochre
-                .refs(&str_arg(args, "project_id")?.into(), thread.as_ref())
+                .refs(
+                    &str_arg(args, "project_id")?.into(),
+                    thread.as_ref(),
+                    args["worktree_path"].as_str(),
+                )
                 .await?;
             json!({ "refs": refs })
         }
         "git_switch_ref" => {
             let thread = args["thread_id"].as_str().map(ThreadId::from);
-            let branch = ochre
+            let selection = ochre
                 .switch_ref(
                     &str_arg(args, "project_id")?.into(),
                     thread.as_ref(),
+                    None,
                     str_arg(args, "ref")?,
                     args["create"].as_bool().unwrap_or(false),
                 )
                 .await?;
-            json!({ "branch": branch })
+            serde_json::to_value(selection).unwrap_or_default()
         }
         "thread_resume_queue" => {
             ochre

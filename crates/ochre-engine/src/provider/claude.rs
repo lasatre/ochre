@@ -697,7 +697,68 @@ struct Proc {
     stderr_tail: std::sync::Arc<std::sync::Mutex<VecDeque<String>>>,
 }
 
+/// Claude's folder name for a project under `<config>/projects`: every character outside
+/// `[A-Za-z0-9]` becomes `-` (`C:\src\app` -> `C--src-app`).
+fn project_dir_name(cwd: &std::path::Path) -> String {
+    cwd.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// Claude keeps a conversation under the folder of the cwd it ran in and `--resume` looks only
+/// there, so a thread that moved to another worktree would lose its conversation. Copies
+/// `<id>.jsonl` from whichever project folder holds it into the new cwd's folder. Returns
+/// whether it copied.
+fn carry_transcript(
+    config_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    session_id: &str,
+) -> std::io::Result<bool> {
+    let file = format!("{session_id}.jsonl");
+    let projects = config_dir.join("projects");
+    let target = projects.join(project_dir_name(cwd));
+    if target.join(&file).exists() {
+        return Ok(false);
+    }
+    let Ok(entries) = std::fs::read_dir(&projects) else {
+        return Ok(false);
+    };
+    for entry in entries.flatten() {
+        let source = entry.path().join(&file);
+        if source.is_file() {
+            std::fs::create_dir_all(&target)?;
+            std::fs::copy(&source, target.join(&file))?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Where Claude Code keeps its state: `CLAUDE_CONFIG_DIR` (the instance's, then ours), else
+/// `~/.claude`.
+fn claude_config_dir(config: &SessionConfig) -> Option<std::path::PathBuf> {
+    config
+        .env
+        .iter()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(Into::into))
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|h| std::path::PathBuf::from(h).join(".claude"))
+        })
+}
+
 fn start(config: &SessionConfig) -> std::io::Result<Proc> {
+    if let (Some(id), Some(dir)) = (&config.resume, claude_config_dir(config)) {
+        match carry_transcript(&dir, &config.cwd, id) {
+            Ok(true) => tracing::info!(session = %id, "carried the conversation to the new folder"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!(error = %e, "could not carry the conversation"),
+        }
+    }
     let mut cmd = Command::new(&config.binary);
     cmd.args(args(config))
         .args(&config.extra_args)
@@ -926,6 +987,34 @@ async fn run(
     }
     let message = "The session stopped.".to_owned();
     fail_all(&mut queue, &mut tr, message);
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    #[test]
+    fn a_moved_thread_finds_its_conversation_in_the_new_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("projects").join("C--src-app");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("s1.jsonl"), "{}").unwrap();
+        let cwd = std::path::Path::new(r"C:\wt\app.fix");
+        assert_eq!(project_dir_name(cwd), "C--wt-app-fix");
+        assert!(carry_transcript(dir.path(), cwd, "s1").unwrap());
+        let moved = dir
+            .path()
+            .join("projects")
+            .join("C--wt-app-fix")
+            .join("s1.jsonl");
+        assert_eq!(std::fs::read_to_string(moved).unwrap(), "{}");
+        assert!(
+            !carry_transcript(dir.path(), cwd, "s1").unwrap(),
+            "already there"
+        );
+        assert!(!carry_transcript(dir.path(), cwd, "missing").unwrap());
+    }
 }
 
 #[cfg(test)]

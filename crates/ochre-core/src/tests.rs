@@ -733,3 +733,26 @@ fn worktree_branch_follows_renames_and_needs_a_worktree() {
         "no-op"
     );
 }
+
+#[test]
+fn a_thread_moves_between_worktrees_only_when_idle() {
+    let (mut s, t) = setup();
+    let wt = WorktreeRef {
+        path: "C:/wt/fix".into(),
+        branch: "fix".into(),
+        base_ref: "main".into(),
+    };
+    let set = |w: Option<WorktreeRef>| Command::SetThreadWorktree {
+        thread_id: t.clone(),
+        worktree: w,
+    };
+    let d = run(&mut s, set(Some(wt.clone())));
+    assert!(matches!(&d.effects[..], [Effect::StopSession { .. }]));
+    assert_eq!(s.thread_cwd(&t).as_deref(), Some("C:/wt/fix"));
+    assert!(run(&mut s, set(Some(wt))).events.is_empty(), "no-op");
+    send(&mut s, &t);
+    assert!(matches!(
+        decide(&s, &set(None), 1),
+        Err(CommandError::Conflict(_))
+    ));
+}
