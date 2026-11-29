@@ -182,13 +182,13 @@ mod tests {
             "three".into(),
         ]);
         assert_eq!(entries, ["one", "two", "three"]);
-        let (p, t) = step(&entries, None, true).unwrap();
+        let (p, t) = step(&entries, None, true).expect("a step");
         assert_eq!((p, t.as_str()), (Some(0), "three"));
-        let (p, t) = step(&entries, p, true).unwrap();
+        let (p, t) = step(&entries, p, true).expect("a step");
         assert_eq!((p, t.as_str()), (Some(1), "two"));
-        let (p, _) = step(&entries, Some(2), true).unwrap();
+        let (p, _) = step(&entries, Some(2), true).expect("a step");
         assert_eq!(p, Some(2), "stops at the oldest");
-        let (p, t) = step(&entries, Some(0), false).unwrap();
+        let (p, t) = step(&entries, Some(0), false).expect("a step");
         assert_eq!((p, t.as_str()), (None, ""));
         assert!(step(&entries, None, false).is_none());
     }
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn drafts_and_stash_persist() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().expect("temp dir");
         let mut m = ComposerMemory::open(dir.path());
         m.set_draft("t1", "half a thought");
         assert!(m.stash("later", 5));
@@ -216,7 +216,7 @@ mod tests {
         let mut m2 = m2;
         m2.set_draft("t1", "  ");
         let id = m2.stash[0].id.clone();
-        assert_eq!(m2.take_stashed(&id).unwrap().prompt, "later");
+        assert_eq!(m2.take_stashed(&id).expect("stashed").prompt, "later");
         let m3 = ComposerMemory::open(dir.path());
         assert!(m3.drafts.is_empty() && m3.stash.is_empty());
     }

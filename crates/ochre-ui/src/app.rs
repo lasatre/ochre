@@ -2442,6 +2442,12 @@ impl AppState {
     }
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::turn_signature;
@@ -2478,10 +2484,4 @@ mod tests {
         });
         assert_eq!(turn_signature(&turn).as_deref(), Some("before:after"));
     }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
 }
