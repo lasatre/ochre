@@ -751,3 +751,15 @@ fn start_from_remote_fetches_the_tracked_branch() {
     assert_eq!(fetch_worktree_base(&ws, "no-such").expect("fetch"), None);
     assert_eq!(fetch_worktree_base(&ws, "HEAD").expect("fetch"), None);
 }
+
+#[test]
+fn rename_from_a_temporary_branch_keeps_the_prefix_folder() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    // The temporary `ochre/<hex>` branch sits under `ochre/`; only a branch named `ochre`
+    // would block `ochre/fix-login`.
+    let wt = create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create");
+    let renamed = rename_branch(&wt.path, &generated_branch_name("fix login")).expect("rename");
+    assert_eq!(renamed, "ochre/fix-login");
+}

@@ -620,7 +620,7 @@ fn resolve_available_branch_name(repo: &Path, requested: &str) -> Result<String,
     let segments: Vec<&str> = requested.split('/').collect();
     // An ancestor ref blocks every suffix beneath it, so flatten to a sibling.
     let blocked_by_parent = (1..segments.len())
-        .any(|index| blocked.contains(&segments[..index].join("/").to_lowercase()));
+        .any(|index| lowercased.contains(&segments[..index].join("/").to_lowercase()));
     let desired = if blocked_by_parent {
         segments.join("-")
     } else {
