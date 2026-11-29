@@ -624,6 +624,7 @@ struct Proc {
 fn start(config: &SessionConfig, args: &[String]) -> std::io::Result<Proc> {
     let mut cmd = Command::new(&config.binary);
     cmd.args(args)
+        .args(&config.extra_args)
         .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(&config.cwd)
         .stdin(Stdio::piped())
@@ -882,6 +883,7 @@ mod tests {
             // ACP v1 has no session fork; the flag changes nothing on the wire.
             fork: false,
             env: vec![],
+            extra_args: vec![],
             binary: "opencode".into(),
         }
     }

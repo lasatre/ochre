@@ -414,6 +414,8 @@ struct Proc {
 fn start(config: &SessionConfig) -> std::io::Result<Proc> {
     let mut cmd = Command::new(&config.binary);
     cmd.args(args(config))
+        .args(&config.extra_args)
+        .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(&config.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -743,6 +745,7 @@ mod tests {
             resume_at: None,
             fork: false,
             env: vec![],
+            extra_args: vec![],
             binary: "claude".into(),
         };
         let a = args(&c).join(" ");

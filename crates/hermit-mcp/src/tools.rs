@@ -153,6 +153,13 @@ pub fn definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "provider_status",
+            "Which agent CLIs are installed and enabled (passive `--version` check; cached unless refresh).",
+            true,
+            json!({ "refresh": { "type": "boolean", "default": false } }),
+            &[],
+        ),
+        tool(
             "thread_delete",
             "Delete a thread and its history. Cannot be undone; ask the user first.",
             false,
@@ -337,6 +344,14 @@ pub async fn call(hermit: &Hermit, name: &str, args: &Value) -> Result<Value, To
         "import_t3" => {
             let path = args["path"].as_str().map(std::path::PathBuf::from);
             serde_json::to_value(hermit.import_t3(path).await?)?
+        }
+        "provider_status" => {
+            let refresh = args["refresh"].as_bool().unwrap_or(false);
+            let mut providers = vec![];
+            for kind in ProviderKind::SUPPORTED {
+                providers.push(hermit.provider_status(kind, refresh).await);
+            }
+            json!({ "providers": providers })
         }
         "thread_delete" => {
             hermit

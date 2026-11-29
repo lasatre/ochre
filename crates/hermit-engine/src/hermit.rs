@@ -55,6 +55,29 @@ pub enum Update {
     Terminal { thread_id: ThreadId },
 }
 
+struct LaunchSpec {
+    enabled: bool,
+    binary: PathBuf,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+/// A provider CLI's health, from [`Hermit::provider_status`].
+#[derive(Clone, Debug, Serialize)]
+pub struct ProviderStatus {
+    pub provider: ProviderKind,
+    pub enabled: bool,
+    /// Hermit has an adapter for it.
+    pub supported: bool,
+    pub installed: bool,
+    pub version: Option<String>,
+    /// The executable that would be launched.
+    pub binary: String,
+    /// Why it is not ready, when it is not.
+    pub message: Option<String>,
+    pub checked_at: Millis,
+}
+
 /// A worktree to create for a new thread.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct NewWorktree {
@@ -125,6 +148,7 @@ struct Inner {
     updates: broadcast::Sender<Update>,
     sessions: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<SessionInput>>>,
     terminals: Mutex<HashMap<ThreadId, Arc<hermit_terminal::Terminal>>>,
+    provider_status: Mutex<HashMap<ProviderKind, ProviderStatus>>,
     outputs: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
     settings: RwLock<crate::settings::Settings>,
 }
@@ -153,6 +177,7 @@ impl Hermit {
                 updates: broadcast::channel(4096).0,
                 sessions: Mutex::new(HashMap::new()),
                 terminals: Mutex::new(HashMap::new()),
+                provider_status: Mutex::new(HashMap::new()),
                 outputs,
             }),
         };
@@ -307,23 +332,17 @@ impl Hermit {
         } else {
             PermissionMode::Supervised
         };
-        let binary = match thread.provider {
-            ProviderKind::ClaudeCode => self
-                .inner
-                .config
-                .claude_binary
-                .clone()
-                .unwrap_or_else(|| "claude".into()),
-            ProviderKind::Codex => "codex".into(),
-            ProviderKind::OpenCode => self
-                .inner
-                .config
-                .opencode_binary
-                .clone()
-                .unwrap_or_else(|| "opencode".into()),
-        };
-        // A bare name is looked up on PATH with PATHEXT, so npm's `opencode.cmd` shims resolve.
-        let binary = which::which(&binary).unwrap_or(binary);
+        let launch = self.launch_spec(thread.provider);
+        if !launch.enabled {
+            return Err(format!(
+                "{} is turned off in Settings.",
+                thread.provider.label()
+            ));
+        }
+        let mut env: Vec<(String, String)> = launch.env;
+        if thread.provider == ProviderKind::OpenCode {
+            env.extend(provider::opencode_permission_env(permission_mode));
+        }
         provider::spawn(
             thread.provider,
             SessionConfig {
@@ -334,13 +353,9 @@ impl Hermit {
                 resume: thread.provider_session_id.clone(),
                 resume_at: thread.provider_resume_at.clone(),
                 fork: thread.provider_fork,
-                env: match thread.provider {
-                    ProviderKind::OpenCode => provider::opencode_permission_env(permission_mode)
-                        .into_iter()
-                        .collect(),
-                    _ => vec![],
-                },
-                binary,
+                env,
+                extra_args: launch.args,
+                binary: launch.binary,
             },
             self.inner.outputs.clone(),
         )
@@ -468,6 +483,13 @@ impl Hermit {
         args: LaunchThread,
         worktree: Option<NewWorktree>,
     ) -> Result<(ThreadId, Option<TurnId>), HermitError> {
+        if !self.settings().provider(args.provider).enabled {
+            return Err(CommandError::Invalid(format!(
+                "{} is turned off in Settings",
+                args.provider.label()
+            ))
+            .into());
+        }
         let worktree = match worktree {
             None => None,
             Some(w) => Some(self.create_worktree(&args.project_id, w).await?),
@@ -852,6 +874,101 @@ impl Hermit {
             items: after.3 - before.3,
             skipped_in_source,
         })
+    }
+
+    /// How a provider's CLI is launched: Settings first, then the `HERMIT_*_BIN` overrides,
+    /// then the plain name on PATH (with PATHEXT, so npm `.cmd` shims resolve).
+    fn launch_spec(&self, kind: ProviderKind) -> LaunchSpec {
+        let p = self.settings().provider(kind);
+        let fallback = match kind {
+            ProviderKind::ClaudeCode => self.inner.config.claude_binary.clone(),
+            ProviderKind::OpenCode => self.inner.config.opencode_binary.clone(),
+            ProviderKind::Codex => None,
+        };
+        let name = match kind {
+            ProviderKind::ClaudeCode => "claude",
+            ProviderKind::OpenCode => "opencode",
+            ProviderKind::Codex => "codex",
+        };
+        let binary = p.binary.or(fallback).unwrap_or_else(|| name.into());
+        let binary = which::which(&binary).unwrap_or(binary);
+        LaunchSpec {
+            enabled: p.enabled,
+            binary,
+            args: p.args,
+            env: p.env.into_iter().collect(),
+        }
+    }
+
+    /// Whether a provider's CLI is installed and runs, from a passive `--version` check (no
+    /// session, no MCP servers, no login flow). Cached until `refresh`.
+    pub async fn provider_status(&self, kind: ProviderKind, refresh: bool) -> ProviderStatus {
+        if !refresh
+            && let Some(s) = self
+                .inner
+                .provider_status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&kind)
+        {
+            return s.clone();
+        }
+        let spec = self.launch_spec(kind);
+        let mut status = ProviderStatus {
+            provider: kind,
+            enabled: spec.enabled,
+            supported: ProviderKind::SUPPORTED.contains(&kind),
+            installed: false,
+            version: None,
+            binary: spec.binary.display().to_string(),
+            message: None,
+            checked_at: provider::now_ms(),
+        };
+        let mut cmd = tokio::process::Command::new(&spec.binary);
+        cmd.arg("--version")
+            .envs(spec.env)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+            Err(_) => {
+                status.installed = true;
+                status.message = Some("It is installed but `--version` timed out.".into());
+            }
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                status.message = Some(format!(
+                    "`{}` was not found. Install it or set its path.",
+                    status.binary
+                ));
+            }
+            Ok(Err(e)) => status.message = Some(format!("It could not be started: {e}")),
+            Ok(Ok(out)) => {
+                status.installed = true;
+                let text = String::from_utf8_lossy(&out.stdout);
+                let version = text
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().to_owned());
+                if out.status.success() {
+                    status.version = version;
+                } else {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    status.message = Some(format!("`--version` failed: {}", err.trim()));
+                }
+            }
+        }
+        if !status.enabled {
+            status
+                .message
+                .get_or_insert_with(|| "Turned off in Settings.".into());
+        }
+        self.inner
+            .provider_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(kind, status.clone());
+        status
     }
 
     pub fn settings(&self) -> crate::settings::Settings {

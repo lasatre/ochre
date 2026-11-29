@@ -4,6 +4,7 @@
 
 use hermit_core::{PermissionMode, ProviderKind};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,6 +18,38 @@ pub struct Settings {
     pub worktrees_dir: Option<PathBuf>,
     /// Posts a short notice when a thread finishes or needs a response (ADR-012).
     pub webhook: Option<Webhook>,
+    /// How each provider's CLI is launched (T3's provider instance settings).
+    pub providers: BTreeMap<ProviderKind, ProviderSettings>,
+}
+
+/// One provider's launch settings. Missing entries mean the defaults.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderSettings {
+    pub enabled: bool,
+    /// The executable; looked up on PATH when `None`.
+    pub binary: Option<PathBuf>,
+    /// Extra arguments appended to every launch.
+    pub args: Vec<String>,
+    /// Extra environment for the CLI, e.g. `CLAUDE_CONFIG_DIR` for a second Claude account.
+    pub env: BTreeMap<String, String>,
+}
+
+impl Default for ProviderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            binary: None,
+            args: vec![],
+            env: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn provider(&self, kind: ProviderKind) -> ProviderSettings {
+        self.providers.get(&kind).cloned().unwrap_or_default()
+    }
 }
 
 impl Default for Settings {
@@ -27,6 +60,7 @@ impl Default for Settings {
             default_permission_mode: PermissionMode::Supervised,
             worktrees_dir: None,
             webhook: None,
+            providers: BTreeMap::new(),
         }
     }
 }

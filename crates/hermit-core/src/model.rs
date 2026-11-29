@@ -47,7 +47,7 @@ id_type!(TurnId);
 id_type!(ItemId);
 id_type!(RequestId);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderKind {
     ClaudeCode,

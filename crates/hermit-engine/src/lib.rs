@@ -11,8 +11,8 @@ pub mod settings;
 pub mod store;
 
 pub use hermit::{
-    Config, Hermit, HermitError, ImportSummary, LaunchThread, NewWorktree, ThreadSummary,
-    ThreadView, Update,
+    Config, Hermit, HermitError, ImportSummary, LaunchThread, NewWorktree, ProviderStatus,
+    ThreadSummary, ThreadView, Update,
 };
 pub use hermit_core as core;
 pub use hermit_git as git;

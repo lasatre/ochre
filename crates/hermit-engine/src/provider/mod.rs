@@ -49,6 +49,8 @@ pub struct SessionConfig {
     pub fork: bool,
     /// Extra environment for the provider process.
     pub env: Vec<(String, String)>,
+    /// Extra arguments appended after the adapter's own (from Settings).
+    pub extra_args: Vec<String>,
     pub binary: PathBuf,
 }
 

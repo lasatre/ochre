@@ -38,11 +38,23 @@ enum Cmd {
         path: Option<String>,
     },
     #[command(subcommand)]
+    Provider(ProviderCmd),
+    #[command(subcommand)]
     Project(ProjectCmd),
     #[command(subcommand)]
     Thread(ThreadCmd),
     #[command(subcommand)]
     Request(RequestCmd),
+}
+
+#[derive(Subcommand)]
+enum ProviderCmd {
+    /// Whether each agent CLI is installed, enabled and runs.
+    Status {
+        /// Check again instead of using the cached result.
+        #[arg(long)]
+        refresh: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -214,6 +226,10 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::ImportT3 { path } => (call("import_t3", json!({ "path": path })).await?, None),
+        Cmd::Provider(ProviderCmd::Status { refresh }) => (
+            call("provider_status", json!({ "refresh": refresh })).await?,
+            None,
+        ),
         Cmd::Project(ProjectCmd::List) => (call("project_list", json!({})).await?, None),
         Cmd::Project(ProjectCmd::Create { root, name }) => {
             let root = std::path::absolute(&root).with_context(|| root.clone())?;
