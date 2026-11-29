@@ -220,7 +220,13 @@ fn main() {
         session,
         lines: stdin.lock().lines(),
     };
-    emit(&json!({ "type": "system", "subtype": "init", "session_id": fake.session }));
+    emit(&json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": fake.session,
+        "slash_commands": ["compact", "init", "review", "context", "doc-writer"],
+        "skills": ["doc-writer"],
+    }));
     while let Some(Ok(line)) = fake.lines.next() {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
