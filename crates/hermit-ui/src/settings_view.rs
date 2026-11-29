@@ -4,14 +4,15 @@
 use std::time::Duration;
 
 use hermit_core::ProviderKind;
-use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, row, text};
+use hermit_engine::settings::{ChatWidth, ColorScheme};
+use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, Select, SelectAppearance, Switch, TextInput,
+    Button, ButtonVariant, ControlSize, Kit, Select, SelectAppearance, Slider, Switch, TextInput,
 };
 
 use crate::app::AppState;
-use crate::icons;
 use crate::labels::{permission_label, supported_modes};
+use crate::{icons, theme};
 
 const PAGE_WIDTH: f32 = 640.0;
 
@@ -38,6 +39,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     // T3 splits settings into sub-pages; a page taller than the window scrolls.
     let section = match PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]) {
         "General" => new_threads_section(state, kit, overlays),
+        "Appearance" => appearance_section(state, kit),
         "Notifications" => webhook_section(state, kit),
         "Providers" => providers_section(state, kit),
         "Connections" => connect_section(state, kit),
@@ -103,8 +105,9 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 5] = [
+pub(crate) const PAGES: [&str; 6] = [
     "General",
+    "Appearance",
     "Providers",
     "Notifications",
     "Connections",
@@ -682,6 +685,384 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
         ));
     }
     cards
+}
+
+// ---- Appearance (T3's AppearanceSettingsPanel) ----
+
+fn appearance_section(state: &AppState, kit: &Kit) -> El {
+    let a = &state.settings.appearance;
+    let schemes = [
+        (ColorScheme::System, "System"),
+        (ColorScheme::Light, "Light"),
+        (ColorScheme::Dark, "Dark"),
+    ];
+    let mut scheme_row = row().w_full().gap(12.0);
+    for (scheme, label) in schemes {
+        scheme_row = scheme_row.child(scheme_tile(state, kit, scheme, label));
+    }
+
+    let mut grid = col().w_full().gap(8.0);
+    for chunk in theme::themes().chunks(3) {
+        let mut line = row().w_full().gap(8.0);
+        for t in chunk {
+            line = line.child(theme_card(state, kit, t));
+        }
+        for _ in chunk.len()..3 {
+            line = line.child(el().grow(1.0).w(0.0));
+        }
+        grid = grid.child(line);
+    }
+
+    let contrast = a.contrast;
+    let contrast_control = row()
+        .gap(12.0)
+        .center_y()
+        .child(readout(kit, &format!("{contrast}%")))
+        .child(
+            Slider::new("appearance-contrast", f32::from(contrast))
+                .range(50.0..=200.0)
+                .step(5.0)
+                .label("Contrast")
+                .hide_label()
+                .width(208.0)
+                .on_change(|state: &mut AppState, value, done| {
+                    state.set_appearance(done, |a| a.contrast = value.round() as u16)
+                })
+                .build(kit),
+        );
+
+    let widths = [
+        (ChatWidth::Comfortable, "Comfortable"),
+        (ChatWidth::Wide, "Wide"),
+        (ChatWidth::Full, "Full"),
+    ];
+    let width_items: Vec<(String, String)> = widths
+        .iter()
+        .map(|(_, label)| (label.to_lowercase(), (*label).to_owned()))
+        .collect();
+    let current_width = widths
+        .iter()
+        .find(|(w, _)| *w == a.chat_width)
+        .map_or("Comfortable", |(_, label)| label);
+    let selected_width = current_width.to_lowercase();
+    let width_control = row()
+        .key("appearance-chat-width")
+        .role("button")
+        .label("Chat width")
+        .focusable(true)
+        .w(160.0)
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            tx.popup_menu(
+                rune::PopupMenu::picker(width_items.clone(), &selected_width),
+                "appearance-chat-width",
+                move |state: &mut AppState, picked, _| {
+                    let width = match picked {
+                        Some("wide") => ChatWidth::Wide,
+                        Some("full") => ChatWidth::Full,
+                        Some(_) => ChatWidth::Comfortable,
+                        None => return,
+                    };
+                    state.set_appearance(true, |a| a.chat_width = width);
+                },
+            );
+        })
+        .child(
+            text(current_width)
+                .font(kit.ty.ui)
+                .color(kit.c.text_base)
+                .grow(1.0),
+        )
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+
+    col()
+        .w_full()
+        .gap(24.0)
+        .child(group_title(kit, "Color scheme").child(scheme_row))
+        .child(group_title(kit, "Themes").child(grid))
+        .child(group_title(kit, "Interface").child(section_card(
+            kit,
+            vec![
+                settings_row(
+                    kit,
+                    "Contrast",
+                    Some("Adjust the contrast of colors and borders across the interface."),
+                    contrast_control,
+                ),
+                settings_row(
+                    kit,
+                    "Chat width",
+                    Some("Set how wide messages and the composer can grow on large screens."),
+                    width_control,
+                ),
+            ],
+        )))
+}
+
+fn group_title(kit: &Kit, title: &str) -> El {
+    col().w_full().gap(10.0).child(
+        text(title)
+            .font(TextStyle::new(16.0, 600.0).lh(24.0))
+            .color(kit.c.text_base)
+            .px(4.0),
+    )
+}
+
+/// T3's slider readout: a small mono chip.
+fn readout(kit: &Kit, value: &str) -> El {
+    el().min_w(48.0)
+        .px(8.0)
+        .py(4.0)
+        .center()
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_03)
+        .child(text(value).font(kit.ty.mono).color(kit.c.text_base))
+}
+
+/// A selectable card: the active one gets T3's focus ring.
+fn choice_card(kit: &Kit, key: String, label: &str, active: bool) -> El {
+    col()
+        .key(key)
+        .role("radio")
+        .label(label)
+        .focusable(true)
+        .grow(1.0)
+        .w(0.0)
+        .radius(kit.radius.xl)
+        .fill(if active {
+            kit.c.layer_03
+        } else {
+            kit.c.layer_01.alpha(0.6)
+        })
+        .border(
+            if active { 2.0 } else { 1.0 },
+            if active {
+                kit.c.border_focus
+            } else {
+                kit.c.border_base
+            },
+        )
+        .hover(kit.c.hover)
+}
+
+fn scheme_tile(state: &AppState, kit: &Kit, scheme: ColorScheme, label: &str) -> El {
+    let a = &state.settings.appearance;
+    let active = a.color_scheme == scheme;
+    let light = theme::roles(&a.light_theme, false);
+    let dark = theme::roles(&a.dark_theme, true);
+    let preview = match scheme {
+        ColorScheme::Light => wireframe(light, 1.0),
+        ColorScheme::Dark => wireframe(dark, 1.0),
+        ColorScheme::System => row()
+            .w_full()
+            .h_full()
+            .child(wireframe(light, 0.5))
+            .child(wireframe(dark, 0.5)),
+    };
+    choice_card(
+        kit,
+        format!("appearance-scheme-{}", label.to_lowercase()),
+        label,
+        active,
+    )
+    .padding(8.0)
+    .gap(6.0)
+    .on_press(move |state: &mut AppState| state.set_appearance(true, |a| a.color_scheme = scheme))
+    .child(
+        row()
+            .w_full()
+            .h(120.0)
+            .clip_rounded(kit.radius.lg)
+            .child(preview),
+    )
+    .child(
+        row()
+            .w_full()
+            .justify_center()
+            .child(text(label).font(kit.ty.small_medium).color(if active {
+                kit.c.text_base
+            } else {
+                kit.c.text_muted
+            })),
+    )
+}
+
+/// `ThemeWireframe`: a tiny app (sidebar, messages, composer) in a theme's colors. `share` is
+/// how much of the tile it fills (half each for System).
+fn wireframe(r: &theme::Roles, share: f32) -> El {
+    let bar = |w: f32, c: Color| el().w(w).h(5.0).radius(3.0).fill(c);
+    let sidebar = col()
+        .w(if share < 1.0 { 22.0 } else { 40.0 })
+        .h_full()
+        .padding(6.0)
+        .gap(5.0)
+        .fill(r.get("sidebar"))
+        .child(el().w_full().h(8.0).radius(4.0).fill(r.get("surface")))
+        .child(
+            el().w_full()
+                .h(5.0)
+                .radius(3.0)
+                .fill(r.get("sidebarRowActive")),
+        )
+        .child(
+            el().w_full()
+                .h(5.0)
+                .radius(3.0)
+                .fill(r.get("sidebarRowActive")),
+        );
+    let canvas = col()
+        .grow(1.0)
+        .w(0.0)
+        .h_full()
+        .padding(8.0)
+        .gap(6.0)
+        .fill(r.get("canvas"))
+        .child(
+            row().w_full().child(el().grow(1.0)).child(
+                el().w(36.0)
+                    .h(10.0)
+                    .radius(5.0)
+                    .fill(r.get("messageSurface")),
+            ),
+        )
+        .child(bar(44.0, r.get("textMuted").alpha(0.4)))
+        .child(bar(30.0, r.get("textMuted").alpha(0.4)))
+        .child(el().grow(1.0))
+        .child(
+            row()
+                .w_full()
+                .h(16.0)
+                .px(4.0)
+                .center_y()
+                .radius(5.0)
+                .fill(r.get("surface"))
+                .border(1.0, r.get("border"))
+                .child(el().grow(1.0))
+                .child(el().size(7.0, 7.0).radius(4.0).fill(r.get("messageAction"))),
+        );
+    row()
+        .grow(share)
+        .w(0.0)
+        .h_full()
+        .clip_rounded(0.0)
+        .child(sidebar)
+        .child(canvas)
+}
+
+fn theme_card(state: &AppState, kit: &Kit, t: &'static theme::Theme) -> El {
+    let a = &state.settings.appearance;
+    let light_on = a.light_theme == t.id;
+    let dark_on = a.dark_theme == t.id;
+    let id = t.id.clone();
+    let circles = row()
+        .w_full()
+        .h(88.0)
+        .gap(18.0)
+        .center()
+        .child(preview_circle(kit, t, false, light_on))
+        .child(preview_circle(kit, t, true, dark_on));
+    choice_card(
+        kit,
+        format!("theme-{}", t.id),
+        &t.label,
+        light_on && dark_on,
+    )
+    .on_press(move |state: &mut AppState| {
+        let id = id.clone();
+        state.set_appearance(true, move |a| {
+            a.light_theme = id.clone();
+            a.dark_theme = id;
+        })
+    })
+    .child(circles)
+    .child(
+        text(t.label.clone())
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base)
+            .px(12.0)
+            .pb(12.0),
+    )
+}
+
+/// `ThemePreviewCircles`: the canvas nudged toward white or near-black, with the accent and
+/// action colors glowing from opposite corners. Pressing one picks the theme for that half only.
+fn preview_circle(kit: &Kit, t: &'static theme::Theme, dark: bool, on: bool) -> El {
+    const SIZE: f32 = 56.0;
+    let r = if dark { &t.dark } else { &t.light };
+    let target = if dark {
+        theme::color("#09090b")
+    } else {
+        Color::WHITE
+    };
+    let base = theme::mix_oklab(r.get("canvas"), target, 0.2);
+    let accent = r.get("accent");
+    let action = r.get("messageAction");
+    let (accent_at, action_at) = if dark {
+        ([0.28, 0.78], [0.82, 0.18])
+    } else {
+        ([0.72, 0.22], [0.18, 0.82])
+    };
+    let reach = SIZE * 1.1;
+    let glow = el()
+        .size(SIZE, SIZE)
+        .radius(SIZE / 2.0)
+        .fill(base)
+        .radial_gradient(
+            accent_at,
+            reach,
+            [
+                (0.0, accent),
+                (0.28, accent.alpha(if dark { 0.62 } else { 0.72 })),
+                (0.58, accent.alpha(0.0)),
+            ],
+        )
+        .child(
+            el().absolute(0.0, 0.0)
+                .size(SIZE, SIZE)
+                .radius(SIZE / 2.0)
+                .radial_gradient(
+                    action_at,
+                    reach,
+                    [(0.0, action.alpha(0.45)), (0.55, action.alpha(0.0))],
+                ),
+        );
+    let id = t.id.clone();
+    let half = if dark { "dark" } else { "light" };
+    let label = format!("Use {} for {half} mode", t.label);
+    el().key(format!("theme-{}-{half}", t.id))
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .focusable(true)
+        .size(SIZE + 8.0, SIZE + 8.0)
+        .center()
+        .radius((SIZE + 8.0) / 2.0)
+        .border(
+            2.0,
+            if on {
+                kit.c.border_focus
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .on_press(move |state: &mut AppState| {
+            let id = id.clone();
+            state.set_appearance(true, move |a| {
+                if dark {
+                    a.dark_theme = id;
+                } else {
+                    a.light_theme = id;
+                }
+            })
+        })
+        .child(glow)
 }
 
 #[cfg(test)]

@@ -126,6 +126,8 @@ pub(crate) struct AppState {
     pub(crate) back: Vec<Location>,
     pub(crate) forward: Vec<Location>,
     pub(crate) sidebar_hidden: bool,
+    /// The sidebar's project filter (T3's project scope); `None` shows every project.
+    pub(crate) project_scope: Option<ProjectId>,
     pub(crate) hermit: Hermit,
     rt: Handle,
     sender: Sender<Incoming>,
@@ -205,6 +207,7 @@ impl AppState {
             back: Vec::new(),
             forward: Vec::new(),
             sidebar_hidden: false,
+            project_scope: None,
             hermit,
             rt,
             sender,
@@ -1314,6 +1317,18 @@ impl AppState {
         }
     }
 
+    /// Changes an appearance setting; `save` writes it out (sliders save when released).
+    pub(crate) fn set_appearance(
+        &mut self,
+        save: bool,
+        change: impl FnOnce(&mut hermit_engine::settings::Appearance),
+    ) {
+        change(&mut self.settings.appearance);
+        if save {
+            self.save_settings();
+        }
+    }
+
     pub(crate) fn set_default_provider(&mut self, kind: ProviderKind) {
         self.settings.default_provider = kind;
         if !hermit_engine::provider::capabilities(kind)
@@ -1610,7 +1625,9 @@ impl AppState {
         }
         // T3's default keybindings (packages/shared/src/keybindings.ts), registered only where
         // Hermit has the feature.
-        let terminal_focus = tx.focused().is_some_and(|key| key.ends_with("terminal-input"));
+        let terminal_focus = tx
+            .focused()
+            .is_some_and(|key| key.ends_with("terminal-input"));
         if event.mods.ctrl || event.mods.cmd {
             let character = match &event.key {
                 RuneKey::Text(text) => text.chars().next(),

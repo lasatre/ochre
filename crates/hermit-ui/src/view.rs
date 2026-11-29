@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermit_core::{
     Item, ItemId, ItemKind, Millis, PermissionMode, Project, ProjectId, Request, RequestDecision,
-    RequestKind, ThreadActivity, ThreadId, TurnId,
+    RequestKind, ThreadActivity, TurnId,
 };
 use hermit_engine::{ThreadSummary, ThreadView};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, TextStyle, Tx, col, el, row, text};
@@ -16,11 +16,9 @@ use rune_kit::{
 use crate::app::AppState;
 use crate::{diff_view, icons, terminal_view, theme};
 
-const CHAT_WIDTH: f32 = 900.0;
-const RECENT_THREAD_LIMIT: usize = 12;
-
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
-    let kit = theme::t3(cx.system_dark());
+    let look = theme::look(&state.settings.appearance, cx.system_dark());
+    let kit = look.kit.clone();
     let mut root = row()
         .w_full()
         .h_full()
@@ -34,7 +32,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 state.paste_terminal(source);
             }
         })
-        .children((!state.sidebar_hidden).then(|| sidebar(state, &kit)));
+        .children((!state.sidebar_hidden).then(|| crate::sidebar::sidebar(state, &look)));
     let mut overlays = Vec::new();
     root = if state.settings_open {
         root.child(crate::settings_view::settings_page(
@@ -54,7 +52,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     rune_kit::root(root, overlays)
 }
 
-fn glyph(icon: &'static Icon, size: f32, color: Color) -> El {
+pub(crate) fn glyph(icon: &'static Icon, size: f32, color: Color) -> El {
     rune::icon(icon, size).color(color)
 }
 
@@ -83,27 +81,6 @@ fn icon_action_tx(
         .hover(kit.c.hover)
         .on_press_tx(on_press)
         .child(glyph(icon, 15.0, kit.c.icon_muted))
-}
-
-fn quiet_icon(icon: &'static Icon, label: &'static str, kit: &Kit) -> El {
-    el().role("img")
-        .label(label)
-        .size(26.0, 28.0)
-        .center()
-        .child(glyph(icon, 14.0, kit.c.icon_faint))
-}
-
-fn nav_button(
-    icon: &'static Icon,
-    label: &'static str,
-    disabled: bool,
-    kit: &Kit,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    if disabled {
-        return quiet_icon(icon, label, kit);
-    }
-    icon_action_tx(icon, label, kit, on_press)
 }
 
 fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
@@ -160,507 +137,16 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .build(kit, overlays);
 }
 
-fn sidebar(state: &AppState, kit: &Kit) -> El {
-    let now = now_millis();
-    let query = state.search.text.trim().to_lowercase();
-    let mut visible = Vec::new();
-    for summary in &state.threads {
-        let Some(project) = state
-            .projects
-            .iter()
-            .find(|project| project.id == summary.thread.project_id)
-        else {
-            continue;
-        };
-        if !query.is_empty()
-            && !summary.thread.title.to_lowercase().contains(&query)
-            && !project.name.to_lowercase().contains(&query)
-        {
-            continue;
-        }
-        visible.push((summary.clone(), project.clone()));
-    }
-
-    let mut rows = Vec::new();
-    if query.is_empty() {
-        rows.extend(
-            visible
-                .iter()
-                .filter(|(summary, _)| summary.activity == ThreadActivity::Idle)
-                .take(RECENT_THREAD_LIMIT)
-                .cloned()
-                .map(|(summary, project)| SidebarRow::thread(summary, project)),
-        );
-        let working: Vec<_> = visible
-            .iter()
-            .filter(|(summary, _)| summary.activity != ThreadActivity::Idle)
-            .cloned()
-            .collect();
-        if !working.is_empty() {
-            rows.push(SidebarRow::Section {
-                kind: SectionKind::Working,
-                count: working.len(),
-            });
-            if state.expanded.contains("sidebar-working") {
-                rows.extend(
-                    working
-                        .into_iter()
-                        .map(|(summary, project)| SidebarRow::thread(summary, project)),
-                );
-            }
-        }
-        let settled: Vec<_> = visible
-            .iter()
-            .filter(|(summary, _)| summary.activity == ThreadActivity::Idle)
-            .skip(RECENT_THREAD_LIMIT)
-            .cloned()
-            .collect();
-        if !settled.is_empty() {
-            rows.push(SidebarRow::Section {
-                kind: SectionKind::Settled,
-                count: settled.len(),
-            });
-            if state.expanded.contains("sidebar-settled") {
-                rows.extend(
-                    settled
-                        .into_iter()
-                        .map(|(summary, project)| SidebarRow::thread(summary, project)),
-                );
-            }
-        }
-    } else {
-        rows.extend(
-            visible
-                .into_iter()
-                .map(|(summary, project)| SidebarRow::thread(summary, project)),
-        );
-    }
-    let archived: Vec<_> = state
-        .archived
-        .iter()
-        .filter_map(|summary| {
-            let project = state
-                .projects
-                .iter()
-                .find(|p| p.id == summary.thread.project_id)?;
-            let hit = query.is_empty()
-                || summary.thread.title.to_lowercase().contains(&query)
-                || project.name.to_lowercase().contains(&query);
-            hit.then(|| (summary.clone(), project.clone()))
-        })
-        .collect();
-    if !archived.is_empty() {
-        rows.push(SidebarRow::Section {
-            kind: SectionKind::Archived,
-            count: archived.len(),
-        });
-        if state.expanded.contains("sidebar-archived") {
-            rows.extend(
-                archived
-                    .into_iter()
-                    .map(|(summary, project)| SidebarRow::thread(summary, project)),
-            );
-        }
-    }
-
-    let rows_empty = rows.is_empty();
-    let rows = Rc::new(rows);
-    let key_rows = rows.clone();
-    let selected = state.selected.clone();
-    let expanded = state.expanded.clone();
-    let list_kit = kit.clone();
-    let list = col().w_full().growth(GrowthSpec::default()).virtual_rows(
-        rows.len(),
-        68.0,
-        move |_: &AppState, index| key_rows[index].key().into(),
-        move |state: &AppState, index| {
-            rows[index].render(state, selected.as_ref(), &expanded, now, &list_kit)
-        },
-    );
-    let viewport = col()
-        .key("sidebar-scroll")
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(list)
-        .scroll_bar(kit);
-
-    let mut content = col()
-        .w(224.0)
-        .h_full()
-        .min_h(0.0)
-        .fill(kit.c.layer_01)
-        .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
-        .child(
-            row()
-                .w_full()
-                .h(44.0)
-                .px(10.0)
-                .gap(3.0)
-                .center_y()
-                .child(icon_action(&icons::SIDEBAR, "Hide sidebar (Ctrl+B)", kit, |state| {
-                    state.sidebar_hidden = true
-                }))
-                .child(text("Hermit").font(kit.ty.ui_medium).color(kit.c.text_base))
-                .child(el().grow(1.0))
-                .child(nav_button(&icons::ARROW_LEFT, "Back", state.back.is_empty(), kit, |s, tx| s.go_back(tx)))
-                .child(nav_button(&icons::ARROW_RIGHT, "Forward", state.forward.is_empty(), kit, |s, tx| s.go_forward(tx))),
-        )
-        .child(
-            row()
-                .w_full()
-                .h(38.0)
-                .px(8.0)
-                .gap(2.0)
-                .center_y()
-                .child(glyph(&icons::SEARCH, 15.0, kit.c.icon_muted))
-                .child(
-                    col().grow(1.0).shrink().min_w(0.0).child(
-                        TextArea::new(&state.search)
-                            .label("Search threads")
-                            .placeholder("Search")
-                            .plain()
-                            .width(None)
-                            .auto_grow(1, 1)
-                            .on_edit(|state: &mut AppState| &mut state.search)
-                            .on_key(|_: &mut AppState, event, _| matches!(event.key, Key::Enter))
-                            .build(kit),
-                    ),
-                )
-                .child(quiet_icon(&icons::FILTER, "Filter threads", kit))
-                .child(icon_action(
-                    &icons::FOLDER_PLUS,
-                    "Add project",
-                    kit,
-                    |state| {
-                        state.add_project_open = !state.add_project_open;
-                        state.error = None;
-                    },
-                ).key("add-project"))
-                .child(icon_action(&icons::COMPOSE, "New thread", kit, |state| {
-                    if let Some(project_id) = new_thread_project(state) {
-                        state.new_thread(project_id);
-                    } else {
-                        state.add_project_open = true;
-                    }
-                })),
-        );
-
-    if state.add_project_open {
-        content = content.child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .gap(8.0)
-                .fill(kit.c.layer_02)
-                .child(
-                    text("Project folder")
-                        .font(kit.ty.small_medium)
-                        .color(kit.c.text_muted),
-                )
-                .child(
-                    TextInput::new(&state.project_path)
-                        .label("Project folder path")
-                        .placeholder(r"C:\src\my-project")
-                        .width(None)
-                        .on_edit(|state: &mut AppState| &mut state.project_path)
-                        .on_submit(|state: &mut AppState, _| state.create_project())
-                        .build(kit)
-                        .key("project-path"),
-                )
-                .child(
-                    Button::new("Add project")
-                        .control_size(ControlSize::Small)
-                        .variant(ButtonVariant::Submit)
-                        .disabled(state.project_path.text.trim().is_empty())
-                        .on_press(|state: &mut AppState| state.create_project())
-                        .build(kit),
-                )
-                .children(
-                    state
-                        .error
-                        .as_deref()
-                        .map(|error| text(error).font(kit.ty.small).color(kit.c.danger.fg).wrap()),
-                ),
-        );
-    }
-    if state.projects.is_empty() {
-        content = content.child(
-            col()
-                .w_full()
-                .padding(16.0)
-                .gap(5.0)
-                .child(
-                    text("No projects yet")
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base),
-                )
-                .child(
-                    text("Add a folder to start a Claude Code thread.")
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted)
-                        .wrap(),
-                ),
-        );
-    } else if rows_empty {
-        content = content.child(
-            text("No matching threads")
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .padding(14.0),
-        );
-    }
-    content.child(viewport).child(
-        row()
-            .w_full()
-            .h(40.0)
-            .px(10.0)
-            .gap(6.0)
-            .center_y()
-            .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
-            .child(icon_action(&icons::SETTINGS, "Settings", kit, |state| {
-                state.toggle_settings()
-            }))
-            .child(el().grow(1.0))
-            .child(text("Ctrl+K").font(kit.ty.small).color(kit.c.text_faint)),
-    )
-}
-
-fn new_thread_project(state: &AppState) -> Option<ProjectId> {
-    state
-        .draft_project
-        .clone()
-        .or_else(|| {
-            state
-                .thread
-                .as_ref()
-                .map(|thread| thread.summary.thread.project_id.clone())
-        })
-        .or_else(|| {
-            state.selected.as_ref().and_then(|selected| {
-                state
-                    .threads
-                    .iter()
-                    .find(|summary| &summary.thread.id == selected)
-                    .map(|summary| summary.thread.project_id.clone())
-            })
-        })
-        .or_else(|| state.projects.first().map(|project| project.id.clone()))
-}
-
-#[derive(Clone, Copy)]
-enum SectionKind {
-    Working,
-    Settled,
-    Archived,
-}
-
-struct SidebarThread {
-    summary: ThreadSummary,
-    project: Project,
-}
-
-enum SidebarRow {
-    Section { kind: SectionKind, count: usize },
-    Thread(Box<SidebarThread>),
-}
-
-impl SidebarRow {
-    fn thread(summary: ThreadSummary, project: Project) -> Self {
-        Self::Thread(Box::new(SidebarThread { summary, project }))
-    }
-
-    fn key(&self) -> String {
-        match self {
-            Self::Section { kind, .. } => match kind {
-                SectionKind::Working => "sidebar-working".into(),
-                SectionKind::Settled => "sidebar-settled".into(),
-                SectionKind::Archived => "sidebar-archived".into(),
-            },
-            Self::Thread(thread) => format!("thread-{}", thread.summary.thread.id),
-        }
-    }
-
-    fn render(
-        &self,
-        state: &AppState,
-        selected: Option<&ThreadId>,
-        expanded: &BTreeSet<String>,
-        now: Millis,
-        kit: &Kit,
-    ) -> El {
-        match self {
-            Self::Section { kind, count } => {
-                let key = self.key();
-                let is_expanded = expanded.contains(&key);
-                let label = match kind {
-                    SectionKind::Working => "Working",
-                    SectionKind::Settled => "Settled",
-                    SectionKind::Archived => "Archived",
-                };
-                row()
-                    .key(format!("section-{key}"))
-                    .w_full()
-                    .h(34.0)
-                    .px(14.0)
-                    .gap(8.0)
-                    .center_y()
-                    .focusable(true)
-                    .expanded(is_expanded)
-                    .on_press(move |state: &mut AppState| state.toggle_expanded(key.clone()))
-                    .child(text(label).font(kit.ty.small).color(kit.c.text_muted))
-                    .child(
-                        text(count.to_string())
-                            .font(kit.ty.small)
-                            .color(kit.c.text_faint),
-                    )
-                    .child(el().grow(1.0))
-                    .child(glyph(
-                        if is_expanded {
-                            &icons::CHEVRON_DOWN
-                        } else {
-                            &icons::CHEVRON_RIGHT
-                        },
-                        12.0,
-                        kit.c.icon_faint,
-                    ))
-            }
-            Self::Thread(thread) => {
-                render_thread_row(state, &thread.summary, &thread.project, selected, now, kit)
-            }
-        }
+/// T3's chat width setting (`--chat-content-max-width`).
+fn chat_width(state: &AppState) -> f32 {
+    match state.settings.appearance.chat_width {
+        hermit_engine::settings::ChatWidth::Comfortable => 736.0,
+        hermit_engine::settings::ChatWidth::Wide => 1152.0,
+        hermit_engine::settings::ChatWidth::Full => f32::MAX,
     }
 }
 
-fn render_thread_row(
-    state: &AppState,
-    summary: &ThreadSummary,
-    project: &Project,
-    selected: Option<&ThreadId>,
-    now: Millis,
-    kit: &Kit,
-) -> El {
-    let thread_id = summary.thread.id.clone();
-    let is_selected = selected == Some(&thread_id);
-    let title = non_empty_title(summary);
-    let status = match summary.activity {
-        ThreadActivity::Running => format!(
-            "Working {}",
-            compact_elapsed(now.saturating_sub(summary.thread.updated_at))
-        ),
-        ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => "Input".into(),
-        ThreadActivity::WaitingOnRequest => "Approval".into(),
-        ThreadActivity::Idle => relative_time(now.saturating_sub(summary.thread.updated_at)),
-    };
-    let status_color = match summary.activity {
-        ThreadActivity::Running => kit.c.info.fg,
-        ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => input_color(),
-        ThreadActivity::WaitingOnRequest => kit.c.warning.fg,
-        ThreadActivity::Idle => kit.c.text_faint,
-    };
-    col()
-        .key(format!("thread-{}", summary.thread.id))
-        .w_full()
-        .mx(6.0)
-        .px(8.0)
-        .py(6.0)
-        .gap(1.0)
-        .radius(kit.radius.md)
-        .fill(if is_selected {
-            kit.c.layer_03
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(kit.c.hover)
-        .focusable(true)
-        .on_press_tx({
-            let thread_id = thread_id.clone();
-            move |state: &mut AppState, tx| state.select_thread(thread_id.clone(), tx)
-        })
-        .on_secondary_press({
-            let thread_id = thread_id.clone();
-            let menu = thread_popup_menu(state, summary);
-            move |_: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
-                let thread_id = thread_id.clone();
-                tx.popup_menu(
-                    menu.clone(),
-                    press,
-                    move |state: &mut AppState, picked, tx| {
-                        state.thread_menu_pick(thread_id.clone(), picked, tx)
-                    },
-                );
-            }
-        })
-        .child(
-            row()
-                .w_full()
-                .h(17.0)
-                .gap(6.0)
-                .center_y()
-                .child(project_chip(project, 14.0))
-                .child(
-                    text(project.name.clone())
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(text(status).font(kit.ty.small).color(status_color)),
-        )
-        .child(
-            row()
-                .w_full()
-                .h(21.0)
-                .gap(6.0)
-                .center_y()
-                .child(if state.rename.as_ref() == Some(&thread_id) {
-                    TextInput::new(&state.rename_edit)
-                        .label("Thread title")
-                        .width(None)
-                        .on_edit(|state: &mut AppState| &mut state.rename_edit)
-                        .on_key(|state: &mut AppState, event, _| match event.key {
-                            Key::Enter => {
-                                state.commit_rename();
-                                true
-                            }
-                            Key::Escape => {
-                                state.cancel_rename();
-                                true
-                            }
-                            _ => false,
-                        })
-                        .build(kit)
-                        .key("rename-input")
-                        .grow(1.0)
-                } else {
-                    text(title)
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .truncate()
-                })
-                .child(match summary.activity {
-                    ThreadActivity::Running => {
-                        Spinner::new().size(12.0).color(kit.c.info.icon).build(kit)
-                    }
-                    ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => {
-                        glyph(&icons::MESSAGE, 12.0, input_color())
-                    }
-                    ThreadActivity::WaitingOnRequest => {
-                        glyph(&icons::ALERT, 12.0, kit.c.warning.icon)
-                    }
-                    ThreadActivity::Idle => glyph(&icons::MESSAGE, 11.0, kit.c.icon_faint),
-                }),
-        )
-}
-
-fn project_chip(project: &Project, size: f32) -> El {
+pub(crate) fn project_chip(project: &Project, size: f32) -> El {
     let tint = project_tint(&project.id);
     col()
         .size(size, size)
@@ -735,9 +221,12 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .center_y()
         .fill(kit.c.bg_base);
     if state.sidebar_hidden {
-        header = header.child(icon_action(&icons::SIDEBAR, "Show sidebar (Ctrl+B)", kit, |state| {
-            state.sidebar_hidden = false
-        }));
+        header = header.child(icon_action(
+            &icons::SIDEBAR,
+            "Show sidebar (Ctrl+B)",
+            kit,
+            |state| state.sidebar_hidden = false,
+        ));
     }
     if let Some(project) = header_project {
         header = header
@@ -943,7 +432,7 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
     let list_kit = kit.clone();
     let list = col()
         .w_full()
-        .max_w(CHAT_WIDTH)
+        .max_w(chat_width(state))
         .px(24.0)
         .py(16.0)
         .gap(10.0)
@@ -1587,7 +1076,7 @@ fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> El {
 
 fn composer(state: &AppState, kit: &Kit) -> El {
     let now = now_millis();
-    let mut panel = col().w_full().max_w(CHAT_WIDTH).gap(8.0);
+    let mut panel = col().w_full().max_w(chat_width(state)).gap(8.0);
     if let Some(error) = &state.error {
         panel = panel.child(
             row()
@@ -1699,12 +1188,6 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .w_full()
         .h(32.0)
         .center_y()
-        .child(icon_action(
-            &icons::PAPERCLIP,
-            "Attach files (coming soon)",
-            kit,
-            |_| {},
-        ))
         .child(el().grow(1.0))
         .child(
             row()
@@ -1846,7 +1329,7 @@ fn permission_label(mode: PermissionMode) -> &'static str {
     }
 }
 
-fn now_millis() -> Millis {
+pub(crate) fn now_millis() -> Millis {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -1854,7 +1337,7 @@ fn now_millis() -> Millis {
         .unwrap_or(0)
 }
 
-fn compact_elapsed(millis: Millis) -> String {
+pub(crate) fn compact_elapsed(millis: Millis) -> String {
     let seconds = (millis.max(0) / 1000) as u64;
     if seconds < 60 {
         "now".into()
@@ -1865,10 +1348,6 @@ fn compact_elapsed(millis: Millis) -> String {
     } else {
         format!("{}d", seconds / 86_400)
     }
-}
-
-fn relative_time(millis: Millis) -> String {
-    compact_elapsed(millis)
 }
 
 fn format_duration(millis: Millis) -> String {
@@ -1882,7 +1361,7 @@ fn format_duration(millis: Millis) -> String {
     }
 }
 
-fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> rune::PopupMenu {
+pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> rune::PopupMenu {
     let id = &summary.thread.id;
     let mut menu = rune::PopupMenu::new().item(rune::PopupItem::new("rename", "Rename"));
     menu = if summary.thread.archived {
@@ -2182,7 +1661,7 @@ pub(crate) fn model_options_for(
 }
 
 /// T3's indigo for "needs user input" (`text-indigo-300`).
-fn input_color() -> Color {
+pub(crate) fn input_color() -> Color {
     theme::color("#a5b4fc")
 }
 

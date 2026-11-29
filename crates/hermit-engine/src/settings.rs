@@ -22,6 +22,50 @@ pub struct Settings {
     pub providers: BTreeMap<ProviderKind, ProviderSettings>,
     /// Name new threads with a short generated title (one cheap Claude call per thread).
     pub auto_titles: bool,
+    /// How the desktop app looks (T3's Appearance settings).
+    pub appearance: Appearance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub color_scheme: ColorScheme,
+    /// Theme ids from the app's theme list, one for each half of the color scheme.
+    pub light_theme: String,
+    pub dark_theme: String,
+    /// 50-200; 100 is the theme as designed.
+    pub contrast: u16,
+    pub chat_width: ChatWidth,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            color_scheme: ColorScheme::System,
+            light_theme: "default".into(),
+            dark_theme: "default".into(),
+            contrast: 100,
+            chat_width: ChatWidth::Comfortable,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorScheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChatWidth {
+    #[default]
+    Comfortable,
+    Wide,
+    Full,
 }
 
 /// One provider's launch settings. Missing entries mean the defaults.
@@ -64,6 +108,7 @@ impl Default for Settings {
             webhook: None,
             providers: BTreeMap::new(),
             auto_titles: true,
+            appearance: Appearance::default(),
         }
     }
 }

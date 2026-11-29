@@ -20,7 +20,6 @@ icon!(
     SEARCH,
     r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#
 );
-icon!(FILTER, r#"<path d="M4 6h16M7 12h10M10 18h4"/>"#);
 icon!(
     FOLDER_PLUS,
     r#"<path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6m-3-3h6"/>"#
@@ -36,10 +35,6 @@ icon!(
 icon!(
     PANEL,
     r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>"#
-);
-icon!(
-    PAPERCLIP,
-    r#"<path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.6-9.6a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9"/>"#
 );
 icon!(ARROW_UP, r#"<path d="M12 19V5m-5 5 5-5 5 5"/>"#);
 icon!(

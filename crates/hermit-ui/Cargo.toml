@@ -11,6 +11,7 @@ hermit-core.workspace = true
 hermit-engine.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

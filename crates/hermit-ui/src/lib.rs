@@ -7,6 +7,7 @@ mod icons;
 mod labels;
 mod palette;
 mod settings_view;
+mod sidebar;
 mod terminal_view;
 mod theme;
 mod view;
