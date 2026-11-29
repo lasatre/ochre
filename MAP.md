@@ -59,7 +59,7 @@ State: `open`, `claimed by <session> <date>`, `done`.
 - rune: a single long settings page did not scroll with the mouse wheel although its layout
   overflows (measured headlessly); settings now uses sub-pages. Recheck before any long
   non-virtual page.
-- The first click into an unfocused window only focuses it.
+- Check UI changes headlessly (`hermit ui --snap/--tree/--script`, see dev/ui-scripts), not by driving a real window.
 - A turn imported while T3 was still running it shows as a red failure row.
 - i18n: English only. Single window, no tray, no auto-update.
 
