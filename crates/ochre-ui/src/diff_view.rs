@@ -119,7 +119,7 @@ fn stat(count: u64, addition: bool, kit: &Kit) -> El {
     })
 }
 
-fn compact_count(count: u64) -> String {
+pub(crate) fn compact_count(count: u64) -> String {
     if count < 1_000 {
         count.to_string()
     } else if count < 999_500 {

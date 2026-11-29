@@ -268,6 +268,13 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         }
     }
 
+    for row in &mut rows {
+        if let SidebarRow::Thread(thread) = row
+            && !thread.slim
+        {
+            thread.meta = state.latest_diff(&thread.summary.thread.id).is_some();
+        }
+    }
     // T3 docks the shelves at the bottom of the sidebar when the list is short.
     if let Some(first_shelf) = rows
         .iter()
@@ -595,6 +602,8 @@ struct SidebarThread {
     slim: bool,
     /// Its place among the pinned rows shown.
     pin_index: Option<usize>,
+    /// A "+12 −3" line under the title (the latest run changed files).
+    meta: bool,
 }
 
 /// T3's drag boundaries, shown only while a thread is dragged.
@@ -622,6 +631,7 @@ impl SidebarRow {
             project,
             slim: false,
             pin_index: None,
+            meta: false,
         }))
     }
 
@@ -631,6 +641,7 @@ impl SidebarRow {
             project,
             slim: true,
             pin_index: None,
+            meta: false,
         }))
     }
 
@@ -656,6 +667,7 @@ impl SidebarRow {
             Self::Marker(_) => MARKER_HEIGHT,
             Self::Spacer(height) => *height,
             Self::Thread(thread) if thread.slim => 38.0,
+            Self::Thread(thread) if thread.meta => 82.0,
             Self::Thread(_) => 62.0,
         }
     }
@@ -916,6 +928,34 @@ fn thread_row(
         slot.child(text(status_text.clone()).font(weight).color(status_color))
     };
 
+    // T3's provider mark (60% opacity) ends the meta line, or the title line without one.
+    let provider = || {
+        let (icon, color) = crate::model_picker::provider_icon(summary.thread.provider);
+        glyph(icon, 12.0, color).opacity(0.6)
+    };
+    let diff = thread.meta.then(|| state.latest_diff(&thread_id)).flatten();
+    let meta_line = diff.map(|(added, removed)| {
+        row()
+            .w_full()
+            .h(16.0)
+            .gap(6.0)
+            .center_y()
+            .child(el().grow(1.0))
+            .child(
+                text(format!("+{}", crate::diff_view::compact_count(added)))
+                    .font(kit.ty.mono)
+                    .color(kit.c.success.fg),
+            )
+            .child(
+                text(format!(
+                    "\u{2212}{}",
+                    crate::diff_view::compact_count(removed)
+                ))
+                .font(kit.ty.mono)
+                .color(kit.c.danger.fg),
+            )
+            .child(provider())
+    });
     let mut surface = if thread.slim {
         let chip = project_chip(project, 16.0);
         row()
@@ -951,7 +991,16 @@ fn thread_row(
                     )
                     .child(status_el()),
             )
-            .child(row().w_full().h(20.0).gap(6.0).center_y().child(title_el))
+            .child(
+                row()
+                    .w_full()
+                    .h(20.0)
+                    .gap(6.0)
+                    .center_y()
+                    .child(title_el)
+                    .children(meta_line.is_none().then(provider)),
+            )
+            .children(meta_line)
     };
     surface = surface
         .key(format!("thread-{}", summary.thread.id))

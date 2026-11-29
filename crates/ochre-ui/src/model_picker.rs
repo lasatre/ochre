@@ -17,7 +17,7 @@ const FAST: &str = "fastMode";
 /// Ultrathink is injected into the prompt.
 const NOT_LEVELS: [&str; 2] = ["ultracode", "ultrathink"];
 
-fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
+pub(crate) fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
     match kind {
         ProviderKind::ClaudeCode => (&icons::CLAUDE, crate::theme::color("#d97757")),
         _ => (&icons::OPENCODE, crate::theme::color("#a3a3a3")),

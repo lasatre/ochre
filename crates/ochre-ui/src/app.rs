@@ -1867,8 +1867,49 @@ impl AppState {
         }
     }
 
+    /// The last finished turn of a thread that has checkpoints to diff.
+    fn latest_diff_turn(&self, thread_id: &ThreadId) -> Option<Turn> {
+        self.ochre.read(|s| {
+            s.turns_of(thread_id)
+                .filter(|t| !t.status.is_open() && turn_signature(t).is_some())
+                .max_by_key(|t| t.created_at)
+                .cloned()
+        })
+    }
+
+    /// T3's sidebar meta line: what the thread's latest run changed, once loaded.
+    pub(crate) fn latest_diff(&self, thread_id: &ThreadId) -> Option<(u64, u64)> {
+        let turn = self.latest_diff_turn(thread_id)?;
+        let key = DiffScope {
+            thread_id: thread_id.clone(),
+            turn_id: Some(turn.id),
+        }
+        .key();
+        match &self.diffs.get(&key)?.load {
+            DiffLoad::Loaded(files) => {
+                let totals = files
+                    .iter()
+                    .fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
+                (totals != (0, 0)).then_some(totals)
+            }
+            _ => None,
+        }
+    }
+
     fn sync_diffs(&mut self) {
         let mut requests = Vec::new();
+        // Each sidebar thread's latest run, for its "+12 −3".
+        for summary in &self.threads {
+            if let Some(turn) = self.latest_diff_turn(&summary.thread.id)
+                && let Some(signature) = turn_signature(&turn)
+            {
+                let scope = DiffScope {
+                    thread_id: turn.thread_id.clone(),
+                    turn_id: Some(turn.id.clone()),
+                };
+                requests.push((scope, signature));
+            }
+        }
         if let Some(thread) = &self.thread {
             for turn in thread.turns.iter().filter(|turn| {
                 !turn.status.is_open()
