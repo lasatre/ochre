@@ -145,3 +145,17 @@ Status: accepted (2026-11-29). Supersedes ADR-009.
 Decision: The workspace moved out of T3 Code's tree into its own git repository. T3 Code stays a
 read-only behavior reference in a sibling checkout; doc and comment paths like `apps/...` or
 `packages/...` point into it. Work is committed in small, incremental commits.
+
+## ADR-019: Threads move between worktrees; cleanup stays in Ochre's folder
+Status: accepted (2026-11-29)
+Context: T3's branch picker moves a thread into the worktree that has the picked branch (and
+back to the project folder for the default branch), and lets a draft start in an existing
+worktree. Claude Code keeps a conversation under `<config>/projects/<cwd>` and `--resume`
+looks only there. T3 relies on a fresh-session fallback; Ochre has none.
+Decision: `SetThreadWorktree` (refused while a turn runs) changes the thread's folder and stops
+its session. Before resuming, the Claude adapter copies `<session>.jsonl` from whichever
+project folder holds it into the new cwd's folder (in `CLAUDE_CONFIG_DIR` or `~/.claude`).
+Deleting a thread removes its worktree only when it lies inside Ochre's worktrees folder, as
+T3's automatic cleanup does, so a reused worktree the user made by hand is never removed.
+Consequences: Ochre writes transcript copies into Claude's config folder. A worktree created
+under an earlier worktrees folder setting is kept on delete.

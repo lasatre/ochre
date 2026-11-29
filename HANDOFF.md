@@ -20,12 +20,13 @@ Phase 0 and Phase 1 of [ROADMAP.md](ROADMAP.md) are done; each item was compared
 (see [dev/t3-compare](dev/t3-compare/README.md)). Phase 2 has started: work one item at a time,
 compare it with the live T3 before calling it done.
 
-**2.1 (branch toolbar) is done**; 2.2 (diff sources) is next.
-Gaps left on purpose: T3 moves a thread into the worktree a picked ref is checked out in
-(Ochre lists such refs dimmed, not pickable), T3's "Previous worktree" seed, the `composer.workspace`
-keybinding and the right-click "Copy branch name" on the trigger. Unexplained: launching seed
-threads with `OCHRE_CLAUDE_BIN` pointing at `ochre-fake-claude` still ran the real Claude CLI;
-check before relying on the fake for headless seeding.
+**2.1 (branch toolbar) is done**, including T3's worktree moves (a picked branch checked out
+in another worktree moves the thread there; ADR-019), Previous/Current worktree, "Copy branch
+name" and Ctrl+Shift+X/G/L. 2.2 (diff sources) is next.
+
+Seed threads for headless checks with `ochre-fake-claude` (dev/ui-scripts/README.md): set
+`OCHRE_CLAUDE_BIN` before the first CLI command on a home. The CLI refuses an owner started with
+other binaries.
 
 Run `cargo test -p ochre-engine --test engine` after any engine change: it drives the real
 engine with `ochre-fake-claude` in a few seconds.
