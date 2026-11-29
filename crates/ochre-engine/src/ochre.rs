@@ -1216,12 +1216,12 @@ pub fn ready_plan(s: &State, t: &Thread) -> Option<String> {
         .max_by_key(|turn| (turn.created_at, turn.id.clone()))?;
     s.items
         .values()
+        .rev()
         .filter(|i| i.turn_id == latest.id)
-        .filter_map(|i| match &i.kind {
+        .find_map(|i| match &i.kind {
             ItemKind::ProposedPlan { markdown } => Some(markdown.clone()),
             _ => None,
         })
-        .last()
 }
 
 /// T3's implementation prompt (`PLAN_IMPLEMENTATION_PROMPT_PREFIX`).
