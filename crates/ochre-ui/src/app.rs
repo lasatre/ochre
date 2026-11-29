@@ -131,6 +131,8 @@ pub(crate) struct Browse {
     pub(crate) active: Option<usize>,
     pub(crate) error: Option<String>,
     pub(crate) adding: bool,
+    /// Set when the browser picks where to clone this URL rather than a folder to add.
+    pub(crate) clone_url: Option<String>,
 }
 
 pub(crate) struct AppState {
@@ -199,6 +201,9 @@ pub(crate) struct AppState {
     pub(crate) palette_open: bool,
     pub(crate) palette_query: TextEdit,
     pub(crate) palette_active: usize,
+    /// Sub-views opened from the palette, innermost last; empty is the root.
+    pub(crate) palette_view: Vec<crate::palette::View>,
+    pub(crate) palette_error: Option<String>,
 }
 
 impl AppState {
@@ -290,6 +295,8 @@ impl AppState {
             palette_open: false,
             palette_query: TextEdit::default(),
             palette_active: 0,
+            palette_view: Vec::new(),
+            palette_error: None,
         };
         state.refresh_endpoint();
         if let Some(model) = state
@@ -377,6 +384,7 @@ impl AppState {
                         Ok(project_id) => {
                             self.browse = None;
                             self.palette_open = false;
+                            self.palette_view.clear();
                             self.error = None;
                             self.projects = self.ochre.list_projects();
                             self.new_thread(project_id);
@@ -387,6 +395,7 @@ impl AppState {
                                 browse.adding = false;
                                 browse.error = Some(error);
                             }
+                            None if self.palette_open => self.palette_error = Some(error),
                             None => self.error = Some(error),
                         },
                     }
@@ -671,13 +680,37 @@ impl AppState {
         }
     }
 
-    /// Opens the palette on T3's folder browser, starting at the home folder.
-    pub(crate) fn open_add_project(&mut self, tx: &mut Tx) {
+    /// Opens the palette on a sub-view (T3's "Add project" sources, "New thread in...").
+    pub(crate) fn open_palette_view(&mut self, view: crate::palette::View, tx: &mut Tx) {
         self.palette_open = true;
-        self.palette_query.replace_text(crate::folders::START);
-        self.browse = Some(Browse::default());
-        self.refresh_browse();
+        self.palette_view = vec![view];
+        self.browse = None;
+        self.palette_error = None;
+        self.palette_query.replace_text("");
+        self.palette_active = 0;
         tx.focus_when_shown("palette-input", true);
+    }
+
+    pub(crate) fn open_add_project(&mut self, tx: &mut Tx) {
+        self.open_palette_view(crate::palette::View::Sources, tx);
+    }
+
+    pub(crate) fn open_new_thread_picker(&mut self, tx: &mut Tx) {
+        if self.projects.is_empty() {
+            self.open_add_project(tx);
+        } else {
+            self.open_palette_view(crate::palette::View::NewThreadIn, tx);
+        }
+    }
+
+    /// The folder browser, starting at the home folder; `clone_url` picks a clone destination.
+    fn open_browser(&mut self, clone_url: Option<String>) {
+        self.palette_query.replace_text(crate::folders::START);
+        self.browse = Some(Browse {
+            clone_url,
+            ..Browse::default()
+        });
+        self.refresh_browse();
     }
 
     /// Re-lists the browsed folder when the typed path moves to another one.
@@ -714,7 +747,7 @@ impl AppState {
         self.refresh_browse();
     }
 
-    pub(crate) fn browse_move(&mut self, down: bool) {
+    pub(crate) fn browse_move(&mut self, down: bool, tx: &mut Tx) {
         let count = crate::palette::browse_rows(self).len();
         let Some(browse) = self.browse.as_mut() else {
             return;
@@ -728,6 +761,9 @@ impl AppState {
             (Some(i), true) => (i + 1).min(count - 1),
             (Some(i), false) => i.saturating_sub(1),
         });
+        if let Some(i) = browse.active {
+            tx.scroll_into_view(format!("palette-row-{i}"));
+        }
     }
 
     /// Enter: into the highlighted folder, else add the typed path. With `add_highlighted`
@@ -738,12 +774,12 @@ impl AppState {
         match active.and_then(|i| rows.into_iter().nth(i)) {
             Some(row) if add_highlighted && !row.up => {
                 if let Some(path) = crate::folders::target(&row.query) {
-                    self.add_project_at(path);
+                    self.submit_folder(path);
                 }
             }
             Some(row) => self.browse_set_query(row.query),
             None => match crate::folders::target(&self.palette_query.text) {
-                Some(path) => self.add_project_at(path),
+                Some(path) => self.submit_folder(path),
                 None => {
                     if let Some(browse) = self.browse.as_mut() {
                         browse.error = Some("Enter a full path, such as ~/projects/my-app.".into());
@@ -762,6 +798,47 @@ impl AppState {
         if let Some(query) = crate::folders::tab_complete(&self.palette_query.text, &names) {
             self.browse_set_query(query);
         }
+    }
+
+    /// The browser's answer: add the folder, or clone into it when picking a clone destination.
+    pub(crate) fn submit_folder(&mut self, path: PathBuf) {
+        match self.browse.as_ref().and_then(|b| b.clone_url.clone()) {
+            Some(url) => self.clone_into(url, path),
+            None => self.add_project_at(path),
+        }
+    }
+
+    fn clone_into(&mut self, url: String, parent: PathBuf) {
+        if let Some(browse) = self.browse.as_mut() {
+            if browse.adding {
+                return;
+            }
+            browse.adding = true;
+            browse.error = None;
+        }
+        let parent = parent.to_string_lossy().into_owned();
+        self.spawn_project(async move |ochre: Ochre| ochre.clone_project(&url, &parent).await);
+    }
+
+    fn create_named_project(&mut self, name: String) {
+        self.palette_error = None;
+        self.spawn_project(async move |ochre: Ochre| ochre.new_project(&name).await);
+    }
+
+    /// Runs a project-creating call off the UI thread; the result arrives as `ProjectCreated`.
+    fn spawn_project<F>(&mut self, make: impl FnOnce(Ochre) -> F + Send + 'static)
+    where
+        F: Future<Output = Result<ProjectId, ochre_engine::OchreError>> + Send,
+    {
+        let ochre = self.ochre.clone();
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let _operation = self.rt.spawn(async move {
+            let result = make(ochre).await.map_err(|error| error.to_string());
+            if sender.send(Incoming::ProjectCreated(result)).is_ok() {
+                wake();
+            }
+        });
     }
 
     /// Adds `root` as a project, creating the folder first when it does not exist yet (T3's
@@ -1665,6 +1742,8 @@ impl AppState {
             self.close_palette(tx);
         } else {
             self.palette_open = true;
+            self.palette_view.clear();
+            self.palette_error = None;
             self.palette_query.replace_text("");
             self.palette_active = 0;
             tx.focus_when_shown("palette-input", true);
@@ -1673,6 +1752,8 @@ impl AppState {
 
     pub(crate) fn close_palette(&mut self, tx: &mut Tx) {
         self.browse = None;
+        self.palette_view.clear();
+        self.palette_error = None;
         if !self.palette_open {
             return;
         }
@@ -1682,12 +1763,50 @@ impl AppState {
         }
     }
 
-    pub(crate) fn palette_reset_active(&mut self) {
+    /// Backspace on an empty query or the back arrow: leave the browser, then pop a sub-view.
+    pub(crate) fn palette_back(&mut self, tx: &mut Tx) {
+        self.palette_error = None;
         self.palette_active = 0;
+        self.palette_query.replace_text("");
+        if self.browse.take().is_some() {
+            return;
+        }
+        if self.palette_view.pop().is_none() {
+            self.close_palette(tx);
+        }
     }
 
-    pub(crate) fn palette_move(&mut self, down: bool) {
-        let count = crate::palette::filtered(self).len();
+    pub(crate) fn palette_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let digit = match &event.key {
+            RuneKey::Text(text) => text.chars().next().and_then(|c| c.to_digit(10)),
+            RuneKey::Command(c) => c.to_digit(10),
+            _ => None,
+        };
+        if let Some(n @ 1..=9) = digit.filter(|_| event.mods.ctrl || event.mods.cmd) {
+            // T3's Ctrl+1..9 jump to the numbered project rows.
+            let wanted = format!("Ctrl+{n}");
+            if let Some(index) = crate::palette::rows(self)
+                .iter()
+                .position(|r| r.shortcut.as_deref() == Some(&wanted))
+            {
+                self.palette_active = index;
+                self.palette_execute(tx);
+            }
+            return true;
+        }
+        match event.key {
+            RuneKey::Enter => self.palette_execute(tx),
+            RuneKey::Escape => self.close_palette(tx),
+            RuneKey::Up => self.palette_move(false, tx),
+            RuneKey::Down => self.palette_move(true, tx),
+            RuneKey::Backspace if self.palette_query.text.is_empty() => self.palette_back(tx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn palette_move(&mut self, down: bool, tx: &mut Tx) {
+        let count = crate::palette::rows(self).len();
         if count == 0 {
             return;
         }
@@ -1696,20 +1815,45 @@ impl AppState {
         } else {
             self.palette_active.saturating_sub(1)
         };
+        tx.scroll_into_view(format!("palette-row-{}", self.palette_active));
     }
 
     pub(crate) fn palette_execute(&mut self, tx: &mut Tx) {
-        let Some(entry) = crate::palette::filtered(self)
+        use crate::palette::Target;
+        let Some(row) = crate::palette::rows(self)
             .into_iter()
             .nth(self.palette_active)
         else {
             return;
         };
-        self.palette_open = false;
-        match entry.target {
-            crate::palette::PaletteTarget::Action(action) => self.run_action(action, tx),
-            crate::palette::PaletteTarget::Thread(thread_id) => self.select_thread(thread_id, tx),
-            crate::palette::PaletteTarget::Project(project_id) => self.new_thread(project_id),
+        match row.target {
+            Target::Open(view) => {
+                self.palette_view.push(view);
+                self.palette_query.replace_text("");
+                self.palette_active = 0;
+            }
+            Target::LocalFolder => self.open_browser(None),
+            Target::CloneUrl(url) => self.open_browser(Some(url)),
+            Target::CreateNamed(name) => self.create_named_project(name),
+            Target::Theme(id) => {
+                self.set_appearance(true, move |a| {
+                    a.light_theme = id.clone();
+                    a.dark_theme = id;
+                });
+                self.close_palette(tx);
+            }
+            Target::Action(action) => {
+                self.close_palette(tx);
+                self.run_action(action, tx);
+            }
+            Target::Thread(thread_id) => {
+                self.close_palette(tx);
+                self.select_thread(thread_id, tx);
+            }
+            Target::Project(project_id) => {
+                self.close_palette(tx);
+                self.new_thread(project_id);
+            }
         }
     }
 
@@ -1718,7 +1862,6 @@ impl AppState {
         use crate::palette::PaletteAction;
         match action {
             PaletteAction::NewThread => self.start_new_thread(tx),
-            PaletteAction::AddProject => self.open_add_project(tx),
             PaletteAction::ToggleTerminal => self.toggle_terminal(tx),
             PaletteAction::ToggleDiff => self.toggle_diff_panel(tx),
             PaletteAction::ToggleSettings => self.toggle_settings(),

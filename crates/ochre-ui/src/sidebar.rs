@@ -320,7 +320,7 @@ fn search_row(state: &AppState, look: &Look) -> El {
                 28.0,
                 16.0,
                 side,
-                |state, tx| state.start_new_thread(tx),
+                |state, tx| state.open_new_thread_picker(tx),
             )
             .key("new-thread"),
         )

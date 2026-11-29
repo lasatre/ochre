@@ -2665,6 +2665,7 @@ dependencies = [
  "anyhow",
  "ochre-core",
  "ochre-engine",
+ "ochre-git",
  "rune",
  "rune-kit",
  "serde",

@@ -9,6 +9,7 @@ rust-version.workspace = true
 anyhow.workspace = true
 ochre-core.workspace = true
 ochre-engine.workspace = true
+ochre-git.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
 serde.workspace = true

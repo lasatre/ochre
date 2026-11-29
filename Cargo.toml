@@ -11,6 +11,7 @@ rust-version = "1.90"
 [workspace.dependencies]
 ochre-core = { path = "crates/ochre-core" }
 ochre-engine = { path = "crates/ochre-engine" }
+ochre-git = { path = "crates/ochre-git" }
 ochre-mcp = { path = "crates/ochre-mcp" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
