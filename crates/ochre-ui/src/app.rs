@@ -2035,7 +2035,7 @@ impl AppState {
         let wake = self.wake.clone();
         let _operation = self.rt.spawn(async move {
             let result = ochre
-                .diff(&scope.thread_id, scope.turn_id.as_ref())
+                .diff(&scope.thread_id, scope.turn_id.as_ref(), false)
                 .await
                 .map_err(|error| error.to_string());
             if sender

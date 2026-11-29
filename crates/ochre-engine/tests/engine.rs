@@ -411,11 +411,41 @@ async fn approving_a_write_changes_the_workspace_and_the_turn_diff_shows_it() {
     );
     assert!(e.repo.join("new.txt").exists());
     let turn = e.settled(&thread).await;
-    let files = e.ochre.diff(&thread, Some(&turn.id)).await.unwrap();
+    let files = e.ochre.diff(&thread, Some(&turn.id), false).await.unwrap();
     assert_eq!(
         files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         ["new.txt"]
     );
+    // The git sources see the same untracked file; a commit moves it out of Uncommitted.
+    let uncommitted = e
+        .ochre
+        .review_diff(&thread, ochre_engine::git::ReviewSource::Uncommitted, true)
+        .await
+        .unwrap();
+    assert_eq!(uncommitted.files.len(), 1);
+    git(&e.repo, &["add", "-A"]);
+    git(&e.repo, &["commit", "-q", "-m", "Add new"]);
+    let after = e
+        .ochre
+        .review_diff(&thread, ochre_engine::git::ReviewSource::Uncommitted, true)
+        .await
+        .unwrap();
+    assert!(after.files.is_empty());
+    // main with no remote has no other base branch; an explicit base lists the commit.
+    assert!(
+        e.ochre
+            .review_commits(&thread, None)
+            .await
+            .unwrap()
+            .commits
+            .is_empty()
+    );
+    let commits = e
+        .ochre
+        .review_commits(&thread, Some("HEAD~1".into()))
+        .await
+        .unwrap();
+    assert_eq!(commits.commits[0].subject, "Add new");
 }
 
 #[tokio::test]

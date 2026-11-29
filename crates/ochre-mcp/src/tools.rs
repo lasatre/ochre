@@ -1,6 +1,7 @@
 //! The tool set of ADR-012. The CLI calls these same tools, so MCP and CLI JSON never drift.
 
 use ochre_core::*;
+use ochre_engine::git::ReviewSource;
 use ochre_engine::{LaunchThread, Ochre, ShelfAction};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -209,9 +210,24 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_diff",
-            "Files the agent changed: one turn (`turn_id`) or the whole thread. Set `patch` for unified diffs.",
+            "Files changed in a thread's folder. `source`: `turns` (default; what the agent changed in one turn, `turn_id`, or the whole thread), `changes` (everything on the branch since it left `base` or the automatic base branch, uncommitted work included), `uncommitted` (since HEAD) or `commit` (`sha` against its parent). Set `patch` for unified diffs.",
             true,
-            json!({ "thread_id": thread, "turn_id": { "type": "string" }, "patch": { "type": "boolean", "default": false } }),
+            json!({
+                "thread_id": thread,
+                "source": { "type": "string", "enum": ["turns", "changes", "uncommitted", "commit"], "default": "turns" },
+                "turn_id": { "type": "string" },
+                "base": { "type": "string", "description": "With `changes`: the branch to compare against" },
+                "sha": { "type": "string", "description": "With `commit`" },
+                "ignore_whitespace": { "type": "boolean", "default": false },
+                "patch": { "type": "boolean", "default": false }
+            }),
+            &["thread_id"],
+        ),
+        tool(
+            "git_commits",
+            "The commits on a thread's branch since it left `base` (or the automatic base branch), newest first, at most 100.",
+            true,
+            json!({ "thread_id": thread, "base": { "type": "string" } }),
             &["thread_id"],
         ),
         tool(
@@ -499,14 +515,52 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "thread_diff" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            let turn = args["turn_id"].as_str().map(TurnId::from);
-            let mut files = ochre.diff(&thread, turn.as_ref()).await?;
+            let ignore_whitespace = args["ignore_whitespace"].as_bool().unwrap_or(false);
+            let source = match args["source"].as_str().unwrap_or("turns") {
+                "turns" => None,
+                "changes" => Some(ReviewSource::Changes {
+                    base: args["base"].as_str().map(str::to_owned),
+                }),
+                "uncommitted" => Some(ReviewSource::Uncommitted),
+                "commit" => Some(ReviewSource::Commit {
+                    sha: str_arg(args, "sha")?.to_owned(),
+                }),
+                other => return Err(ToolError(format!("unknown source `{other}`"))),
+            };
+            let (mut files, base) = match source {
+                None => {
+                    let turn = args["turn_id"].as_str().map(TurnId::from);
+                    let files = ochre
+                        .diff(&thread, turn.as_ref(), ignore_whitespace)
+                        .await?;
+                    (files, None)
+                }
+                Some(source) => {
+                    let diff = ochre
+                        .review_diff(&thread, source, ignore_whitespace)
+                        .await?;
+                    (diff.files, diff.base)
+                }
+            };
             if !args["patch"].as_bool().unwrap_or(false) {
                 files.iter_mut().for_each(|f| f.patch.clear());
             }
             let additions: u64 = files.iter().map(|f| f.additions).sum();
             let deletions: u64 = files.iter().map(|f| f.deletions).sum();
-            json!({ "files": files, "additions": additions, "deletions": deletions })
+            let mut out = json!({ "files": files, "additions": additions, "deletions": deletions });
+            if let Some(base) = base {
+                out["base"] = json!(base);
+            }
+            out
+        }
+        "git_commits" => {
+            let commits = ochre
+                .review_commits(
+                    &str_arg(args, "thread_id")?.into(),
+                    args["base"].as_str().map(str::to_owned),
+                )
+                .await?;
+            serde_json::to_value(commits).unwrap_or_default()
         }
         "thread_rollback" => {
             ochre

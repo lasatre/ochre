@@ -1397,14 +1397,14 @@ impl Ochre {
         .await
     }
 
-    /// Waits until the thread is idle or waits on a request, or `timeout` passes. Returns the
-    /// activity at that point.
     /// What changed in the workspace during one turn, or across the whole thread when `turn_id`
     /// is `None`. A turn still running (no after-checkpoint yet) diffs against the working tree.
+    /// `ignore_whitespace` hides whitespace-only edits, as T3's diff panel does by default.
     pub async fn diff(
         &self,
         thread_id: &ThreadId,
         turn_id: Option<&TurnId>,
+        ignore_whitespace: bool,
     ) -> Result<Vec<ochre_git::FileDiff>, OchreError> {
         let (root, from, to) = self.read(|s| {
             let t = s
@@ -1433,11 +1433,65 @@ impl Ochre {
         let result = tokio::task::spawn_blocking(move || {
             let from = crate::checkpoints::to_git(&from);
             let to = to.as_ref().map(crate::checkpoints::to_git);
-            ochre_git::diff(std::path::Path::new(&root), &from, to.as_ref())
+            ochre_git::diff_with(
+                std::path::Path::new(&root),
+                &from,
+                to.as_ref(),
+                ignore_whitespace,
+            )
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?;
         result.map_err(|e| CommandError::Invalid(e.to_string()).into())
+    }
+
+    /// T3's git diff sources for the folder a thread works in (its worktree, else the project):
+    /// Changes against the base branch, Uncommitted, or one commit.
+    pub async fn review_diff(
+        &self,
+        thread_id: &ThreadId,
+        source: ochre_git::ReviewSource,
+        ignore_whitespace: bool,
+    ) -> Result<ochre_git::ReviewDiff, OchreError> {
+        let cwd = self.review_cwd(thread_id)?;
+        tokio::task::spawn_blocking(move || {
+            ochre_git::review_diff(&cwd, &source, ignore_whitespace)
+                .map_err(|e| CommandError::Invalid(e.to_string()).into())
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+    }
+
+    /// The commits on the thread's branch since it left `base` (or the automatic base branch).
+    pub async fn review_commits(
+        &self,
+        thread_id: &ThreadId,
+        base: Option<String>,
+    ) -> Result<ochre_git::ReviewCommits, OchreError> {
+        let cwd = self.review_cwd(thread_id)?;
+        tokio::task::spawn_blocking(move || {
+            ochre_git::review_commits(&cwd, base.as_deref())
+                .map_err(|e| CommandError::Invalid(e.to_string()).into())
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+    }
+
+    fn review_cwd(&self, thread_id: &ThreadId) -> Result<std::path::PathBuf, OchreError> {
+        let cwd = self.read(|s| {
+            s.threads
+                .get(thread_id)
+                .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+            Ok::<_, CommandError>(s.thread_cwd(thread_id).unwrap_or_default())
+        })?;
+        let cwd = std::path::PathBuf::from(cwd);
+        if !ochre_git::is_repo(&cwd) {
+            return Err(CommandError::Invalid(
+                "Turn diffs are unavailable because this project is not a git repository.".into(),
+            )
+            .into());
+        }
+        Ok(cwd)
     }
 
     /// The thread's terminal, opened in its project folder. Reuses a live one; a shell that

@@ -195,14 +195,32 @@ enum ThreadCmd {
         thread: String,
         turn: String,
     },
-    /// Files changed by the thread, or by one turn.
+    /// Files changed by the thread, or by one turn; or T3's git sources with --source.
     Diff {
         thread: String,
         #[arg(long)]
         turn: Option<String>,
+        /// turns (default), changes, uncommitted or commit.
+        #[arg(long)]
+        source: Option<String>,
+        /// With --source changes: the branch to compare against.
+        #[arg(long)]
+        base: Option<String>,
+        /// With --source commit.
+        #[arg(long)]
+        sha: Option<String>,
+        /// Hide whitespace-only edits.
+        #[arg(long)]
+        ignore_whitespace: bool,
         /// Include unified diffs.
         #[arg(long)]
         patch: bool,
+    },
+    /// The commits on the thread's branch since it left its base branch.
+    Commits {
+        thread: String,
+        #[arg(long)]
+        base: Option<String>,
     },
 }
 
@@ -396,13 +414,22 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Thread(ThreadCmd::Diff {
             thread,
             turn,
+            source,
+            base,
+            sha,
+            ignore_whitespace,
             patch,
         }) => (
             call(
                 "thread_diff",
-                json!({ "thread_id": thread, "turn_id": turn, "patch": patch }),
+                json!({ "thread_id": thread, "turn_id": turn, "source": source, "base": base,
+                        "sha": sha, "ignore_whitespace": ignore_whitespace, "patch": patch }),
             )
             .await?,
+            None,
+        ),
+        Cmd::Thread(ThreadCmd::Commits { thread, base }) => (
+            call("git_commits", json!({ "thread_id": thread, "base": base })).await?,
             None,
         ),
         Cmd::Git(GitCmd::Refs {
