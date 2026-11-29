@@ -6,8 +6,9 @@ use std::process::Command;
 
 use ochre_git::{
     CheckpointError, FileStatus, WorktreeError, capture, check_base, checkpoint_ref, create_ref,
-    create_worktree, default_base, diff, generated_branch_name, is_temporary_branch, list_refs,
-    list_worktrees, remove_worktree, rename_branch, restore, sanitize_branch_fragment, switch_ref,
+    create_worktree, default_base, diff, fetch_worktree_base, generated_branch_name,
+    is_temporary_branch, list_refs, list_worktrees, remove_worktree, rename_branch, restore,
+    sanitize_branch_fragment, switch_ref,
 };
 
 fn run_git(ws: &Path, args: &[&str]) -> String {
@@ -680,7 +681,10 @@ fn refs_carry_t3s_badges_and_switch_and_create_like_its_picker() {
     let main = find("main").expect("main");
     assert!(main.current && main.default && !main.remote);
     assert_eq!(refs[0].name, "main", "current branch first");
-    assert!(find("origin/main").is_some_and(|r| r.remote && r.default));
+    assert!(
+        find("origin/main").is_none(),
+        "hidden behind the local main"
+    );
     assert!(find("origin/feature").is_some_and(|r| r.remote && !r.default));
     assert!(refs.iter().all(|r| !r.name.ends_with("/HEAD")));
     assert!(find("side").is_some_and(|r| r.worktree_path.is_some()));
@@ -722,4 +726,28 @@ fn generated_branch_names_follow_t3s_slug_rules() {
     assert_eq!(sanitize_branch_fragment(&"x".repeat(80)).len(), 64);
     assert_eq!(generated_branch_name("fix-login"), "ochre/fix-login");
     assert_eq!(generated_branch_name("ochre/fix-login"), "ochre/fix-login");
+}
+
+#[test]
+fn start_from_remote_fetches_the_tracked_branch() {
+    let (_upstream_dir, upstream) = repo();
+    write_file(&upstream, "a.txt", "a");
+    commit_all(&upstream);
+    let (_clone_dir, ws) = repo();
+    fs::remove_dir_all(ws.join(".git")).expect("reset clone dir");
+    run_git(
+        &ws,
+        &["clone", "-q", upstream.to_str().expect("utf-8 path"), "."],
+    );
+    write_file(&upstream, "b.txt", "b");
+    commit_all(&upstream);
+    let upstream_head = run_git(&upstream, &["rev-parse", "HEAD"]);
+
+    assert_eq!(
+        fetch_worktree_base(&ws, "main").expect("fetch").as_deref(),
+        Some("origin/main")
+    );
+    assert_eq!(run_git(&ws, &["rev-parse", "origin/main"]), upstream_head);
+    assert_eq!(fetch_worktree_base(&ws, "no-such").expect("fetch"), None);
+    assert_eq!(fetch_worktree_base(&ws, "HEAD").expect("fetch"), None);
 }

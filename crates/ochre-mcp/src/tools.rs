@@ -93,6 +93,7 @@ pub fn definitions() -> Vec<Value> {
                 "model_options": { "type": "object", "description": "Per-model options from provider_models, e.g. {\"effort\": \"high\"}" },
                 "worktree": { "type": "boolean", "description": "Work in a new git worktree instead of the project checkout" },
                 "base_ref": { "type": "string", "description": "With worktree: ref to branch from (default: current branch)" },
+                "start_from_origin": { "type": "boolean", "description": "With worktree: fetch the base branch's remote and start from it" },
                 "branch": { "type": "string", "description": "With worktree: branch name (default: a temporary ochre/<hex>)" },
                 "permission_mode": { "type": "string", "enum": ["supervised", "accept-edits", "full-access", "plan"], "description": "Defaults to the user's default; prefer supervised" },
             }),
@@ -344,6 +345,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     .then(|| ochre_engine::NewWorktree {
                         base_ref: args["base_ref"].as_str().map(str::to_owned),
                         branch: args["branch"].as_str().map(str::to_owned),
+                        start_from_origin: args["start_from_origin"].as_bool().unwrap_or(false),
                     });
             let (thread_id, turn_id) = ochre.launch_thread_in(launch, worktree).await?;
             json!({ "thread_id": thread_id, "turn_id": turn_id })

@@ -856,7 +856,19 @@ pub fn list_refs(cwd: &Path) -> Result<Vec<GitRef>, WorktreeError> {
             worktree_path,
         });
     }
-    refs.sort_by_key(|r| (!r.current, !(r.default && !r.remote)));
+    // T3's `dedupeRemoteBranchesWithLocalMatches`: `origin/x` hides behind a local `x`.
+    let locals: std::collections::HashSet<String> = refs
+        .iter()
+        .filter(|r| !r.remote)
+        .map(|r| r.name.clone())
+        .collect();
+    refs.retain(|r| {
+        !r.remote
+            || r.name
+                .strip_prefix("origin/")
+                .is_none_or(|local| local.is_empty() || !locals.contains(local))
+    });
+    refs.sort_by_key(|r| (!r.current, !r.default));
     Ok(refs)
 }
 
@@ -1025,4 +1037,75 @@ fn fold_latin_diacritics(text: &str) -> String {
         .nfkd()
         .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .collect()
+}
+
+/// T3's "Start from remote" (`resolveWorktreeBaseRemote` + `fetchWorktreeBaseCommit`): fetches
+/// the branch `base` tracks (or the same-named branch on `origin`) and returns its
+/// remote-tracking ref (`origin/main`) to start a worktree from. `None` when there is no such
+/// remote branch or the fetch fails; the caller then starts from `base` itself.
+pub fn fetch_worktree_base(repo: &Path, base: &str) -> Result<Option<String>, WorktreeError> {
+    let remotes_out = git(repo, &os_args(&["remote"]), &[], None, false)?;
+    let mut remotes: Vec<String> = remotes_out
+        .text()
+        .lines()
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect();
+    remotes.sort_by_key(|r| std::cmp::Reverse(r.len()));
+    let local_ref = format!("refs/heads/{base}");
+    let out = git(
+        repo,
+        &os_args(&[
+            "for-each-ref",
+            "--format=%(refname)%09%(upstream:remotename)%09%(upstream:remoteref)",
+            &local_ref,
+        ]),
+        &[],
+        None,
+        false,
+    )?;
+    let text = out.text();
+    let local = text
+        .lines()
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .find(|parts| parts.first() == Some(&local_ref.as_str()));
+    let target = match local {
+        // A remote of "." tracks another local branch; it is no remote.
+        Some(parts) => {
+            let (remote, merge) = (parts.get(1).copied().unwrap_or(""), parts.get(2).copied());
+            merge
+                .and_then(|m| m.strip_prefix("refs/heads/"))
+                .filter(|_| remotes.iter().any(|r| r == remote))
+                .map(|b| (remote.to_owned(), b.to_owned()))
+        }
+        None => remotes.iter().find_map(|r| {
+            base.strip_prefix(&format!("{r}/"))
+                .filter(|b| !b.is_empty())
+                .map(|b| (r.clone(), b.to_owned()))
+        }),
+    };
+    let (remote, branch) = target.unwrap_or_else(|| ("origin".to_owned(), base.to_owned()));
+    let bad = branch == "HEAD"
+        || branch.starts_with('-')
+        || branch.contains("..")
+        || branch.contains("@{")
+        || branch
+            .chars()
+            .any(|c| c <= ' ' || matches!(c, '\x7f' | '~' | '^' | ':' | '?' | '*' | '[' | '\\'));
+    if bad || !remotes.contains(&remote) {
+        return Ok(None);
+    }
+    let spec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    let fetched = git(
+        repo,
+        &os_args(&["fetch", "--quiet", "--no-tags", "--", &remote, &spec]),
+        &[],
+        None,
+        true,
+    )?;
+    if fetched.code != 0 {
+        return Ok(None);
+    }
+    let remote_ref = format!("{remote}/{branch}");
+    Ok(has_commit(repo, &format!("refs/remotes/{remote_ref}"))?.then_some(remote_ref))
 }

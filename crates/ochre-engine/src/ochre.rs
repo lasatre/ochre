@@ -89,6 +89,10 @@ pub struct NewWorktree {
     /// Branch name; a temporary `ochre/<hex>` name when `None`.
     #[serde(default)]
     pub branch: Option<String>,
+    /// T3's "Start from remote": fetch the base's remote branch and start from it, falling
+    /// back to the local base when there is none.
+    #[serde(default)]
+    pub start_from_origin: bool,
 }
 
 /// Arguments of [`Ochre::launch_thread`].
@@ -840,6 +844,11 @@ impl Ochre {
             let base = match w.base_ref {
                 Some(b) => b,
                 None => ochre_git::default_base(repo)?,
+            };
+            let base = if w.start_from_origin {
+                ochre_git::fetch_worktree_base(repo, &base)?.unwrap_or(base)
+            } else {
+                base
             };
             ochre_git::check_base(repo, &base)?;
             ochre_git::create_worktree(repo, &dir, &base, w.branch.as_deref())

@@ -127,6 +127,9 @@ enum ThreadCmd {
         /// With --worktree: branch name.
         #[arg(long)]
         branch: Option<String>,
+        /// With --worktree: fetch the base branch's remote and start from it.
+        #[arg(long)]
+        start_from_origin: bool,
         /// Wait until the turn ends or needs a response.
         #[arg(long)]
         wait: bool,
@@ -305,6 +308,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             worktree,
             base,
             branch,
+            start_from_origin,
             wait,
             timeout,
         }) => {
@@ -312,7 +316,8 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 "thread_launch",
                 json!({ "project_id": project, "prompt": prompt, "title": title, "provider": provider,
                         "model": model, "permission_mode": permission_mode,
-                        "worktree": worktree, "base_ref": base, "branch": branch }),
+                        "worktree": worktree, "base_ref": base, "branch": branch,
+                        "start_from_origin": start_from_origin }),
             )
             .await?;
             let wait = (wait && prompt.is_some()).then(|| (v["thread_id"].clone(), timeout));
