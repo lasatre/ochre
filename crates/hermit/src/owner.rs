@@ -50,17 +50,33 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
         return Ok(e);
     }
     let exe = std::env::current_exe()?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("serve")
-        .stdin(std::process::Stdio::null())
+    // CreateProcess hands every inheritable handle to the child, including the pipe our caller
+    // reads our stdout from; a long-lived server holding it would keep `hermit ... | consumer`
+    // from ever seeing EOF. Start-Process launches through the shell, which passes no handles;
+    // the short-lived PowerShell in between releases its copy when it exits.
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let quoted = exe.display().to_string().replace('\'', "''");
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Start-Process -WindowStyle Hidden -FilePath '{quoted}' -ArgumentList serve"),
+        ])
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("serve");
+        cmd
+    };
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
-    }
     cmd.spawn().context("starting `hermit serve`")?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
