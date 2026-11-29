@@ -15,7 +15,7 @@ native menus (`{"type": "menu-pick", "id": "..."}`) and mark times for `--at mar
 `find.json` taps `THREAD_KEY`: replace it with `thread-<id>` of a thread with replies.
 `shelves.json` expands the Snoozed and Settled shelves and settles the open thread (seed
 shelves first with `ochre thread shelve`).
-`sidebar-drag.json` drags `THREAD_KEY` up 73 points (seed two pinned threads above it); the
+`sidebar-drag.json` drags `THREAD_KEY` up 83 points (seed two pinned threads above it); the
 `mid` mark shows the Pinned / Active drop markers.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.

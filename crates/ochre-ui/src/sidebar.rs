@@ -18,6 +18,9 @@ use crate::view::{
     thread_popup_menu,
 };
 
+/// T3's drag boundary label row.
+const MARKER_HEIGHT: f32 = 20.0;
+
 /// A thread being dragged in the sidebar (T3's drag between Pinned, Active and Settled).
 pub(crate) struct Drag {
     pub(crate) thread: ThreadId,
@@ -265,6 +268,17 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         }
     }
 
+    // T3 docks the shelves at the bottom of the sidebar when the list is short.
+    if let Some(first_shelf) = rows
+        .iter()
+        .position(|r| matches!(r, SidebarRow::Section { .. }))
+    {
+        let viewport = state.row_rects.get("sidebar-scroll").map_or(0.0, |r| r[3]);
+        let used: f32 = rows.iter().map(SidebarRow::height).sum();
+        if viewport > used {
+            rows.insert(first_shelf, SidebarRow::Spacer(viewport - used));
+        }
+    }
     let rows_empty = rows.is_empty();
     *state.sidebar_hits.borrow_mut() = rows.iter().map(|r| (r.key(), r.hit(now))).collect();
     let drop = state
@@ -300,9 +314,8 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         .min_h(0.0)
         .px(INSET)
         .scroll(ScrollSpec::default())
-        .on_layout_tx(|state: &mut AppState, rect, tx: &mut Tx| {
+        .on_layout(|state: &mut AppState, rect| {
             state.row_rects.insert("sidebar-scroll".into(), rect);
-            tx.live_only();
         })
         .child(list)
         .scroll_bar(kit);
@@ -592,8 +605,13 @@ enum Marker {
 }
 
 enum SidebarRow {
-    Section { kind: SectionKind, count: usize },
+    Section {
+        kind: SectionKind,
+        count: usize,
+    },
     Marker(Marker),
+    /// Empty space that keeps the shelves at the bottom of a short list.
+    Spacer(f32),
     Thread(Box<SidebarThread>),
 }
 
@@ -624,9 +642,21 @@ impl SidebarRow {
                 SectionKind::Settled => "sidebar-settled".into(),
                 SectionKind::Archived => "sidebar-archived".into(),
             },
+            Self::Spacer(_) => "sidebar-spacer".into(),
             Self::Marker(Marker::Pinned) => "sidebar-marker-pinned".into(),
             Self::Marker(Marker::Active) => "sidebar-marker-active".into(),
             Self::Thread(thread) => format!("thread-{}", thread.summary.thread.id),
+        }
+    }
+
+    /// Laid-out height, rows' 1-point vertical padding included.
+    fn height(&self) -> f32 {
+        match self {
+            Self::Section { .. } => 32.0,
+            Self::Marker(_) => MARKER_HEIGHT,
+            Self::Spacer(height) => *height,
+            Self::Thread(thread) if thread.slim => 38.0,
+            Self::Thread(_) => 62.0,
         }
     }
 
@@ -637,7 +667,7 @@ impl SidebarRow {
                 kind: SectionKind::Settled,
                 ..
             } => Hit::Settled,
-            Self::Section { .. } => Hit::Nothing,
+            Self::Section { .. } | Self::Spacer(_) => Hit::Nothing,
             Self::Marker(Marker::Pinned) => Hit::PinnedMarker,
             Self::Marker(Marker::Active) => Hit::Active,
             Self::Thread(thread) if thread.summary.thread.archived => Hit::Nothing,
@@ -671,6 +701,7 @@ impl SidebarRow {
                 look,
             ),
             Self::Marker(marker) => marker_row(*marker, drop, look),
+            Self::Spacer(height) => el().w_full().h(*height),
             Self::Thread(thread) => thread_row(state, thread, selected, now, look),
         }
     }
@@ -685,22 +716,23 @@ fn marker_row(marker: Marker, drop: Option<Drop>, look: &Look) -> El {
         Marker::Pinned => ("Pinned", matches!(drop, Some(Drop::Pinned(_)))),
         Marker::Active => ("Active", drop == Some(Drop::Active)),
     };
+    let accent = kit.c.text_accent;
     row()
         .w_full()
-        .h(28.0)
+        .h(MARKER_HEIGHT)
         .px(8.0)
+        .gap(8.0)
         .center_y()
-        .radius(kit.radius.md)
-        .fill(if lit {
-            side.row_active
+        .child(text(label).font(kit.ty.small_medium).color(if lit {
+            accent
         } else {
-            Color::TRANSPARENT
-        })
-        .child(
-            text(label)
-                .font(kit.ty.small_medium)
-                .color(if lit { side.fg } else { side.muted }),
-        )
+            side.fg.alpha(0.8 * side.fg.a)
+        }))
+        .child(el().grow(1.0).h(1.0).fill(if lit {
+            accent.alpha(0.5)
+        } else {
+            side.fg.alpha(0.25 * side.fg.a)
+        }))
 }
 
 fn section_row(
@@ -720,6 +752,7 @@ fn section_row(
         SectionKind::Settled => "Settled",
         SectionKind::Archived => "Archived",
     };
+    let tone = if lit { kit.c.text_accent } else { side.muted };
     row()
         .key(format!("section-{key}"))
         .w_full()
@@ -730,16 +763,11 @@ fn section_row(
         .radius(kit.radius.md)
         .focusable(true)
         .expanded(is_expanded)
-        .fill(if lit {
-            side.row_active
-        } else {
-            Color::TRANSPARENT
-        })
         .hover(side.row_hover)
         .on_press(move |state: &mut AppState| state.toggle_expanded(key.clone()))
-        .child(text(label).font(kit.ty.small_medium).color(side.muted))
-        .child(text(count.to_string()).font(kit.ty.small).color(side.muted))
+        .child(text(label).font(kit.ty.small_medium).color(tone))
         .child(el().grow(1.0))
+        .child(text(count.to_string()).font(kit.ty.small).color(tone))
         .child(glyph(
             if is_expanded {
                 &icons::CHEVRON_DOWN
@@ -747,7 +775,7 @@ fn section_row(
                 &icons::CHEVRON_RIGHT
             },
             12.0,
-            side.muted,
+            tone,
         ))
 }
 
