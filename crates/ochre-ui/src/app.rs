@@ -3169,7 +3169,7 @@ impl AppState {
         let (Some(find), Some(thread)) = (&self.find, &self.thread) else {
             return Rc::default();
         };
-        let items = crate::view::shown_items(thread, self);
+        let items = crate::view::shown_items(thread, self, true);
         let stamp = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -3201,7 +3201,7 @@ impl AppState {
             let thread = self.thread.as_ref()?;
             let viewport = self.row_rects.get("timeline")?;
             let (top, bottom) = (viewport[1], viewport[1] + viewport[3]);
-            let items = crate::view::shown_items(thread, self);
+            let items = crate::view::shown_items(thread, self, true);
             let first_visible = items.iter().position(|item| {
                 self.row_rects
                     .get(&format!("timeline/{}", item.id))
@@ -3239,7 +3239,21 @@ impl AppState {
         let Some((item, _)) = matches.get(find.active) else {
             return;
         };
+        let item = item.clone();
         self.expanded.insert(format!("{item}-expanded"));
+        // A match inside a folded turn opens the fold, as T3 does.
+        if let Some(thread) = &self.thread
+            && !crate::view::shown_items(thread, self, false)
+                .iter()
+                .any(|i| i.id == item)
+            && let Some(turn) = thread
+                .items
+                .iter()
+                .find(|i| i.id == item)
+                .map(|i| i.turn_id.clone())
+        {
+            self.expanded.insert(format!("fold-{turn}"));
+        }
         tx.scroll_into_view(item.to_string());
     }
 

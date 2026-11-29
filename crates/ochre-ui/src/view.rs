@@ -669,9 +669,10 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
         .scroll_bar(kit)
 }
 
-/// The items the timeline shows as rows of their own, in order (what find searches).
-pub(crate) fn shown_items(thread: &ThreadView, state: &AppState) -> Vec<Item> {
-    timeline_rows(thread, state)
+/// The items the timeline shows as rows of their own, in order. With `unfold`, as if every
+/// "Worked for…" fold were open: T3's find searches folded replies and opens the fold.
+pub(crate) fn shown_items(thread: &ThreadView, state: &AppState, unfold: bool) -> Vec<Item> {
+    timeline_rows_with(thread, state, unfold)
         .into_iter()
         .filter_map(|row| match row {
             TimelineRow::Item(item) => Some(item),
@@ -681,6 +682,10 @@ pub(crate) fn shown_items(thread: &ThreadView, state: &AppState) -> Vec<Item> {
 }
 
 fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
+    timeline_rows_with(thread, state, false)
+}
+
+fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Vec<TimelineRow> {
     let mut entries = BTreeMap::new();
     for item in &thread.items {
         entries.insert(item.id.clone(), TimelineEntry::Item(item.clone()));
@@ -797,7 +802,7 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
             } else {
                 format!("Worked for {elapsed}")
             };
-            let expanded = state.expanded.contains(&format!("fold-{}", turn.id));
+            let expanded = unfold || state.expanded.contains(&format!("fold-{}", turn.id));
             rows.push(TimelineRow::Fold {
                 turn_id: turn.id.clone(),
                 label,
