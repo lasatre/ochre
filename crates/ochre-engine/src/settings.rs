@@ -61,6 +61,8 @@ pub struct Appearance {
     /// 50-200; 100 is the theme as designed.
     pub contrast: u16,
     pub chat_width: ChatWidth,
+    /// Show the thread details card (T3's floating card) over the chat.
+    pub thread_details: bool,
 }
 
 impl Default for Appearance {
@@ -71,6 +73,7 @@ impl Default for Appearance {
             dark_theme: "default".into(),
             contrast: 100,
             chat_width: ChatWidth::Comfortable,
+            thread_details: true,
         }
     }
 }

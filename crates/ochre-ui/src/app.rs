@@ -1924,6 +1924,35 @@ impl AppState {
         });
     }
 
+    /// T3's "Resume at reset" / "Cancel auto-resume".
+    pub(crate) fn set_auto_resume(&mut self, on: bool) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            ochre
+                .set_auto_resume(&thread_id, on)
+                .await
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    /// T3's "Resume now" once the limit has reset.
+    pub(crate) fn resume_after_limit(&mut self) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            ochre
+                .send(&thread_id, ochre_engine::RESUME_PROMPT)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    }
+
     pub(crate) fn pick_permission(&mut self, mode: PermissionMode) {
         if self.thread.is_some() {
             self.apply_thread_settings(Some(mode));

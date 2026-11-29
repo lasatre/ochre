@@ -288,6 +288,8 @@ impl Import<'_> {
                 provider_fork: false,
                 forked_from: None,
                 worktree: None,
+                context: None,
+                usage_limit: None,
                 archived: archived_at.is_some(),
                 created_at: parse_millis(&created_at).unwrap_or_default(),
                 updated_at: parse_millis(&updated_at).unwrap_or_default(),

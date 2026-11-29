@@ -85,6 +85,16 @@ pub enum SessionInput {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionOutput {
     SessionId(String),
+    /// Tokens in the context now, and the model's window when reported.
+    ContextUsage {
+        used: u64,
+        window: Option<u64>,
+    },
+    /// The provider's usage limit stopped the turn.
+    UsageLimit {
+        reset_at: Option<ochre_core::Millis>,
+        label: String,
+    },
     TurnStarted(TurnId),
     /// Streaming text for an assistant item not yet recorded; transient, never persisted.
     TextDelta {

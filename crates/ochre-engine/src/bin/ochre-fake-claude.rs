@@ -45,6 +45,15 @@ impl Fake {
     }
 
     fn text(&self, text: &str) {
+        // Usage as Claude Code streams it: 45k tokens of context in.
+        emit(&json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": { "type": "message_start", "message": { "usage": {
+                "input_tokens": 12, "cache_read_input_tokens": 40000,
+                "cache_creation_input_tokens": 5000, "output_tokens": 1
+            } } },
+        }));
         for part in [&text[..text.len() / 2], &text[text.len() / 2..]] {
             emit(&json!({
                 "type": "stream_event",
@@ -62,6 +71,7 @@ impl Fake {
             "is_error": error.is_some(),
             "result": error.unwrap_or("done"),
             "session_id": self.session,
+            "modelUsage": { "claude-fake": { "contextWindow": 200000 } },
         }));
     }
 
@@ -150,6 +160,15 @@ impl Fake {
                 }
             }
             self.result(None);
+        } else if prompt.trim() == "limit" {
+            let resets = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+                + 2;
+            emit(&json!({ "type": "rate_limit_event", "rate_limit_info": {
+                "status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets
+            } }));
+            self.result(Some("You've hit your limit"));
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
         } else if prompt.trim() == "hang" {

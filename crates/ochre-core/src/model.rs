@@ -117,9 +117,35 @@ pub struct Thread {
     /// The git worktree the thread works in, instead of the project's own checkout.
     #[serde(default)]
     pub worktree: Option<WorktreeRef>,
+    /// How full the provider's context is, as last reported.
+    #[serde(default)]
+    pub context: Option<ContextUsage>,
+    /// The provider's usage limit stopped the thread; cleared by the next message.
+    #[serde(default)]
+    pub usage_limit: Option<UsageLimit>,
     pub archived: bool,
     pub created_at: Millis,
     pub updated_at: Millis,
+}
+
+/// Tokens in the provider's context (T3's context meter).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used: u64,
+    /// The model's context window, when the provider reported it.
+    pub window: Option<u64>,
+    pub at: Millis,
+}
+
+/// A usage limit the provider hit (T3's "Usage limit reached").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageLimit {
+    /// When the limit resets, if known.
+    pub reset_at: Option<Millis>,
+    /// Which limit, e.g. "5-hour".
+    pub label: String,
+    /// Continue the thread on its own at `reset_at` (T3's "Resume at reset").
+    pub auto_resume: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

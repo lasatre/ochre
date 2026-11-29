@@ -302,6 +302,43 @@ async fn stop_holds_follow_ups_and_resume_runs_them() {
 }
 
 #[tokio::test]
+async fn context_is_tracked_and_a_usage_limit_resumes_at_reset() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let t = e.ochre.read_thread(&thread).unwrap().summary.thread;
+    let context = t.context.expect("context reported");
+    assert_eq!((context.used, context.window), (45013, Some(200_000)));
+
+    e.send(&thread, "limit").await;
+    let t = e.ochre.read_thread(&thread).unwrap().summary.thread;
+    let limit = t.usage_limit.expect("the limit is recorded");
+    assert_eq!(limit.label, "5-hour");
+    assert!(limit.reset_at.is_some());
+    e.ochre.set_auto_resume(&thread, true).await.unwrap();
+    for _ in 0..200 {
+        if e.last_text(&thread)
+            .starts_with("echo: Continue where you left off.")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        e.last_text(&thread)
+            .starts_with("echo: Continue where you left off.")
+    );
+    assert!(
+        e.ochre
+            .read_thread(&thread)
+            .unwrap()
+            .summary
+            .thread
+            .usage_limit
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_turn_streams_completes_and_records_the_session() {
     let e = env().await;
     let (thread, activity) = e.launch("hello there").await;

@@ -6,6 +6,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Command {
+    RecordContextUsage {
+        thread_id: ThreadId,
+        used: u64,
+        window: Option<u64>,
+    },
+    RecordUsageLimit {
+        thread_id: ThreadId,
+        reset_at: Option<Millis>,
+        label: String,
+    },
+    SetAutoResume {
+        thread_id: ThreadId,
+        on: bool,
+    },
     /// A message that joins the thread's running turn (T3's steer).
     SteerMessage {
         thread_id: ThreadId,

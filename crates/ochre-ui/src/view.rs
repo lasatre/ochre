@@ -372,6 +372,15 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             })
             .key("thread-actions")
         }))
+        .children(state.thread.as_ref().map(|_| {
+            icon_action(
+                &icons::PANEL_TOP_RIGHT,
+                "Toggle thread details",
+                kit,
+                |state| state.set_appearance(true, |a| a.thread_details = !a.thread_details),
+            )
+            .key("toggle-thread-details")
+        }))
         .child(
             thread_tool(
                 &icons::PANEL_BOTTOM,
@@ -435,6 +444,22 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .fill(kit.c.bg_base)
         .child(header)
         .child(body);
+    if state.settings.appearance.thread_details
+        && let Some(card) = state
+            .thread
+            .as_ref()
+            .and_then(|t| crate::usage::details_card(&t.summary.thread, kit))
+    {
+        // T3's card floats over the chat's top-right corner.
+        main = main.child(
+            row()
+                .absolute(0.0, 56.0)
+                .w_full()
+                .pr(16.0)
+                .child(el().grow(1.0))
+                .child(card),
+        );
+    }
     if state.selected.is_some() || state.draft_project.is_some() {
         main = main
             .child(composer(state, kit))
@@ -761,6 +786,12 @@ fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
     }
     for turn in &thread.turns {
         let failed = match &turn.status {
+            ochre_core::TurnStatus::Failed { message }
+                if message == ochre_engine::provider::claude::USAGE_LIMIT_MESSAGE
+                    && thread.summary.thread.usage_limit.is_some() =>
+            {
+                continue;
+            }
             ochre_core::TurnStatus::Failed { message } => Some(message.clone()),
             ochre_core::TurnStatus::Interrupted => None,
             _ => continue,
@@ -1502,6 +1533,12 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
                 ),
         );
+    }
+    if let Some(thread) = &state.thread
+        && !state.is_running()
+        && let Some(banner) = crate::usage::limit_banner(&thread.summary.thread, now, kit)
+    {
+        panel = panel.child(banner);
     }
     let queued = state.queued();
     if !queued.is_empty() {

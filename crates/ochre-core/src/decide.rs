@@ -96,6 +96,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider_fork: false,
                     forked_from: None,
                     worktree: worktree.clone(),
+                    context: None,
+                    usage_limit: None,
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -181,6 +183,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             }
             t.updated_at = now;
             t.archived = false;
+            t.usage_limit = None;
             d.events.push(Event::ThreadUpserted { thread: t });
             // Behind a running turn or other queued messages, a message waits its turn; it
             // joins a held queue held.
@@ -220,6 +223,45 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     text: text.clone(),
                 });
             }
+        }
+        Command::RecordContextUsage {
+            thread_id,
+            used,
+            window,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            // A report without a window keeps the one already known.
+            let window = window.or_else(|| t.context.as_ref().and_then(|c| c.window));
+            t.context = Some(ContextUsage {
+                used: *used,
+                window,
+                at: now,
+            });
+            d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::RecordUsageLimit {
+            thread_id,
+            reset_at,
+            label,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let auto_resume = t.usage_limit.as_ref().is_some_and(|l| l.auto_resume);
+            t.usage_limit = Some(UsageLimit {
+                reset_at: *reset_at,
+                label: label.clone(),
+                auto_resume,
+            });
+            d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::SetAutoResume { thread_id, on } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let Some(limit) = t.usage_limit.as_mut() else {
+                return Err(CommandError::Conflict(
+                    "no usage limit to resume from".into(),
+                ));
+            };
+            limit.auto_resume = *on;
+            d.events.push(Event::ThreadUpserted { thread: t });
         }
         Command::SteerMessage {
             thread_id,
@@ -605,6 +647,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider_fork: true,
                     forked_from: Some(source.clone()),
                     worktree: src.worktree.clone(),
+                    context: None,
+                    usage_limit: None,
                     archived: false,
                     created_at: now,
                     updated_at: now,

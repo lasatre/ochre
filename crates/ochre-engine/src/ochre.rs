@@ -194,6 +194,16 @@ impl Ochre {
             ochre.dispatch(cmd).await?;
         }
         tokio::spawn(ochre.clone().ingest(rx));
+        // Auto-resumes armed before a restart.
+        for thread_id in ochre.read(|s| {
+            s.threads
+                .values()
+                .filter(|t| t.usage_limit.as_ref().is_some_and(|l| l.auto_resume))
+                .map(|t| t.id.clone())
+                .collect::<Vec<_>>()
+        }) {
+            ochre.schedule_resume(&thread_id);
+        }
         tokio::spawn(crate::notify::run(ochre.clone()));
         Ok(ochre)
     }
@@ -403,6 +413,23 @@ impl Ochre {
                     session_id,
                 },
                 SessionOutput::TurnStarted(turn_id) => Command::MarkTurnStarted { turn_id },
+                SessionOutput::ContextUsage { used, window } => Command::RecordContextUsage {
+                    thread_id,
+                    used,
+                    window,
+                },
+                SessionOutput::UsageLimit { reset_at, label } => {
+                    let command = Command::RecordUsageLimit {
+                        thread_id: thread_id.clone(),
+                        reset_at,
+                        label,
+                    };
+                    if let Err(e) = self.dispatch(command).await {
+                        tracing::debug!(error = %e, "dropped usage limit");
+                    }
+                    self.schedule_resume(&thread_id);
+                    continue;
+                }
                 SessionOutput::Item(item) => Command::RecordItem { item },
                 SessionOutput::Request(request) => Command::OpenRequest { request },
                 SessionOutput::TurnFinished { turn_id, status } => {
@@ -840,6 +867,42 @@ impl Ochre {
             &format!("{IMPLEMENT_PLAN_PREFIX}{}", plan.trim()),
         )
         .await
+    }
+
+    /// T3's "Resume at reset": continue the thread on its own once its usage limit resets.
+    pub async fn set_auto_resume(&self, thread_id: &ThreadId, on: bool) -> Result<(), OchreError> {
+        self.dispatch(Command::SetAutoResume {
+            thread_id: thread_id.clone(),
+            on,
+        })
+        .await?;
+        self.schedule_resume(thread_id);
+        Ok(())
+    }
+
+    /// Sleeps until an armed thread's limit resets, then sends T3's continuation text.
+    fn schedule_resume(&self, thread_id: &ThreadId) {
+        let Some(reset_at) = self.read(|s| {
+            let limit = s.threads.get(thread_id)?.usage_limit.as_ref()?;
+            limit.auto_resume.then_some(limit.reset_at).flatten()
+        }) else {
+            return;
+        };
+        let (ochre, thread_id) = (self.clone(), thread_id.clone());
+        tokio::spawn(async move {
+            let wait = u64::try_from(reset_at - provider::now_ms()).unwrap_or(0);
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            let still_armed = ochre.read(|s| {
+                s.threads.get(&thread_id).is_some_and(|t| {
+                    t.usage_limit
+                        .as_ref()
+                        .is_some_and(|l| l.auto_resume && l.reset_at == Some(reset_at))
+                }) && s.activity(&thread_id) == ThreadActivity::Idle
+            });
+            if still_armed {
+                let _ = ochre.send(&thread_id, RESUME_PROMPT).await;
+            }
+        });
     }
 
     pub async fn set_archived(
@@ -1312,6 +1375,9 @@ pub fn ready_plan(s: &State, t: &Thread) -> Option<String> {
             _ => None,
         })
 }
+
+/// T3's continuation after a usage limit resets.
+pub const RESUME_PROMPT: &str = "Continue where you left off.";
 
 /// T3's implementation prompt (`PLAN_IMPLEMENTATION_PROMPT_PREFIX`).
 pub const IMPLEMENT_PLAN_PREFIX: &str = "PLEASE IMPLEMENT THIS PLAN:\n";

@@ -86,7 +86,37 @@ pub struct Translator {
     cursor: Option<String>,
     /// Steering messages written into the turn and not yet echoed back by Claude Code.
     steers: std::collections::HashSet<String>,
+    /// The current message's usage, merged from `message_start` and `message_delta`.
+    usage: Value,
+    /// Last context size reported, so a window learned later can be sent with it.
+    context: u64,
+    /// A usage limit Claude Code reported as reached: reset time and T3's label.
+    limit: Option<(Option<Millis>, String)>,
 }
+
+/// T3's context count: everything in the prompt (cached or not) plus the reply.
+fn context_tokens(usage: &Value) -> Option<u64> {
+    let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+    let input = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+    (input > 0).then(|| input + n("output_tokens"))
+}
+
+/// T3's labels for Claude's limit types.
+fn limit_label(kind: &str) -> String {
+    match kind {
+        "five_hour" => "5-hour",
+        "seven_day" => "7-day",
+        "seven_day_opus" => "7-day Opus",
+        "seven_day_sonnet" => "7-day Sonnet",
+        "overage" => "overage",
+        _ => "usage",
+    }
+    .into()
+}
+
+/// T3's failure text for a turn a usage limit stopped.
+pub const USAGE_LIMIT_MESSAGE: &str =
+    "Claude usage limit reached. Send the message again once the limit resets.";
 
 /// Something the translator wants done: report to the engine or write to Claude's stdin.
 #[derive(Debug, PartialEq)]
@@ -105,6 +135,30 @@ impl Translator {
             approvals: HashMap::new(),
             cursor: None,
             steers: Default::default(),
+            usage: Value::Null,
+            context: 0,
+            limit: None,
+        }
+    }
+
+    /// Records a usage report and says how full the context is now.
+    fn report_usage(&mut self, usage: &Value, out: &mut Vec<Action>) {
+        if let Value::Object(fields) = usage {
+            if !self.usage.is_object() {
+                self.usage = json!({});
+            }
+            for (k, v) in fields {
+                if !v.is_null() {
+                    self.usage[k] = v.clone();
+                }
+            }
+        }
+        if let Some(used) = context_tokens(&self.usage) {
+            self.context = used;
+            out.push(Action::Out(SessionOutput::ContextUsage {
+                used,
+                window: None,
+            }));
         }
     }
 
@@ -147,6 +201,22 @@ impl Translator {
                 }
             }
             "control_request" => self.on_control_request(&v, now, &mut out),
+            "rate_limit_event" => {
+                let info = &v["rate_limit_info"];
+                let overage = matches!(
+                    info["overageStatus"].as_str(),
+                    Some("allowed" | "allowed_warning")
+                ) || info["isUsingOverage"].as_bool().unwrap_or(false);
+                match info["status"].as_str() {
+                    Some("rejected") if !overage => {
+                        let reset = info["resetsAt"].as_i64().map(|s| s * 1000);
+                        let label = limit_label(info["rateLimitType"].as_str().unwrap_or(""));
+                        self.limit = Some((reset, label));
+                    }
+                    Some("allowed" | "allowed_warning") => self.limit = None,
+                    _ => {}
+                }
+            }
             _ => {}
         }
         let Some(turn_id) = self.turn.clone() else {
@@ -156,6 +226,15 @@ impl Translator {
             "stream_event" if v["parent_tool_use_id"].is_null() => {
                 let e = &v["event"];
                 match e["type"].as_str().unwrap_or_default() {
+                    "message_start" => {
+                        self.usage = Value::Null;
+                        let usage = e["message"]["usage"].clone();
+                        self.report_usage(&usage, &mut out);
+                    }
+                    "message_delta" => {
+                        let usage = e["usage"].clone();
+                        self.report_usage(&usage, &mut out);
+                    }
                     "content_block_start" if e["content_block"]["type"] == "text" => {
                         self.text_item = Some(ItemId::new());
                     }
@@ -265,6 +344,30 @@ impl Translator {
                 self.text_item = None;
             }
             "result" => {
+                // The model's window, from Claude Code's per-model ledger.
+                let window = v["modelUsage"]
+                    .as_object()
+                    .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max());
+                if window.is_some() && self.context > 0 {
+                    out.push(Action::Out(SessionOutput::ContextUsage {
+                        used: self.context,
+                        window,
+                    }));
+                }
+                let failed = v["is_error"].as_bool().unwrap_or(false) || v["subtype"] != "success";
+                if failed && let Some((reset_at, label)) = self.limit.take() {
+                    out.push(Action::Out(SessionOutput::UsageLimit { reset_at, label }));
+                    self.turn = None;
+                    self.text_item = None;
+                    self.tools.clear();
+                    out.push(Action::Out(SessionOutput::TurnFinished {
+                        turn_id,
+                        status: TurnStatus::Failed {
+                            message: USAGE_LIMIT_MESSAGE.into(),
+                        },
+                    }));
+                    return out;
+                }
                 let status =
                     if v["is_error"].as_bool().unwrap_or(false) || v["subtype"] != "success" {
                         let message = v["result"]
@@ -875,6 +978,46 @@ mod tests {
             "the steer's turn ends the turn"
         );
         assert!(!tr.begin_steer(&turn, "s2"), "no turn is running");
+    }
+
+    #[test]
+    fn usage_fills_the_context_and_limits_stop_the_turn() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let start = r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":40000,"cache_creation_input_tokens":5000,"output_tokens":1}}}}"#;
+        let used = |acts: Vec<Action>| {
+            acts.into_iter().find_map(|a| match a {
+                Action::Out(SessionOutput::ContextUsage { used, window }) => Some((used, window)),
+                _ => None,
+            })
+        };
+        assert_eq!(used(tr.on_line(start, 1)), Some((45011, None)));
+        let delta = r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","usage":{"output_tokens":300}}}"#;
+        assert_eq!(used(tr.on_line(delta, 2)), Some((45310, None)));
+        tr.on_line(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1800000000}}"#,
+            3,
+        );
+        let acts = tr.on_line(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"modelUsage":{"claude-opus":{"contextWindow":200000}}}"#,
+            4,
+        );
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::ContextUsage {
+                used: 45310,
+                window: Some(200000)
+            })
+        )));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::UsageLimit { reset_at: Some(1_800_000_000_000), label }) if label == "5-hour"
+        )));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::TurnFinished { status: TurnStatus::Failed { message }, .. })
+                if message == USAGE_LIMIT_MESSAGE
+        )));
     }
 
     #[test]

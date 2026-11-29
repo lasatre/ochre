@@ -878,6 +878,8 @@ mod tests {
                 provider_fork: false,
                 forked_from: None,
                 worktree: None,
+                context: None,
+                usage_limit: None,
                 archived: false,
                 created_at: 0,
                 updated_at: at,

@@ -110,6 +110,13 @@ pub fn definitions() -> Vec<Value> {
             &["thread_id", "text"],
         ),
         tool(
+            "thread_auto_resume",
+            "After a usage limit: continue the thread on its own when the limit resets (or stop that).",
+            false,
+            json!({ "thread_id": thread, "on": { "type": "boolean" } }),
+            &["thread_id", "on"],
+        ),
+        tool(
             "thread_resume_queue",
             "Run a thread's queued messages again after an interrupt or failure held them.",
             false,
@@ -318,6 +325,15 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             } else {
                 json!({ "turn_id": ochre.send(&thread, str_arg(args, "text")?).await? })
             }
+        }
+        "thread_auto_resume" => {
+            ochre
+                .set_auto_resume(
+                    &str_arg(args, "thread_id")?.into(),
+                    args["on"].as_bool().unwrap_or(true),
+                )
+                .await?;
+            json!({ "auto_resume": args["on"].as_bool().unwrap_or(true) })
         }
         "thread_resume_queue" => {
             ochre

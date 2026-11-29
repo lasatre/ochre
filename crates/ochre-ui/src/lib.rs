@@ -15,6 +15,7 @@ mod settings_view;
 mod sidebar;
 mod terminal_view;
 mod theme;
+mod usage;
 mod view;
 mod work_log;
 

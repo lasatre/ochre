@@ -180,3 +180,11 @@ icon!(
     PAPERCLIP,
     r#"<path d="m21.4 11.6-8.9 8.9a6 6 0 0 1-8.5-8.5l9.6-9.6a4 4 0 0 1 5.7 5.7l-9.6 9.6a2 2 0 0 1-2.8-2.8l8.9-8.9"/>"#
 );
+icon!(
+    GAUGE,
+    r#"<path d="m12 14 4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/>"#
+);
+icon!(
+    PANEL_TOP_RIGHT,
+    r#"<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="12" y="6" width="6" height="5" rx="1"/>"#
+);
