@@ -290,6 +290,7 @@ mod tests {
             },
             activity: ThreadActivity::Idle,
             pending_requests: 0,
+            pending_questions: 0,
         }
     }
 

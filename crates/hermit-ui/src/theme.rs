@@ -1,7 +1,7 @@
 use rune::{Color, TextStyle, color::hex, oklch};
 use rune_kit::{Kit, Radius, StateColors};
 
-fn color(value: &str) -> Color {
+pub(crate) fn color(value: &str) -> Color {
     hex(value).unwrap_or(Color::BLACK)
 }
 

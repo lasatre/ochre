@@ -5,7 +5,6 @@
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::IMPORT_FAILURE_MESSAGE;
 use crate::read_t3;
 use hermit_core::ItemKind;
 use hermit_core::PermissionMode;
@@ -155,7 +154,7 @@ fn provider_and_status_mappings() {
     ));
     assert!(matches!(
         crate::map_turn_status("running", None),
-        Some(TurnStatus::Failed { .. })
+        Some(TurnStatus::Interrupted)
     ));
     assert_eq!(crate::map_turn_status("rolled_back", None), None);
 }
@@ -487,10 +486,10 @@ fn imports_synthetic_t3_database() {
     let statuses: Vec<&TurnStatus> = plan.turns.iter().map(|t| &t.status).collect();
     assert!(matches!(statuses[0], TurnStatus::Completed));
     assert!(matches!(statuses[1], TurnStatus::Failed { message } if message == "boom"));
-    assert!(matches!(
-        statuses[2],
-        TurnStatus::Failed { message } if message == IMPORT_FAILURE_MESSAGE
-    ));
+    assert!(
+        matches!(statuses[2], TurnStatus::Interrupted),
+        "a running T3 run was cut off"
+    );
     assert!(matches!(statuses[3], TurnStatus::Completed));
     let r1 = &plan.turns[0];
     assert_eq!(r1.created_at, 1_770_206_400_000);

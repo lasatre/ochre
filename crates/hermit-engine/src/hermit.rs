@@ -126,6 +126,8 @@ pub struct ThreadSummary {
     pub thread: Thread,
     pub activity: ThreadActivity,
     pub pending_requests: usize,
+    /// Pending requests that ask the user questions (T3's "Input" status, not "Approval").
+    pub pending_questions: usize,
 }
 
 /// A thread with its history, for reading.
@@ -1106,6 +1108,10 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
         thread: t.clone(),
         activity: s.activity(&t.id),
         pending_requests: s.pending_requests(Some(&t.id)).count(),
+        pending_questions: s
+            .pending_requests(Some(&t.id))
+            .filter(|r| matches!(r.kind, RequestKind::Questions { .. }))
+            .count(),
     }
 }
 

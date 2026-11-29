@@ -534,11 +534,13 @@ fn render_thread_row(
             "Working {}",
             compact_elapsed(now.saturating_sub(summary.thread.updated_at))
         ),
+        ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => "Input".into(),
         ThreadActivity::WaitingOnRequest => "Approval".into(),
         ThreadActivity::Idle => relative_time(now.saturating_sub(summary.thread.updated_at)),
     };
     let status_color = match summary.activity {
         ThreadActivity::Running => kit.c.info.fg,
+        ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => input_color(),
         ThreadActivity::WaitingOnRequest => kit.c.warning.fg,
         ThreadActivity::Idle => kit.c.text_faint,
     };
@@ -630,6 +632,9 @@ fn render_thread_row(
                 .child(match summary.activity {
                     ThreadActivity::Running => {
                         Spinner::new().size(12.0).color(kit.c.info.icon).build(kit)
+                    }
+                    ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => {
+                        glyph(&icons::MESSAGE, 12.0, input_color())
                     }
                     ThreadActivity::WaitingOnRequest => {
                         glyph(&icons::ALERT, 12.0, kit.c.warning.icon)
@@ -772,14 +777,12 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             .padding(28.0)
             .gap(8.0)
             .child(
-                text("Start a Claude Code thread")
-                    .font(kit.ty.ui_medium)
-                    .color(kit.c.text_base),
-            )
-            .child(
-                text("Choose a permission mode, then write the first message below.")
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_muted),
+                text(match draft_project {
+                    Some(p) => format!("What should we build in {}?", p.name),
+                    None => "What should we build?".to_owned(),
+                })
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
             )
     } else {
         col()
@@ -817,24 +820,6 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         main = main.child(composer(state, kit));
     }
     main
-}
-
-fn permission_picker(state: &AppState, kit: &Kit) -> El {
-    let modes = crate::labels::supported_modes(state.draft_provider);
-    let labels: Vec<&str> = modes
-        .iter()
-        .map(|m| crate::labels::permission_label(*m))
-        .collect();
-    let selected = modes.iter().position(|m| *m == state.permission_mode);
-    SegmentedControl::new(&labels, selected)
-        .label("Permission mode")
-        .fit()
-        .on_pick(move |state: &mut AppState, index, _| {
-            if let Some(mode) = modes.get(index) {
-                state.set_permission_mode(*mode);
-            }
-        })
-        .build(kit)
 }
 
 struct WorkGroup {
@@ -1660,21 +1645,6 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 ),
         );
     }
-    if state.draft_project.is_some() {
-        panel = panel.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(10.0)
-                .child(
-                    text("Permissions")
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted),
-                )
-                .child(permission_picker(state, kit)),
-        );
-    }
-
     let input = TextArea::new(&state.composer)
         .label("Message")
         .placeholder("Ask anything. @ files, $ skills, / commands")
@@ -1694,16 +1664,16 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         })
         .build(kit)
         .key("composer");
-    let (provider, permission) =
-        state
-            .thread
-            .as_ref()
-            .map_or(("Claude Code", state.permission_mode), |thread| {
-                (
-                    thread.summary.thread.provider.label(),
-                    thread.summary.thread.permission_mode,
-                )
-            });
+    let permission = state
+        .thread
+        .as_ref()
+        .map_or(state.permission_mode, |thread| {
+            thread.summary.thread.permission_mode
+        });
+    let provider = model_label(
+        state.picker_provider(),
+        state.picker_model_value().as_deref(),
+    );
     let footer = row()
         .w_full()
         .h(32.0)
@@ -2188,6 +2158,26 @@ pub(crate) fn model_options_for(
         None => catalog.iter().find(|x| x.default),
     };
     found.map(|x| x.options.clone()).unwrap_or_default()
+}
+
+/// T3's indigo for "needs user input" (`text-indigo-300`).
+fn input_color() -> Color {
+    theme::color("#a5b4fc")
+}
+
+/// What the composer's picker trigger shows: the model's name, else the provider's default.
+fn model_label(provider: hermit_core::ProviderKind, model: Option<&str>) -> String {
+    let catalog = hermit_engine::models::catalog(provider);
+    match model {
+        Some(m) => catalog
+            .iter()
+            .find(|x| x.slug == m)
+            .map_or_else(|| m.to_owned(), |x| x.name.clone()),
+        None => catalog
+            .iter()
+            .find(|x| x.default)
+            .map_or_else(|| provider.label().to_owned(), |x| x.name.clone()),
+    }
 }
 
 #[cfg(test)]

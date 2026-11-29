@@ -559,7 +559,8 @@ fn map_permission_mode(runtime_mode: &str, interaction_mode: &str) -> Permission
     }
 }
 
-/// Open runs become `Failed` with the import marker; a rewound run has no Hermit status.
+/// A run still going in T3 at import time was cut off there: `Interrupted` ("Stopped"), not a
+/// failure. A rewound run has no Hermit status.
 fn map_turn_status(run_status: &str, failure_message: Option<String>) -> Option<TurnStatus> {
     match run_status {
         "completed" => Some(TurnStatus::Completed),
@@ -567,9 +568,7 @@ fn map_turn_status(run_status: &str, failure_message: Option<String>) -> Option<
         "failed" => Some(TurnStatus::Failed {
             message: failure_message.unwrap_or_else(|| IMPORT_FAILURE_MESSAGE.to_owned()),
         }),
-        "running" | "queued" => Some(TurnStatus::Failed {
-            message: IMPORT_FAILURE_MESSAGE.to_owned(),
-        }),
+        "running" | "queued" => Some(TurnStatus::Interrupted),
         _ => None,
     }
 }
