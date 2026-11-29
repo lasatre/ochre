@@ -1574,6 +1574,12 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         }
         panel = panel.child(list);
     }
+    if !state.memory.stash.is_empty() {
+        panel = panel.child(stash_badge(state, kit));
+    }
+    if state.stash_open {
+        panel = panel.child(stash_menu(state, kit));
+    }
     let plan = state.ready_plan();
     if let Some(markdown) = &plan {
         panel = panel.child(
@@ -1615,7 +1621,16 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .scroll_bar(true)
         .disabled(state.launching)
         .on_edit(|state: &mut AppState| &mut state.composer)
+        .on_change(|state: &mut AppState, _| state.composer_changed())
         .on_key(|state: &mut AppState, event, _| {
+            if matches!(event.key, Key::Escape) && state.stash_open {
+                state.stash_open = false;
+                return true;
+            }
+            let plain = !(event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
+            if plain && matches!(event.key, Key::Up | Key::Down) {
+                return state.history_key(matches!(event.key, Key::Up));
+            }
             if matches!(event.key, Key::Enter) && !event.mods.shift {
                 if state.ready_plan().is_some() && state.composer.text.trim().is_empty() {
                     state.implement_plan();
@@ -1689,6 +1704,130 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .pt(4.0)
         .pb(16.0)
         .child(panel)
+}
+
+/// T3's stash badge: a bookmark, "Stash" and the count, right-aligned above the composer.
+fn stash_badge(state: &AppState, kit: &Kit) -> El {
+    let count = state.memory.stash.len();
+    row().w_full().child(el().grow(1.0)).child(
+        row()
+            .key("stash-badge")
+            .role("button")
+            .label(format!("Stashed prompts: {count}. Open stash."))
+            .help("Stash (Ctrl+S)")
+            .focusable(true)
+            .h(24.0)
+            .px(8.0)
+            .gap(5.0)
+            .center_y()
+            .radius(kit.radius.md)
+            .hover(kit.c.hover)
+            .on_press(|state: &mut AppState| state.stash_open = !state.stash_open)
+            .child(glyph(&icons::BOOKMARK, 12.0, kit.c.icon_muted))
+            .child(text("Stash").font(kit.ty.small).color(if state.stash_open {
+                kit.c.text_base
+            } else {
+                kit.c.text_muted
+            }))
+            .child(
+                text(count.to_string())
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_muted),
+            ),
+    )
+}
+
+/// T3's stash list: one row per stashed prompt; pressing one restores it, X deletes it.
+fn stash_menu(state: &AppState, kit: &Kit) -> El {
+    let now = now_millis();
+    let mut list = col().w_full().gap(1.0);
+    for entry in &state.memory.stash {
+        let (restore_id, delete_id) = (entry.id.clone(), entry.id.clone());
+        list = list.child(
+            row()
+                .key(format!("stash-{}", entry.id))
+                .role("button")
+                .label(crate::composer_memory::snippet(&entry.prompt))
+                .focusable(true)
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.sm)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| state.restore_stashed(&restore_id))
+                .child(glyph(&icons::FILE_TEXT, 13.0, kit.c.icon_muted))
+                .child(
+                    text(crate::composer_memory::snippet(&entry.prompt))
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_base)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(compact_elapsed(now.saturating_sub(entry.created_at)))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint),
+                )
+                .child(
+                    el().role("button")
+                        .label("Delete stashed prompt")
+                        .help("Delete stashed prompt")
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(kit.radius.sm)
+                        .hover(kit.c.hover)
+                        .on_press(move |state: &mut AppState| state.delete_stashed(&delete_id))
+                        .child(glyph(&icons::CLOSE, 11.0, kit.c.icon_faint)),
+                ),
+        );
+    }
+    col()
+        .key("stash-menu")
+        .w_full()
+        .padding(6.0)
+        .gap(2.0)
+        .radius(kit.radius.lg)
+        .fill(kit.c.surface_float)
+        .border(1.0, kit.c.border_muted)
+        .on_key(|state: &mut AppState, event, _| {
+            if matches!(event.key, Key::Escape) {
+                state.stash_open = false;
+                return true;
+            }
+            false
+        })
+        .child(
+            row()
+                .w_full()
+                .h(26.0)
+                .px(8.0)
+                .gap(6.0)
+                .center_y()
+                .child(glyph(&icons::BOOKMARK, 12.0, kit.c.icon_muted))
+                .child(
+                    text("Stash")
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    text(state.memory.stash.len().to_string())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .child(el().grow(1.0))
+                .child(glyph(&icons::CHEVRON_DOWN, 12.0, kit.c.icon_faint)),
+        )
+        .child(
+            col()
+                .w_full()
+                .max_h(260.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        )
 }
 
 fn primary_composer_action(state: &AppState, kit: &Kit) -> El {

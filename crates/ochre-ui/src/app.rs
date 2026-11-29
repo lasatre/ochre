@@ -136,6 +136,11 @@ pub(crate) struct Browse {
 }
 
 pub(crate) struct AppState {
+    /// Drafts and the stash (T3's composer memory).
+    pub(crate) memory: crate::composer_memory::ComposerMemory,
+    /// ↑/↓ browsing: how far back from the newest prompt, and the text recalled there.
+    pub(crate) history: Option<(usize, String)>,
+    pub(crate) stash_open: bool,
     pub(crate) back: Vec<Location>,
     pub(crate) forward: Vec<Location>,
     pub(crate) sidebar_hidden: bool,
@@ -227,7 +232,11 @@ impl AppState {
         let draft_provider = settings.default_provider;
         let mut picker_model = TextEdit::default();
         picker_model.replace_text(settings.default_model.as_deref().unwrap_or(""));
+        let memory = crate::composer_memory::ComposerMemory::open(&ochre.config().home);
         let mut state = Self {
+            memory,
+            history: None,
+            stash_open: false,
             back: Vec::new(),
             forward: Vec::new(),
             sidebar_hidden: false,
@@ -322,6 +331,7 @@ impl AppState {
         if let Some(thread) = &state.thread {
             state.picker_options = thread.summary.thread.model_options.clone();
         }
+        state.load_draft();
         state.sync_diffs();
         state
     }
@@ -608,6 +618,7 @@ impl AppState {
         // Picking a thread navigates to it, as in T3, even from the settings page.
         self.settings_open = false;
         self.selected = Some(thread_id);
+        self.load_draft();
         self.draft_project = None;
         self.thread = self
             .selected
@@ -647,6 +658,8 @@ impl AppState {
         self.settings_open = false;
         self.selected = None;
         self.thread = None;
+        self.draft_project = Some(project_id.clone());
+        self.load_draft();
         self.draft_project = Some(project_id);
         self.diff_panel = None;
         self.terminal_screen = None;
@@ -901,6 +914,114 @@ impl AppState {
         self.send_composer_as(false);
     }
 
+    /// Where the composer's draft belongs: the open thread, or the new-thread draft's project.
+    fn draft_key(&self) -> Option<String> {
+        match (&self.selected, &self.draft_project) {
+            (Some(thread), _) => Some(thread.to_string()),
+            (None, Some(project)) => Some(format!("draft:{project}")),
+            _ => None,
+        }
+    }
+
+    /// Shows the draft kept for the current location (T3 keeps one per thread).
+    fn load_draft(&mut self) {
+        let text = self
+            .draft_key()
+            .map(|key| self.memory.draft(&key))
+            .unwrap_or_default();
+        self.composer.replace_text(text);
+        self.history = None;
+        self.stash_open = false;
+    }
+
+    /// Called on every composer edit: keeps the draft, and typing leaves history browsing.
+    pub(crate) fn composer_changed(&mut self) {
+        // T3 closes the stash list on any prompt change.
+        self.stash_open = false;
+        if let Some(key) = self.draft_key() {
+            let text = self.composer.text.clone();
+            self.memory.set_draft(&key, &text);
+        }
+        if self
+            .history
+            .as_ref()
+            .is_some_and(|(_, recalled)| *recalled != self.composer.text)
+        {
+            self.history = None;
+        }
+    }
+
+    /// ↑/↓ through this thread's prompts (T3: from an empty composer, caret on the edge line).
+    pub(crate) fn history_key(&mut self, up: bool) -> bool {
+        let Some(thread) = &self.thread else {
+            return false;
+        };
+        let text = &self.composer.text;
+        let browsing = self.history.as_ref().is_some_and(|(_, r)| r == text);
+        if !(text.is_empty() || browsing)
+            || !crate::composer_memory::caret_on_edge(text, self.composer.focus, up)
+        {
+            return false;
+        }
+        let entries = crate::composer_memory::history(
+            thread
+                .items
+                .iter()
+                .filter(|i| {
+                    !thread
+                        .turns
+                        .iter()
+                        .any(|t| t.id == i.turn_id && (t.continuation || t.waiting))
+                })
+                .filter_map(|i| match &i.kind {
+                    ochre_core::ItemKind::UserMessage { text } => Some(text.clone()),
+                    _ => None,
+                }),
+        );
+        let position = self.history.as_ref().map(|(p, _)| *p);
+        let Some((next, recalled)) = crate::composer_memory::step(&entries, position, up) else {
+            return false;
+        };
+        self.composer.replace_text(&recalled);
+        self.history = next.map(|p| (p, recalled));
+        true
+    }
+
+    /// T3's Ctrl+S: stash what's typed; with nothing typed, restore a lone entry or open the list.
+    pub(crate) fn stash_key(&mut self) {
+        let text = self.composer.text.trim().to_owned();
+        if !text.is_empty() {
+            if self.memory.stash(&text, now_ms()) {
+                self.composer.replace_text("");
+                self.composer_changed();
+                self.stash_open = false;
+            } else {
+                self.error = Some("Stash is full".into());
+            }
+        } else if self.memory.stash.len() == 1 {
+            let id = self.memory.stash[0].id.clone();
+            self.restore_stashed(&id);
+        } else {
+            self.stash_open = !self.stash_open;
+        }
+    }
+
+    pub(crate) fn restore_stashed(&mut self, id: &str) {
+        if let Some(entry) = self.memory.take_stashed(id) {
+            let text = crate::composer_memory::restored(&self.composer.text, &entry.prompt);
+            self.composer.replace_text(text);
+            self.composer_changed();
+        }
+        self.stash_open = false;
+    }
+
+    pub(crate) fn delete_stashed(&mut self, id: &str) {
+        self.memory.take_stashed(id);
+        if self.memory.stash.is_empty() {
+            self.stash_open = false;
+        }
+    }
+
     /// Whether a send while the turn runs steers (else queues); `opposite` is Ctrl+Enter.
     pub(crate) fn steers(&self, opposite: bool) -> bool {
         let steer = self.settings.follow_up == ochre_engine::settings::FollowUp::Steer;
@@ -917,6 +1038,7 @@ impl AppState {
             return;
         }
         self.composer.replace_text("");
+        self.composer_changed();
         self.error = None;
         if let Some(thread_id) = self.selected.clone() {
             let ochre = self.ochre.clone();
@@ -2043,6 +2165,10 @@ impl AppState {
                 _ => None,
             };
             let handled = match (character, event.mods.shift) {
+                (Some('s'), false) if !terminal_focus => {
+                    self.stash_key();
+                    true
+                }
                 (Some('k'), _) => {
                     self.toggle_palette(tx);
                     true
@@ -2352,4 +2478,10 @@ mod tests {
         });
         assert_eq!(turn_signature(&turn).as_deref(), Some("before:after"));
     }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
 }

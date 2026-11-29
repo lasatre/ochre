@@ -41,7 +41,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 | 1.3 | ✅ done 2026-11-29 — Auto thread titles + Regenerate (one-shot cheap-model run); reused later for branch and commit text | M | — | `server/textGeneration`, `ThreadTitleRegenerationService.ts` |
 | 1.4 | ✅ done 2026-11-29 (ExitPlanMode captured and denied as T3 does; Implement/Refine in the composer, MCP `thread_implement_plan`) — Plan mode: proposed-plan card with Implement / Refine | M | 0.1 | `chat/ProposedPlanCard.tsx` |
 | 1.5 | ✅ done 2026-11-29 (Claude steers with `priority: next` + `--replay-user-messages`; OpenCode queues; Stop and failures hold the queue) — Steering (message joins the running turn) + queued-message actions (send now, edit, remove, Resume) | M | 0.3 | `ProviderTurnControlService.ts`, `chat/QueuedRunsControl.tsx` |
-| 1.6 | Composer basics: per-thread drafts, prompt history (↑/↓), stash (Ctrl+S), large paste → attachment | S | — | `composerDraftStore.ts`, `composerPromptHistory.ts`, `useComposerStash.ts` |
+| 1.6 | ✅ done 2026-11-29 (large paste → attachment ships with 1.8) — Composer basics: per-thread drafts, prompt history (↑/↓), stash (Ctrl+S), large paste → attachment | S | — | `composerDraftStore.ts`, `composerPromptHistory.ts`, `useComposerStash.ts` |
 | 1.7 | Slash commands (`/compact`, `/clear`, `/model`) + `$` skills menu; Claude compaction incl. auto/idle | M | 1.1 | `chat/ComposerCommandMenu.tsx`, `provider/Drivers/ClaudeSkills.ts`, `IdleCompaction*.ts` |
 | 1.8 | Image and file attachments (paste, drag, pick; thumbnails; stored outside the workspace) | L | — | `chat/useComposerAttachmentIntake.ts`, `attachmentStore.ts` |
 | 1.9 | Find in thread (Ctrl+F); sidebar pin + reorder; settle/snooze; undo toast | M | — | `chat/ThreadFindBar.tsx`, thread-sidebar.md |

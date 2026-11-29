@@ -14,6 +14,7 @@ rune.workspace = true
 rune-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 tokio.workspace = true
 
 [lints]

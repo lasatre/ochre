@@ -1,0 +1,223 @@
+//! What the composer remembers, after T3: per-thread drafts (`composerDraftStore.ts`), prompt
+//! history on ↑/↓ (`composerPromptHistory.ts`) and the Ctrl+S stash (`promptStashStore.ts`).
+//! Drafts and the stash live in small JSON files in the data dir, where T3 uses localStorage.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// T3's `MAX_STASH_ENTRIES`.
+pub(crate) const MAX_STASH: usize = 100;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StashEntry {
+    pub(crate) id: String,
+    pub(crate) created_at: i64,
+    pub(crate) prompt: String,
+}
+
+fn load<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save<T: Serialize>(path: &Path, value: &T) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(value) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
+pub(crate) struct ComposerMemory {
+    drafts_path: PathBuf,
+    stash_path: PathBuf,
+    /// Unsent composer text by location (a thread id, or `draft:<project>`).
+    pub(crate) drafts: BTreeMap<String, String>,
+    /// Newest first.
+    pub(crate) stash: Vec<StashEntry>,
+}
+
+impl ComposerMemory {
+    pub(crate) fn open(home: &Path) -> Self {
+        let drafts_path = home.join("composer-drafts.json");
+        let stash_path = home.join("prompt-stash.json");
+        Self {
+            drafts: load(&drafts_path),
+            stash: load(&stash_path),
+            drafts_path,
+            stash_path,
+        }
+    }
+
+    /// Keeps (or, when blank, forgets) the draft for `key`.
+    pub(crate) fn set_draft(&mut self, key: &str, text: &str) {
+        let changed = if text.trim().is_empty() {
+            self.drafts.remove(key).is_some()
+        } else {
+            self.drafts
+                .insert(key.to_owned(), text.to_owned())
+                .as_deref()
+                != Some(text)
+        };
+        if changed {
+            save(&self.drafts_path, &self.drafts);
+        }
+    }
+
+    pub(crate) fn draft(&self, key: &str) -> String {
+        self.drafts.get(key).cloned().unwrap_or_default()
+    }
+
+    /// Stashes a prompt at the front; `false` when the stash is full.
+    pub(crate) fn stash(&mut self, prompt: &str, now: i64) -> bool {
+        if self.stash.len() >= MAX_STASH {
+            return false;
+        }
+        self.stash.insert(
+            0,
+            StashEntry {
+                id: uuid::Uuid::now_v7().to_string(),
+                created_at: now,
+                prompt: prompt.to_owned(),
+            },
+        );
+        save(&self.stash_path, &self.stash);
+        true
+    }
+
+    pub(crate) fn take_stashed(&mut self, id: &str) -> Option<StashEntry> {
+        let index = self.stash.iter().position(|e| e.id == id)?;
+        let entry = self.stash.remove(index);
+        save(&self.stash_path, &self.stash);
+        Some(entry)
+    }
+}
+
+/// T3's restore: appended after a blank line, or in place of a blank composer.
+pub(crate) fn restored(current: &str, prompt: &str) -> String {
+    if current.trim().is_empty() {
+        prompt.to_owned()
+    } else {
+        format!("{}\n\n{prompt}", current.trim_end())
+    }
+}
+
+/// A stash row's snippet: whitespace collapsed, at most 90 characters.
+pub(crate) fn snippet(prompt: &str) -> String {
+    let collapsed = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return "(empty)".into();
+    }
+    if collapsed.chars().count() > 90 {
+        format!("{}…", collapsed.chars().take(90).collect::<String>())
+    } else {
+        collapsed
+    }
+}
+
+/// The prompts ↑/↓ recall: the thread's user messages, oldest first, consecutive repeats
+/// collapsed.
+pub(crate) fn history(messages: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for text in messages {
+        let text = text.trim().to_owned();
+        if text.is_empty() || out.last() == Some(&text) {
+            continue;
+        }
+        out.push(text);
+    }
+    out
+}
+
+/// One ↑ (`older`) or ↓ step from `position` (counted back from the newest; `None` = not
+/// browsing). Returns the new position and the text to show; ↓ past the newest gives `None`
+/// and an empty composer.
+pub(crate) fn step(
+    entries: &[String],
+    position: Option<usize>,
+    older: bool,
+) -> Option<(Option<usize>, String)> {
+    if entries.is_empty() {
+        return None;
+    }
+    let next = match (position, older) {
+        (None, true) => Some(0),
+        (None, false) => return None,
+        (Some(p), true) => Some((p + 1).min(entries.len() - 1)),
+        (Some(0), false) => None,
+        (Some(p), false) => Some(p - 1),
+    };
+    let text = next
+        .map(|p| entries[entries.len() - 1 - p].clone())
+        .unwrap_or_default();
+    Some((next, text))
+}
+
+/// Whether the caret sits on the first (`up`) or last line of `text`.
+pub(crate) fn caret_on_edge(text: &str, caret: usize, up: bool) -> bool {
+    let caret = caret.min(text.len());
+    if up {
+        !text[..caret].contains('\n')
+    } else {
+        !text[caret..].contains('\n')
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_steps_like_t3() {
+        let entries = history([
+            "one".into(),
+            "two".into(),
+            "two".into(),
+            " ".into(),
+            "three".into(),
+        ]);
+        assert_eq!(entries, ["one", "two", "three"]);
+        let (p, t) = step(&entries, None, true).unwrap();
+        assert_eq!((p, t.as_str()), (Some(0), "three"));
+        let (p, t) = step(&entries, p, true).unwrap();
+        assert_eq!((p, t.as_str()), (Some(1), "two"));
+        let (p, _) = step(&entries, Some(2), true).unwrap();
+        assert_eq!(p, Some(2), "stops at the oldest");
+        let (p, t) = step(&entries, Some(0), false).unwrap();
+        assert_eq!((p, t.as_str()), (None, ""));
+        assert!(step(&entries, None, false).is_none());
+    }
+
+    #[test]
+    fn carets_on_edges_and_restores() {
+        assert!(caret_on_edge("a\nb", 1, true));
+        assert!(!caret_on_edge("a\nb", 3, true));
+        assert!(caret_on_edge("a\nb", 3, false));
+        assert_eq!(restored("", "x"), "x");
+        assert_eq!(restored("draft ", "x"), "draft\n\nx");
+        assert_eq!(snippet("a\n  b"), "a b");
+        assert!(snippet(&"x".repeat(100)).ends_with('…'));
+    }
+
+    #[test]
+    fn drafts_and_stash_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = ComposerMemory::open(dir.path());
+        m.set_draft("t1", "half a thought");
+        assert!(m.stash("later", 5));
+        let m2 = ComposerMemory::open(dir.path());
+        assert_eq!(m2.draft("t1"), "half a thought");
+        assert_eq!(m2.stash[0].prompt, "later");
+        let mut m2 = m2;
+        m2.set_draft("t1", "  ");
+        let id = m2.stash[0].id.clone();
+        assert_eq!(m2.take_stashed(&id).unwrap().prompt, "later");
+        let m3 = ComposerMemory::open(dir.path());
+        assert!(m3.drafts.is_empty() && m3.stash.is_empty());
+    }
+}
