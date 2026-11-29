@@ -37,6 +37,16 @@ pub fn diff(
     from: &Checkpoint,
     to: Option<&Checkpoint>,
 ) -> Result<Vec<FileDiff>, CheckpointError> {
+    diff_with(workspace, from, to, false)
+}
+
+/// [diff], optionally hiding whitespace-only edits as T3's `--ignore-all-space` does.
+pub fn diff_with(
+    workspace: &Path,
+    from: &Checkpoint,
+    to: Option<&Checkpoint>,
+    ignore_whitespace: bool,
+) -> Result<Vec<FileDiff>, CheckpointError> {
     let info = RepoInfo::resolve(workspace)?;
     ensure_cone_sparse(&info)?;
     let from_tree = verify_tree(workspace, &from.tree)?;
@@ -44,7 +54,16 @@ pub fn diff(
         Some(checkpoint) => verify_tree(workspace, &checkpoint.tree)?,
         None => working_tree_tree(workspace, &info, &from_tree)?,
     };
+    diff_trees(workspace, &from_tree, &to_tree, ignore_whitespace)
+}
 
+/// The files that differ between two tree objects.
+pub(crate) fn diff_trees(
+    workspace: &Path,
+    from_tree: &str,
+    to_tree: &str,
+    ignore_whitespace: bool,
+) -> Result<Vec<FileDiff>, CheckpointError> {
     let mut common = os_args(&[
         "--no-color",
         "--no-ext-diff",
@@ -52,8 +71,11 @@ pub fn diff(
         "--submodule=short",
         "--find-renames",
     ]);
-    common.push(OsString::from(&from_tree));
-    common.push(OsString::from(&to_tree));
+    if ignore_whitespace {
+        common.push(OsString::from("--ignore-all-space"));
+    }
+    common.push(OsString::from(from_tree));
+    common.push(OsString::from(to_tree));
 
     let mut raw_args = os_args(&[
         "-c",
@@ -66,15 +88,22 @@ pub fn diff(
         "--no-abbrev",
     ]);
     raw_args.extend(common.iter().cloned());
-    let records = parse_raw_records(&git(workspace, &raw_args, &[], None, false)?.stdout)?;
+    let mut records = parse_raw_records(&git(workspace, &raw_args, &[], None, false)?.stdout)?;
 
     let mut numstat_args = os_args(&["diff", "--numstat", "-z"]);
     numstat_args.extend(common.iter().cloned());
-    let counts = parse_numstat(
+    let numstat = parse_numstat(
         &git(workspace, &numstat_args, &[], None, false)?.stdout,
-        &from_tree,
-        &to_tree,
+        from_tree,
+        to_tree,
     )?;
+    // `--raw` still lists files whose only edits are whitespace; numstat and the patch drop them.
+    if ignore_whitespace {
+        let kept: std::collections::HashSet<&str> =
+            numstat.iter().map(|(_, path)| path.as_str()).collect();
+        records.retain(|record| kept.contains(record.path.as_str()));
+    }
+    let counts: Vec<(u64, u64)> = numstat.iter().map(|(counts, _)| *counts).collect();
     if counts.len() != records.len() {
         return Err(CheckpointError::UnexpectedGitOutput {
             operation: "git diff --numstat".to_owned(),
@@ -179,13 +208,16 @@ fn parse_raw_records(stdout: &[u8]) -> Result<Vec<RawRecord>, CheckpointError> {
     Ok(records)
 }
 
+/// One file's (additions, deletions) and its (new) path.
+type NumstatRecord = ((u64, u64), String);
+
 /// Records are "<adds>\t<dels>\t<path>", with renames followed by the old and new path as separate
-/// NUL-terminated fields. Counts stay aligned with the raw records: one entry per changed file.
+/// NUL-terminated fields. One entry per changed file.
 fn parse_numstat(
     stdout: &[u8],
     from_tree: &str,
     to_tree: &str,
-) -> Result<Vec<(u64, u64)>, CheckpointError> {
+) -> Result<Vec<NumstatRecord>, CheckpointError> {
     let text = String::from_utf8_lossy(stdout);
     let parts: Vec<&str> = text.split('\0').collect();
     let bad = |detail: String| CheckpointError::UnexpectedGitOutput {
@@ -210,12 +242,14 @@ fn parse_numstat(
         let additions = parse_count(&record[..first_tab])?;
         let deletions = parse_count(&record[first_tab + 1..second_tab])?;
         // A rename's path field is empty; its old and new paths follow as their own fields.
-        if record[second_tab + 1..].is_empty() {
+        let path = if record[second_tab + 1..].is_empty() {
             index += 3;
+            parts.get(index - 1).copied().unwrap_or_default()
         } else {
             index += 1;
-        }
-        counts.push((additions, deletions));
+            &record[second_tab + 1..]
+        };
+        counts.push(((additions, deletions), path.to_owned()));
     }
     Ok(counts)
 }
@@ -252,7 +286,7 @@ fn split_patch_sections(stdout: &[u8]) -> Vec<String> {
 
 /// The working tree as a tree object: the seed tree read into a scratch index, then `add -A`, so
 /// the comparison sees untracked non-ignored files and deletions like a capture does.
-fn working_tree_tree(
+pub(crate) fn working_tree_tree(
     workspace: &Path,
     info: &RepoInfo,
     seed_tree: &str,
@@ -291,7 +325,7 @@ fn working_tree_tree(
 }
 
 /// Checkpoints carry full oids; anything else is rejected before it can reach a git command.
-fn verify_tree(workspace: &Path, oid: &str) -> Result<String, CheckpointError> {
+pub(crate) fn verify_tree(workspace: &Path, oid: &str) -> Result<String, CheckpointError> {
     if !is_full_oid(oid) {
         return Err(CheckpointError::InvalidCheckpoint(format!(
             "tree oid {oid:?} is not a full object id"

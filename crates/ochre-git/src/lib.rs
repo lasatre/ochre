@@ -38,14 +38,19 @@ mod process;
 mod projects;
 mod refs;
 mod restore;
+mod review;
 mod worktrees;
 
 pub use capture::{Checkpoint, capture};
-pub use diff::{FileDiff, FileStatus, diff};
+pub use diff::{FileDiff, FileStatus, diff, diff_with};
 pub use error::{CheckpointError, WorktreeError};
 pub use projects::{clone_repo, init_repo, repo_name_from_url};
 pub use refs::{delete_refs, is_repo};
 pub use restore::restore;
+pub use review::{
+    REVIEW_COMMIT_LIMIT, ReviewCommit, ReviewCommits, ReviewDiff, ReviewSource, review_commits,
+    review_diff,
+};
 pub use worktrees::{
     GitRef, SelectionTarget, Worktree, WorktreeInfo, build_temporary_branch_name, check_base,
     checked_out_branch, create_ref, create_worktree, default_base, fetch_worktree_base,
