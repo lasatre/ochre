@@ -6,6 +6,7 @@ mod folders;
 mod fuzzy;
 mod icons;
 mod labels;
+mod model_picker;
 mod palette;
 mod settings_view;
 mod sidebar;

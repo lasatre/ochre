@@ -6,7 +6,7 @@ use ochre_core::{PermissionMode, ProviderKind};
 pub(crate) fn permission_label(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Supervised => "Supervised",
-        PermissionMode::AcceptEdits => "Accept edits",
+        PermissionMode::AcceptEdits => "Auto-accept edits",
         PermissionMode::FullAccess => "Full access",
         PermissionMode::Plan => "Plan",
     }
@@ -53,7 +53,7 @@ mod tests {
     fn labels_match_the_composer_and_settings_wording() {
         assert_eq!(
             permission_label(PermissionMode::AcceptEdits),
-            "Accept edits"
+            "Auto-accept edits"
         );
         assert_eq!(permission_label(PermissionMode::FullAccess), "Full access");
         assert_eq!(permission_label(PermissionMode::Plan), "Plan");

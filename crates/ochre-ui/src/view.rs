@@ -3,14 +3,14 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ochre_core::{
-    Item, ItemId, ItemKind, Millis, PermissionMode, Project, ProjectId, Request, RequestDecision,
-    RequestKind, ThreadActivity, TurnId,
+    Item, ItemId, ItemKind, Millis, Project, ProjectId, Request, RequestDecision, RequestKind,
+    ThreadActivity, TurnId,
 };
 use ochre_engine::{ThreadSummary, ThreadView};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, ScrollBar as _, SegmentedControl,
-    Spinner, TextArea, TextInput,
+    Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, ScrollBar as _, Spinner, TextArea,
+    TextInput,
 };
 
 use crate::app::AppState;
@@ -48,6 +48,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     rollback_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
+    crate::model_picker::overlay(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
     rune_kit::root(root, overlays)
 }
@@ -1230,44 +1231,44 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         })
         .build(kit)
         .key("composer");
-    let permission = state
-        .thread
-        .as_ref()
-        .map_or(state.permission_mode, |thread| {
-            thread.summary.thread.permission_mode
-        });
-    let provider = model_label(
-        state.picker_provider(),
-        state.picker_model_value().as_deref(),
-    );
-    let footer = row()
-        .w_full()
-        .h(32.0)
-        .center_y()
-        .child(el().grow(1.0))
-        .child(
+    let mut footer = row().w_full().h(32.0).gap(4.0).center_y();
+    if state.thread.is_none() {
+        // A draft chooses where it runs: the project folder or a new worktree.
+        let worktree = state.draft_worktree;
+        footer = footer.child(
             row()
+                .key("draft-workspace")
                 .role("button")
-                .label("Provider, model and permissions")
+                .label("Workspace")
+                .help("Run in the project folder or a new Git worktree")
                 .focusable(true)
-                .gap(4.0)
-                .px(6.0)
-                .h(24.0)
+                .h(26.0)
+                .px(8.0)
+                .gap(5.0)
                 .center_y()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
-                .on_press(|state: &mut AppState| state.toggle_picker())
+                .on_press(|state: &mut AppState| state.draft_worktree = !state.draft_worktree)
+                .child(glyph(
+                    if worktree {
+                        &icons::DIFF
+                    } else {
+                        &icons::FOLDER
+                    },
+                    13.0,
+                    kit.c.icon_muted,
+                ))
                 .child(
-                    text(format!("{provider} · {}", permission_label(permission)))
-                        .font(kit.ty.small)
+                    text(if worktree { "New worktree" } else { "Local" })
+                        .font(kit.ty.small_medium)
                         .color(kit.c.text_muted),
-                )
-                .child(glyph(&icons::CHEVRON_DOWN, 12.0, kit.c.icon_faint)),
-        )
-        .child(primary_composer_action(state, kit));
-    if state.picker_open {
-        panel = panel.child(composer_picker(state, kit));
+                ),
+        );
     }
+    let footer = footer
+        .child(el().grow(1.0))
+        .child(crate::model_picker::trigger(state, kit))
+        .child(primary_composer_action(state, kit));
     panel = panel.child(
         col()
             .w_full()
@@ -1376,15 +1377,6 @@ pub(crate) fn non_empty_title(summary: &ThreadSummary) -> String {
     }
 }
 
-fn permission_label(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Supervised => "Supervised",
-        PermissionMode::AcceptEdits => "Accept edits",
-        PermissionMode::FullAccess => "Full access",
-        PermissionMode::Plan => "Plan",
-    }
-}
-
 pub(crate) fn now_millis() -> Millis {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1476,233 +1468,6 @@ fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .build(kit, overlays);
 }
 
-/// The composer's provider/model/permission picker (T3's ProviderModelPicker), shown above
-/// the input while open. The provider is fixed once a thread exists.
-fn composer_picker(state: &AppState, kit: &Kit) -> El {
-    let drafting = state.thread.is_none();
-    let mut panel = col()
-        .w_full()
-        .padding(10.0)
-        .gap(8.0)
-        .radius(10.0)
-        .fill(kit.c.layer_02)
-        .border(1.0, kit.c.border_muted);
-    if drafting {
-        panel = panel.child(
-            row()
-                .gap(10.0)
-                .center_y()
-                .child(
-                    text("Workspace")
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted)
-                        .w(84.0),
-                )
-                .child(
-                    SegmentedControl::new(
-                        &["Local", "New worktree"],
-                        Some(usize::from(state.draft_worktree)),
-                    )
-                    .label("Workspace")
-                    .fit()
-                    .on_pick(|state: &mut AppState, index, _| state.draft_worktree = index == 1)
-                    .build(kit),
-                ),
-        );
-        let kinds = ochre_core::ProviderKind::SUPPORTED;
-        let labels: Vec<&str> = kinds.iter().map(|k| k.label()).collect();
-        let selected = kinds.iter().position(|k| *k == state.draft_provider);
-        panel = panel.child(
-            row()
-                .gap(10.0)
-                .center_y()
-                .child(
-                    text("Provider")
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted)
-                        .w(84.0),
-                )
-                .child(
-                    SegmentedControl::new(&labels, selected)
-                        .label("Provider")
-                        .fit()
-                        .on_pick(move |state: &mut AppState, index, _| {
-                            if let Some(kind) = kinds.get(index) {
-                                state.set_draft_provider(*kind);
-                            }
-                        })
-                        .build(kit),
-                ),
-        );
-    }
-    let catalog = ochre_engine::models::catalog(state.picker_provider());
-    let model_row = row().gap(10.0).center_y().child(
-        text("Model")
-            .font(kit.ty.small)
-            .color(kit.c.text_muted)
-            .w(84.0),
-    );
-    if catalog.is_empty() {
-        panel = panel.child(
-            model_row.child(
-                TextInput::new(&state.picker_model)
-                    .label("Model")
-                    .placeholder("Provider default")
-                    .width(Some(220.0))
-                    .on_edit(|state: &mut AppState| &mut state.picker_model)
-                    .build(kit),
-            ),
-        );
-    } else {
-        let current = state.picker_model_value();
-        let label = current
-            .as_deref()
-            .and_then(|m| catalog.iter().find(|x| x.slug == m).map(|x| x.name.clone()))
-            .or(current.clone())
-            .unwrap_or_else(|| {
-                let default = catalog.iter().find(|x| x.default).map(|x| x.name.as_str());
-                format!("Default ({})", default.unwrap_or("provider's choice"))
-            });
-        // rune refuses menu items with an empty id, so the provider default is "default".
-        let mut items: Vec<(String, String)> = vec![("default".into(), "Default".into())];
-        items.extend(catalog.iter().map(|x| {
-            let name = if x.current {
-                x.name.clone()
-            } else {
-                format!("{} (older)", x.name)
-            };
-            (x.slug.clone(), name)
-        }));
-        let selected = current.clone().unwrap_or_else(|| "default".into());
-        panel = panel.child(
-            model_row.child(
-                row()
-                    .key("model-picker")
-                    .role("button")
-                    .label("Choose model")
-                    .focusable(true)
-                    .h(28.0)
-                    .px(10.0)
-                    .gap(6.0)
-                    .center_y()
-                    .radius(kit.radius.md)
-                    .fill(kit.c.layer_01)
-                    .border(1.0, kit.c.border_base)
-                    .hover(kit.c.hover)
-                    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                        tx.popup_menu(
-                            rune::PopupMenu::picker(items.clone(), &selected),
-                            "model-picker",
-                            |state: &mut AppState, picked, _| {
-                                if let Some(id) = picked {
-                                    state.pick_model((id != "default").then(|| id.to_owned()));
-                                }
-                            },
-                        );
-                    })
-                    .child(text(label).font(kit.ty.small).color(kit.c.text_base))
-                    .child(glyph(&icons::CHEVRON_DOWN, 12.0, kit.c.icon_faint)),
-            ),
-        );
-        for option in model_options_for(state.picker_provider(), current.as_deref()) {
-            let id = option.id.clone();
-            let value = state.picker_options.get(&id).cloned();
-            let control = if option.kind == "boolean" {
-                let on = value.as_deref() == Some("true");
-                rune_kit::Switch::new(on)
-                    .web()
-                    .label(option.label.clone())
-                    .hide_label()
-                    .on_toggle(move |state: &mut AppState| {
-                        state.set_model_option(id.clone(), (!on).to_string())
-                    })
-                    .build(kit)
-            } else {
-                let labels: Vec<&str> = option.choices.iter().map(|c| c.label.as_str()).collect();
-                let chosen = value
-                    .as_deref()
-                    .and_then(|v| option.choices.iter().position(|c| c.id == v))
-                    .or_else(|| option.choices.iter().position(|c| c.is_default));
-                let ids: Vec<String> = option.choices.iter().map(|c| c.id.clone()).collect();
-                SegmentedControl::new(&labels, chosen)
-                    .label(option.label.clone())
-                    .fit()
-                    .on_pick(move |state: &mut AppState, index, _| {
-                        if let Some(v) = ids.get(index) {
-                            state.set_model_option(id.clone(), v.clone());
-                        }
-                    })
-                    .build(kit)
-            };
-            panel = panel.child(
-                row()
-                    .gap(10.0)
-                    .center_y()
-                    .child(
-                        text(option.label.clone())
-                            .font(kit.ty.small)
-                            .color(kit.c.text_muted)
-                            .w(84.0),
-                    )
-                    .child(control),
-            );
-        }
-    }
-    let provider = state
-        .thread
-        .as_ref()
-        .map_or(state.draft_provider, |t| t.summary.thread.provider);
-    let modes = crate::labels::supported_modes(provider);
-    let current = state
-        .thread
-        .as_ref()
-        .map_or(state.permission_mode, |t| t.summary.thread.permission_mode);
-    let labels: Vec<&str> = modes
-        .iter()
-        .map(|m| crate::labels::permission_label(*m))
-        .collect();
-    let selected = modes.iter().position(|m| *m == current);
-    panel = panel.child(
-        row()
-            .gap(10.0)
-            .center_y()
-            .child(
-                text("Permissions")
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted)
-                    .w(84.0),
-            )
-            .child(
-                SegmentedControl::new(&labels, selected)
-                    .label("Permission mode")
-                    .fit()
-                    .on_pick(move |state: &mut AppState, index, _| {
-                        let Some(mode) = modes.get(index).copied() else {
-                            return;
-                        };
-                        if state.thread.is_some() {
-                            state.apply_thread_settings(Some(mode));
-                        } else {
-                            state.set_permission_mode(mode);
-                        }
-                    })
-                    .build(kit),
-            ),
-    );
-    // Catalog picks apply at once; only a typed model needs an explicit apply.
-    if !drafting && ochre_engine::models::catalog(state.picker_provider()).is_empty() {
-        panel = panel.child(
-            row().w_full().justify_end().child(
-                Button::new("Apply model")
-                    .variant(ButtonVariant::Outline)
-                    .on_press(|state: &mut AppState| state.apply_thread_settings(None))
-                    .build(kit),
-            ),
-        );
-    }
-    panel
-}
-
 /// The options a model offers in the picker; `None` is the provider's default model.
 pub(crate) fn model_options_for(
     provider: ochre_core::ProviderKind,
@@ -1719,21 +1484,6 @@ pub(crate) fn model_options_for(
 /// T3's indigo for "needs user input" (`text-indigo-300`).
 pub(crate) fn input_color() -> Color {
     theme::color("#a5b4fc")
-}
-
-/// What the composer's picker trigger shows: the model's name, else the provider's default.
-fn model_label(provider: ochre_core::ProviderKind, model: Option<&str>) -> String {
-    let catalog = ochre_engine::models::catalog(provider);
-    match model {
-        Some(m) => catalog
-            .iter()
-            .find(|x| x.slug == m)
-            .map_or_else(|| m.to_owned(), |x| x.name.clone()),
-        None => catalog
-            .iter()
-            .find(|x| x.default)
-            .map_or_else(|| provider.label().to_owned(), |x| x.name.clone()),
-    }
 }
 
 /// Pulls T3's composer references (`![image.png](t3-context://v1/image/…)`, also without the

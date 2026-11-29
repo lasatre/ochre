@@ -194,6 +194,12 @@ pub(crate) struct AppState {
     /// The picker's per-model options (catalog ids, e.g. `effort` = `high`).
     pub(crate) picker_options: BTreeMap<String, String>,
     pub(crate) picker_open: bool,
+    pub(crate) picker_query: TextEdit,
+    /// The provider tab the picker shows; `None` follows the thread's or draft's provider.
+    pub(crate) picker_tab: Option<ProviderKind>,
+    /// "Show more": older models are listed too.
+    pub(crate) picker_more: bool,
+    pub(crate) permissions_open: bool,
     pub(crate) header_menu_open: bool,
     pub(crate) rename: Option<ThreadId>,
     pub(crate) rename_edit: TextEdit,
@@ -288,6 +294,10 @@ impl AppState {
             picker_model,
             picker_options: BTreeMap::new(),
             picker_open: false,
+            picker_query: TextEdit::default(),
+            picker_tab: None,
+            picker_more: false,
+            permissions_open: false,
             header_menu_open: false,
             rename: None,
             rename_edit: TextEdit::default(),
@@ -1583,8 +1593,54 @@ impl AppState {
 
     // ---- The composer's provider/model/permission picker. ----
 
+    pub(crate) fn picker_tab(&self) -> ProviderKind {
+        self.picker_tab.unwrap_or_else(|| self.picker_provider())
+    }
+
+    pub(crate) fn close_picker(&mut self) {
+        self.picker_open = false;
+        self.permissions_open = false;
+    }
+
+    /// A catalog model from the picker; on a draft, a model from another provider's tab
+    /// switches the draft to that provider.
+    pub(crate) fn pick_catalog_model(&mut self, kind: ProviderKind, slug: String) {
+        if self.thread.is_none() && kind != self.draft_provider {
+            self.set_draft_provider(kind);
+        }
+        self.picker_tab = None;
+        self.pick_model(Some(slug));
+    }
+
+    /// A typed model id (providers without a catalog).
+    pub(crate) fn apply_typed_model(&mut self, kind: ProviderKind) {
+        if self.thread.is_none() {
+            if kind != self.draft_provider {
+                let typed = self.picker_model.text.clone();
+                self.set_draft_provider(kind);
+                self.picker_model.replace_text(&typed);
+            }
+        } else {
+            self.apply_thread_settings(None);
+        }
+        self.picker_tab = None;
+    }
+
+    pub(crate) fn pick_permission(&mut self, mode: PermissionMode) {
+        if self.thread.is_some() {
+            self.apply_thread_settings(Some(mode));
+        } else {
+            self.set_permission_mode(mode);
+        }
+        self.permissions_open = false;
+    }
+
     pub(crate) fn toggle_picker(&mut self) {
         self.picker_open = !self.picker_open;
+        self.picker_query.replace_text("");
+        self.picker_tab = None;
+        self.picker_more = false;
+        self.permissions_open = false;
     }
 
     pub(crate) fn set_draft_provider(&mut self, kind: ProviderKind) {
@@ -1892,6 +1948,19 @@ impl AppState {
         }
         // T3's default keybindings (packages/shared/src/keybindings.ts), registered only where
         // Ochre has the feature.
+        if self.picker_open && (event.mods.ctrl || event.mods.cmd) {
+            let digit = match &event.key {
+                RuneKey::Text(text) => text.chars().next().and_then(|c| c.to_digit(10)),
+                RuneKey::Command(c) => c.to_digit(10),
+                _ => None,
+            };
+            if let Some(n) = digit
+                && let Some((kind, slug)) = crate::model_picker::numbered_model(self, n as usize)
+            {
+                self.pick_catalog_model(kind, slug);
+                return true;
+            }
+        }
         let terminal_focus = tx
             .focused()
             .is_some_and(|key| key.ends_with("terminal-input"));

@@ -112,3 +112,30 @@ icon!(
     PALETTE,
     r#"<path d="M12 22a10 10 0 1 1 10-10c0 2.2-1.8 3-3.5 3H16a2 2 0 0 0-1.5 3.3A2 2 0 0 1 12 22Z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16.5" cy="10.5" r="1"/>"#
 );
+icon!(
+    CLAUDE,
+    r#"<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4M7.8 3.9l8.4 16.2M16.2 3.9 7.8 20.1M3.9 7.8l16.2 8.4M20.1 7.8 3.9 16.2" stroke-width="2.2"/>"#
+);
+icon!(
+    OPENCODE,
+    r#"<rect x="5" y="4" width="14" height="16" rx="1"/><rect x="9" y="8" width="6" height="8"/>"#
+);
+icon!(CHECK, r#"<path d="M20 6 9 17l-5-5"/>"#);
+icon!(
+    LOCK,
+    r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#
+);
+icon!(
+    SHIELD_OFF,
+    r#"<path d="m2 2 20 20"/><path d="M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.7 9a1 1 0 0 0 .6 0 13 13 0 0 0 4.4-2.8"/><path d="M9.3 3.5A13 13 0 0 0 11.4 2.2a1 1 0 0 1 1.2 0C14.9 4 17.5 5 19 5a1 1 0 0 1 1 1v7a9 9 0 0 1-.6 3.3"/>"#
+);
+icon!(
+    LIST,
+    r#"<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>"#
+);
+icon!(BOLT, r#"<path d="M13 2 4 14h7l-1 8 9-12h-7Z"/>"#);
+icon!(
+    WORKFLOW,
+    r#"<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M7 10v4a3 3 0 0 0 3 3h4"/>"#
+);
+icon!(CHEVRON_UP, r#"<path d="m18 15-6-6-6 6"/>"#);

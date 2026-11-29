@@ -1,0 +1,669 @@
+//! The composer's model picker, after T3's `ProviderModelPicker`: a trigger showing the model
+//! and its reasoning level, and a popover with a provider rail, a searchable model list, a
+//! Reasoning column, and a footer for speed, Ultracode and permissions.
+
+use ochre_core::{PermissionMode, ProviderKind};
+use ochre_engine::models::{ModelInfo, ModelOption, catalog};
+use rune::{Color, El, Icon, Key, col, el, row, text};
+use rune_kit::{Kit, Placement, TextArea, TextInput, popover};
+
+use crate::app::AppState;
+use crate::icons;
+use crate::labels::{permission_label, supported_modes};
+
+const EFFORT: &str = "effort";
+const FAST: &str = "fastMode";
+/// Effort levels T3 keeps out of the Reasoning column: Ultracode is a footer toggle and
+/// Ultrathink is injected into the prompt.
+const NOT_LEVELS: [&str; 2] = ["ultracode", "ultrathink"];
+
+fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
+    match kind {
+        ProviderKind::ClaudeCode => (&icons::CLAUDE, crate::theme::color("#d97757")),
+        _ => (&icons::OPENCODE, crate::theme::color("#a3a3a3")),
+    }
+}
+
+/// "Claude Opus 5.5" reads "Opus 5.5" next to the Claude mark.
+fn short_name(name: &str) -> &str {
+    name.strip_prefix("Claude ").unwrap_or(name)
+}
+
+fn current_model(state: &AppState) -> Option<ModelInfo> {
+    let list = catalog(state.picker_provider());
+    match state.picker_model_value() {
+        Some(slug) => list.into_iter().find(|m| m.slug == slug),
+        None => list.into_iter().find(|m| m.default),
+    }
+}
+
+fn option<'a>(model: &'a Option<ModelInfo>, id: &str) -> Option<&'a ModelOption> {
+    model.as_ref()?.options.iter().find(|o| o.id == id)
+}
+
+/// The chosen value of an option, else its default choice.
+fn chosen(state: &AppState, option: &ModelOption) -> Option<String> {
+    state.picker_options.get(&option.id).cloned().or_else(|| {
+        option
+            .choices
+            .iter()
+            .find(|c| c.is_default)
+            .map(|c| c.id.clone())
+    })
+}
+
+fn permission(state: &AppState) -> PermissionMode {
+    state
+        .thread
+        .as_ref()
+        .map_or(state.permission_mode, |t| t.summary.thread.permission_mode)
+}
+
+fn permission_glyph(mode: PermissionMode) -> &'static Icon {
+    match mode {
+        PermissionMode::Supervised => &icons::LOCK,
+        PermissionMode::AcceptEdits => &icons::PENCIL,
+        PermissionMode::FullAccess => &icons::SHIELD_OFF,
+        PermissionMode::Plan => &icons::LIST,
+    }
+}
+
+fn permission_description(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Supervised => "Ask before commands and file changes.",
+        PermissionMode::AcceptEdits => "Auto-approve edits, ask before other actions.",
+        PermissionMode::FullAccess => "Allow commands and edits without prompts.",
+        PermissionMode::Plan => "Plan first; nothing changes until you approve the plan.",
+    }
+}
+
+/// The composer trigger: provider mark, model, and the reasoning level in muted text.
+pub(crate) fn trigger(state: &AppState, kit: &Kit) -> El {
+    let kind = state.picker_provider();
+    let (icon, tint) = provider_icon(kind);
+    let model = current_model(state);
+    let name = match (&model, state.picker_model_value()) {
+        (Some(m), _) => short_name(&m.name).to_owned(),
+        (None, Some(typed)) => typed,
+        (None, None) => kind.label().to_owned(),
+    };
+    let effort = option(&model, EFFORT).and_then(|o| {
+        let id = chosen(state, o)?;
+        o.choices
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.label.clone())
+    });
+    row()
+        .key("model-picker-trigger")
+        .role("button")
+        .label("Model, reasoning and permissions")
+        .focusable(true)
+        .h(28.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(if state.picker_open {
+            kit.c.hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(kit.c.hover)
+        .on_press(|state: &mut AppState| state.toggle_picker())
+        .child(rune::icon(icon, 15.0).color(tint))
+        .child(text(name).font(kit.ty.ui_medium).color(kit.c.text_base))
+        .children(effort.map(|e| text(e).font(kit.ty.ui).color(kit.c.text_muted)))
+}
+
+/// The popover and its click-away layer, pushed into the overlay layer while open.
+pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    if !state.picker_open {
+        return;
+    }
+    overlays.push(
+        el().key("model-picker-dismiss")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .on_press(|state: &mut AppState| state.close_picker())
+            .a11y_hidden(),
+    );
+    let body = col()
+        .key("model-picker")
+        .role("dialog")
+        .label("Model picker")
+        .w(540.0)
+        .on_key(|state: &mut AppState, event, _| {
+            if matches!(event.key, Key::Escape) {
+                state.close_picker();
+                return true;
+            }
+            false
+        })
+        .child(
+            row()
+                .w_full()
+                .h(300.0)
+                .child(rail(state, kit))
+                .child(model_column(state, kit))
+                .children(reasoning_column(state, kit)),
+        )
+        .child(footer(state, kit));
+    overlays.push(popover::anchored(
+        kit,
+        popover::raised(kit, body, kit.radius.xl),
+        "model-picker-trigger",
+        Placement::TopEnd,
+        8.0,
+    ));
+    if state.permissions_open {
+        overlays.push(popover::anchored(
+            kit,
+            popover::raised(kit, permissions_card(state, kit), kit.radius.lg),
+            "permissions-trigger",
+            Placement::TopEnd,
+            8.0,
+        ));
+    }
+}
+
+/// The provider rail. A thread keeps its provider, so the others are shown but disabled.
+fn rail(state: &AppState, kit: &Kit) -> El {
+    let locked = state.thread.is_some();
+    let tab = state.picker_tab();
+    let mut rail = col()
+        .w(44.0)
+        .h_full()
+        .pt(8.0)
+        .gap(4.0)
+        .items_center()
+        .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted);
+    for kind in ProviderKind::SUPPORTED {
+        let (icon, tint) = provider_icon(kind);
+        let selected = kind == tab;
+        let usable = !locked || kind == state.picker_provider();
+        let label = if usable {
+            kind.label().to_owned()
+        } else {
+            format!(
+                "{} is unavailable in this thread. Start a new thread to switch providers.",
+                kind.label()
+            )
+        };
+        let mut button = row()
+            .key(format!("picker-tab-{kind:?}"))
+            .role("tab")
+            .label(label.clone())
+            .help(label)
+            .size(44.0, 34.0)
+            .child(el().w(2.0).h(18.0).radius(1.0).fill(if selected {
+                kit.c.border_focus
+            } else {
+                Color::TRANSPARENT
+            }))
+            .child(
+                el().grow(1.0)
+                    .h_full()
+                    .center()
+                    .child(rune::icon(icon, 18.0).color(tint)),
+            );
+        if usable {
+            button = button
+                .focusable(true)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| state.picker_tab = Some(kind));
+        } else {
+            button = button.opacity(0.4);
+        }
+        rail = rail.child(button);
+    }
+    rail
+}
+
+fn model_column(state: &AppState, kit: &Kit) -> El {
+    let kind = state.picker_tab();
+    let models = catalog(kind);
+    let query = state.picker_query.text.trim().to_lowercase();
+    let search = row()
+        .w_full()
+        .h(40.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+        .child(rune::icon(&icons::SEARCH, 14.0).color(kit.c.icon_muted))
+        .child(
+            col().grow(1.0).shrink().min_w(0.0).child(
+                TextArea::new(&state.picker_query)
+                    .label("Search models")
+                    .placeholder("Search models...")
+                    .plain()
+                    .width(None)
+                    .auto_grow(1, 1)
+                    .on_edit(|state: &mut AppState| &mut state.picker_query)
+                    .on_key(|state: &mut AppState, event, _| {
+                        if matches!(event.key, Key::Escape) {
+                            state.close_picker();
+                            return true;
+                        }
+                        matches!(event.key, Key::Enter)
+                    })
+                    .build(kit)
+                    .key("picker-search"),
+            ),
+        );
+    let mut list = col().w_full().gap(1.0).px(6.0).py(6.0);
+    if models.is_empty() {
+        // Providers without a catalog (OpenCode) take a model id as typed.
+        list = list.child(
+            col()
+                .w_full()
+                .padding(6.0)
+                .gap(6.0)
+                .child(
+                    text("Model id, or empty for the provider's default")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .wrap(),
+                )
+                .child(
+                    TextInput::new(&state.picker_model)
+                        .label("Model")
+                        .placeholder("provider/model")
+                        .width(None)
+                        .on_edit(|state: &mut AppState| &mut state.picker_model)
+                        .on_submit(move |state: &mut AppState, _| state.apply_typed_model(kind))
+                        .build(kit),
+                ),
+        );
+    } else {
+        let selected = (kind == state.picker_provider())
+            .then(|| current_model(state).map(|m| m.slug))
+            .flatten();
+        let matches = |m: &&ModelInfo| query.is_empty() || m.name.to_lowercase().contains(&query);
+        let current: Vec<&ModelInfo> = models
+            .iter()
+            .filter(|m| m.current)
+            .filter(matches)
+            .collect();
+        let older: Vec<&ModelInfo> = models
+            .iter()
+            .filter(|m| !m.current)
+            .filter(matches)
+            .collect();
+        for (index, m) in current.iter().enumerate() {
+            list = list.child(model_row(
+                kit,
+                kind,
+                m,
+                selected.as_deref(),
+                Some(index + 1),
+            ));
+        }
+        if state.picker_more || !query.is_empty() {
+            for m in &older {
+                list = list.child(model_row(kit, kind, m, selected.as_deref(), None));
+            }
+        } else if !older.is_empty() {
+            list = list.child(
+                text("Show more")
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_muted)
+                    .px(10.0)
+                    .py(7.0)
+                    .key("picker-show-more")
+                    .role("button")
+                    .focusable(true)
+                    .on_press(|state: &mut AppState| state.picker_more = true),
+            );
+        }
+        if current.is_empty() && older.is_empty() {
+            list = list.child(
+                text("No models match.")
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_muted)
+                    .px(10.0)
+                    .py(8.0),
+            );
+        }
+    }
+    col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .fill(kit.c.text_base.alpha(0.02))
+        .child(search)
+        .child(
+            col()
+                .key("picker-models")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(list),
+        )
+}
+
+fn model_row(
+    kit: &Kit,
+    kind: ProviderKind,
+    m: &ModelInfo,
+    selected: Option<&str>,
+    number: Option<usize>,
+) -> El {
+    let (icon, tint) = provider_icon(kind);
+    let is_selected = selected == Some(m.slug.as_str());
+    let slug = m.slug.clone();
+    row()
+        .key(format!("picker-model-{}", m.slug))
+        .role("option")
+        .label(m.name.clone())
+        .focusable(true)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .hover(kit.c.text_base.alpha(0.06))
+        .on_press(move |state: &mut AppState| state.pick_catalog_model(kind, slug.clone()))
+        .child(rune::icon(icon, 15.0).color(tint))
+        .child(
+            text(m.name.clone())
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base)
+                .truncate(),
+        )
+        .children(is_selected.then(|| rune::icon(&icons::CHECK, 13.0).color(kit.c.text_muted)))
+        .child(el().grow(1.0))
+        .children(
+            number
+                .filter(|n| *n <= 9)
+                .map(|n| kbd(kit, &format!("Ctrl+{n}"))),
+        )
+}
+
+fn kbd(kit: &Kit, keys: &str) -> El {
+    text(keys.to_owned())
+        .font(kit.ty.small)
+        .color(kit.c.text_muted)
+        .px(5.0)
+        .py(1.0)
+        .radius(kit.radius.sm)
+        .fill(kit.c.text_base.alpha(0.07))
+}
+
+/// The Reasoning column: the model's effort levels, the chosen one checked.
+fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
+    if state.picker_tab() != state.picker_provider() {
+        return None;
+    }
+    let model = current_model(state);
+    let effort = option(&model, EFFORT)?;
+    let value = chosen(state, effort);
+    let mut column = col()
+        .w(176.0)
+        .h_full()
+        .px(6.0)
+        .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
+        .child(
+            row()
+                .w_full()
+                .h(40.0)
+                .px(8.0)
+                .center_y()
+                .child(text("Reasoning").font(kit.ty.ui).color(kit.c.text_muted))
+                .child(el().grow(1.0))
+                .children(model.as_ref().map(|m| {
+                    text(short_name(&m.name).to_owned())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint)
+                })),
+        );
+    for choice in effort
+        .choices
+        .iter()
+        .filter(|c| !NOT_LEVELS.contains(&c.id.as_str()))
+    {
+        let on = value.as_deref() == Some(choice.id.as_str());
+        let id = choice.id.clone();
+        column = column.child(
+            row()
+                .key(format!("picker-effort-{}", choice.id))
+                .role("radio")
+                .label(choice.label.clone())
+                .focusable(true)
+                .w_full()
+                .h(34.0)
+                .px(8.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .hover(kit.c.text_base.alpha(0.06))
+                .on_press(move |state: &mut AppState| {
+                    state.set_model_option(EFFORT.into(), id.clone())
+                })
+                .child(
+                    text(choice.label.clone())
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(el().grow(1.0))
+                .children(on.then(|| rune::icon(&icons::CHECK, 13.0).color(kit.c.text_muted))),
+        );
+    }
+    Some(column)
+}
+
+fn footer(state: &AppState, kit: &Kit) -> El {
+    let model = current_model(state);
+    let mut bar = row()
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted);
+    if option(&model, FAST).is_some() {
+        let fast = state.picker_options.get(FAST).map(String::as_str) == Some("true");
+        let segment = |label: &'static str, on: bool, icon: Option<&'static Icon>, value: bool| {
+            row()
+                .key(format!("picker-speed-{}", label.to_lowercase()))
+                .role("radio")
+                .label(label)
+                .focusable(true)
+                .h(24.0)
+                .px(8.0)
+                .gap(4.0)
+                .center_y()
+                .radius(kit.radius.sm)
+                .fill(if on {
+                    kit.c.layer_03
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |state: &mut AppState| {
+                    state.set_model_option(FAST.into(), value.to_string())
+                })
+                .children(icon.map(|i| rune::icon(i, 12.0).color(kit.c.icon_muted)))
+                .child(text(label).font(kit.ty.small_medium).color(if on {
+                    kit.c.text_base
+                } else {
+                    kit.c.text_muted
+                }))
+        };
+        bar = bar.child(
+            row()
+                .padding(2.0)
+                .gap(2.0)
+                .radius(kit.radius.md)
+                .fill(kit.c.text_base.alpha(0.04))
+                .child(segment("Standard", !fast, None, false))
+                .child(segment("Fast", fast, Some(&icons::BOLT), true)),
+        );
+    }
+    if let Some(effort) = option(&model, EFFORT)
+        && effort.choices.iter().any(|c| c.id == "ultracode")
+    {
+        let on = state.picker_options.get(EFFORT).map(String::as_str) == Some("ultracode");
+        let fallback = effort
+            .choices
+            .iter()
+            .find(|c| c.is_default)
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| "medium".into());
+        bar = bar.child(
+            row()
+                .key("picker-ultracode")
+                .role("switch")
+                .label("Ultracode")
+                .help("Extra high effort plus multi-agent workflow orchestration")
+                .focusable(true)
+                .h(28.0)
+                .px(8.0)
+                .gap(5.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .border(
+                    1.0,
+                    if on {
+                        kit.c.border_focus
+                    } else {
+                        kit.c.border_muted
+                    },
+                )
+                .fill(if on {
+                    kit.c.layer_03
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |state: &mut AppState| {
+                    let next = if on {
+                        fallback.clone()
+                    } else {
+                        "ultracode".into()
+                    };
+                    state.set_model_option(EFFORT.into(), next)
+                })
+                .child(rune::icon(&icons::WORKFLOW, 12.0).color(kit.c.icon_muted))
+                .child(text("Ultracode").font(kit.ty.small_medium).color(if on {
+                    kit.c.text_base
+                } else {
+                    kit.c.text_muted
+                })),
+        );
+    }
+    let mode = permission(state);
+    bar.child(el().grow(1.0)).child(
+        row()
+            .key("permissions-trigger")
+            .role("button")
+            .label("Permissions")
+            .focusable(true)
+            .h(28.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(kit.radius.md)
+            .border(1.0, kit.c.border_muted)
+            .hover(kit.c.hover)
+            .on_press(|state: &mut AppState| state.permissions_open = !state.permissions_open)
+            .child(rune::icon(permission_glyph(mode), 13.0).color(kit.c.icon_muted))
+            .child(
+                text(permission_label(mode))
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_base),
+            )
+            .child(rune::icon(&icons::CHEVRON_UP, 12.0).color(kit.c.icon_faint)),
+    )
+}
+
+/// T3's permissions card: one icon per mode, then the chosen mode's name and description.
+fn permissions_card(state: &AppState, kit: &Kit) -> El {
+    let modes = supported_modes(state.picker_provider());
+    let mode = permission(state);
+    let mut strip = row()
+        .w_full()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(kit.radius.md)
+        .fill(kit.c.text_base.alpha(0.04));
+    for m in modes {
+        let on = m == mode;
+        strip = strip.child(
+            el().key(format!("permission-{m:?}"))
+                .role("radio")
+                .label(permission_label(m))
+                .help(permission_label(m))
+                .focusable(true)
+                .grow(1.0)
+                .h(28.0)
+                .center()
+                .radius(kit.radius.sm)
+                .fill(if on {
+                    kit.c.layer_03
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if on {
+                        kit.c.border_focus
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| state.pick_permission(m))
+                .child(rune::icon(permission_glyph(m), 14.0).color(if on {
+                    kit.c.icon_base
+                } else {
+                    kit.c.icon_muted
+                })),
+        );
+    }
+    col()
+        .key("permissions-card")
+        .w(290.0)
+        .padding(12.0)
+        .gap(8.0)
+        .child(
+            text("Permissions")
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        )
+        .child(strip)
+        .child(
+            text(permission_label(mode))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(
+            text(permission_description(mode))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap(),
+        )
+}
+
+/// Ctrl+1..9 while the picker is open: the numbered current models of the shown provider.
+pub(crate) fn numbered_model(state: &AppState, n: usize) -> Option<(ProviderKind, String)> {
+    let kind = state.picker_tab();
+    catalog(kind)
+        .into_iter()
+        .filter(|m| m.current)
+        .nth(n.checked_sub(1)?)
+        .map(|m| (kind, m.slug))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_name;
+
+    #[test]
+    fn the_trigger_drops_the_claude_prefix() {
+        assert_eq!(short_name("Claude Opus 5.5"), "Opus 5.5");
+        assert_eq!(short_name("gpt-5"), "gpt-5");
+    }
+}
