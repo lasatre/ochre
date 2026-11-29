@@ -8,9 +8,7 @@ use std::rc::Rc;
 use hermit_core::{Millis, Project, ThreadActivity, ThreadId};
 use hermit_engine::ThreadSummary;
 use rune::{Color, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{
-    Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, Spinner, TextArea, TextInput,
-};
+use rune_kit::{ScrollBar as _, Spinner, TextArea, TextInput};
 
 use crate::app::AppState;
 use crate::icons;
@@ -173,9 +171,6 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         .child(header(state, look))
         .child(search_row(state, look));
 
-    if state.add_project_open {
-        content = content.child(add_project_panel(state, kit));
-    }
     if state.projects.is_empty() {
         content = content.child(empty_projects(side, look));
     } else if rows_empty {
@@ -302,11 +297,8 @@ fn search_row(state: &AppState, look: &Look) -> El {
                 tx.popup_menu(
                     rune::PopupMenu::picker(items.clone(), &selected),
                     "project-scope",
-                    |state: &mut AppState, picked, _| match picked {
-                        Some("add") => {
-                            state.add_project_open = true;
-                            state.error = None;
-                        }
+                    |state: &mut AppState, picked, tx| match picked {
+                        Some("add") => state.open_add_project(tx),
                         Some("all") => state.project_scope = None,
                         Some(id) => {
                             state.project_scope = id
@@ -328,46 +320,9 @@ fn search_row(state: &AppState, look: &Look) -> El {
                 28.0,
                 16.0,
                 side,
-                |state, _| state.start_new_thread(),
+                |state, tx| state.start_new_thread(tx),
             )
             .key("new-thread"),
-        )
-}
-
-fn add_project_panel(state: &AppState, kit: &Kit) -> El {
-    col()
-        .w_full()
-        .padding(10.0)
-        .gap(8.0)
-        .fill(kit.c.layer_02)
-        .child(
-            text("Project folder")
-                .font(kit.ty.small_medium)
-                .color(kit.c.text_muted),
-        )
-        .child(
-            TextInput::new(&state.project_path)
-                .label("Project folder path")
-                .placeholder(r"C:\src\my-project")
-                .width(None)
-                .on_edit(|state: &mut AppState| &mut state.project_path)
-                .on_submit(|state: &mut AppState, _| state.create_project())
-                .build(kit)
-                .key("project-path"),
-        )
-        .child(
-            Button::new("Add project")
-                .control_size(ControlSize::Small)
-                .variant(ButtonVariant::Submit)
-                .disabled(state.project_path.text.trim().is_empty())
-                .on_press(|state: &mut AppState| state.create_project())
-                .build(kit),
-        )
-        .children(
-            state
-                .error
-                .as_deref()
-                .map(|error| text(error).font(kit.ty.small).color(kit.c.danger.fg).wrap()),
         )
 }
 
@@ -393,10 +348,7 @@ fn empty_projects(side: &Side, look: &Look) -> El {
                 .radius(kit.radius.md)
                 .border(1.0, side.border)
                 .hover(side.row_hover)
-                .on_press(|state: &mut AppState| {
-                    state.add_project_open = true;
-                    state.error = None;
-                })
+                .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.open_add_project(tx))
                 .child(glyph(&icons::FOLDER_PLUS, 14.0, side.icon))
                 .child(
                     text("Add project")

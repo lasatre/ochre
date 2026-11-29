@@ -2,6 +2,7 @@
 
 mod app;
 mod diff_view;
+mod folders;
 mod fuzzy;
 mod icons;
 mod labels;

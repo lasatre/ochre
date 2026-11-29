@@ -3,12 +3,12 @@
 
 use hermit_core::{ProjectId, ThreadId};
 use rune::{El, Icon, Key, KeyEvent, Tx, col, el, row, text};
-use rune_kit::{Kit, PopupItem, PopupList, TextArea};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, PopupItem, PopupList, TextArea};
 
 use crate::app::AppState;
-use crate::fuzzy;
 use crate::icons;
 use crate::view::non_empty_title;
+use crate::{folders, fuzzy};
 
 /// What a palette row does when picked.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,10 +136,50 @@ pub(crate) fn filtered(state: &AppState) -> Vec<PaletteEntry> {
     })
 }
 
+/// One row of the folder browser: `..` or a sub-folder, and the query that enters it.
+pub(crate) struct BrowseRow {
+    pub(crate) title: String,
+    pub(crate) query: String,
+    pub(crate) up: bool,
+}
+
+pub(crate) fn browse_rows(state: &AppState) -> Vec<BrowseRow> {
+    let Some(browse) = &state.browse else {
+        return Vec::new();
+    };
+    let (dir, filter) = folders::split(&state.palette_query.text);
+    let sep = if dir.contains('\\') { '\\' } else { '/' };
+    let mut rows = Vec::new();
+    if let Some(parent) = folders::parent_query(&dir) {
+        rows.push(BrowseRow {
+            title: "..".into(),
+            query: parent,
+            up: true,
+        });
+    }
+    rows.extend(
+        folders::matches(&browse.names, &filter)
+            .into_iter()
+            // rune-kit's list builds every row; typing narrows a huge folder instead.
+            .take(200)
+            .map(|name| BrowseRow {
+                query: format!("{dir}{name}{sep}"),
+                title: name,
+                up: false,
+            }),
+    );
+    rows
+}
+
 /// The palette overlay: scrim, a top-centered panel (input, results, key hints) and Rune's
 /// modal focus. Pushes into `overlays`; nothing when closed.
 pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     if !state.palette_open {
+        return;
+    }
+    if state.browse.is_some() {
+        let panel = browse_panel(state, kit);
+        push_layers(kit, overlays, panel);
         return;
     }
     let close = |state: &mut AppState, tx: &mut Tx| state.close_palette(tx);
@@ -192,6 +232,13 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .active((count > 0).then_some(state.palette_active.min(count - 1)))
         .empty_message("No matching commands, projects, or threads.")
         .label("Palette results")
+        .on_active(|state: &mut AppState, index| state.palette_active = index)
+        .on_choose(|state: &mut AppState, id, tx| {
+            if let Ok(index) = id.parse() {
+                state.palette_active = index;
+                state.palette_execute(tx);
+            }
+        })
         .build_list(kit);
 
     let hints = row()
@@ -223,6 +270,13 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         )
         .child(col().w_full().px(6.0).py(6.0).max_h(320.0).child(list))
         .child(hints);
+    let _ = close;
+    push_layers(kit, overlays, panel);
+}
+
+/// Elevates `panel`, makes it modal and pushes it over a dimming scrim.
+fn push_layers(kit: &Kit, overlays: &mut Vec<El>, panel: El) {
+    let close = |state: &mut AppState, tx: &mut Tx| state.close_palette(tx);
     let panel = kit.elevate(panel, &kit.elevation.overlay);
     let panel = panel.modal_tx(true, close).token_motion(kit.motion.overlay);
 
@@ -245,6 +299,183 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .items_center()
             .child(panel),
     );
+}
+
+/// T3's add-project view: a path input with an Add button, the folder list, and key hints
+/// with "Open in Explorer" for the native picker.
+fn browse_panel(state: &AppState, kit: &Kit) -> El {
+    let Some(browse) = &state.browse else {
+        return el();
+    };
+    let typed = folders::target(&state.palette_query.text);
+    let exists = typed.as_ref().is_some_and(|p| p.is_dir());
+    let input = TextArea::new(&state.palette_query)
+        .label("Project folder path")
+        .placeholder("Enter path (e.g. ~/projects/my-app)")
+        .plain()
+        .width(None)
+        .auto_grow(1, 1)
+        .on_edit(|state: &mut AppState| &mut state.palette_query)
+        .on_change(|state: &mut AppState, _| state.refresh_browse())
+        .on_key(|state: &mut AppState, event: &KeyEvent, tx: &mut Tx| {
+            match event.key {
+                Key::Enter => {
+                    state.browse_submit(event.mods.ctrl || event.mods.cmd);
+                    true
+                }
+                Key::Tab => {
+                    state.browse_tab();
+                    true
+                }
+                Key::Escape => {
+                    state.close_palette(tx);
+                    true
+                }
+                Key::Backspace if state.palette_query.text.is_empty() => {
+                    // Back to the regular palette, as T3 pops a sub-view.
+                    state.browse = None;
+                    true
+                }
+                Key::Up => {
+                    state.browse_move(false);
+                    true
+                }
+                Key::Down => {
+                    state.browse_move(true);
+                    true
+                }
+                _ => false,
+            }
+        })
+        .build(kit)
+        .key("palette-input");
+    let add = Button::new(if exists || typed.is_none() {
+        "Add"
+    } else {
+        "Create & Add"
+    })
+    .control_size(ControlSize::Small)
+    .variant(ButtonVariant::Outline)
+    .disabled(typed.is_none() || browse.adding)
+    .on_press(|state: &mut AppState| state.browse_submit(false))
+    .build(kit)
+    .key("browse-add");
+
+    let rows = browse_rows(state);
+    let count = rows.len();
+    let items = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let icon = if row.up {
+                &icons::ARROW_UP
+            } else {
+                &icons::FOLDER
+            };
+            PopupItem::new(index.to_string(), row.title.clone())
+                .leading(rune::icon(icon, 16.0).color(kit.c.icon_muted))
+        })
+        .collect::<Vec<_>>();
+    let empty = if browse.list_error.is_some() {
+        "This folder can't be read."
+    } else if folders::split(&state.palette_query.text).1.is_empty() {
+        "No folders here."
+    } else {
+        "Press Enter to create this folder and add it as a project."
+    };
+    let list = PopupList::<AppState>::new("browse", "")
+        .items(items)
+        .active(browse.active.filter(|i| *i < count))
+        .empty_message(empty)
+        .label("Directories")
+        .on_active(|state: &mut AppState, index| {
+            if let Some(browse) = state.browse.as_mut() {
+                browse.active = Some(index);
+            }
+        })
+        .on_choose(|state: &mut AppState, id, _| {
+            if let (Ok(index), Some(browse)) = (id.parse(), state.browse.as_mut()) {
+                browse.active = Some(index);
+                state.browse_submit(false);
+            }
+        })
+        .build_list(kit);
+
+    let dir = folders::split(&state.palette_query.text).0;
+    let explorer = Button::new(if cfg!(target_os = "macos") {
+        "Open in Finder"
+    } else {
+        "Open in Explorer"
+    })
+    .control_size(ControlSize::Small)
+    .variant(ButtonVariant::Ghost)
+    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+        let options = rune::FileDialogOptions {
+            title: "Add project".into(),
+            directory: folders::expand(&dir),
+            ..Default::default()
+        };
+        tx.open_folder(options, |state: &mut AppState, picked, _| {
+            if let Ok(Some(path)) = picked {
+                state.add_project_at(path);
+            }
+        });
+    })
+    .build(kit)
+    .key("browse-explorer");
+
+    let mut status = col().w_full();
+    for message in [browse.error.as_deref(), browse.list_error.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        status = status.child(
+            text(message)
+                .font(kit.ty.small)
+                .color(kit.c.danger.fg)
+                .wrap()
+                .px(16.0)
+                .py(6.0),
+        );
+    }
+
+    col()
+        .key("palette-panel")
+        .role("dialog")
+        .label("Add project")
+        .w(576.0)
+        .radius(kit.radius.xl)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .child(
+            row()
+                .w_full()
+                .px(14.0)
+                .py(8.0)
+                .gap(10.0)
+                .center_y()
+                .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+                .child(rune::icon(&icons::FOLDER_PLUS, 16.0).color(kit.c.icon_muted))
+                .child(col().grow(1.0).shrink().min_w(0.0).child(input))
+                .child(add),
+        )
+        .child(status)
+        .child(col().w_full().px(8.0).py(8.0).max_h(360.0).child(list))
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(6.0)
+                .gap(14.0)
+                .center_y()
+                .fill(kit.c.text_base.alpha(0.025))
+                .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.text_base.alpha(0.07))
+                .child(hint(kit, "Tab", "Complete"))
+                .child(hint(kit, "Enter", "Open or add"))
+                .child(hint(kit, "Ctrl+Enter", "Add highlighted"))
+                .child(el().grow(1.0))
+                .child(explorer),
+        )
 }
 
 fn hint(kit: &Kit, keys: &str, label: &str) -> El {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -122,6 +122,17 @@ pub(crate) enum Location {
     Draft(ProjectId),
 }
 
+/// The add-project browser: the listed folder's sub-folders and the highlighted row.
+#[derive(Default)]
+pub(crate) struct Browse {
+    pub(crate) listed: Option<PathBuf>,
+    pub(crate) names: Vec<String>,
+    pub(crate) list_error: Option<String>,
+    pub(crate) active: Option<usize>,
+    pub(crate) error: Option<String>,
+    pub(crate) adding: bool,
+}
+
 pub(crate) struct AppState {
     pub(crate) back: Vec<Location>,
     pub(crate) forward: Vec<Location>,
@@ -145,8 +156,8 @@ pub(crate) struct AppState {
     pub(crate) permission_mode: PermissionMode,
     pub(crate) composer: TextEdit,
     pub(crate) search: TextEdit,
-    pub(crate) add_project_open: bool,
-    pub(crate) project_path: TextEdit,
+    /// The palette's add-project mode (T3's "Local folder" browse view).
+    pub(crate) browse: Option<Browse>,
     pub(crate) launching: bool,
     pub(crate) error: Option<String>,
     pub(crate) rollback_confirm: Option<TurnId>,
@@ -224,8 +235,7 @@ impl AppState {
             permission_mode,
             composer: TextEdit::default(),
             search: TextEdit::default(),
-            add_project_open: false,
-            project_path: TextEdit::default(),
+            browse: None,
             launching: false,
             error: None,
             rollback_confirm: None,
@@ -365,14 +375,20 @@ impl AppState {
                     changed = true;
                     match result {
                         Ok(project_id) => {
-                            self.add_project_open = false;
-                            self.project_path.replace_text("");
+                            self.browse = None;
+                            self.palette_open = false;
                             self.error = None;
                             self.projects = self.hermit.list_projects();
                             self.new_thread(project_id);
                             refresh = true;
                         }
-                        Err(error) => self.error = Some(error),
+                        Err(error) => match self.browse.as_mut() {
+                            Some(browse) => {
+                                browse.adding = false;
+                                browse.error = Some(error);
+                            }
+                            None => self.error = Some(error),
+                        },
                     }
                 }
                 Incoming::ProviderStatus(status) => {
@@ -647,45 +663,148 @@ impl AppState {
     }
 
     /// The sidebar's compose action: draft a thread in the most likely project.
-    pub(crate) fn start_new_thread(&mut self) {
+    pub(crate) fn start_new_thread(&mut self, tx: &mut Tx) {
         if let Some(project_id) = self.default_project() {
             self.new_thread(project_id);
         } else {
-            self.add_project_open = true;
+            self.open_add_project(tx);
         }
     }
 
-    pub(crate) fn toggle_expanded(&mut self, key: String) {
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
-        }
+    /// Opens the palette on T3's folder browser, starting at the home folder.
+    pub(crate) fn open_add_project(&mut self, tx: &mut Tx) {
+        self.palette_open = true;
+        self.palette_query.replace_text(crate::folders::START);
+        self.browse = Some(Browse::default());
+        self.refresh_browse();
+        tx.focus_when_shown("palette-input", true);
     }
 
-    pub(crate) fn create_project(&mut self) {
-        let root = self.project_path.text.trim().to_owned();
-        if root.is_empty() {
-            self.error = Some("Enter a folder path for the project.".into());
+    /// Re-lists the browsed folder when the typed path moves to another one.
+    pub(crate) fn refresh_browse(&mut self) {
+        let Some(browse) = self.browse.as_mut() else {
+            return;
+        };
+        browse.active = None;
+        browse.error = None;
+        let (dir, _) = crate::folders::split(&self.palette_query.text);
+        let path = crate::folders::expand(&dir);
+        if path == browse.listed {
             return;
         }
-        let name = Path::new(&root)
+        browse.listed = path.clone();
+        match path.map(|p| crate::folders::list(&p)) {
+            Some(Ok(names)) => {
+                browse.names = names;
+                browse.list_error = None;
+            }
+            Some(Err(error)) => {
+                browse.names.clear();
+                browse.list_error = Some(error.to_string());
+            }
+            None => {
+                browse.names.clear();
+                browse.list_error = None;
+            }
+        }
+    }
+
+    pub(crate) fn browse_set_query(&mut self, query: String) {
+        self.palette_query.replace_text(&query);
+        self.refresh_browse();
+    }
+
+    pub(crate) fn browse_move(&mut self, down: bool) {
+        let count = crate::palette::browse_rows(self).len();
+        let Some(browse) = self.browse.as_mut() else {
+            return;
+        };
+        if count == 0 {
+            return;
+        }
+        browse.active = Some(match (browse.active, down) {
+            (None, true) => 0,
+            (None, false) => count - 1,
+            (Some(i), true) => (i + 1).min(count - 1),
+            (Some(i), false) => i.saturating_sub(1),
+        });
+    }
+
+    /// Enter: into the highlighted folder, else add the typed path. With `add_highlighted`
+    /// (Ctrl+Enter) the highlighted folder itself is added.
+    pub(crate) fn browse_submit(&mut self, add_highlighted: bool) {
+        let rows = crate::palette::browse_rows(self);
+        let active = self.browse.as_ref().and_then(|b| b.active);
+        match active.and_then(|i| rows.into_iter().nth(i)) {
+            Some(row) if add_highlighted && !row.up => {
+                if let Some(path) = crate::folders::target(&row.query) {
+                    self.add_project_at(path);
+                }
+            }
+            Some(row) => self.browse_set_query(row.query),
+            None => match crate::folders::target(&self.palette_query.text) {
+                Some(path) => self.add_project_at(path),
+                None => {
+                    if let Some(browse) = self.browse.as_mut() {
+                        browse.error = Some("Enter a full path, such as ~/projects/my-app.".into());
+                    }
+                }
+            },
+        }
+    }
+
+    pub(crate) fn browse_tab(&mut self) {
+        let names = self
+            .browse
+            .as_ref()
+            .map(|b| b.names.clone())
+            .unwrap_or_default();
+        if let Some(query) = crate::folders::tab_complete(&self.palette_query.text, &names) {
+            self.browse_set_query(query);
+        }
+    }
+
+    /// Adds `root` as a project, creating the folder first when it does not exist yet (T3's
+    /// "Create & Add").
+    pub(crate) fn add_project_at(&mut self, root: PathBuf) {
+        if let Some(browse) = self.browse.as_mut() {
+            if browse.adding {
+                return;
+            }
+            browse.adding = true;
+            browse.error = None;
+        }
+        let name = root
             .file_name()
             .and_then(|part| part.to_str())
-            .filter(|part| !part.is_empty())
-            .unwrap_or(&root)
+            .unwrap_or_default()
             .to_owned();
         let hermit = self.hermit.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         self.error = None;
         let _operation = self.rt.spawn(async move {
-            let result = hermit
-                .create_project(&name, &root)
-                .await
-                .map_err(|error| error.to_string());
+            let result = async {
+                if !root.exists() {
+                    std::fs::create_dir_all(&root)
+                        .map_err(|e| format!("Could not create {}: {e}", root.display()))?;
+                }
+                hermit
+                    .create_project(&name, &root.to_string_lossy())
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            .await;
             if sender.send(Incoming::ProjectCreated(result)).is_ok() {
                 wake();
             }
         });
+    }
+
+    pub(crate) fn toggle_expanded(&mut self, key: String) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
     }
 
     pub(crate) fn send_composer(&mut self) {
@@ -1549,6 +1668,7 @@ impl AppState {
     }
 
     pub(crate) fn close_palette(&mut self, tx: &mut Tx) {
+        self.browse = None;
         if !self.palette_open {
             return;
         }
@@ -1593,8 +1713,8 @@ impl AppState {
     pub(crate) fn run_action(&mut self, action: crate::palette::PaletteAction, tx: &mut Tx) {
         use crate::palette::PaletteAction;
         match action {
-            PaletteAction::NewThread => self.start_new_thread(),
-            PaletteAction::AddProject => self.add_project_open = true,
+            PaletteAction::NewThread => self.start_new_thread(tx),
+            PaletteAction::AddProject => self.open_add_project(tx),
             PaletteAction::ToggleTerminal => self.toggle_terminal(tx),
             PaletteAction::ToggleDiff => self.toggle_diff_panel(tx),
             PaletteAction::ToggleSettings => self.toggle_settings(),
@@ -1660,7 +1780,7 @@ impl AppState {
                     true
                 }
                 (Some('n'), false) | (Some('o'), true) => {
-                    self.start_new_thread();
+                    self.start_new_thread(tx);
                     true
                 }
                 (Some('m'), true) | (Some('a'), true) => {
