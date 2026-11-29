@@ -249,6 +249,25 @@ fn imports_synthetic_t3_database() {
         None,
         thread_payload_plain,
     );
+    // T3 never lists these (`isListedThreadLineage`), so neither does the import.
+    insert_thread(
+        "t6",
+        "p1",
+        "claudeAgent",
+        "full-access",
+        "default",
+        None,
+        r#"{"lineage":{"parentThreadId":"t1","relationshipToParent":null,"rootThreadId":"t1","sideChat":true}}"#,
+    );
+    insert_thread(
+        "t7",
+        "p1",
+        "claudeAgent",
+        "full-access",
+        "default",
+        None,
+        r#"{"lineage":{"parentThreadId":"t1","relationshipToParent":"subagent","rootThreadId":"t1"}}"#,
+    );
     conn.execute(
         "UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-02-03T00:00:00.000Z' WHERE thread_id = 't4'",
         [],
@@ -549,6 +568,8 @@ fn imports_synthetic_t3_database() {
     assert_eq!(skipped.get("project:empty-root"), Some(&1));
     assert_eq!(skipped.get("thread:provider-unsupported"), Some(&1));
     assert_eq!(skipped.get("thread:project-skipped"), Some(&1));
+    assert_eq!(skipped.get("thread:side-chat"), Some(&1));
+    assert_eq!(skipped.get("thread:subagent-internal"), Some(&1));
     assert_eq!(skipped.get("turn:rolled-back"), Some(&1));
     assert_eq!(skipped.get("item:no-turn"), Some(&1));
     assert_eq!(skipped.get("item:turn-skipped"), Some(&1));

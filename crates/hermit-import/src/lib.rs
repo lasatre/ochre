@@ -217,15 +217,28 @@ impl Import<'_> {
             let thread_id = ThreadId::new();
             let provider_session_id = self.provider_session_id(&t3_id, &provider)?;
 
-            // Subagent threads are Hermit-internal, not importable history; fork threads keep
-            // their parent link (resolved once every thread is mapped).
-            if payload
-                .get("lineage")
+            // T3 lists a thread only when `isListedThreadLineage` holds: subagents, side chats
+            // (`/side`) and workflow steps live inside their parent and never in thread lists,
+            // and Hermit has no such nesting yet. Fork threads keep their parent link (resolved
+            // once every thread is mapped).
+            let lineage = payload.get("lineage");
+            let flag =
+                |key: &str| lineage.and_then(|l| l.get(key)).and_then(Value::as_bool) == Some(true);
+            let unlisted = if lineage
                 .and_then(|l| l.get("relationshipToParent"))
                 .and_then(Value::as_str)
                 == Some("subagent")
             {
-                self.stats().skip("thread:subagent-internal");
+                Some("thread:subagent-internal")
+            } else if flag("sideChat") {
+                Some("thread:side-chat")
+            } else if flag("workflowStep") {
+                Some("thread:workflow-step")
+            } else {
+                None
+            };
+            if let Some(reason) = unlisted {
+                self.stats().skip(reason);
                 continue;
             }
             let parent_thread_id = payload
