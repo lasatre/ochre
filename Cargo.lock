@@ -1553,6 +1553,7 @@ dependencies = [
  "rune",
  "rune-kit",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

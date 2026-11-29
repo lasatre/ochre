@@ -56,9 +56,6 @@ State: `open`, `claimed by <session> <date>`, `done`.
 - W3.6 keybindings (Ctrl+K palette, Ctrl+` / Ctrl+J terminal, Ctrl+D diff, Ctrl+N new thread, Ctrl+Shift+M picker), command palette - done 2026-11-29; i18n open
 
 ## Known gaps in what is done
-- rune: a single long settings page did not scroll with the mouse wheel although its layout
-  overflows (measured headlessly); settings now uses sub-pages. Recheck before any long
-  non-virtual page.
 - Check UI changes headlessly (`hermit ui --snap/--tree/--script`, see dev/ui-scripts), not by driving a real window.
 - A turn imported while T3 was still running it shows as a red failure row.
 - i18n: English only. Single window, no tray, no auto-update.

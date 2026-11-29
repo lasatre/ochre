@@ -35,7 +35,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .color(kit.c.text_base),
         );
 
-    // T3 splits settings into sub-pages; each fits without scrolling.
+    // T3 splits settings into sub-pages; a page taller than the window scrolls.
     let section = match PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]) {
         "General" => new_threads_section(state, kit, overlays),
         "Notifications" => webhook_section(state, kit),
@@ -88,7 +88,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .as_deref()
                 .map(|error| error_banner(error, kit).max_w(PAGE_WIDTH)),
         )
-        .child(section.w_full().max_w(PAGE_WIDTH));
+        .child(section.w_full().max_w(PAGE_WIDTH).key("settings-page"));
 
     col()
         .w_full()
@@ -682,4 +682,55 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
         ));
     }
     cards
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::AppState;
+    use hermit_engine::{Config, Hermit};
+
+    /// The settings body scrolls with the wheel when its page is taller than the window.
+    #[test]
+    fn settings_body_scrolls_with_the_wheel() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let home = tempfile::tempdir().expect("tempdir");
+        let hermit = rt
+            .block_on(Hermit::open(Config {
+                home: home.path().to_path_buf(),
+                claude_binary: None,
+                opencode_binary: None,
+            }))
+            .expect("hermit");
+        let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
+        let mut state = AppState::new(hermit, rt.handle().clone());
+        state.settings_open = true;
+        state.settings_page = super::PAGES
+            .iter()
+            .position(|p| *p == "Providers")
+            .expect("page");
+        let mut ui = rune::Runtime::new(
+            state,
+            crate::view::view,
+            (1280.0, 500.0),
+            rune::Env::new(true, 1.0),
+        );
+        ui.frame(0.0);
+        let top = |ui: &rune::Runtime<AppState>| ui.presented("settings-page").expect("page").0[1];
+        let before = top(&ui);
+        let (body, _) = ui.presented("settings-body").expect("body");
+        let (x, y) = (body[0] + body[2] / 2.0, body[1] + body[3] / 2.0);
+        ui.pointer_move(x, y);
+        ui.wheel(x, y, -400.0);
+        for i in 1..=60 {
+            ui.frame(f64::from(i) / 60.0);
+        }
+        assert!(
+            top(&ui) < before - 100.0,
+            "page moved from {before} to {}",
+            top(&ui)
+        );
+    }
 }
