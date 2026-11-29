@@ -162,6 +162,7 @@ impl Ochre {
     /// Opens the store in `config.home` and starts the worker. Must run inside a tokio runtime.
     pub async fn open(config: Config) -> Result<Self, OchreError> {
         std::fs::create_dir_all(&config.home)?;
+        crate::paths::migrate_legacy_database(&config.home);
         let store = Store::open(&config.home.join("ochre.sqlite"))?;
         Self::with_store(config, store).await
     }

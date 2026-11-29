@@ -1197,14 +1197,20 @@ impl AppState {
         let Some(thread_id) = self.selected.clone() else {
             return;
         };
-        match self.ochre.open_terminal(&thread_id, 120, 30) {
-            Ok(terminal) => {
-                self.terminal_screen = Some(terminal.snapshot());
-                self.terminal_cells = None;
-                self.error = None;
+        // Spawning the shell takes a few hundred ms; the first output arrives as a terminal update.
+        self.terminal_cells = None;
+        let ochre = self.ochre.clone();
+        let sender = self.sender.clone();
+        let wake = self.wake.clone();
+        let _open = self.rt.spawn_blocking(move || {
+            let message = match ochre.open_terminal(&thread_id, 120, 30) {
+                Ok(_) => Incoming::Update(Update::Terminal { thread_id }),
+                Err(error) => Incoming::Failed(error.to_string()),
+            };
+            if sender.send(message).is_ok() {
+                wake();
             }
-            Err(error) => self.error = Some(error.to_string()),
-        }
+        });
     }
 
     fn refresh_terminal_snapshot(&mut self) {

@@ -65,6 +65,28 @@ fn icon_action(
     icon_action_tx(icon, label, kit, move |state, _| on_press(state))
 }
 
+/// A header tool that needs a started thread: dimmed, and saying so, until there is one.
+fn thread_tool(
+    icon: &'static Icon,
+    label: &'static str,
+    enabled: bool,
+    kit: &Kit,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    if enabled {
+        return icon_action_tx(icon, label, kit, on_press);
+    }
+    el().role("button")
+        .label(label)
+        .help(format!(
+            "{label}: send the first message to start the thread"
+        ))
+        .size(28.0, 28.0)
+        .center()
+        .opacity(0.4)
+        .child(glyph(icon, 15.0, kit.c.icon_muted))
+}
+
 fn icon_action_tx(
     icon: &'static Icon,
     label: &'static str,
@@ -264,18 +286,26 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             })
             .key("thread-actions")
         }))
-        .child(icon_action_tx(
-            &icons::PANEL,
-            "Toggle thread diff",
-            kit,
-            |state, tx| state.toggle_diff_panel(tx),
-        ))
-        .child(icon_action_tx(
-            &icons::TERMINAL,
-            "Toggle terminal (Ctrl+`)",
-            kit,
-            |state, tx| state.toggle_terminal(tx),
-        ));
+        .child(
+            thread_tool(
+                &icons::PANEL,
+                "Toggle thread diff (Ctrl+D)",
+                state.thread.is_some(),
+                kit,
+                |state, tx| state.toggle_diff_panel(tx),
+            )
+            .key("toggle-diff"),
+        )
+        .child(
+            thread_tool(
+                &icons::TERMINAL,
+                "Toggle terminal (Ctrl+`)",
+                state.thread.is_some(),
+                kit,
+                |state, tx| state.toggle_terminal(tx),
+            )
+            .key("toggle-terminal"),
+        );
 
     let body = if state.thread.is_some() {
         timeline(state, kit)
