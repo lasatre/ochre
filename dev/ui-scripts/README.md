@@ -12,6 +12,7 @@ $env:OCHRE_HOME = "$env:TEMP\ochre-ui-check"
 
 Scripts tap elements by `key`, send keys (`{"type": "key", "cmd": true, "name": "k"}`), answer
 native menus (`{"type": "menu-pick", "id": "..."}`) and mark times for `--at mark:<name>`.
+`find.json` taps `THREAD_KEY`: replace it with `thread-<id>` of a thread with replies.
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;
 prefer this over driving a real window: it needs no focus, no cursor and is repeatable.

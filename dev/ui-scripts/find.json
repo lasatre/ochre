@@ -1,0 +1,6 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},
+{"t":0.6,"type":"key","cmd":true,"name":"f"},
+{"t":0.8,"type":"type","text":"echo","every":0.01},
+{"t":1.0,"type":"key","name":"Enter"},
+{"t":1.2,"type":"key","name":"Enter"},
+{"t":1.6,"type":"mark","name":"end"}]}

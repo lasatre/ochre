@@ -173,7 +173,7 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
         .child(list)
 }
 
-fn icon_action_tx(
+pub(crate) fn icon_action_tx(
     icon: &'static Icon,
     label: &'static str,
     kit: &Kit,
@@ -450,14 +450,25 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             .as_ref()
             .and_then(|t| crate::usage::details_card(&t.summary.thread, kit))
     {
-        // T3's card floats over the chat's top-right corner.
+        // T3's card floats over the chat's top-right corner, below the find bar when open.
+        let below_find = if state.find.is_some() { 44.0 } else { 0.0 };
+        main = main.child(
+            row()
+                .absolute(0.0, 56.0 + below_find)
+                .w_full()
+                .pr(16.0)
+                .child(el().grow(1.0))
+                .child(card),
+        );
+    }
+    if let Some(bar) = crate::find::bar(state, kit) {
         main = main.child(
             row()
                 .absolute(0.0, 56.0)
                 .w_full()
                 .pr(16.0)
                 .child(el().grow(1.0))
-                .child(card),
+                .child(bar),
         );
     }
     if state.selected.is_some() || state.draft_project.is_some() {
@@ -555,7 +566,7 @@ impl TimelineRow {
             Self::Streaming {
                 item_id,
                 text: source,
-            } => assistant_markdown(item_id, source, true, kit),
+            } => assistant_markdown(item_id, source, true, Vec::new(), kit),
             Self::Fold {
                 turn_id,
                 label,
@@ -642,6 +653,17 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
         .items_center()
         .child(list)
         .scroll_bar(kit)
+}
+
+/// The items the timeline shows as rows of their own, in order (what find searches).
+pub(crate) fn shown_items(thread: &ThreadView, state: &AppState) -> Vec<Item> {
+    timeline_rows(thread, state)
+        .into_iter()
+        .filter_map(|row| match row {
+            TimelineRow::Item(item) => Some(item),
+            _ => None,
+        })
+        .collect()
 }
 
 fn timeline_rows(thread: &ThreadView, state: &AppState) -> Vec<TimelineRow> {
@@ -894,10 +916,12 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                                     }
                                 })
                                 .collect();
+                            let marks = crate::find::plain_highlights(state, item, &body, kit);
                             let mut body_el = rune::rich(body, spans)
                                 .font(kit.ty.ui)
                                 .color(kit.c.text_base)
-                                .wrap();
+                                .wrap()
+                                .text_highlights(marks);
                             for r in &refs {
                                 if let Some(file) = &r.file {
                                     body_el = body_el
@@ -929,7 +953,8 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 }))
         }
         ItemKind::AssistantText { text: source } => {
-            assistant_markdown(&item.id, source, false, kit)
+            let marks = crate::find::markdown_highlights(state, &item.id, source, kit);
+            assistant_markdown(&item.id, source, false, marks, kit)
         }
         ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, kit),
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => {
@@ -963,6 +988,12 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             item.id.to_string(),
             markdown,
             state.expanded.contains(&format!("{}-expanded", item.id)),
+            crate::find::markdown_highlights(
+                state,
+                &item.id,
+                &crate::plan_card::body(markdown),
+                kit,
+            ),
             kit,
         ),
         ItemKind::Error { message } => col()
@@ -982,7 +1013,15 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
     }
 }
 
-fn assistant_markdown(item_id: &ItemId, source: &str, streaming: bool, kit: &Kit) -> El {
+type Marks = Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>;
+
+fn assistant_markdown(
+    item_id: &ItemId,
+    source: &str,
+    streaming: bool,
+    marks: Marks,
+    kit: &Kit,
+) -> El {
     col()
         .key(item_id.to_string())
         .w_full()
@@ -991,6 +1030,7 @@ fn assistant_markdown(item_id: &ItemId, source: &str, streaming: bool, kit: &Kit
         .child(
             Markdown::new(source)
                 .streaming(streaming)
+                .highlights(marks)
                 .selectable(true)
                 .wrap_anywhere(true)
                 .build(kit),
@@ -2260,7 +2300,10 @@ fn format_duration(millis: Millis) -> String {
 
 pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> rune::PopupMenu {
     let id = &summary.thread.id;
-    let mut menu = rune::PopupMenu::new().item(rune::PopupItem::new("rename", "Rename"));
+    let mut menu = rune::PopupMenu::new()
+        .item(rune::PopupItem::new("find", "Find in thread"))
+        .separator()
+        .item(rune::PopupItem::new("rename", "Rename"));
     menu = if summary.thread.archived {
         menu.item(rune::PopupItem::new("unarchive", "Unarchive"))
     } else {

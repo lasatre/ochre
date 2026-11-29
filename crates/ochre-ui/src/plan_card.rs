@@ -20,7 +20,7 @@ pub(crate) fn title(markdown: &str) -> String {
 }
 
 /// The body without the title heading (shown in the header) and a "Summary" heading after it.
-fn body(markdown: &str) -> String {
+pub(crate) fn body(markdown: &str) -> String {
     let mut lines: Vec<&str> = markdown.lines().collect();
     if let Some(i) = lines.iter().position(|l| l.trim().starts_with('#')) {
         lines.remove(i);
@@ -87,7 +87,13 @@ fn file_name(markdown: &str) -> String {
     }
 }
 
-pub(crate) fn card(key: String, markdown: &str, expanded: bool, kit: &Kit) -> El {
+pub(crate) fn card(
+    key: String,
+    markdown: &str,
+    expanded: bool,
+    marks: Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>,
+    kit: &Kit,
+) -> El {
     let fold = collapsible(markdown);
     let shown = body(markdown);
     let toggle_key = format!("{key}-expanded");
@@ -172,6 +178,7 @@ pub(crate) fn card(key: String, markdown: &str, expanded: bool, kit: &Kit) -> El
 
     let collapsed = fold && !expanded;
     let markdown_el = Markdown::new(&if collapsed { preview(&shown) } else { shown })
+        .highlights(marks)
         .selectable(true)
         .wrap_anywhere(true)
         .build(kit);

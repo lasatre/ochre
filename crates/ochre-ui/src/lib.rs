@@ -5,6 +5,7 @@ mod attachments;
 mod commands;
 mod composer_memory;
 mod diff_view;
+mod find;
 mod folders;
 mod fuzzy;
 mod icons;

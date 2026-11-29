@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -184,6 +185,10 @@ pub(crate) struct AppState {
     pub(crate) permission_mode: PermissionMode,
     pub(crate) composer: TextEdit,
     pub(crate) search: TextEdit,
+    /// T3's find bar, while open.
+    pub(crate) find: Option<crate::find::Find>,
+    /// Matches for the find query, cached against the query and the shown items.
+    find_cache: std::cell::RefCell<Option<(String, u64, crate::find::Matches)>>,
     /// The palette's add-project mode (T3's "Local folder" browse view).
     pub(crate) browse: Option<Browse>,
     pub(crate) launching: bool,
@@ -286,6 +291,8 @@ impl AppState {
             permission_mode,
             composer: TextEdit::default(),
             search: TextEdit::default(),
+            find: None,
+            find_cache: std::cell::RefCell::new(None),
             browse: None,
             launching: false,
             error: None,
@@ -651,6 +658,7 @@ impl AppState {
     }
 
     fn show_thread(&mut self, thread_id: ThreadId, tx: &mut Tx) {
+        self.find = None;
         // Picking a thread navigates to it, as in T3, even from the settings page.
         self.settings_open = false;
         self.selected = Some(thread_id);
@@ -2507,6 +2515,10 @@ impl AppState {
                     self.toggle_palette(tx);
                     true
                 }
+                (Some('f'), false) if !terminal_focus && self.thread.is_some() => {
+                    self.open_find(tx);
+                    true
+                }
                 (Some('b'), false) => {
                     self.sidebar_hidden = !self.sidebar_hidden;
                     true
@@ -2745,8 +2757,80 @@ impl AppState {
                 });
             }
             Some("delete") => self.request_delete(thread_id),
+            Some("find") => {
+                if self.selected.as_ref() != Some(&thread_id) {
+                    self.select_thread(thread_id, tx);
+                }
+                self.open_find(tx);
+            }
             _ => {}
         }
+    }
+
+    /// T3's Ctrl+F: open the find bar, or focus and select it again.
+    pub(crate) fn open_find(&mut self, tx: &mut Tx) {
+        if self.thread.is_none() {
+            return;
+        }
+        self.find.get_or_insert_with(crate::find::Find::default);
+        tx.focus("find-input", false);
+        tx.select_all_text("find-input");
+    }
+
+    pub(crate) fn close_find(&mut self, tx: &mut Tx) {
+        self.find = None;
+        tx.focus("composer", false);
+    }
+
+    /// Every match in the shown thread, in timeline order.
+    pub(crate) fn find_matches(&self) -> crate::find::Matches {
+        let (Some(find), Some(thread)) = (&self.find, &self.thread) else {
+            return Rc::default();
+        };
+        let items = crate::view::shown_items(thread, self);
+        let stamp = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for item in &items {
+                item.id.hash(&mut h);
+                if let ochre_core::ItemKind::AssistantText { text } = &item.kind {
+                    text.len().hash(&mut h);
+                }
+            }
+            h.finish()
+        };
+        let query = find.query();
+        if let Some((q, s, matches)) = &*self.find_cache.borrow()
+            && q == query
+            && *s == stamp
+        {
+            return matches.clone();
+        }
+        let matches = Rc::new(crate::find::all_matches(&items, query));
+        *self.find_cache.borrow_mut() = Some((query.to_owned(), stamp, matches.clone()));
+        matches
+    }
+
+    /// Next (`1`) or previous (`-1`) match, wrapping like T3.
+    pub(crate) fn find_step(&mut self, delta: isize) {
+        let total = self.find_matches().len() as isize;
+        if let Some(find) = &mut self.find
+            && total > 0
+        {
+            find.active =
+                ((find.active as isize + delta) % total + total) as usize % total as usize;
+        }
+    }
+
+    /// Scrolls the current match into view, opening a folded plan that holds it.
+    pub(crate) fn reveal_find_match(&mut self, tx: &mut Tx) {
+        let matches = self.find_matches();
+        let Some(find) = &self.find else { return };
+        let Some((item, _)) = matches.get(find.active) else {
+            return;
+        };
+        self.expanded.insert(format!("{item}-expanded"));
+        tx.scroll_into_view(item.to_string());
     }
 
     /// The last finished turn the provider can branch from, if any.
