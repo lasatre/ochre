@@ -2009,17 +2009,16 @@ fn composer_picker(state: &AppState, kit: &Kit) -> El {
                 ),
         );
     }
-    panel = panel.child(
-        row()
-            .gap(10.0)
-            .center_y()
-            .child(
-                text("Model")
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted)
-                    .w(84.0),
-            )
-            .child(
+    let catalog = hermit_engine::models::catalog(state.picker_provider());
+    let model_row = row().gap(10.0).center_y().child(
+        text("Model")
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .w(84.0),
+    );
+    if catalog.is_empty() {
+        panel = panel.child(
+            model_row.child(
                 TextInput::new(&state.picker_model)
                     .label("Model")
                     .placeholder("Provider default")
@@ -2027,7 +2026,102 @@ fn composer_picker(state: &AppState, kit: &Kit) -> El {
                     .on_edit(|state: &mut AppState| &mut state.picker_model)
                     .build(kit),
             ),
-    );
+        );
+    } else {
+        let current = state.picker_model_value();
+        let label = current
+            .as_deref()
+            .and_then(|m| catalog.iter().find(|x| x.slug == m).map(|x| x.name.clone()))
+            .or(current.clone())
+            .unwrap_or_else(|| {
+                let default = catalog.iter().find(|x| x.default).map(|x| x.name.as_str());
+                format!("Default ({})", default.unwrap_or("provider's choice"))
+            });
+        // rune refuses menu items with an empty id, so the provider default is "default".
+        let mut items: Vec<(String, String)> = vec![("default".into(), "Default".into())];
+        items.extend(catalog.iter().map(|x| {
+            let name = if x.current {
+                x.name.clone()
+            } else {
+                format!("{} (older)", x.name)
+            };
+            (x.slug.clone(), name)
+        }));
+        let selected = current.clone().unwrap_or_else(|| "default".into());
+        panel = panel.child(
+            model_row.child(
+                row()
+                    .key("model-picker")
+                    .role("button")
+                    .label("Choose model")
+                    .focusable(true)
+                    .h(28.0)
+                    .px(10.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(kit.radius.md)
+                    .fill(kit.c.layer_01)
+                    .border(1.0, kit.c.border_base)
+                    .hover(kit.c.hover)
+                    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                        tx.popup_menu(
+                            rune::PopupMenu::picker(items.clone(), &selected),
+                            "model-picker",
+                            |state: &mut AppState, picked, _| {
+                                if let Some(id) = picked {
+                                    state.pick_model((id != "default").then(|| id.to_owned()));
+                                }
+                            },
+                        );
+                    })
+                    .child(text(label).font(kit.ty.small).color(kit.c.text_base))
+                    .child(glyph(&icons::CHEVRON_DOWN, 12.0, kit.c.icon_faint)),
+            ),
+        );
+        for option in model_options_for(state.picker_provider(), current.as_deref()) {
+            let id = option.id.clone();
+            let value = state.picker_options.get(&id).cloned();
+            let control = if option.kind == "boolean" {
+                let on = value.as_deref() == Some("true");
+                rune_kit::Switch::new(on)
+                    .web()
+                    .label(option.label.clone())
+                    .hide_label()
+                    .on_toggle(move |state: &mut AppState| {
+                        state.set_model_option(id.clone(), (!on).to_string())
+                    })
+                    .build(kit)
+            } else {
+                let labels: Vec<&str> = option.choices.iter().map(|c| c.label.as_str()).collect();
+                let chosen = value
+                    .as_deref()
+                    .and_then(|v| option.choices.iter().position(|c| c.id == v))
+                    .or_else(|| option.choices.iter().position(|c| c.is_default));
+                let ids: Vec<String> = option.choices.iter().map(|c| c.id.clone()).collect();
+                SegmentedControl::new(&labels, chosen)
+                    .label(option.label.clone())
+                    .fit()
+                    .on_pick(move |state: &mut AppState, index, _| {
+                        if let Some(v) = ids.get(index) {
+                            state.set_model_option(id.clone(), v.clone());
+                        }
+                    })
+                    .build(kit)
+            };
+            panel = panel.child(
+                row()
+                    .gap(10.0)
+                    .center_y()
+                    .child(
+                        text(option.label.clone())
+                            .font(kit.ty.small)
+                            .color(kit.c.text_muted)
+                            .w(84.0),
+                    )
+                    .child(control),
+            );
+        }
+    }
     let provider = state
         .thread
         .as_ref()
@@ -2069,7 +2163,8 @@ fn composer_picker(state: &AppState, kit: &Kit) -> El {
                     .build(kit),
             ),
     );
-    if !drafting {
+    // Catalog picks apply at once; only a typed model needs an explicit apply.
+    if !drafting && hermit_engine::models::catalog(state.picker_provider()).is_empty() {
         panel = panel.child(
             row().w_full().justify_end().child(
                 Button::new("Apply model")
@@ -2080,6 +2175,19 @@ fn composer_picker(state: &AppState, kit: &Kit) -> El {
         );
     }
     panel
+}
+
+/// The options a model offers in the picker; `None` is the provider's default model.
+pub(crate) fn model_options_for(
+    provider: hermit_core::ProviderKind,
+    model: Option<&str>,
+) -> Vec<hermit_engine::models::ModelOption> {
+    let catalog = hermit_engine::models::catalog(provider);
+    let found = match model {
+        Some(m) => catalog.iter().find(|x| x.slug == m),
+        None => catalog.iter().find(|x| x.default),
+    };
+    found.map(|x| x.options.clone()).unwrap_or_default()
 }
 
 #[cfg(test)]

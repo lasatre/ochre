@@ -277,6 +277,7 @@ mod tests {
                 title: title.into(),
                 provider: ProviderKind::ClaudeCode,
                 model: None,
+                model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 provider_session_id: None,
                 provider_resume_at: None,

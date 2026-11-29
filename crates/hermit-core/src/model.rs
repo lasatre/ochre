@@ -99,6 +99,9 @@ pub struct Thread {
     pub provider: ProviderKind,
     /// `None` means the provider's default; never send the "Default" sentinel to a provider.
     pub model: Option<String>,
+    /// Per-model options from the provider's catalog, e.g. `effort` = `high`, `fastMode` = `true`.
+    #[serde(default)]
+    pub model_options: std::collections::BTreeMap<String, String>,
     pub permission_mode: PermissionMode,
     /// The provider's own conversation id, used to resume after the process exits.
     pub provider_session_id: Option<String>,

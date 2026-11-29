@@ -55,6 +55,10 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     if let Some(model) = &config.model {
         a.extend(["--model".into(), model.clone()]);
     }
+    a.extend(crate::models::claude_option_args(
+        config.model.as_deref(),
+        &config.model_options,
+    ));
     if let Some(id) = &config.resume {
         a.extend(["--resume".into(), id.clone()]);
         if let Some(at) = &config.resume_at {
@@ -740,6 +744,7 @@ mod tests {
             thread_id: ThreadId::new(),
             cwd: ".".into(),
             model: Some("haiku".into()),
+            model_options: Default::default(),
             permission_mode: PermissionMode::FullAccess,
             resume: Some("s1".into()),
             resume_at: None,

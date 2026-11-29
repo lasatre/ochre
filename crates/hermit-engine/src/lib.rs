@@ -3,6 +3,7 @@
 
 pub mod checkpoints;
 mod hermit;
+pub mod models;
 mod notify;
 pub mod paths;
 pub mod process;

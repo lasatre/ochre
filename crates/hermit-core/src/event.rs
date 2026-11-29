@@ -24,6 +24,8 @@ pub enum Command {
         /// Created by the caller before this command; the thread works there.
         #[serde(default)]
         worktree: Option<WorktreeRef>,
+        #[serde(default)]
+        model_options: std::collections::BTreeMap<String, String>,
     },
     RenameThread {
         thread_id: ThreadId,
@@ -33,6 +35,8 @@ pub enum Command {
         thread_id: ThreadId,
         model: Option<String>,
         permission_mode: PermissionMode,
+        #[serde(default)]
+        model_options: std::collections::BTreeMap<String, String>,
     },
     SetThreadArchived {
         thread_id: ThreadId,

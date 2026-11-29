@@ -71,6 +71,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             model,
             permission_mode,
             worktree,
+            model_options,
         } => {
             project(state, project_id)?;
             if state.threads.contains_key(thread_id) {
@@ -88,6 +89,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     title,
                     provider: *provider,
                     model: normalize_model(model.as_deref()),
+                    model_options: model_options.clone(),
                     permission_mode: *permission_mode,
                     provider_session_id: None,
                     provider_resume_at: None,
@@ -114,9 +116,11 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             thread_id,
             model,
             permission_mode,
+            model_options,
         } => {
             let mut t = thread(state, thread_id)?.clone();
             t.model = normalize_model(model.as_deref());
+            t.model_options = model_options.clone();
             t.permission_mode = *permission_mode;
             t.updated_at = now;
             // A running session keeps its settings; the next session start picks these up.
@@ -469,6 +473,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     title,
                     provider: src.provider,
                     model: src.model.clone(),
+                    model_options: src.model_options.clone(),
                     permission_mode: src.permission_mode,
                     provider_session_id: src.provider_session_id.clone(),
                     provider_resume_at: Some(cursor),

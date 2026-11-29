@@ -63,6 +63,7 @@ pub fn definitions() -> Vec<Value> {
                 "title": { "type": "string" },
                 "provider": { "type": "string", "enum": ["claude-code", "open-code"], "description": "Defaults to the user's default provider" },
                 "model": { "type": "string" },
+                "model_options": { "type": "object", "description": "Per-model options from provider_models, e.g. {\"effort\": \"high\"}" },
                 "worktree": { "type": "boolean", "description": "Work in a new git worktree instead of the project checkout" },
                 "base_ref": { "type": "string", "description": "With worktree: ref to branch from (default: current branch)" },
                 "branch": { "type": "string", "description": "With worktree: branch name (default: a temporary hermit/<hex>)" },
@@ -167,6 +168,13 @@ pub fn definitions() -> Vec<Value> {
             &["thread_id"],
         ),
         tool(
+            "provider_models",
+            "Models a provider offers, with their options (e.g. effort), for thread_launch.",
+            true,
+            json!({ "provider": { "type": "string", "enum": ["claude-code", "open-code"] } }),
+            &["provider"],
+        ),
+        tool(
             "thread_delete",
             "Delete a thread and its history. Cannot be undone; ask the user first.",
             false,
@@ -220,6 +228,21 @@ pub async fn call(hermit: &Hermit, name: &str, args: &Value) -> Result<Value, To
                 title: args["title"].as_str().unwrap_or("").into(),
                 provider,
                 model,
+                model_options: args["model_options"]
+                    .as_object()
+                    .map(|o| {
+                        o.iter()
+                            .map(|(k, v)| {
+                                (
+                                    k.clone(),
+                                    v.as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| v.to_string()),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 permission_mode,
                 prompt: args["prompt"].as_str().map(str::to_owned),
             };
@@ -365,6 +388,11 @@ pub async fn call(hermit: &Hermit, name: &str, args: &Value) -> Result<Value, To
                 .regenerate_title(&str_arg(args, "thread_id")?.into())
                 .await?;
             json!({ "title": title })
+        }
+        "provider_models" => {
+            let kind: ProviderKind = serde_json::from_value(args["provider"].clone())
+                .map_err(|e| ToolError(format!("`provider`: {e}")))?;
+            json!({ "models": hermit_engine::models::catalog(kind) })
         }
         "thread_delete" => {
             hermit

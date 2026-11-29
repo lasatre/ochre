@@ -63,6 +63,7 @@ impl Env {
                 title: String::new(),
                 provider: ProviderKind::ClaudeCode,
                 model: None,
+                model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 prompt: Some(prompt.into()),
             })
@@ -239,6 +240,7 @@ async fn interrupt_stops_a_running_turn() {
             title: String::new(),
             provider: ProviderKind::ClaudeCode,
             model: None,
+            model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
             prompt: Some("hang".into()),
         })
@@ -315,6 +317,7 @@ async fn a_restart_resumes_the_cut_short_turn() {
                 title: String::new(),
                 provider: ProviderKind::ClaudeCode,
                 model: None,
+                model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 prompt: Some("write:x.txt".into()),
             })
@@ -371,6 +374,7 @@ async fn titles_are_generated_and_regenerated_but_never_over_a_rename() {
             title: String::new(),
             provider: ProviderKind::ClaudeCode,
             model: None,
+            model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
             prompt: Some("another task".into()),
         })

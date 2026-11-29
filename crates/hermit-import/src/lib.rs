@@ -214,6 +214,23 @@ impl Import<'_> {
                 .and_then(|m| m.get("model"))
                 .and_then(Value::as_str)
                 .and_then(normalize_model);
+            // T3 keeps model options as [{id, value}]; Hermit keeps the same ids as strings.
+            let model_options = payload
+                .get("modelSelection")
+                .and_then(|m| m.get("options"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|o| {
+                    let id = o.get("id")?.as_str()?.to_owned();
+                    let value = match o.get("value")? {
+                        Value::String(v) => v.clone(),
+                        Value::Bool(b) => b.to_string(),
+                        other => other.to_string(),
+                    };
+                    Some((id, value))
+                })
+                .collect();
             let thread_id = ThreadId::new();
             let provider_session_id = self.provider_session_id(&t3_id, &provider)?;
 
@@ -264,6 +281,7 @@ impl Import<'_> {
                 title,
                 provider: provider_kind,
                 model,
+                model_options,
                 permission_mode: map_permission_mode(&runtime_mode, &interaction_mode),
                 provider_session_id,
                 provider_resume_at: None,

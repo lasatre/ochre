@@ -32,6 +32,7 @@ fn setup() -> (State, ThreadId) {
             model: Some("Default".into()),
             permission_mode: PermissionMode::Supervised,
             worktree: None,
+            model_options: Default::default(),
         },
     );
     (s, t)
@@ -393,6 +394,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             title: "old work".into(),
             provider: ProviderKind::ClaudeCode,
             model: None,
+            model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
             provider_session_id: Some("s".into()),
             provider_resume_at: None,

@@ -40,6 +40,7 @@ pub struct SessionConfig {
     pub thread_id: ThreadId,
     pub cwd: PathBuf,
     pub model: Option<String>,
+    pub model_options: std::collections::BTreeMap<String, String>,
     pub permission_mode: PermissionMode,
     /// The provider's conversation id to resume.
     pub resume: Option<String>,

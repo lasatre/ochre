@@ -166,6 +166,8 @@ pub(crate) struct AppState {
     /// The result line of the last "Import from T3 Code".
     pub(crate) import_status: Option<String>,
     pub(crate) picker_model: TextEdit,
+    /// The picker's per-model options (catalog ids, e.g. `effort` = `high`).
+    pub(crate) picker_options: BTreeMap<String, String>,
     pub(crate) picker_open: bool,
     pub(crate) header_menu_open: bool,
     pub(crate) rename: Option<ThreadId>,
@@ -253,6 +255,7 @@ impl AppState {
             draft_worktree: false,
             import_status: None,
             picker_model,
+            picker_options: BTreeMap::new(),
             picker_open: false,
             header_menu_open: false,
             rename: None,
@@ -269,6 +272,9 @@ impl AppState {
             .and_then(|thread| thread.summary.thread.model.as_deref())
         {
             state.picker_model.replace_text(model);
+        }
+        if let Some(thread) = &state.thread {
+            state.picker_options = thread.summary.thread.model_options.clone();
         }
         state.sync_diffs();
         state
@@ -505,6 +511,11 @@ impl AppState {
         {
             self.picker_model.replace_text(model);
         }
+        if let Some(thread) = &self.thread {
+            self.picker_model
+                .replace_text(thread.summary.thread.model.as_deref().unwrap_or(""));
+            self.picker_options = thread.summary.thread.model_options.clone();
+        }
         if self.terminal_open {
             self.open_selected_terminal();
         }
@@ -527,6 +538,7 @@ impl AppState {
         self.permission_mode = self.settings.default_permission_mode;
         self.picker_model
             .replace_text(self.settings.default_model.as_deref().unwrap_or(""));
+        self.picker_options.clear();
     }
 
     /// Where a new thread goes when nothing is drafted: the current thread's project, else the
@@ -622,6 +634,7 @@ impl AppState {
         let permission_mode = self.permission_mode;
         let provider = self.draft_provider;
         let model = self.picker_model_value();
+        let options = self.picker_options.clone();
         let worktree = self
             .draft_worktree
             .then(hermit_engine::NewWorktree::default);
@@ -633,6 +646,7 @@ impl AppState {
                         title: String::new(),
                         provider,
                         model,
+                        model_options: options,
                         permission_mode,
                         prompt: Some(prompt.clone()),
                     },
@@ -1292,6 +1306,36 @@ impl AppState {
         self.permission_mode = mode;
     }
 
+    /// Picks a catalog model (`None` = provider default). Options the new model does not offer
+    /// are dropped; on an open thread the change is applied at once.
+    pub(crate) fn pick_model(&mut self, slug: Option<String>) {
+        self.picker_model
+            .replace_text(slug.as_deref().unwrap_or(""));
+        let offered: Vec<String> =
+            crate::view::model_options_for(self.picker_provider(), slug.as_deref())
+                .into_iter()
+                .map(|o| o.id)
+                .collect();
+        self.picker_options.retain(|id, _| offered.contains(id));
+        if self.thread.is_some() {
+            self.apply_thread_settings(None);
+        }
+    }
+
+    pub(crate) fn set_model_option(&mut self, id: String, value: String) {
+        self.picker_options.insert(id, value);
+        if self.thread.is_some() {
+            self.apply_thread_settings(None);
+        }
+    }
+
+    /// The provider the picker is configuring: the open thread's, else the draft's.
+    pub(crate) fn picker_provider(&self) -> ProviderKind {
+        self.thread
+            .as_ref()
+            .map_or(self.draft_provider, |t| t.summary.thread.provider)
+    }
+
     pub(crate) fn picker_model_value(&self) -> Option<String> {
         non_empty(self.picker_model.text.trim())
     }
@@ -1304,11 +1348,12 @@ impl AppState {
         };
         let thread_id = thread.summary.thread.id.clone();
         let model = self.picker_model_value();
+        let options = self.picker_options.clone();
         let permission_mode = mode.unwrap_or(thread.summary.thread.permission_mode);
         let hermit = self.hermit.clone();
         self.spawn_unit(async move {
             hermit
-                .set_thread_settings(&thread_id, model, permission_mode)
+                .set_thread_settings(&thread_id, model, options, permission_mode)
                 .await
                 .map_err(|error| error.to_string())
         });

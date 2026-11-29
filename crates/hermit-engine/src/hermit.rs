@@ -98,6 +98,9 @@ pub struct LaunchThread {
     pub provider: ProviderKind,
     #[serde(default)]
     pub model: Option<String>,
+    /// Per-model options from [`crate::models::catalog`], e.g. `effort` = `high`.
+    #[serde(default)]
+    pub model_options: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub permission_mode: PermissionMode,
     /// First message; the thread starts idle when `None`.
@@ -349,6 +352,7 @@ impl Hermit {
                 thread_id: thread_id.clone(),
                 cwd: root.into(),
                 model: thread.model.clone(),
+                model_options: thread.model_options.clone(),
                 permission_mode,
                 resume: thread.provider_session_id.clone(),
                 resume_at: thread.provider_resume_at.clone(),
@@ -530,6 +534,7 @@ impl Hermit {
             model: args.model,
             permission_mode: args.permission_mode,
             worktree,
+            model_options: args.model_options,
         })
         .await?;
         let turn = match args.prompt {
@@ -679,12 +684,14 @@ impl Hermit {
         &self,
         thread_id: &ThreadId,
         model: Option<String>,
+        model_options: std::collections::BTreeMap<String, String>,
         permission_mode: PermissionMode,
     ) -> Result<(), HermitError> {
         self.dispatch(Command::SetThreadSettings {
             thread_id: thread_id.clone(),
             model,
             permission_mode,
+            model_options,
         })
         .await
     }
