@@ -44,7 +44,7 @@ State: `open`, `claimed by <session> <date>`, `done`.
 - W2.1 checkpoints as hidden git refs, per-turn diff - done 2026-11-29 (`ochre-git` + before/after capture per turn, `thread_diff` on facade/MCP/CLI, refs removed on delete)
 - W2.1b roll back a turn (files + Claude conversation via `--resume-session-at` at the previous turn's last assistant message) - done 2026-11-29 (`thread_rollback` on facade/MCP/CLI; "Edit from here" in the UI)
 - W2.2 diff view in UI - done 2026-11-29 (changed-files card + rune DiffView panel)
-- W2.3 worktrees per thread - done 2026-11-29 (`ochre-git` worktrees, `launch_thread_in` + `thread_launch worktree:true` / `--worktree`; sessions, terminals, checkpoints, diffs, rollback use the worktree; delete keeps dirty worktrees; UI: Workspace Local / New worktree in the composer picker)
+- W2.3 worktrees per thread - done 2026-11-29 (`ochre-git` worktrees, `launch_thread_in` + `thread_launch worktree:true` / `--worktree`; sessions, terminals, checkpoints, diffs, rollback use the worktree; delete keeps dirty worktrees; UI: T3's branch toolbar since Phase 2.1, see ROADMAP)
 - W2.4 terminal pane (alacritty_terminal + portable-pty) - done 2026-11-29 (crate `ochre-terminal`, `Ochre::open_terminal`, Ctrl+` drawer)
 
 ### Wave 3: breadth

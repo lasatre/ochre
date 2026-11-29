@@ -9,7 +9,7 @@ newest). Codex is deferred.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
   `OPENCODE_CONFIG_CONTENT`).
-- `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` (155 tests) pass.
+- `cargo clippy --workspace --all-targets -D warnings` and `cargo test --workspace` pass.
 - UI is checked headlessly (`ochre ui --script dev/ui-scripts/<x>.json --snap out.png --at mark:end`,
   throwaway `OCHRE_HOME`); never with injected cursor or key events. Synthetic SetCursorPos input
   produced a false "settings won't scroll" report; `settings_body_scrolls_with_the_wheel` covers it.
@@ -20,31 +20,12 @@ Phase 0 and Phase 1 of [ROADMAP.md](ROADMAP.md) are done; each item was compared
 (see [dev/t3-compare](dev/t3-compare/README.md)). Phase 2 has started: work one item at a time,
 compare it with the live T3 before calling it done.
 
-**2.1 (branch toolbar) is half done and uncommitted.** The working tree holds its non-UI half,
-which builds and passes `cargo test -p ochre-git`:
-- `ochre-git/src/worktrees.rs`: `GitRef`, `list_refs` (current / default / remote / worktree
-  badges), `switch_ref` (a remote ref checks out as a local tracking branch), `create_ref`,
-  `sanitize_new_ref_name`, `sanitize_branch_fragment`, `generated_branch_name`; tests in
-  `tests/worktrees.rs`.
-- core: `Command::SetWorktreeBranch { thread_id, branch }`.
-- engine: `textgen::branch_name_prompt` / `branch_name` (T3's static-mode prompt); after a
-  new-worktree launch with a temporary branch, `name_worktree_branch` renames it and dispatches
-  `SetWorktreeBranch`; `refs(...)` and `switch_ref(...)` (refused while a turn runs).
-- MCP: `git_refs`, `git_switch_ref`.
-
-Review that diff first, then finish 2.1: the UI and the rest.
-- T3's context strip under the composer: "Current checkout" / "New worktree" on the left, the
-  branch trigger on the right ("main"; "From main" or "From main (remote)" for a new worktree).
-  It replaces Ochre's footer toggle.
-- The "Search refs..." picker: `current`/`worktree`/`remote`/`default` badges, a `Create new ref
-  "<name>"` row, "No refs found.", "Showing N of M refs", and a "Start from remote" switch when
-  picking a worktree base.
-- Branch rows in the thread details card for started threads.
-- Passing the draft's base into `NewWorktree`.
-- A core test for `SetWorktreeBranch`.
-
-T3's code is in `apps/web/src/components/BranchToolbar*.tsx` and `BranchPicker.tsx`. Take the
-copy and the sizes from there.
+**2.1 (branch toolbar) is done**; 2.2 (diff sources) is next.
+Gaps left on purpose: T3 moves a thread into the worktree a picked ref is checked out in
+(Ochre lists such refs dimmed, not pickable), T3's "Previous worktree" seed, the `composer.workspace`
+keybinding and the right-click "Copy branch name" on the trigger. Unexplained: launching seed
+threads with `OCHRE_CLAUDE_BIN` pointing at `ochre-fake-claude` still ran the real Claude CLI;
+check before relying on the fake for headless seeding.
 
 Run `cargo test -p ochre-engine --test engine` after any engine change: it drives the real
 engine with `ochre-fake-claude` in a few seconds.

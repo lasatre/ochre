@@ -52,7 +52,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 
 | # | Item | Size | Depends on | T3 |
 |---|---|---|---|---|
-| 2.1 | Branch toolbar: branch picker, Local/worktree per thread, base branch; semantic worktree branch names | M | 1.3 | `BranchToolbar*.tsx`, `BranchPicker.tsx`, `GitWorkflowService.ts` |
+| 2.1 | ✅ done 2026-11-29 (draft strip + "Search refs..." picker + details-card rows; Start from remote; semantic `ochre/<name>` branches; MCP `git_refs`/`git_switch_ref`, CLI `ochre git`; a ref checked out in another worktree is listed but not pickable) — Branch toolbar: branch picker, Local/worktree per thread, base branch; semantic worktree branch names | M | 1.3 | `BranchToolbar*.tsx`, `BranchPicker.tsx`, `GitWorkflowService.ts` |
 | 2.2 | Diff sources (uncommitted / vs base branch / commits); split view, whitespace, find in diff | M | — | `CheckpointDiffQuery.ts`, `DiffPanel*.tsx` |
 | 2.3 | Multiple terminals per thread, switching, persistent scrollback, shell override | M | — | `server/terminal/Manager.ts`, `ThreadTerminalDrawer.tsx` |
 | 2.4 | Read `t3.json`: project scripts (setup/dev/test, runOnWorktreeCreate, keybindings) | M | 2.3 | `ProjectSetupScriptRunner.ts`, `T3ProjectFileLoader.ts` |
