@@ -39,6 +39,8 @@ pub(crate) fn t3(dark: bool) -> Kit {
         )
     };
     kit.c.page = background;
+    // T3's `.dialog-backdrop`: the background at 64% (dark) or 60% (light).
+    kit.c.scrim = background.alpha(if dark { 0.64 } else { 0.60 });
     kit.c.bg_base = background;
     kit.c.bg_deep = background;
     kit.c.layer_01 = card;
