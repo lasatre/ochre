@@ -18,8 +18,73 @@ use crate::view::{
     thread_popup_menu,
 };
 
-/// A card row's height, for dragging pinned rows into place.
-const CARD_ROW_HEIGHT: f32 = 62.0;
+/// A thread being dragged in the sidebar (T3's drag between Pinned, Active and Settled).
+pub(crate) struct Drag {
+    pub(crate) thread: ThreadId,
+    /// Where the pointer grabbed the row, from its top.
+    pub(crate) grab_y: f32,
+    /// The pointer's window y at the press, and now.
+    pub(crate) start_y: f32,
+    pub(crate) pointer_y: f32,
+}
+
+/// Where a dragged thread lands (T3's `SidebarDropTarget`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Drop {
+    /// Pinned, before the n-th pinned row shown.
+    Pinned(usize),
+    Active,
+    Settled,
+}
+
+/// What a sidebar row means to a drop over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hit {
+    PinnedRow(usize),
+    PinnedMarker,
+    Active,
+    Settled,
+    Nothing,
+}
+
+/// The drop under the pointer: the nearest row shown in the list decides.
+pub(crate) fn drop_target(state: &AppState, pointer_y: f32) -> Option<Drop> {
+    let viewport = state.row_rects.get("sidebar-scroll")?;
+    let (top, bottom) = (viewport[1], viewport[1] + viewport[3]);
+    if pointer_y < top || pointer_y > bottom {
+        return None;
+    }
+    let hits = state.sidebar_hits.borrow();
+    let (distance, rect, hit) = hits
+        .iter()
+        .filter_map(|(key, hit)| {
+            let r = state.row_rects.get(key)?;
+            if r[1] + r[3] < top || r[1] > bottom {
+                return None;
+            }
+            let d = if pointer_y < r[1] {
+                r[1] - pointer_y
+            } else {
+                (pointer_y - (r[1] + r[3])).max(0.0)
+            };
+            Some((d, *r, *hit))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    if distance > 24.0 {
+        return None;
+    }
+    match hit {
+        Hit::PinnedRow(i) => Some(Drop::Pinned(if pointer_y > rect[1] + rect[3] / 2.0 {
+            i + 1
+        } else {
+            i
+        })),
+        Hit::PinnedMarker => Some(Drop::Pinned(0)),
+        Hit::Active => Some(Drop::Active),
+        Hit::Settled => Some(Drop::Settled),
+        Hit::Nothing => None,
+    }
+}
 /// T3's default sidebar width (`threadSidebarWidth.ts`).
 const WIDTH: f32 = 256.0;
 /// `--sidebar-content-inset` and `--sidebar-row-content-inset`.
@@ -79,10 +144,23 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             sorted(Place::Snoozed, snoozed),
             sorted(Place::Settled, settled),
         );
+        let dragging = state.drag.is_some();
+        if dragging {
+            rows.push(SidebarRow::Marker(Marker::Pinned));
+        }
+        for (index, (summary, project)) in pinned.into_iter().enumerate() {
+            let mut row = SidebarRow::card(summary, project);
+            if let SidebarRow::Thread(thread) = &mut row {
+                thread.pin_index = Some(index);
+            }
+            rows.push(row);
+        }
+        if dragging {
+            rows.push(SidebarRow::Marker(Marker::Active));
+        }
         rows.extend(
-            pinned
+            active
                 .into_iter()
-                .chain(active)
                 .map(|(summary, project)| SidebarRow::card(summary, project)),
         );
         for (kind, list, slim) in [
@@ -146,6 +224,11 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     }
 
     let rows_empty = rows.is_empty();
+    *state.sidebar_hits.borrow_mut() = rows.iter().map(|r| (r.key(), r.hit(now))).collect();
+    let drop = state
+        .drag
+        .as_ref()
+        .and_then(|d| drop_target(state, d.pointer_y));
     let rows = Rc::new(rows);
     let key_rows = rows.clone();
     let selected = state.selected.clone();
@@ -156,7 +239,13 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         64.0,
         move |_: &AppState, index| key_rows[index].key().into(),
         move |state: &AppState, index| {
-            rows[index].render(state, selected.as_ref(), &expanded, now, &row_look)
+            let key = rows[index].key();
+            rows[index]
+                .render(state, selected.as_ref(), &expanded, now, drop, &row_look)
+                .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
+                    state.row_rects.insert(key.clone(), rect);
+                    tx.live_only();
+                })
         },
     );
     let viewport = col()
@@ -167,6 +256,10 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         .min_h(0.0)
         .px(INSET)
         .scroll(ScrollSpec::default())
+        .on_layout_tx(|state: &mut AppState, rect, tx: &mut Tx| {
+            state.row_rects.insert("sidebar-scroll".into(), rect);
+            tx.live_only();
+        })
         .child(list)
         .scroll_bar(kit);
 
@@ -443,10 +536,20 @@ struct SidebarThread {
     summary: ThreadSummary,
     project: Project,
     slim: bool,
+    /// Its place among the pinned rows shown.
+    pin_index: Option<usize>,
+}
+
+/// T3's drag boundaries, shown only while a thread is dragged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Marker {
+    Pinned,
+    Active,
 }
 
 enum SidebarRow {
     Section { kind: SectionKind, count: usize },
+    Marker(Marker),
     Thread(Box<SidebarThread>),
 }
 
@@ -456,6 +559,7 @@ impl SidebarRow {
             summary,
             project,
             slim: false,
+            pin_index: None,
         }))
     }
 
@@ -464,6 +568,7 @@ impl SidebarRow {
             summary,
             project,
             slim: true,
+            pin_index: None,
         }))
     }
 
@@ -475,7 +580,31 @@ impl SidebarRow {
                 SectionKind::Settled => "sidebar-settled".into(),
                 SectionKind::Archived => "sidebar-archived".into(),
             },
+            Self::Marker(Marker::Pinned) => "sidebar-marker-pinned".into(),
+            Self::Marker(Marker::Active) => "sidebar-marker-active".into(),
             Self::Thread(thread) => format!("thread-{}", thread.summary.thread.id),
+        }
+    }
+
+    fn hit(&self, now: Millis) -> Hit {
+        use crate::shelf::Place;
+        match self {
+            Self::Section {
+                kind: SectionKind::Settled,
+                ..
+            } => Hit::Settled,
+            Self::Section { .. } => Hit::Nothing,
+            Self::Marker(Marker::Pinned) => Hit::PinnedMarker,
+            Self::Marker(Marker::Active) => Hit::Active,
+            Self::Thread(thread) if thread.summary.thread.archived => Hit::Nothing,
+            Self::Thread(thread) => {
+                match (thread.pin_index, crate::shelf::place(&thread.summary, now)) {
+                    (Some(i), _) => Hit::PinnedRow(i),
+                    (None, Place::Active) => Hit::Active,
+                    (None, Place::Settled) => Hit::Settled,
+                    _ => Hit::Nothing,
+                }
+            }
         }
     }
 
@@ -485,21 +614,57 @@ impl SidebarRow {
         selected: Option<&ThreadId>,
         expanded: &BTreeSet<String>,
         now: Millis,
+        drop: Option<Drop>,
         look: &Look,
     ) -> El {
         match self {
-            Self::Section { kind, count } => section_row(self.key(), *kind, *count, expanded, look),
-            Self::Thread(thread) => thread_row(state, thread, selected, now, look),
+            Self::Section { kind, count } => section_row(
+                self.key(),
+                *kind,
+                *count,
+                expanded,
+                matches!(kind, SectionKind::Settled) && drop == Some(Drop::Settled),
+                look,
+            ),
+            Self::Marker(marker) => marker_row(*marker, drop, look),
+            Self::Thread(thread) => thread_row(state, thread, selected, now, drop, look),
         }
     }
 }
 
 /// A shelf header (`SidebarListMarkers.tsx`): xs medium muted label, count, chevron.
+/// T3's "Pinned" / "Active" boundary while dragging; lit when the drop would land there.
+fn marker_row(marker: Marker, drop: Option<Drop>, look: &Look) -> El {
+    let kit = &look.kit;
+    let side = &look.side;
+    let (label, lit) = match marker {
+        Marker::Pinned => ("Pinned", matches!(drop, Some(Drop::Pinned(_)))),
+        Marker::Active => ("Active", drop == Some(Drop::Active)),
+    };
+    row()
+        .w_full()
+        .h(28.0)
+        .px(8.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(if lit {
+            side.row_active
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(
+            text(label)
+                .font(kit.ty.small_medium)
+                .color(if lit { side.fg } else { side.muted }),
+        )
+}
+
 fn section_row(
     key: String,
     kind: SectionKind,
     count: usize,
     expanded: &BTreeSet<String>,
+    lit: bool,
     look: &Look,
 ) -> El {
     let kit = &look.kit;
@@ -521,6 +686,11 @@ fn section_row(
         .radius(kit.radius.md)
         .focusable(true)
         .expanded(is_expanded)
+        .fill(if lit {
+            side.row_active
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(side.row_hover)
         .on_press(move |state: &mut AppState| state.toggle_expanded(key.clone()))
         .child(text(label).font(kit.ty.small_medium).color(side.muted))
@@ -581,6 +751,7 @@ fn thread_row(
     thread: &SidebarThread,
     selected: Option<&ThreadId>,
     now: Millis,
+    drop: Option<Drop>,
     look: &Look,
 ) -> El {
     let kit = &look.kit;
@@ -743,27 +914,48 @@ fn thread_row(
                 );
             }
         });
-    if summary.thread.shelf.pin.is_some() && !thread.slim {
-        let dragged = state
-            .pin_drag
-            .as_ref()
-            .filter(|(id, _)| id == &thread_id)
-            .map(|(_, dy)| *dy);
-        if let Some(dy) = dragged {
-            surface = surface.offset(0.0, dy).fill(side.row_active);
+    // T3 drags any row but a working one: between Pinned, Active and Settled, or out of Snoozed.
+    let draggable = !summary.thread.archived
+        && crate::shelf::place(summary, now) != crate::shelf::Place::Working;
+    if draggable {
+        if let Some(drag) = state.drag.as_ref().filter(|d| d.thread == thread_id) {
+            let key = format!("thread-{thread_id}");
+            let laid_out = state
+                .row_rects
+                .get(&key)
+                .map_or(drag.start_y - drag.grab_y, |r| r[1]);
+            surface = surface
+                .offset(0.0, drag.pointer_y - drag.grab_y - laid_out)
+                .fill(side.row_active)
+                .shadow(4.0, 12.0, Color::BLACK.alpha(0.25))
+                .raise();
         }
         surface = surface.on_drag({
             let thread_id = thread_id.clone();
             move |state: &mut AppState, drag: &mut rune::Drag, _: &mut Tx| match drag.phase {
                 rune::Phase::Down => {}
-                rune::Phase::Move if drag.dy.abs() > 4.0 || state.pin_drag.is_some() => {
-                    state.pin_drag = Some((thread_id.clone(), drag.dy));
-                }
-                rune::Phase::Move => {}
+                rune::Phase::Move => match &mut state.drag {
+                    Some(d) => d.pointer_y = d.start_y + drag.dy,
+                    None if drag.dy.abs() > 4.0 => {
+                        let top = state
+                            .row_rects
+                            .get(&format!("thread-{thread_id}"))
+                            .map_or(0.0, |r| r[1]);
+                        state.drag = Some(Drag {
+                            thread: thread_id.clone(),
+                            grab_y: drag.start_y,
+                            start_y: top + drag.start_y,
+                            pointer_y: top + drag.start_y + drag.dy,
+                        });
+                    }
+                    None => {}
+                },
                 rune::Phase::Up => {
-                    if state.pin_drag.take().is_some() && !drag.cancelled() {
-                        let places = (drag.dy / CARD_ROW_HEIGHT).round() as isize;
-                        state.move_pinned(&thread_id, places);
+                    if let Some(d) = state.drag.take()
+                        && !drag.cancelled()
+                    {
+                        let target = drop_target(state, d.pointer_y);
+                        state.drop_thread(d.thread, target);
                     }
                 }
             }
@@ -774,5 +966,22 @@ fn thread_row(
     if receded && summary.activity == ThreadActivity::Running {
         surface = surface.opacity(0.7);
     }
-    col().w_full().py(1.0).child(surface)
+    // The insertion line where a pinned drop would land.
+    let line_before =
+        thread.pin_index.is_some() && drop == Some(Drop::Pinned(thread.pin_index.unwrap_or(0)));
+    let line_after = thread
+        .pin_index
+        .is_some_and(|i| drop == Some(Drop::Pinned(i + 1)) && state.drag.as_ref().is_some());
+    let line = || {
+        el().w_full()
+            .h(2.0)
+            .radius(1.0)
+            .fill(look.kit.c.text_accent)
+    };
+    col()
+        .w_full()
+        .py(1.0)
+        .children(line_before.then(line))
+        .child(surface)
+        .children(line_after.then(line))
 }

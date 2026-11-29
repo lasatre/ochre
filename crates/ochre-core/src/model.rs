@@ -142,6 +142,9 @@ pub struct Shelf {
     pub settled_at: Option<Millis>,
     #[serde(default)]
     pub snooze: Option<Snooze>,
+    /// Un-settled by hand: the week without activity before auto-settle counts from here.
+    #[serde(default)]
+    pub unsettled_at: Option<Millis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,12 +175,14 @@ impl Shelf {
             pin: None,
             settled_at: Some(now),
             snooze: None,
+            unsettled_at: None,
         }
     }
 
-    pub fn unsettled(&self) -> Shelf {
+    pub fn unsettled(&self, now: Millis) -> Shelf {
         Shelf {
             settled_at: None,
+            unsettled_at: Some(now),
             ..self.clone()
         }
     }

@@ -143,8 +143,9 @@ pub(crate) fn place(summary: &ThreadSummary, now: Millis) -> Place {
         return Place::Snoozed;
     }
     let woke = shelf.snooze.is_some();
+    let last_active = thread.updated_at.max(shelf.unsettled_at.unwrap_or(0));
     if shelf.settled_at.is_some()
-        || (!woke && !summary.plan_ready && now - thread.updated_at > AUTO_SETTLE_MS)
+        || (!woke && !summary.plan_ready && now - last_active > AUTO_SETTLE_MS)
     {
         return Place::Settled;
     }

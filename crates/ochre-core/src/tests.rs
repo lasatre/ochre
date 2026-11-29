@@ -685,8 +685,7 @@ fn shelves_follow_t3_and_a_new_message_brings_a_thread_back() {
         shelf(&s),
         Shelf {
             pin: Some(-1),
-            settled_at: None,
-            snooze: None
+            ..Shelf::default()
         }
     );
     assert!(s.threads[&t].updated_at >= before);

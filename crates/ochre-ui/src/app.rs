@@ -193,8 +193,12 @@ pub(crate) struct AppState {
     clock: f64,
     /// The "Custom…" snooze dialog: the thread and the typed time.
     pub(crate) snooze_custom: Option<(ThreadId, TextEdit)>,
-    /// A pinned row being dragged, and how far.
-    pub(crate) pin_drag: Option<(ThreadId, f32)>,
+    /// A thread being dragged in the sidebar.
+    pub(crate) drag: Option<crate::sidebar::Drag>,
+    /// Laid-out sidebar rows in window points, by key, for drops.
+    pub(crate) row_rects: std::collections::HashMap<String, [f32; 4]>,
+    /// What each sidebar row shown means to a drop, in order.
+    pub(crate) sidebar_hits: std::cell::RefCell<Vec<(String, crate::sidebar::Hit)>>,
     /// T3's find bar, while open.
     pub(crate) find: Option<crate::find::Find>,
     /// Matches for the find query, cached against the query and the shown items.
@@ -305,7 +309,9 @@ impl AppState {
             undo: None,
             clock: 0.0,
             snooze_custom: None,
-            pin_drag: None,
+            drag: None,
+            row_rects: std::collections::HashMap::new(),
+            sidebar_hits: std::cell::RefCell::new(Vec::new()),
             find_cache: std::cell::RefCell::new(None),
             browse: None,
             launching: false,
@@ -768,32 +774,37 @@ impl AppState {
         });
     }
 
-    /// Moves a pinned thread `delta` places within the pinned list.
-    pub(crate) fn move_pinned(&mut self, thread_id: &ThreadId, delta: isize) {
+    /// The pinned threads the sidebar shows, in order.
+    fn pinned_shown(&self) -> Vec<ThreadId> {
+        let now = now_millis();
         let mut pinned: Vec<&ThreadSummary> = self
             .threads
             .iter()
-            .filter(|s| s.thread.shelf.pin.is_some())
+            .filter(|s| crate::shelf::place(s, now) == crate::shelf::Place::Pinned)
             .collect();
         pinned.sort_by_key(|s| s.thread.shelf.pin);
-        let Some(from) = pinned.iter().position(|s| &s.thread.id == thread_id) else {
-            return;
-        };
-        let to = (from as isize + delta).clamp(0, pinned.len() as isize - 1) as usize;
-        if to == from {
-            return;
-        }
-        let moved = pinned.remove(from);
-        pinned.insert(to, moved);
-        let changes: Vec<(ThreadId, ochre_core::Shelf)> = pinned
+        pinned.into_iter().map(|s| s.thread.id.clone()).collect()
+    }
+
+    /// Pins `order` in that order; `moved` also wakes and un-settles (it was dragged in).
+    fn set_pin_order(&mut self, order: Vec<ThreadId>, moved: Option<&ThreadId>) {
+        let changes: Vec<(ThreadId, ochre_core::Shelf)> = order
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| {
-                let order = i as i64 * 1024;
-                (s.thread.shelf.pin != Some(order))
-                    .then(|| (s.thread.id.clone(), s.thread.shelf.pinned(order)))
+            .filter_map(|(i, id)| {
+                let current = self.shelf_of(id)?;
+                let base = if Some(id) == moved {
+                    current.woken()
+                } else {
+                    current.clone()
+                };
+                let shelf = base.pinned(i as i64 * 1024);
+                (shelf != current).then(|| (id.clone(), shelf))
             })
             .collect();
+        if changes.is_empty() {
+            return;
+        }
         let ochre = self.ochre.clone();
         self.spawn_unit(async move {
             for (thread_id, shelf) in changes {
@@ -804,6 +815,68 @@ impl AppState {
             }
             Ok(())
         });
+    }
+
+    /// Moves a pinned thread `delta` places within the pinned list.
+    pub(crate) fn move_pinned(&mut self, thread_id: &ThreadId, delta: isize) {
+        let mut order = self.pinned_shown();
+        let Some(from) = order.iter().position(|id| id == thread_id) else {
+            return;
+        };
+        let to = (from as isize + delta).clamp(0, order.len() as isize - 1) as usize;
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        self.set_pin_order(order, None);
+    }
+
+    /// T3's sidebar drop: pin at a place, back to Active (unpin, un-settle, wake), or settle.
+    pub(crate) fn drop_thread(
+        &mut self,
+        thread_id: ThreadId,
+        target: Option<crate::sidebar::Drop>,
+    ) {
+        use crate::shelf::{Place, UndoKind};
+        use crate::sidebar::Drop;
+        let now = now_millis();
+        let Some(summary) = self.threads.iter().find(|s| s.thread.id == thread_id) else {
+            return;
+        };
+        let from = crate::shelf::place(summary, now);
+        let before = summary.thread.shelf.clone();
+        match target {
+            Some(Drop::Pinned(index)) => {
+                let mut order = self.pinned_shown();
+                let mut index = index.min(order.len());
+                if let Some(old) = order.iter().position(|id| id == &thread_id) {
+                    order.remove(old);
+                    if old < index {
+                        index -= 1;
+                    }
+                }
+                order.insert(index, thread_id.clone());
+                self.set_pin_order(order, Some(&thread_id));
+            }
+            Some(Drop::Active) if from != Place::Active => {
+                let mut shelf = before.woken().unpinned();
+                if from == Place::Settled {
+                    shelf = shelf.unsettled(now);
+                }
+                if before.pin.is_some() {
+                    self.note_undo(UndoKind::Unpinned, thread_id.clone(), before);
+                }
+                let ochre = self.ochre.clone();
+                self.spawn_unit(async move {
+                    ochre
+                        .set_shelf(&thread_id, shelf)
+                        .await
+                        .map_err(|e| e.to_string())
+                });
+            }
+            Some(Drop::Settled) if from != Place::Settled => {
+                self.shelve(thread_id, ochre_engine::ShelfAction::Settle);
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn snooze_custom_commit(&mut self) {

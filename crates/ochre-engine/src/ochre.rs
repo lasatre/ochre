@@ -1006,7 +1006,7 @@ impl Ochre {
             ShelfAction::Pin => current.pinned(top.map_or(0, |t| t - 1)),
             ShelfAction::Unpin => current.unpinned(),
             ShelfAction::Settle => current.settled(provider::now_ms()),
-            ShelfAction::Unsettle => current.unsettled(),
+            ShelfAction::Unsettle => current.unsettled(provider::now_ms()),
             ShelfAction::Snooze(until) => current.snoozed(until),
             ShelfAction::Wake => current.woken(),
         };
