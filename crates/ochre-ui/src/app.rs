@@ -195,6 +195,8 @@ pub(crate) struct AppState {
     pub(crate) snooze_custom: Option<(ThreadId, TextEdit)>,
     /// A thread being dragged in the sidebar.
     pub(crate) drag: Option<crate::sidebar::Drag>,
+    /// The sidebar row under the pointer, which shows T3's pin, snooze and settle buttons.
+    pub(crate) hovered_row: Option<ThreadId>,
     /// Laid-out sidebar rows in window points, by key, for drops.
     pub(crate) row_rects: std::collections::HashMap<String, [f32; 4]>,
     /// What each sidebar row shown means to a drop, in order.
@@ -310,6 +312,7 @@ impl AppState {
             clock: 0.0,
             snooze_custom: None,
             drag: None,
+            hovered_row: None,
             row_rects: std::collections::HashMap::new(),
             sidebar_hits: std::cell::RefCell::new(Vec::new()),
             find_cache: std::cell::RefCell::new(None),
@@ -815,18 +818,6 @@ impl AppState {
             }
             Ok(())
         });
-    }
-
-    /// Moves a pinned thread `delta` places within the pinned list.
-    pub(crate) fn move_pinned(&mut self, thread_id: &ThreadId, delta: isize) {
-        let mut order = self.pinned_shown();
-        let Some(from) = order.iter().position(|id| id == thread_id) else {
-            return;
-        };
-        let to = (from as isize + delta).clamp(0, order.len() as isize - 1) as usize;
-        let moved = order.remove(from);
-        order.insert(to, moved);
-        self.set_pin_order(order, None);
     }
 
     /// T3's sidebar drop: pin at a place, back to Active (unpin, un-settle, wake), or settle.
@@ -3090,8 +3081,52 @@ impl AppState {
             Some("settle") => self.shelve(thread_id, ochre_engine::ShelfAction::Settle),
             Some("unsettle") => self.shelve(thread_id, ochre_engine::ShelfAction::Unsettle),
             Some("wake") => self.shelve(thread_id, ochre_engine::ShelfAction::Wake),
-            Some("move-up") => self.move_pinned(&thread_id, -1),
-            Some("move-down") => self.move_pinned(&thread_id, 1),
+            Some("filter") => {
+                self.project_scope = self
+                    .threads
+                    .iter()
+                    .chain(self.archived.iter())
+                    .find(|s| s.thread.id == thread_id)
+                    .map(|s| s.thread.project_id.clone());
+            }
+            Some("filter-all") => self.project_scope = None,
+            Some(choice @ ("auto-settle-follow" | "auto-settle-never")) => {
+                if let Some(mut shelf) = self.shelf_of(&thread_id) {
+                    shelf.never_auto_settle = choice == "auto-settle-never";
+                    let ochre = self.ochre.clone();
+                    self.spawn_unit(async move {
+                        ochre
+                            .set_shelf(&thread_id, shelf)
+                            .await
+                            .map_err(|e| e.to_string())
+                    });
+                }
+            }
+            Some(copy @ ("copy-path" | "copy-branch" | "copy-id")) => {
+                let summary = self
+                    .threads
+                    .iter()
+                    .chain(self.archived.iter())
+                    .find(|s| s.thread.id == thread_id);
+                let text = summary.and_then(|s| match copy {
+                    "copy-id" => Some(s.thread.id.to_string()),
+                    "copy-branch" => s.thread.worktree.as_ref().map(|w| w.branch.clone()),
+                    _ => s
+                        .thread
+                        .worktree
+                        .as_ref()
+                        .map(|w| w.path.clone())
+                        .or_else(|| {
+                            self.projects
+                                .iter()
+                                .find(|p| p.id == s.thread.project_id)
+                                .map(|p| p.root.clone())
+                        }),
+                });
+                if let Some(text) = text {
+                    tx.copy(text);
+                }
+            }
             Some("snooze-custom") => {
                 self.snooze_custom = Some((thread_id, TextEdit::default()));
                 tx.focus("snooze-custom-input", false);
@@ -3156,6 +3191,34 @@ impl AppState {
         let matches = Rc::new(crate::find::all_matches(&items, query));
         *self.find_cache.borrow_mut() = Some((query.to_owned(), stamp, matches.clone()));
         matches
+    }
+
+    /// T3's starting match (`threadFindPosition.ts`): the first one at or after the first
+    /// timeline row on screen, so a new query doesn't jump away from what is being read.
+    pub(crate) fn find_from_view(&mut self) {
+        let matches = self.find_matches();
+        let start = (|| {
+            let thread = self.thread.as_ref()?;
+            let viewport = self.row_rects.get("timeline")?;
+            let (top, bottom) = (viewport[1], viewport[1] + viewport[3]);
+            let items = crate::view::shown_items(thread, self);
+            let first_visible = items.iter().position(|item| {
+                self.row_rects
+                    .get(&format!("timeline/{}", item.id))
+                    .is_some_and(|r| r[1] + r[3] > top && r[1] < bottom)
+            })?;
+            let order: std::collections::HashMap<&ItemId, usize> = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (&item.id, i))
+                .collect();
+            matches
+                .iter()
+                .position(|(id, _)| order.get(id).is_some_and(|i| *i >= first_visible))
+        })();
+        if let Some(find) = &mut self.find {
+            find.active = start.unwrap_or(0);
+        }
     }
 
     /// Next (`1`) or previous (`-1`) match, wrapping like T3.

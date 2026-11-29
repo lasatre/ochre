@@ -463,11 +463,12 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         );
     }
     if let Some(bar) = crate::find::bar(state, kit) {
+        // T3's `absolute top-3 right-3`, under the header.
         main = main.child(
             row()
                 .absolute(0.0, 56.0)
                 .w_full()
-                .pr(16.0)
+                .pr(12.0)
                 .child(el().grow(1.0))
                 .child(bar),
         );
@@ -641,7 +642,15 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
             rows.len(),
             112.0,
             move |_: &AppState, index| key_rows[index].key().into(),
-            move |state: &AppState, index| rows[index].render(state, now, &list_kit),
+            move |state: &AppState, index| {
+                let key = rows[index].key();
+                rows[index].render(state, now, &list_kit).on_layout_tx(
+                    move |state: &mut AppState, rect, tx: &mut Tx| {
+                        state.row_rects.insert(format!("timeline/{key}"), rect);
+                        tx.live_only();
+                    },
+                )
+            },
         );
     col()
         .key("timeline")
@@ -650,6 +659,10 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
+        .on_layout_tx(|state: &mut AppState, rect, tx: &mut Tx| {
+            state.row_rects.insert("timeline".into(), rect);
+            tx.live_only();
+        })
         .scroll_edge_fade(12.0)
         .items_center()
         .child(list)
@@ -2299,64 +2312,80 @@ fn format_duration(millis: Millis) -> String {
     }
 }
 
+/// T3's thread menu (`threadActionMenu.logic.ts`), in its order, with the items Ochre has.
 pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> rune::PopupMenu {
+    use rune::PopupItem;
     let id = &summary.thread.id;
     let shelf = &summary.thread.shelf;
     let now = now_millis();
-    let mut menu = rune::PopupMenu::new().item(rune::PopupItem::new("find", "Find in thread"));
+    let mut menu = rune::PopupMenu::new();
+    if state.selected.as_ref() == Some(id) {
+        menu = menu.item(PopupItem::new("find", "Find in thread"));
+    }
     if !summary.thread.archived {
-        menu = menu.item(if shelf.pin.is_some() {
-            rune::PopupItem::new("unpin", "Unpin thread")
-        } else {
-            rune::PopupItem::new("pin", "Pin thread")
-        });
-        if shelf.pin.is_some() {
-            menu = menu
-                .item(rune::PopupItem::new("move-up", "Move up"))
-                .item(rune::PopupItem::new("move-down", "Move down"));
-        }
-        menu = menu.item(if shelf.settled_at.is_some() {
-            rune::PopupItem::new("unsettle", "Un-settle thread")
-        } else {
-            rune::PopupItem::new("settle", "Settle thread")
-        });
-        menu = if shelf.sleeping(now) {
-            menu.item(rune::PopupItem::new("wake", "Wake thread"))
-        } else {
-            let presets = crate::shelf::presets(now).into_iter().map(|p| {
-                // A tab right-aligns the time, as a native menu shows a shortcut.
-                rune::PopupItem::new(
-                    format!("snooze:{}", p.until),
-                    format!("{}\t{}", p.label, p.detail),
-                )
+        menu = menu
+            .item(if shelf.pin.is_some() {
+                PopupItem::new("unpin", "Unpin thread")
+            } else {
+                PopupItem::new("pin", "Pin thread")
+            })
+            .item(if shelf.settled_at.is_some() {
+                PopupItem::new("unsettle", "Un-settle thread")
+            } else {
+                PopupItem::new("settle", "Settle thread")
             });
-            menu.submenu(
-                "Snooze",
-                rune::PopupMenu::new()
-                    .items(presets)
-                    .item(rune::PopupItem::new("snooze-forever", "Indefinitely"))
-                    .separator()
-                    .item(rune::PopupItem::new("snooze-custom", "Custom…")),
-            )
+        menu = if shelf.sleeping(now) {
+            menu.item(PopupItem::new("wake", "Wake thread"))
+        } else {
+            menu.submenu("Snooze", crate::shelf::snooze_menu(now))
         };
+        menu = menu.separator();
+    }
+    let can_fork = ochre_engine::provider::capabilities(summary.thread.provider).rollback
+        && state.fork_point(id).is_some();
+    menu = menu
+        .item(PopupItem::new("rename", "Rename thread"))
+        .item(PopupItem::new("retitle", "Regenerate title"))
+        .item(PopupItem::new("fork", "Fork from latest turn").enabled(can_fork));
+    let project = state
+        .projects
+        .iter()
+        .find(|p| p.id == summary.thread.project_id);
+    menu = match (&state.project_scope, project) {
+        (Some(_), _) => menu.item(PopupItem::new("filter-all", "Show all projects")),
+        (None, Some(p)) => menu.item(PopupItem::new("filter", format!("Filter by {}", p.name))),
+        (None, None) => menu,
+    };
+    if !summary.thread.archived {
+        menu = menu.submenu(
+            "Auto-settle behavior",
+            rune::PopupMenu::new()
+                .item(
+                    PopupItem::new("auto-settle-follow", "Follow settings")
+                        .checked(!shelf.never_auto_settle),
+                )
+                .item(
+                    PopupItem::new("auto-settle-never", "Never").checked(shelf.never_auto_settle),
+                ),
+        );
+    }
+    let mut copy = rune::PopupMenu::new().item(PopupItem::new("copy-path", "Path"));
+    if summary.thread.worktree.is_some() {
+        copy = copy.item(PopupItem::new("copy-branch", "Branch"));
     }
     menu = menu
         .separator()
-        .item(rune::PopupItem::new("rename", "Rename thread"));
+        .submenu("Copy", copy.item(PopupItem::new("copy-id", "Thread ID")))
+        .separator();
     menu = if summary.thread.archived {
-        menu.item(rune::PopupItem::new("unarchive", "Unarchive"))
+        menu.item(PopupItem::new("unarchive", "Unarchive thread"))
     } else {
         menu.item(
-            rune::PopupItem::new("archive", "Archive")
+            PopupItem::new("archive", "Archive thread")
                 .enabled(summary.activity == ThreadActivity::Idle),
         )
     };
-    let can_fork = ochre_engine::provider::capabilities(summary.thread.provider).rollback
-        && state.fork_point(id).is_some();
-    menu.item(rune::PopupItem::new("retitle", "Regenerate title"))
-        .item(rune::PopupItem::new("fork", "Fork from latest turn").enabled(can_fork))
-        .separator()
-        .item(rune::PopupItem::new("delete", "Delete"))
+    menu.item(PopupItem::new("delete", "Delete"))
 }
 
 /// The thread menu's "Snooze" → "Custom…": wake at a typed time.

@@ -227,7 +227,7 @@ pub(crate) fn bar(state: &AppState, kit: &Kit) -> Option<El> {
             .pr(4.0)
             .gap(2.0)
             .center_y()
-            .radius(kit.radius.lg)
+            .radius(16.0)
             .fill(kit.c.surface_float)
             .border(1.0, kit.c.border_muted)
             .shadow(4.0, 16.0, Color::BLACK.alpha(0.18))
@@ -240,11 +240,7 @@ pub(crate) fn bar(state: &AppState, kit: &Kit) -> Option<El> {
                     .on_edit(|state: &mut AppState| {
                         &mut state.find.get_or_insert_with(Find::default).edit
                     })
-                    .on_change(|state: &mut AppState, _: &mut Tx| {
-                        if let Some(find) = &mut state.find {
-                            find.active = 0;
-                        }
-                    })
+                    .on_change(|state: &mut AppState, _: &mut Tx| state.find_from_view())
                     .on_key(|state: &mut AppState, event, tx: &mut Tx| match event.key {
                         Key::Enter => {
                             state.find_step(if event.mods.shift { -1 } else { 1 });

@@ -82,6 +82,22 @@ pub(crate) fn presets(now: Millis) -> Vec<Preset> {
     out
 }
 
+/// T3's snooze choices: the presets with their times, Indefinitely, then Custom….
+pub(crate) fn snooze_menu(now: Millis) -> rune::PopupMenu {
+    let presets = presets(now).into_iter().map(|p| {
+        // A tab right-aligns the time, as a native menu shows a shortcut.
+        rune::PopupItem::new(
+            format!("snooze:{}", p.until),
+            format!("{}\t{}", p.label, p.detail),
+        )
+    });
+    rune::PopupMenu::new()
+        .items(presets)
+        .item(rune::PopupItem::new("snooze-forever", "Indefinitely"))
+        .separator()
+        .item(rune::PopupItem::new("snooze-custom", "Custom…"))
+}
+
 /// When a snoozed row wakes: "now", "45m", "3h", "2d", or "∞".
 pub(crate) fn wake_label(until: Option<Millis>, now: Millis) -> String {
     let Some(until) = until else {
@@ -145,7 +161,10 @@ pub(crate) fn place(summary: &ThreadSummary, now: Millis) -> Place {
     let woke = shelf.snooze.is_some();
     let last_active = thread.updated_at.max(shelf.unsettled_at.unwrap_or(0));
     if shelf.settled_at.is_some()
-        || (!woke && !summary.plan_ready && now - last_active > AUTO_SETTLE_MS)
+        || (!woke
+            && !shelf.never_auto_settle
+            && !summary.plan_ready
+            && now - last_active > AUTO_SETTLE_MS)
     {
         return Place::Settled;
     }

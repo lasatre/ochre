@@ -145,6 +145,9 @@ pub struct Shelf {
     /// Un-settled by hand: the week without activity before auto-settle counts from here.
     #[serde(default)]
     pub unsettled_at: Option<Millis>,
+    /// T3's "Auto-settle behavior: Never": a week without activity leaves it where it is.
+    #[serde(default)]
+    pub never_auto_settle: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +179,7 @@ impl Shelf {
             settled_at: Some(now),
             snooze: None,
             unsettled_at: None,
+            never_auto_settle: self.never_auto_settle,
         }
     }
 
