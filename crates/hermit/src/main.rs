@@ -30,6 +30,13 @@ enum Cmd {
     },
     /// MCP over stdio, for agents that launch a command (OpenClaw, Claude Code, Codex).
     Mcp,
+    /// Open the window with arguments for the UI framework. Debug builds take rune's headless
+    /// tooling: `hermit ui --snap out.png --settle`, `--tree tree.json`, `--script events.json`.
+    #[command(hide = true)]
+    Ui {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Print the MCP endpoint URL and bearer token, starting the owner if needed.
     Endpoint,
     /// Import projects and threads from T3 Code (reads a copy of its database).
@@ -201,7 +208,8 @@ fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
-        None => desktop(&rt),
+        None => desktop(&rt, vec![]),
+        Some(Cmd::Ui { args }) => desktop(&rt, args),
         Some(Cmd::Serve { port }) => rt.block_on(owner::serve(port)).map(|_| ExitCode::SUCCESS),
         Some(Cmd::Mcp) => rt
             .block_on(owner::stdio_bridge())
@@ -366,7 +374,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
-        Cmd::Serve { .. } | Cmd::Mcp => unreachable!("handled in main"),
+        Cmd::Serve { .. } | Cmd::Mcp | Cmd::Ui { .. } => unreachable!("handled in main"),
     };
     let Some((thread, timeout)) = wait else {
         println!("{}", serde_json::to_string_pretty(&value)?);

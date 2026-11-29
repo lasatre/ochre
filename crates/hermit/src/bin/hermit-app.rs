@@ -9,7 +9,7 @@ fn main() -> ExitCode {
         .enable_all()
         .build()
         .map_err(anyhow::Error::from)
-        .and_then(|rt| hermit::desktop(&rt));
+        .and_then(|rt| hermit::desktop(&rt, vec![]));
     result.unwrap_or_else(|e| {
         let home = hermit_engine::paths::home();
         let _ = std::fs::create_dir_all(&home);

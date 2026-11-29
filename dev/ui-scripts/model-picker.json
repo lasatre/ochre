@@ -1,0 +1,6 @@
+{"events": [
+  {"t": 0.2, "type": "key", "cmd": true, "shift": true, "name": "m"},
+  {"t": 0.5, "type": "tap", "key": "model-picker"},
+  {"t": 0.8, "type": "menu-pick", "id": "claude-opus-5-5"},
+  {"t": 1.4, "type": "mark", "name": "end"}
+]}

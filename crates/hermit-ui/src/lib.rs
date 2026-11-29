@@ -26,7 +26,11 @@ fn overridden_init() -> AppState {
 ///
 /// The supplied runtime must outlive the window. Commands and the engine subscription run on its
 /// worker threads; Rune's waker and poll hook transfer their results back to this thread.
-pub fn run(hermit: Hermit, rt: Handle) -> anyhow::Result<()> {
+///
+/// `args` go to rune. In debug builds that includes its headless tooling (`--snap out.png`,
+/// `--tree tree.json`, `--script events.json`, ...), which renders and drives the app on a
+/// virtual clock without a window.
+pub fn run(hermit: Hermit, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
     rune::set_app_id("codes.hermit.desktop");
     let spec = AppSpec {
         setup: Some(AppState::setup),
@@ -36,7 +40,7 @@ pub fn run(hermit: Hermit, rt: Handle) -> anyhow::Result<()> {
     };
     rune::App::new(spec)
         .init(move || AppState::new(hermit, rt))
-        .args(Vec::<String>::new())
+        .args(args)
         .try_run()
         .map_err(|error| anyhow!(error))
 }
