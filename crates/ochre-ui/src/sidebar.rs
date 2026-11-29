@@ -18,7 +18,8 @@ use crate::view::{
     thread_popup_menu,
 };
 
-const RECENT_THREAD_LIMIT: usize = 12;
+/// A card row's height, for dragging pinned rows into place.
+const CARD_ROW_HEIGHT: f32 = 62.0;
 /// T3's default sidebar width (`threadSidebarWidth.ts`).
 const WIDTH: f32 = 256.0;
 /// `--sidebar-content-inset` and `--sidebar-row-content-inset`.
@@ -56,49 +57,56 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
 
     let mut rows = Vec::new();
     if query.is_empty() {
+        use crate::shelf::Place;
+        let mut shelves: [Vec<(ThreadSummary, Project)>; 5] = Default::default();
+        for entry in visible {
+            let index = match crate::shelf::place(&entry.0, now) {
+                Place::Pinned => 0,
+                Place::Active => 1,
+                Place::Working => 2,
+                Place::Snoozed => 3,
+                Place::Settled => 4,
+            };
+            shelves[index].push(entry);
+        }
+        let [pinned, active, working, snoozed, settled] = shelves;
+        let sorted = |place, mut list: Vec<(ThreadSummary, Project)>| {
+            crate::shelf::sort(place, &mut list, |(s, _)| s);
+            list
+        };
+        let (pinned, snoozed, settled) = (
+            sorted(Place::Pinned, pinned),
+            sorted(Place::Snoozed, snoozed),
+            sorted(Place::Settled, settled),
+        );
         rows.extend(
-            visible
-                .iter()
-                .filter(|(summary, _)| summary.activity == ThreadActivity::Idle)
-                .take(RECENT_THREAD_LIMIT)
-                .cloned()
+            pinned
+                .into_iter()
+                .chain(active)
                 .map(|(summary, project)| SidebarRow::card(summary, project)),
         );
-        let working: Vec<_> = visible
-            .iter()
-            .filter(|(summary, _)| summary.activity != ThreadActivity::Idle)
-            .cloned()
-            .collect();
-        if !working.is_empty() {
-            rows.push(SidebarRow::Section {
-                kind: SectionKind::Working,
-                count: working.len(),
-            });
-            if state.expanded.contains("sidebar-working") {
-                rows.extend(
-                    working
-                        .into_iter()
-                        .map(|(summary, project)| SidebarRow::card(summary, project)),
-                );
+        for (kind, list, slim) in [
+            (SectionKind::Working, working, false),
+            (SectionKind::Snoozed, snoozed, true),
+            (SectionKind::Settled, settled, true),
+        ] {
+            if list.is_empty() {
+                continue;
             }
-        }
-        let settled: Vec<_> = visible
-            .iter()
-            .filter(|(summary, _)| summary.activity == ThreadActivity::Idle)
-            .skip(RECENT_THREAD_LIMIT)
-            .cloned()
-            .collect();
-        if !settled.is_empty() {
-            rows.push(SidebarRow::Section {
-                kind: SectionKind::Settled,
-                count: settled.len(),
-            });
-            if state.expanded.contains("sidebar-settled") {
-                rows.extend(
-                    settled
-                        .into_iter()
-                        .map(|(summary, project)| SidebarRow::slim(summary, project)),
-                );
+            let section = SidebarRow::Section {
+                kind,
+                count: list.len(),
+            };
+            let open = state.expanded.contains(&section.key());
+            rows.push(section);
+            if open {
+                rows.extend(list.into_iter().map(|(summary, project)| {
+                    if slim {
+                        SidebarRow::slim(summary, project)
+                    } else {
+                        SidebarRow::card(summary, project)
+                    }
+                }));
             }
         }
     } else {
@@ -187,7 +195,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
                 .py(10.0),
         );
     }
-    content.child(viewport).child(footer(side))
+    content.child(viewport).child(footer(state, look))
 }
 
 fn header(state: &AppState, look: &Look) -> El {
@@ -358,7 +366,9 @@ fn empty_projects(side: &Side, look: &Look) -> El {
         )
 }
 
-fn footer(side: &Side) -> El {
+/// T3's footer utility row; the undo notice fills the space beside the settings button.
+fn footer(state: &AppState, look: &Look) -> El {
+    let side = &look.side;
     row()
         .w_full()
         .px(INSET)
@@ -377,6 +387,7 @@ fn footer(side: &Side) -> El {
             )
             .key("open-settings"),
         )
+        .children(crate::shelf::notice(state, look))
 }
 
 /// T3's `SidebarMenuButton size="icon"`: a quiet square button in the sidebar's icon colour.
@@ -423,6 +434,7 @@ fn history_button(
 #[derive(Clone, Copy)]
 enum SectionKind {
     Working,
+    Snoozed,
     Settled,
     Archived,
 }
@@ -459,6 +471,7 @@ impl SidebarRow {
         match self {
             Self::Section { kind, .. } => match kind {
                 SectionKind::Working => "sidebar-working".into(),
+                SectionKind::Snoozed => "sidebar-snoozed".into(),
                 SectionKind::Settled => "sidebar-settled".into(),
                 SectionKind::Archived => "sidebar-archived".into(),
             },
@@ -494,6 +507,7 @@ fn section_row(
     let is_expanded = expanded.contains(&key);
     let label = match kind {
         SectionKind::Working => "Working",
+        SectionKind::Snoozed => "Snoozed",
         SectionKind::Settled => "Settled",
         SectionKind::Archived => "Archived",
     };
@@ -539,6 +553,14 @@ fn status(summary: &ThreadSummary, now: Millis, look: &Look) -> (String, Color) 
         }
         ThreadActivity::WaitingOnRequest => ("Approval".into(), c.warning.fg),
         // T3's violet "Plan Ready" (`text-violet-300/90` dark, `text-violet-600` light).
+        ThreadActivity::Idle if crate::shelf::woke(summary, now) => ("Woke".into(), c.info.fg),
+        ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => (
+            crate::shelf::wake_label(
+                summary.thread.shelf.snooze.as_ref().and_then(|s| s.until),
+                now,
+            ),
+            look.secondary_label,
+        ),
         ThreadActivity::Idle if summary.plan_ready => (
             "Plan Ready".into(),
             crate::theme::color(if look.kit.c.text_base.luminance() > 0.5 {
@@ -632,7 +654,17 @@ fn thread_row(
                     status_color,
                 ))
             }
+            ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => {
+                slot = slot.child(glyph(&icons::CLOCK, 12.0, status_color))
+            }
             ThreadActivity::Idle => {}
+        }
+        if summary.thread.shelf.pin.is_some() && !thread.slim {
+            slot = slot.child(
+                glyph(&icons::PIN, 12.0, look.secondary_label)
+                    .label("Pinned")
+                    .role("img"),
+            );
         }
         let weight = if summary.activity == ThreadActivity::Idle {
             kit.ty.small
@@ -711,6 +743,32 @@ fn thread_row(
                 );
             }
         });
+    if summary.thread.shelf.pin.is_some() && !thread.slim {
+        let dragged = state
+            .pin_drag
+            .as_ref()
+            .filter(|(id, _)| id == &thread_id)
+            .map(|(_, dy)| *dy);
+        if let Some(dy) = dragged {
+            surface = surface.offset(0.0, dy).fill(side.row_active);
+        }
+        surface = surface.on_drag({
+            let thread_id = thread_id.clone();
+            move |state: &mut AppState, drag: &mut rune::Drag, _: &mut Tx| match drag.phase {
+                rune::Phase::Down => {}
+                rune::Phase::Move if drag.dy.abs() > 4.0 || state.pin_drag.is_some() => {
+                    state.pin_drag = Some((thread_id.clone(), drag.dy));
+                }
+                rune::Phase::Move => {}
+                rune::Phase::Up => {
+                    if state.pin_drag.take().is_some() && !drag.cancelled() {
+                        let places = (drag.dy / CARD_ROW_HEIGHT).round() as isize;
+                        state.move_pinned(&thread_id, places);
+                    }
+                }
+            }
+        });
+    }
     // Receded working rows sit at 70% until hovered (T3 lifts them on hover; rune has no
     // hover opacity, so they stay at 70%).
     if receded && summary.activity == ThreadActivity::Running {

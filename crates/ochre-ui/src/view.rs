@@ -52,6 +52,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     rollback_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
+    snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
     crate::attachments::lightbox(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
@@ -2300,10 +2301,48 @@ fn format_duration(millis: Millis) -> String {
 
 pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> rune::PopupMenu {
     let id = &summary.thread.id;
-    let mut menu = rune::PopupMenu::new()
-        .item(rune::PopupItem::new("find", "Find in thread"))
+    let shelf = &summary.thread.shelf;
+    let now = now_millis();
+    let mut menu = rune::PopupMenu::new().item(rune::PopupItem::new("find", "Find in thread"));
+    if !summary.thread.archived {
+        menu = menu.item(if shelf.pin.is_some() {
+            rune::PopupItem::new("unpin", "Unpin thread")
+        } else {
+            rune::PopupItem::new("pin", "Pin thread")
+        });
+        if shelf.pin.is_some() {
+            menu = menu
+                .item(rune::PopupItem::new("move-up", "Move up"))
+                .item(rune::PopupItem::new("move-down", "Move down"));
+        }
+        menu = menu.item(if shelf.settled_at.is_some() {
+            rune::PopupItem::new("unsettle", "Un-settle thread")
+        } else {
+            rune::PopupItem::new("settle", "Settle thread")
+        });
+        menu = if shelf.sleeping(now) {
+            menu.item(rune::PopupItem::new("wake", "Wake thread"))
+        } else {
+            let presets = crate::shelf::presets(now).into_iter().map(|p| {
+                // A tab right-aligns the time, as a native menu shows a shortcut.
+                rune::PopupItem::new(
+                    format!("snooze:{}", p.until),
+                    format!("{}\t{}", p.label, p.detail),
+                )
+            });
+            menu.submenu(
+                "Snooze",
+                rune::PopupMenu::new()
+                    .items(presets)
+                    .item(rune::PopupItem::new("snooze-forever", "Indefinitely"))
+                    .separator()
+                    .item(rune::PopupItem::new("snooze-custom", "Custom…")),
+            )
+        };
+    }
+    menu = menu
         .separator()
-        .item(rune::PopupItem::new("rename", "Rename"));
+        .item(rune::PopupItem::new("rename", "Rename thread"));
     menu = if summary.thread.archived {
         menu.item(rune::PopupItem::new("unarchive", "Unarchive"))
     } else {
@@ -2318,6 +2357,65 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         .item(rune::PopupItem::new("fork", "Fork from latest turn").enabled(can_fork))
         .separator()
         .item(rune::PopupItem::new("delete", "Delete"))
+}
+
+/// The thread menu's "Snooze" → "Custom…": wake at a typed time.
+fn snooze_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some((_, edit)) = &state.snooze_custom else {
+        return;
+    };
+    let valid = crate::shelf::parse_custom(&edit.text, now_millis()).is_some();
+    let input = TextInput::new(edit)
+        .label("Wake at")
+        .placeholder("17:30 or 2026-12-01 09:00")
+        .width(None)
+        .on_edit(|state: &mut AppState| {
+            &mut state
+                .snooze_custom
+                .get_or_insert_with(|| (ochre_core::ThreadId::new(), rune::TextEdit::default()))
+                .1
+        })
+        .on_key(|state: &mut AppState, event, _| match event.key {
+            Key::Enter => {
+                state.snooze_custom_commit();
+                true
+            }
+            _ => false,
+        })
+        .build(kit)
+        .key("snooze-custom-input");
+    let actions = row()
+        .w_full()
+        .pt(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.snooze_custom = None)
+                .build(kit),
+        )
+        .child(
+            Button::new("Snooze")
+                .disabled(!valid)
+                .on_press(|state: &mut AppState| state.snooze_custom_commit())
+                .build(kit),
+        );
+    Dialog::new("snooze-custom", "Snooze until")
+        .description("A time today (or tomorrow, once it has passed), or a date and time.")
+        .width(400.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.snooze_custom = None)
+        .child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .pt(0.0)
+                .child(input)
+                .child(actions),
+        )
+        .build(kit, overlays);
 }
 
 fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {

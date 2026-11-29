@@ -1,7 +1,7 @@
 //! The tool set of ADR-012. The CLI calls these same tools, so MCP and CLI JSON never drift.
 
 use ochre_core::*;
-use ochre_engine::{LaunchThread, Ochre};
+use ochre_engine::{LaunchThread, Ochre, ShelfAction};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -116,6 +116,17 @@ pub fn definitions() -> Vec<Value> {
             false,
             json!({ "thread_id": thread, "on": { "type": "boolean" } }),
             &["thread_id", "on"],
+        ),
+        tool(
+            "thread_shelve",
+            "Pin, unpin, settle, unsettle, snooze or wake a thread in the sidebar. Settle means done for now; snooze hides it until `until` (Unix ms; omit for indefinitely). A new message brings a settled or snoozed thread back.",
+            false,
+            json!({
+                "thread_id": thread,
+                "action": { "type": "string", "enum": ["pin", "unpin", "settle", "unsettle", "snooze", "wake"] },
+                "until": { "type": "integer", "description": "Snooze until this Unix time in ms" }
+            }),
+            &["thread_id", "action"],
         ),
         tool(
             "thread_resume_queue",
@@ -337,6 +348,21 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 )
                 .await?;
             json!({ "auto_resume": args["on"].as_bool().unwrap_or(true) })
+        }
+        "thread_shelve" => {
+            let action = match str_arg(args, "action")? {
+                "pin" => ShelfAction::Pin,
+                "unpin" => ShelfAction::Unpin,
+                "settle" => ShelfAction::Settle,
+                "unsettle" => ShelfAction::Unsettle,
+                "snooze" => ShelfAction::Snooze(args["until"].as_i64()),
+                "wake" => ShelfAction::Wake,
+                other => return Err(ToolError(format!("unknown action `{other}`"))),
+            };
+            let shelf = ochre
+                .shelve(&str_arg(args, "thread_id")?.into(), action)
+                .await?;
+            serde_json::to_value(shelf).unwrap_or_default()
         }
         "thread_resume_queue" => {
             ochre

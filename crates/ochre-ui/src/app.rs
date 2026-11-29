@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
+
+use crate::view::now_millis;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -185,6 +187,14 @@ pub(crate) struct AppState {
     pub(crate) permission_mode: PermissionMode,
     pub(crate) composer: TextEdit,
     pub(crate) search: TextEdit,
+    /// The sidebar's undo notice after a settle, snooze, unpin or archive.
+    pub(crate) undo: Option<crate::shelf::Undo>,
+    /// rune's clock at the last poll, in seconds (virtual in headless runs).
+    clock: f64,
+    /// The "Custom…" snooze dialog: the thread and the typed time.
+    pub(crate) snooze_custom: Option<(ThreadId, TextEdit)>,
+    /// A pinned row being dragged, and how far.
+    pub(crate) pin_drag: Option<(ThreadId, f32)>,
     /// T3's find bar, while open.
     pub(crate) find: Option<crate::find::Find>,
     /// Matches for the find query, cached against the query and the shown items.
@@ -292,6 +302,10 @@ impl AppState {
             composer: TextEdit::default(),
             search: TextEdit::default(),
             find: None,
+            undo: None,
+            clock: 0.0,
+            snooze_custom: None,
+            pin_drag: None,
             find_cache: std::cell::RefCell::new(None),
             browse: None,
             launching: false,
@@ -390,11 +404,30 @@ impl AppState {
         });
     }
 
-    pub(crate) fn poll(&mut self, _clock: f64, tx: &mut Tx) -> bool {
-        let Some(inbox) = self.inbox.take() else {
-            return false;
-        };
+    pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.clock = clock;
         let mut changed = false;
+        if self.undo.as_ref().is_some_and(|u| clock >= u.due) {
+            self.undo = None;
+            changed = true;
+        }
+        if let Some(undo) = &self.undo {
+            tx.wake_at(undo.due);
+        }
+        let now = now_millis();
+        // Wake when the next snooze comes due, so its row moves back on its own.
+        let next_wake = self
+            .threads
+            .iter()
+            .filter_map(|s| s.thread.shelf.snooze.as_ref()?.until)
+            .filter(|at| *at > now)
+            .min();
+        if let Some(at) = next_wake {
+            tx.wake_after(std::time::Duration::from_millis((at - now) as u64 + 50));
+        }
+        let Some(inbox) = self.inbox.take() else {
+            return changed;
+        };
         let mut refresh = false;
         while let Ok(message) = inbox.try_recv() {
             match message {
@@ -652,7 +685,144 @@ impl AppState {
         }
     }
 
+    fn shelf_of(&self, thread_id: &ThreadId) -> Option<ochre_core::Shelf> {
+        self.threads
+            .iter()
+            .chain(self.archived.iter())
+            .find(|s| &s.thread.id == thread_id)
+            .map(|s| s.thread.shelf.clone())
+    }
+
+    /// Adds a thread to the undo notice, or starts a new one for a different action.
+    fn note_undo(
+        &mut self,
+        kind: crate::shelf::UndoKind,
+        thread_id: ThreadId,
+        before: ochre_core::Shelf,
+    ) {
+        let due = self.clock + crate::shelf::UNDO_SECONDS;
+        match &mut self.undo {
+            Some(undo) if undo.kind == kind => {
+                undo.threads.retain(|(id, _)| id != &thread_id);
+                undo.threads.push((thread_id, before));
+                undo.due = due;
+                undo.fresh = true;
+            }
+            _ => {
+                self.undo = Some(crate::shelf::Undo {
+                    kind,
+                    threads: vec![(thread_id, before)],
+                    due,
+                    fresh: true,
+                })
+            }
+        }
+    }
+
+    /// T3's pin, settle, snooze and wake. Settling, snoozing and unpinning offer undo.
+    pub(crate) fn shelve(&mut self, thread_id: ThreadId, action: ochre_engine::ShelfAction) {
+        use crate::shelf::UndoKind;
+        use ochre_engine::ShelfAction;
+        let Some(before) = self.shelf_of(&thread_id) else {
+            return;
+        };
+        let kind = match action {
+            ShelfAction::Settle => Some(UndoKind::Settled),
+            ShelfAction::Snooze(_) => Some(UndoKind::Snoozed),
+            ShelfAction::Unpin => Some(UndoKind::Unpinned),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            self.note_undo(kind, thread_id.clone(), before);
+        }
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            ochre
+                .shelve(&thread_id, action)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    /// Ctrl+Z on the notice: put every thread it names back as it was.
+    pub(crate) fn undo_last(&mut self) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            for (thread_id, shelf) in undo.threads {
+                if undo.kind == crate::shelf::UndoKind::Archived {
+                    ochre
+                        .set_archived(&thread_id, false)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+                ochre
+                    .set_shelf(&thread_id, shelf)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Moves a pinned thread `delta` places within the pinned list.
+    pub(crate) fn move_pinned(&mut self, thread_id: &ThreadId, delta: isize) {
+        let mut pinned: Vec<&ThreadSummary> = self
+            .threads
+            .iter()
+            .filter(|s| s.thread.shelf.pin.is_some())
+            .collect();
+        pinned.sort_by_key(|s| s.thread.shelf.pin);
+        let Some(from) = pinned.iter().position(|s| &s.thread.id == thread_id) else {
+            return;
+        };
+        let to = (from as isize + delta).clamp(0, pinned.len() as isize - 1) as usize;
+        if to == from {
+            return;
+        }
+        let moved = pinned.remove(from);
+        pinned.insert(to, moved);
+        let changes: Vec<(ThreadId, ochre_core::Shelf)> = pinned
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let order = i as i64 * 1024;
+                (s.thread.shelf.pin != Some(order))
+                    .then(|| (s.thread.id.clone(), s.thread.shelf.pinned(order)))
+            })
+            .collect();
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            for (thread_id, shelf) in changes {
+                ochre
+                    .set_shelf(&thread_id, shelf)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+    }
+
+    pub(crate) fn snooze_custom_commit(&mut self) {
+        let Some((thread_id, edit)) = self.snooze_custom.take() else {
+            return;
+        };
+        match crate::shelf::parse_custom(&edit.text, now_millis()) {
+            Some(until) => self.shelve(thread_id, ochre_engine::ShelfAction::Snooze(Some(until))),
+            None => self.snooze_custom = Some((thread_id, edit)),
+        }
+    }
+
     pub(crate) fn select_thread(&mut self, thread_id: ThreadId, tx: &mut Tx) {
+        // Opening a thread that woke from a snooze dismisses its "Woke".
+        if let Some(summary) = self.threads.iter().find(|s| s.thread.id == thread_id)
+            && crate::shelf::woke(summary, now_millis())
+        {
+            self.shelve(thread_id.clone(), ochre_engine::ShelfAction::Wake);
+        }
         self.remember(&Location::Thread(thread_id.clone()));
         self.show_thread(thread_id, tx);
     }
@@ -2283,6 +2453,9 @@ impl AppState {
     }
 
     pub(crate) fn archive_thread(&mut self, thread_id: ThreadId) {
+        if let Some(shelf) = self.shelf_of(&thread_id) {
+            self.note_undo(crate::shelf::UndoKind::Archived, thread_id.clone(), shelf);
+        }
         let ochre = self.ochre.clone();
         self.header_menu_open = false;
         // The engine refuses while the thread runs; the error lands in the banner.
@@ -2500,13 +2673,54 @@ impl AppState {
         let terminal_focus = tx
             .focused()
             .is_some_and(|key| key.ends_with("terminal-input"));
+        let ctrl_z = (event.mods.ctrl || event.mods.cmd)
+            && !event.mods.shift
+            && matches!(&event.key, RuneKey::Text(t) if t == "z")
+                | matches!(&event.key, RuneKey::Command('z'));
+        if let Some(undo) = &mut self.undo {
+            // T3's notice claims Ctrl+Z until the next other key; after that only outside a
+            // text field.
+            let editing = tx.focused().is_some_and(|key| {
+                key.ends_with("composer") || key.ends_with("input") || key.ends_with("search")
+            });
+            if ctrl_z && (undo.fresh || !editing) {
+                self.undo_last();
+                return true;
+            }
+            if !ctrl_z {
+                undo.fresh = false;
+            }
+        }
         if event.mods.ctrl || event.mods.cmd {
             let character = match &event.key {
                 RuneKey::Text(text) => text.chars().next(),
                 RuneKey::Command(character) => Some(*character),
                 _ => None,
             };
-            let handled = match (character, event.mods.shift) {
+            let handled = match (character.map(|c| c.to_ascii_lowercase()), event.mods.shift) {
+                // T3's thread.pin and thread.settle.
+                (Some('p'), true) => {
+                    if let Some(summary) = self.thread.as_ref().map(|t| &t.summary) {
+                        let action = if summary.thread.shelf.pin.is_some() {
+                            ochre_engine::ShelfAction::Unpin
+                        } else {
+                            ochre_engine::ShelfAction::Pin
+                        };
+                        self.shelve(summary.thread.id.clone(), action);
+                    }
+                    true
+                }
+                (Some('s'), true) if !terminal_focus => {
+                    if let Some(summary) = self.thread.as_ref().map(|t| &t.summary) {
+                        let action = if summary.thread.shelf.settled_at.is_some() {
+                            ochre_engine::ShelfAction::Unsettle
+                        } else {
+                            ochre_engine::ShelfAction::Settle
+                        };
+                        self.shelve(summary.thread.id.clone(), action);
+                    }
+                    true
+                }
                 (Some('s'), false) if !terminal_focus => {
                     self.stash_key();
                     true
@@ -2757,6 +2971,25 @@ impl AppState {
                 });
             }
             Some("delete") => self.request_delete(thread_id),
+            Some("pin") => self.shelve(thread_id, ochre_engine::ShelfAction::Pin),
+            Some("unpin") => self.shelve(thread_id, ochre_engine::ShelfAction::Unpin),
+            Some("settle") => self.shelve(thread_id, ochre_engine::ShelfAction::Settle),
+            Some("unsettle") => self.shelve(thread_id, ochre_engine::ShelfAction::Unsettle),
+            Some("wake") => self.shelve(thread_id, ochre_engine::ShelfAction::Wake),
+            Some("move-up") => self.move_pinned(&thread_id, -1),
+            Some("move-down") => self.move_pinned(&thread_id, 1),
+            Some("snooze-custom") => {
+                self.snooze_custom = Some((thread_id, TextEdit::default()));
+                tx.focus("snooze-custom-input", false);
+            }
+            Some("snooze-forever") => {
+                self.shelve(thread_id, ochre_engine::ShelfAction::Snooze(None))
+            }
+            Some(id) if id.starts_with("snooze:") => {
+                if let Ok(until) = id["snooze:".len()..].parse() {
+                    self.shelve(thread_id, ochre_engine::ShelfAction::Snooze(Some(until)));
+                }
+            }
             Some("find") => {
                 if self.selected.as_ref() != Some(&thread_id) {
                     self.select_thread(thread_id, tx);

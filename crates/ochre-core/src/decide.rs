@@ -98,6 +98,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     worktree: worktree.clone(),
                     context: None,
                     usage_limit: None,
+                    shelf: Default::default(),
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -130,6 +131,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 thread_id: thread_id.clone(),
             });
             d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::SetThreadShelf { thread_id, shelf } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if &t.shelf != shelf {
+                t.shelf = shelf.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
         }
         Command::SetThreadArchived {
             thread_id,
@@ -184,6 +192,9 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             t.updated_at = now;
             t.archived = false;
             t.usage_limit = None;
+            // A new message brings a settled or snoozed thread back.
+            t.shelf.settled_at = None;
+            t.shelf.snooze = None;
             d.events.push(Event::ThreadUpserted { thread: t });
             // Behind a running turn or other queued messages, a message waits its turn; it
             // joins a held queue held.
@@ -665,6 +676,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     worktree: src.worktree.clone(),
                     context: None,
                     usage_limit: None,
+                    shelf: Default::default(),
                     archived: false,
                     created_at: now,
                     updated_at: now,

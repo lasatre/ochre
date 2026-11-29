@@ -403,6 +403,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             worktree: None,
             context: None,
             usage_limit: None,
+            shelf: Default::default(),
             archived: false,
             created_at: 7,
             updated_at: 9,
@@ -643,4 +644,50 @@ fn queued_messages_steer_start_or_cancel() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn shelves_follow_t3_and_a_new_message_brings_a_thread_back() {
+    let (mut s, t) = setup();
+    let shelf = |s: &State| s.threads[&t].shelf.clone();
+    let pinned = shelf(&s).pinned(0);
+    run(
+        &mut s,
+        Command::SetThreadShelf {
+            thread_id: t.clone(),
+            shelf: pinned,
+        },
+    );
+    assert_eq!(shelf(&s).pin, Some(0));
+    let settled = shelf(&s).settled(5);
+    assert_eq!(settled.pin, None, "settling unpins");
+    run(
+        &mut s,
+        Command::SetThreadShelf {
+            thread_id: t.clone(),
+            shelf: settled,
+        },
+    );
+    let snoozed = shelf(&s).snoozed(Some(100));
+    assert_eq!(snoozed.settled_at, None, "snoozing unsettles");
+    assert!(snoozed.sleeping(99) && !snoozed.sleeping(100));
+    assert!(shelf(&s).snoozed(None).sleeping(i64::MAX));
+    run(
+        &mut s,
+        Command::SetThreadShelf {
+            thread_id: t.clone(),
+            shelf: snoozed.pinned(-1),
+        },
+    );
+    let before = s.threads[&t].updated_at;
+    send(&mut s, &t);
+    assert_eq!(
+        shelf(&s),
+        Shelf {
+            pin: Some(-1),
+            settled_at: None,
+            snooze: None
+        }
+    );
+    assert!(s.threads[&t].updated_at >= before);
 }

@@ -976,6 +976,44 @@ impl Ochre {
         });
     }
 
+    /// Puts the thread on a sidebar shelf (T3's pin, settle and snooze); see [`Shelf`].
+    pub async fn set_shelf(
+        &self,
+        thread_id: &ThreadId,
+        shelf: ochre_core::Shelf,
+    ) -> Result<(), OchreError> {
+        self.dispatch(Command::SetThreadShelf {
+            thread_id: thread_id.clone(),
+            shelf,
+        })
+        .await
+    }
+
+    /// T3's pin, settle and snooze actions on a thread's current shelf. A new pin goes on top.
+    pub async fn shelve(
+        &self,
+        thread_id: &ThreadId,
+        action: ShelfAction,
+    ) -> Result<ochre_core::Shelf, OchreError> {
+        let (current, top) = self.read(|s| {
+            let current = s.threads.get(thread_id).map(|t| t.shelf.clone());
+            let top = s.threads.values().filter_map(|t| t.shelf.pin).min();
+            (current, top)
+        });
+        let current =
+            current.ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        let shelf = match action {
+            ShelfAction::Pin => current.pinned(top.map_or(0, |t| t - 1)),
+            ShelfAction::Unpin => current.unpinned(),
+            ShelfAction::Settle => current.settled(provider::now_ms()),
+            ShelfAction::Unsettle => current.unsettled(),
+            ShelfAction::Snooze(until) => current.snoozed(until),
+            ShelfAction::Wake => current.woken(),
+        };
+        self.set_shelf(thread_id, shelf.clone()).await?;
+        Ok(shelf)
+    }
+
     pub async fn set_archived(
         &self,
         thread_id: &ThreadId,
@@ -1470,4 +1508,16 @@ fn title_from_prompt(prompt: &str) -> String {
 fn strip_verbatim(p: &std::path::Path) -> String {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+}
+
+/// What [`Ochre::shelve`] does to a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShelfAction {
+    Pin,
+    Unpin,
+    Settle,
+    Unsettle,
+    /// Until this time; `None` is indefinitely.
+    Snooze(Option<ochre_core::Millis>),
+    Wake,
 }

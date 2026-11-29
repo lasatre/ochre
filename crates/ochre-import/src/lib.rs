@@ -290,6 +290,7 @@ impl Import<'_> {
                 worktree: None,
                 context: None,
                 usage_limit: None,
+                shelf: Default::default(),
                 archived: archived_at.is_some(),
                 created_at: parse_millis(&created_at).unwrap_or_default(),
                 updated_at: parse_millis(&updated_at).unwrap_or_default(),

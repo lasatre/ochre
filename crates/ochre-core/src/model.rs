@@ -123,9 +123,86 @@ pub struct Thread {
     /// The provider's usage limit stopped the thread; cleared by the next message.
     #[serde(default)]
     pub usage_limit: Option<UsageLimit>,
+    /// Where the thread sits in the sidebar: pinned, settled or snoozed.
+    #[serde(default)]
+    pub shelf: Shelf,
     pub archived: bool,
     pub created_at: Millis,
     pub updated_at: Millis,
+}
+
+/// T3's sidebar placement. Pinned threads sit on top in `pin` order; a settled thread is done
+/// for now; a snoozed one stays out of the way until it wakes. A new message clears settle and
+/// snooze.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shelf {
+    #[serde(default)]
+    pub pin: Option<i64>,
+    #[serde(default)]
+    pub settled_at: Option<Millis>,
+    #[serde(default)]
+    pub snooze: Option<Snooze>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snooze {
+    /// When it wakes; `None` snoozes indefinitely.
+    pub until: Option<Millis>,
+}
+
+impl Shelf {
+    pub fn pinned(&self, order: i64) -> Shelf {
+        Shelf {
+            pin: Some(order),
+            settled_at: None,
+            ..self.clone()
+        }
+    }
+
+    pub fn unpinned(&self) -> Shelf {
+        Shelf {
+            pin: None,
+            ..self.clone()
+        }
+    }
+
+    /// Settling ends a snooze and takes the thread off the pinned list.
+    pub fn settled(&self, now: Millis) -> Shelf {
+        Shelf {
+            pin: None,
+            settled_at: Some(now),
+            snooze: None,
+        }
+    }
+
+    pub fn unsettled(&self) -> Shelf {
+        Shelf {
+            settled_at: None,
+            ..self.clone()
+        }
+    }
+
+    pub fn snoozed(&self, until: Option<Millis>) -> Shelf {
+        Shelf {
+            settled_at: None,
+            snooze: Some(Snooze { until }),
+            ..self.clone()
+        }
+    }
+
+    pub fn woken(&self) -> Shelf {
+        Shelf {
+            snooze: None,
+            ..self.clone()
+        }
+    }
+
+    /// Snoozed and not yet due at `now`.
+    pub fn sleeping(&self, now: Millis) -> bool {
+        self.snooze
+            .as_ref()
+            .is_some_and(|s| s.until.is_none_or(|at| at > now))
+    }
 }
 
 /// Tokens in the provider's context (T3's context meter).

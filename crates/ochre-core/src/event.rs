@@ -78,6 +78,11 @@ pub enum Command {
         #[serde(default)]
         model_options: std::collections::BTreeMap<String, String>,
     },
+    /// Pin, settle or snooze a thread (T3's sidebar shelves).
+    SetThreadShelf {
+        thread_id: ThreadId,
+        shelf: crate::model::Shelf,
+    },
     SetThreadArchived {
         thread_id: ThreadId,
         archived: bool,

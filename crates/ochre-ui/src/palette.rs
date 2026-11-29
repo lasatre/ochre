@@ -880,6 +880,7 @@ mod tests {
                 worktree: None,
                 context: None,
                 usage_limit: None,
+                shelf: Default::default(),
                 archived: false,
                 created_at: 0,
                 updated_at: at,

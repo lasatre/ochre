@@ -142,6 +142,15 @@ enum ThreadCmd {
     Retitle {
         thread: String,
     },
+    /// Pin, unpin, settle, unsettle, snooze or wake a thread in the sidebar.
+    Shelve {
+        thread: String,
+        /// pin, unpin, settle, unsettle, snooze or wake
+        action: String,
+        /// With snooze: wake at this Unix time in ms (default: indefinitely).
+        #[arg(long)]
+        until: Option<i64>,
+    },
     /// Start a new thread from a turn of this one.
     Fork {
         thread: String,
@@ -311,6 +320,18 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         ),
         Cmd::Thread(ThreadCmd::Interrupt { thread }) => (
             call("thread_interrupt", json!({ "thread_id": thread })).await?,
+            None,
+        ),
+        Cmd::Thread(ThreadCmd::Shelve {
+            thread,
+            action,
+            until,
+        }) => (
+            call(
+                "thread_shelve",
+                json!({ "thread_id": thread, "action": action, "until": until }),
+            )
+            .await?,
             None,
         ),
         Cmd::Thread(ThreadCmd::Retitle { thread }) => (

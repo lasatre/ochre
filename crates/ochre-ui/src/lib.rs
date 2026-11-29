@@ -14,6 +14,7 @@ mod model_picker;
 mod palette;
 mod plan_card;
 mod settings_view;
+mod shelf;
 mod sidebar;
 mod terminal_view;
 mod theme;

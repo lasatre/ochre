@@ -14,7 +14,7 @@ pub mod textgen;
 
 pub use ochre::{
     Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, ProviderStatus,
-    RESUME_PROMPT, ThreadSummary, ThreadView, Update,
+    RESUME_PROMPT, ShelfAction, ThreadSummary, ThreadView, Update,
 };
 pub use ochre_core as core;
 pub use ochre_git as git;
