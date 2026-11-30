@@ -39,7 +39,8 @@ history saved per terminal and replayed after a restart, close confirmation, and
 
 **2.5 (file search and viewer) is done**: `ochre-engine` `workspace.rs`, `ochre-ui` `files.rs`
 (right panel tabs, Files tree, viewer), quick open in `palette.rs`, `@` mentions in
-`commands.rs`. 2.6 (review comments / context chips) is next.
+`commands.rs`; then editing with autosave, content search (`search.rs`), tab menu and drag, the
+explorer pane, ignored files, CSV tables and composer chips (`commands::serialize` / `restore`). 2.6 (review comments) is next.
 
 Seed threads for headless checks with `ochre-fake-claude` (dev/ui-scripts/README.md): set
 `OCHRE_CLAUDE_BIN` before the first CLI command on a home. The CLI refuses an owner started with
