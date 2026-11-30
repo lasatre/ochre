@@ -12,8 +12,7 @@ use ochre_core::{
     ThreadActivity, ThreadId, TurnId,
 };
 use ochre_engine::settings::{Settings, Webhook};
-use ochre_engine::terminal::{Key, Modifiers, Screen, Terminal, encode_key};
-use ochre_engine::terminals::DEFAULT_TERMINAL_ID;
+use ochre_engine::terminal::{Key, Modifiers, encode_key};
 use ochre_engine::{LaunchThread, Ochre, ThreadSummary, ThreadView, Update};
 use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
 use tokio::runtime::Handle;
@@ -203,9 +202,12 @@ pub(crate) struct AppState {
     pub(crate) diff_wrap: bool,
     pub(crate) terminal_open: bool,
     pub(crate) terminal_height: f32,
-    pub(crate) terminal_screen: Option<Screen>,
-    terminal_cells: Option<(u16, u16)>,
-    terminal_dirty: bool,
+    /// Each thread's terminals and groups (T3's terminal UI state).
+    pub(crate) terminal_layouts: crate::terminals::Layouts,
+    /// The selected thread's terminal screens.
+    pub(crate) terminal_panes: crate::terminals::Panes,
+    /// The terminal whose close is waiting on "Close terminal …?".
+    pub(crate) terminal_close_confirm: Option<String>,
     pub(crate) settings_open: bool,
     /// The settings sub-page shown (index into `settings_view::PAGES`).
     pub(crate) settings_page: usize,
@@ -273,6 +275,7 @@ impl AppState {
         let mut picker_model = TextEdit::default();
         picker_model.replace_text(settings.default_model.as_deref().unwrap_or(""));
         let memory = crate::composer_memory::ComposerMemory::open(&ochre.config().home);
+        let terminal_layouts = crate::terminals::Layouts::open(&ochre.config().home);
         let mut state = Self {
             command_active: 0,
             command_dismissed: None,
@@ -328,10 +331,10 @@ impl AppState {
             diff_whitespace_override: None,
             diff_wrap: true,
             terminal_open: false,
-            terminal_height: 260.0,
-            terminal_screen: None,
-            terminal_cells: None,
-            terminal_dirty: false,
+            terminal_height: 280.0,
+            terminal_layouts,
+            terminal_panes: crate::terminals::Panes::default(),
+            terminal_close_confirm: None,
             settings_open: false,
             settings_page: 0,
             provider_status: BTreeMap::new(),
@@ -484,10 +487,12 @@ impl AppState {
                     entry.text.push_str(&text);
                 }
                 Incoming::Update(Update::Catalog) => changed = true,
-                Incoming::Update(Update::Terminal { thread_id, .. }) => {
-                    if self.terminal_open && self.selected.as_ref() == Some(&thread_id) {
-                        self.terminal_dirty = true;
-                    }
+                Incoming::Update(Update::Terminal {
+                    thread_id,
+                    terminal_id,
+                }) => {
+                    changed = true;
+                    self.terminal_updated(&thread_id, &terminal_id, tx);
                 }
                 Incoming::ProjectCreated(result) => {
                     changed = true;
@@ -587,11 +592,6 @@ impl AppState {
         if refresh {
             self.refresh();
         }
-        if self.terminal_dirty {
-            self.terminal_dirty = false;
-            self.refresh_terminal_snapshot();
-            changed = true;
-        }
         changed
     }
 
@@ -605,7 +605,7 @@ impl AppState {
             .and_then(|id| self.ochre.read_thread(id));
         if self.selected.is_some() && self.thread.is_none() {
             self.selected = None;
-            self.terminal_screen = None;
+            self.terminal_panes = crate::terminals::Panes::default();
         }
         if let Some(thread) = &self.thread {
             self.streaming.retain(|item_id, stream| {
@@ -881,7 +881,8 @@ impl AppState {
             .as_ref()
             .and_then(|id| self.ochre.read_thread(id));
         self.diff_panel = None;
-        self.terminal_cells = None;
+        self.terminal_panes = crate::terminals::Panes::default();
+        self.terminal_close_confirm = None;
         self.error = None;
         self.rollback_confirm = None;
         self.rollback_error = None;
@@ -903,7 +904,11 @@ impl AppState {
             self.picker_options = thread.summary.thread.model_options.clone();
         }
         if self.terminal_open {
-            self.open_selected_terminal();
+            if self.terminal_layout().is_none_or(|l| l.count() == 0) {
+                self.terminal_open = false;
+            } else {
+                self.open_thread_terminals();
+            }
         }
         tx.scroll_to_bottom_instant("timeline");
     }
@@ -927,7 +932,7 @@ impl AppState {
         self.workspace_menu_open = false;
         self.sync_refs(false);
         self.diff_panel = None;
-        self.terminal_screen = None;
+        self.terminal_panes = crate::terminals::Panes::default();
         self.error = None;
         self.rollback_confirm = None;
         self.rollback_error = None;
@@ -1792,28 +1797,6 @@ impl AppState {
         }
     }
 
-    pub(crate) fn toggle_terminal(&mut self, tx: &mut Tx) {
-        if self.selected.is_none() {
-            return;
-        }
-        self.terminal_open = !self.terminal_open;
-        if self.terminal_open {
-            self.open_selected_terminal();
-            tx.focus("terminal-input", false);
-        } else {
-            tx.focus("composer", false);
-        }
-    }
-
-    /// Ends the thread's shell and hides the panel (T3's trash button).
-    pub(crate) fn close_terminal(&mut self, tx: &mut Tx) {
-        if let Some(thread_id) = &self.selected {
-            self.ochre.close_terminal(thread_id, DEFAULT_TERMINAL_ID);
-        }
-        self.terminal_screen = None;
-        self.hide_terminal(tx);
-    }
-
     /// The header's right-panel button: closes whatever fills the panel, else opens the
     /// surface launcher.
     pub(crate) fn toggle_right_panel(&mut self) {
@@ -1825,93 +1808,31 @@ impl AppState {
         }
     }
 
-    pub(crate) fn hide_terminal(&mut self, tx: &mut Tx) {
-        self.terminal_open = false;
-        tx.focus("composer", false);
-    }
-
-    fn open_selected_terminal(&mut self) {
-        let Some(thread_id) = self.selected.clone() else {
-            return;
-        };
-        // Spawning the shell takes a few hundred ms; the first output arrives as a terminal update.
-        self.terminal_cells = None;
-        let ochre = self.ochre.clone();
-        let sender = self.sender.clone();
-        let wake = self.wake.clone();
-        let _open = self.rt.spawn_blocking(move || {
-            let message = match ochre.open_terminal(&thread_id, DEFAULT_TERMINAL_ID, 120, 30) {
-                Ok(_) => Incoming::Update(Update::Terminal {
-                    thread_id,
-                    terminal_id: DEFAULT_TERMINAL_ID.to_owned(),
-                }),
-                Err(error) => Incoming::Failed(error.to_string()),
-            };
-            if sender.send(message).is_ok() {
-                wake();
-            }
-        });
-    }
-
-    fn refresh_terminal_snapshot(&mut self) {
-        self.terminal_screen = self
-            .selected
-            .as_ref()
-            .and_then(|thread_id| self.ochre.terminal(thread_id, DEFAULT_TERMINAL_ID))
-            .map(|terminal| terminal.snapshot());
-    }
-
-    fn selected_terminal(&self) -> Option<Arc<Terminal>> {
-        self.ochre
-            .terminal(self.selected.as_ref()?, DEFAULT_TERMINAL_ID)
-    }
-
-    pub(crate) fn resize_terminal(&mut self, cols: u16, rows: u16) -> bool {
-        if self.terminal_cells == Some((cols, rows)) {
-            return false;
-        }
-        self.terminal_cells = Some((cols, rows));
-        if let Some(terminal) = self.selected_terminal() {
-            if let Err(error) = terminal.resize(cols, rows) {
-                self.error = Some(error.to_string());
-            }
-            self.terminal_screen = Some(terminal.snapshot());
-        }
-        true
-    }
-
-    pub(crate) fn scroll_terminal(&mut self, delta: f32) -> bool {
-        let Some(terminal) = self.selected_terminal() else {
-            return false;
-        };
-        if delta == 0.0 {
-            return true;
-        }
-        let lines = if delta.abs() < 1.0 {
-            delta.signum() as i32
-        } else {
-            (delta / 18.0).round() as i32
-        };
-        terminal.scroll(lines);
-        self.terminal_screen = Some(terminal.snapshot());
-        true
-    }
-
     pub(crate) fn paste_terminal(&mut self, text: &str) {
-        if let Some(terminal) = self.selected_terminal()
+        if let Some(terminal) = self
+            .active_terminal_id()
+            .and_then(|id| self.pane_terminal(&id))
             && let Err(error) = terminal.write(text.as_bytes())
         {
             self.error = Some(error.to_string());
         }
     }
 
-    pub(crate) fn terminal_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+    pub(crate) fn terminal_key(
+        &mut self,
+        terminal_id: &str,
+        event: &KeyEvent,
+        tx: &mut Tx,
+    ) -> bool {
         let backtick = matches!(&event.key, RuneKey::Text(text) if text == "`")
             || matches!(&event.key, RuneKey::Command('`'));
         if backtick && (event.mods.ctrl || event.mods.cmd) {
             return false;
         }
-        let Some(terminal) = self.selected_terminal() else {
+        if self.terminal_shortcut(event, tx) {
+            return true;
+        }
+        let Some(terminal) = self.pane_terminal(terminal_id) else {
             return false;
         };
         if event.is_command('v') || (event.mods.shift && matches!(event.key, RuneKey::Insert)) {
@@ -2583,6 +2504,9 @@ impl AppState {
         let terminal_focus = tx
             .focused()
             .is_some_and(|key| key.ends_with("terminal-input"));
+        if terminal_focus && self.terminal_shortcut(event, tx) {
+            return true;
+        }
         let ctrl_z = (event.mods.ctrl || event.mods.cmd)
             && !event.mods.shift
             && matches!(&event.key, RuneKey::Text(t) if t == "z")

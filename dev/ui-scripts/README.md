@@ -26,6 +26,10 @@ branch with commits and uncommitted edits): Changes (`changes`), the Commits sub
 (`commits`), Uncommitted with whitespace edits shown (`uncommitted`) and split view (`split`).
 Leave a second or more between opening a menu and tapping its rows: a menu takes presses only
 once it has opened.
+`terminals.json` opens the terminal drawer on `THREAD_KEY` (`one`), adds a terminal and splits
+it (`split`: the list with Single and Side by side groups), then asks to close Terminal 1
+(`confirm`). Delete `<home>/terminal-state.json` first for a clean start; histories in
+`<home>/logs/terminals` replay above new shells.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;

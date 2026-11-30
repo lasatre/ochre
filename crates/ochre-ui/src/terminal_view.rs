@@ -3,68 +3,105 @@ use std::rc::Rc;
 use ochre_engine::terminal::{
     CursorShape, DEFAULT_BACKGROUND, DEFAULT_FOREGROUND, Rgb, ScreenCell, ScreenRow,
 };
-use rune::{Color, Cursor, Drag, El, GridRow, Phase, Span, col, el, row, text};
-use rune_kit::Kit;
+use rune::{Color, Cursor, Drag, El, GridRow, Phase, Span, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
 use crate::app::AppState;
 use crate::icons;
+use crate::terminals::{Group, MAX_PER_GROUP, Split, input_key, label};
 
+/// T3's `ThreadTerminalDrawer`: the active group's panes, and once a thread has more than one
+/// terminal, the terminal list on the right (`w-36`). No title bar: with one terminal its
+/// four actions float at the top right.
 pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
     let resize_handle = el()
         .key("terminal-resize")
+        .absolute(0.0, 0.0)
         .w_full()
-        .h(4.0)
-        .fill(kit.c.bg_deep)
+        .h(6.0)
         .hit()
         .cursor(Cursor::ResizeNs)
         .on_drag(|state: &mut AppState, drag: &mut Drag, _| resize_terminal_drawer(state, drag));
-    let tool = |icon: &'static rune::Icon, label: &'static str, key: &'static str| {
-        el().role("button")
-            .label(label)
-            .help(label)
-            .key(key)
-            .size(22.0, 22.0)
+    let Some(layout) = state.terminal_layout() else {
+        return col()
+            .key("terminal-drawer")
+            .w_full()
+            .h(state.terminal_height)
             .center()
-            .radius(kit.radius.sm)
-            .hover(kit.c.hover)
-            .focusable(true)
-            .child(rune::icon(icon, 13.0).color(kit.c.icon_muted))
+            .gap(8.0)
+            .fill(kit.c.bg_deep)
+            .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
+            .child(
+                text("No terminal sessions for this thread yet.")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            )
+            .child(
+                Button::new("New Terminal")
+                    .variant(ButtonVariant::Outline)
+                    .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.new_terminal(tx))
+                    .build(kit),
+            );
     };
-    // T3 shows no title bar, only a few tools at the top right of the terminal.
-    let toolbar = row()
-        .w_full()
-        .h(26.0)
-        .px(8.0)
-        .gap(2.0)
-        .center_y()
-        .on_drag(|state: &mut AppState, drag: &mut Drag, _| resize_terminal_drawer(state, drag))
-        .child(el().grow(1.0))
-        .child(
-            tool(
-                &icons::CHEVRON_DOWN,
-                "Hide terminal (Ctrl+`); the shell keeps running",
-                "terminal-hide",
-            )
-            .on_press_tx(|state: &mut AppState, tx| state.hide_terminal(tx)),
-        )
-        .child(
-            tool(
-                &icons::TRASH,
-                "Close terminal (ends the shell)",
-                "terminal-close",
-            )
-            .on_press_tx(|state: &mut AppState, tx| state.close_terminal(tx)),
-        );
-    let content = col()
-        .key("terminal-surface")
+    let active = layout.active.clone();
+    let group = layout.active_group().cloned();
+    let many = layout.count() > 1;
+
+    let mut panes = match group.as_ref().map(|g| g.split) {
+        Some(Split::Vertical) => col(),
+        _ => row(),
+    }
+    .key("terminal-panes")
+    .grow(1.0)
+    .shrink()
+    .min_w(0.0)
+    .h_full()
+    .min_h(0.0);
+    if many {
+        panes = panes.border(1.0, kit.c.border_muted.alpha(0.7));
+    }
+    if let Some(group) = &group {
+        for (index, terminal_id) in group.terminal_ids.iter().enumerate() {
+            let is_active = *terminal_id == active;
+            let border = if is_active {
+                kit.c.border_muted
+            } else {
+                kit.c.border_muted.alpha(0.7)
+            };
+            let sides = match (group.split, index) {
+                (_, 0) => [0.0; 4],
+                (Split::Horizontal, _) => [0.0, 0.0, 0.0, 1.0],
+                (Split::Vertical, _) => [1.0, 0.0, 0.0, 0.0],
+            };
+            let id = terminal_id.clone();
+            panes = panes.child(
+                col()
+                    .key(format!("terminal-pane-{terminal_id}"))
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .border_sides(sides, border)
+                    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.activate_terminal(&id, tx)
+                    })
+                    .child(terminal_screen(state, terminal_id, kit)),
+            );
+        }
+    }
+
+    let mut body = row()
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .fill(kit.c.bg_deep)
-        .child(terminal_screen(state, kit));
+        .gap(6.0)
+        .child(panes);
+    if many {
+        body = body.child(terminal_list(state, kit));
+    }
 
-    col()
+    let mut drawer = col()
         .key("terminal-drawer")
         .w_full()
         .h(state.terminal_height)
@@ -72,27 +109,361 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
         .min_h(0.0)
         .fill(kit.c.bg_deep)
         .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
-        .child(resize_handle)
-        .child(toolbar)
-        .child(content)
+        .child(body)
+        .child(resize_handle);
+    if !many {
+        drawer = drawer.child(
+            row()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .justify_end()
+                .pt(8.0)
+                .pr(8.0)
+                .child(action_bar(state, kit, true)),
+        );
+    }
+    drawer
+}
+
+/// The four actions: split side by side, split stacked, new, close. `floating` is the bordered
+/// bar shown over a lone terminal; otherwise they sit in the list's header.
+fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
+    let full = state
+        .terminal_layout()
+        .and_then(|l| l.active_group())
+        .is_some_and(|g: &Group| g.terminal_ids.len() >= MAX_PER_GROUP);
+    let split_label = |name: &str, keys: &str| {
+        if full {
+            format!("{name} (max {MAX_PER_GROUP} per group)")
+        } else {
+            format!("{name} ({keys})")
+        }
+    };
+    let button = |key: &'static str,
+                  icon: &'static rune::Icon,
+                  label: String,
+                  enabled: bool,
+                  first: bool,
+                  on: fn(&mut AppState, &mut Tx)| {
+        let mut b = el()
+            .key(key)
+            .role("button")
+            .label(label.clone())
+            .help(label)
+            .focusable(enabled)
+            .px(4.0)
+            .py(if floating { 4.0 } else { 0.0 })
+            .h_full()
+            .center()
+            .child(rune::icon(icon, 13.0).color(kit.c.icon_muted));
+        if !first && !floating {
+            b = b.border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted.alpha(0.7));
+        }
+        if enabled {
+            b.hover(kit.c.hover)
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| on(state, tx))
+        } else {
+            b.opacity(0.64)
+        }
+    };
+    let divider = || floating.then(|| el().w(1.0).h(16.0).fill(kit.c.border_muted.alpha(0.8)));
+    let mut bar = row()
+        .key(if floating {
+            "terminal-actions-floating"
+        } else {
+            "terminal-actions"
+        })
+        .center_y()
+        .child(button(
+            "terminal-split",
+            &icons::SQUARE_SPLIT_HORIZONTAL,
+            split_label("Split Terminal Horizontally", "Ctrl+D"),
+            !full,
+            true,
+            |state, tx| state.split_terminal(Split::Horizontal, tx),
+        ))
+        .children(divider())
+        .child(button(
+            "terminal-split-vertical",
+            &icons::SQUARE_SPLIT_VERTICAL,
+            split_label("Split Terminal Vertically", "Ctrl+Shift+D"),
+            !full,
+            false,
+            |state, tx| state.split_terminal(Split::Vertical, tx),
+        ))
+        .children(divider())
+        .child(button(
+            "terminal-new",
+            &icons::PLUS,
+            "New Terminal (Ctrl+N)".to_owned(),
+            true,
+            false,
+            |state, tx| state.new_terminal(tx),
+        ))
+        .children(divider())
+        .child(button(
+            "terminal-close",
+            &icons::TRASH,
+            "Close Terminal (Ctrl+W)".to_owned(),
+            true,
+            false,
+            |state, tx| {
+                if let Some(active) = state.active_terminal_id() {
+                    state.request_close_terminal(&active, tx);
+                }
+            },
+        ));
+    if floating {
+        bar = bar
+            .radius(kit.radius.md)
+            .border(1.0, kit.c.border_muted.alpha(0.8))
+            .fill(kit.c.bg_base);
+    } else {
+        bar = bar.h_full();
+    }
+    bar
+}
+
+/// T3's terminal list: groups (when there is more than one, or one is split) with their
+/// terminals, the active one highlighted.
+fn terminal_list(state: &AppState, kit: &Kit) -> El {
+    let Some(layout) = state.terminal_layout() else {
+        return el();
+    };
+    let headers = layout.groups.len() > 1 || layout.groups.iter().any(|g| g.terminal_ids.len() > 1);
+    let active_group = layout.active_group().map(|g| g.id.clone());
+    let mut list = col().w_full().px(4.0).py(4.0).gap(2.0);
+    for group in &layout.groups {
+        let mut block = col().w_full().gap(2.0).pb(2.0);
+        if headers {
+            let (name, icon) = match (group.terminal_ids.len(), group.split) {
+                (1, _) => ("Single", &icons::SQUARE),
+                (_, Split::Vertical) => ("Stacked", &icons::SQUARE_SPLIT_VERTICAL),
+                (_, Split::Horizontal) => ("Side by side", &icons::SQUARE_SPLIT_HORIZONTAL),
+            };
+            let is_active = active_group.as_deref() == Some(group.id.as_str());
+            let first = group.terminal_ids.first().cloned().unwrap_or_default();
+            let target = if group.terminal_ids.contains(&layout.active) {
+                layout.active.clone()
+            } else {
+                first
+            };
+            block = block.child(
+                row()
+                    .key(format!("terminal-group-{}", group.id))
+                    .role("button")
+                    .label(name)
+                    .focusable(true)
+                    .w_full()
+                    .h(22.0)
+                    .px(6.0)
+                    .gap(4.0)
+                    .center_y()
+                    .radius(kit.radius.sm)
+                    .fill(if is_active {
+                        kit.c.layer_02.alpha(0.5)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(kit.c.layer_02.alpha(0.4))
+                    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.activate_terminal(&target, tx)
+                    })
+                    .child(rune::icon(icon, 12.0).color(if is_active {
+                        kit.c.text_base
+                    } else {
+                        kit.c.text_muted
+                    }))
+                    .child(
+                        text(name)
+                            .font(rune::TextStyle::new(10.0, 400.0).lh(14.0))
+                            .color(if is_active {
+                                kit.c.text_base
+                            } else {
+                                kit.c.text_muted
+                            })
+                            .grow(1.0),
+                    )
+                    .child(
+                        text(group.terminal_ids.len().to_string())
+                            .font(rune::TextStyle::new(9.0, 400.0).lh(12.0))
+                            .color(kit.c.text_muted),
+                    ),
+            );
+        }
+        for terminal_id in &group.terminal_ids {
+            let is_active = *terminal_id == layout.active;
+            let name = label(terminal_id);
+            let close_label = if is_active {
+                format!("Close {name} (Ctrl+W)")
+            } else {
+                format!("Close {name}")
+            };
+            let (pick, close) = (terminal_id.clone(), terminal_id.clone());
+            block = block.child(
+                row()
+                    .key(format!("terminal-row-{terminal_id}"))
+                    .w_full()
+                    .h(24.0)
+                    .pl(6.0)
+                    .pr(8.0)
+                    .gap(2.0)
+                    .center_y()
+                    .radius(kit.radius.md)
+                    .fill(if is_active {
+                        kit.c.layer_02
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(kit.c.layer_02.alpha(0.6))
+                    .child(
+                        el().key(format!("terminal-row-close-{terminal_id}"))
+                            .role("button")
+                            .label(close_label.clone())
+                            .help(close_label)
+                            .focusable(true)
+                            .size(16.0, 16.0)
+                            .center()
+                            .radius(kit.radius.sm)
+                            .hover(kit.c.hover)
+                            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                                state.request_close_terminal(&close, tx)
+                            })
+                            .child(
+                                rune::icon(&icons::TERMINAL_SQUARE, 12.0).color(if is_active {
+                                    kit.c.text_base
+                                } else {
+                                    kit.c.text_muted
+                                }),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .key(format!("terminal-row-pick-{terminal_id}"))
+                            .role("button")
+                            .label(name.clone())
+                            .focusable(true)
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .h_full()
+                            .center_y()
+                            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                                state.activate_terminal(&pick, tx)
+                            })
+                            .child(
+                                text(name)
+                                    .font(kit.ty.small)
+                                    .color(if is_active {
+                                        kit.c.text_base
+                                    } else {
+                                        kit.c.text_muted
+                                    })
+                                    .truncate(),
+                            ),
+                    ),
+            );
+        }
+        list = list.child(block);
+    }
+    col()
+        .key("terminal-list")
+        .w(144.0)
+        .h_full()
+        .shrink()
+        .border(1.0, kit.c.border_muted.alpha(0.7))
+        .fill(kit.c.layer_01.alpha(0.1))
+        .child(
+            row()
+                .w_full()
+                .h(22.0)
+                .justify_end()
+                .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted.alpha(0.7))
+                .child(action_bar(state, kit, false)),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(list),
+        )
+}
+
+/// T3's close confirmation (`terminalCloseConfirm.ts`).
+pub(crate) fn close_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(terminal_id) = state.terminal_close_confirm.clone() else {
+        return;
+    };
+    let name = label(&terminal_id);
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.terminal_close_confirm = None)
+                .build(kit),
+        )
+        .child(
+            Button::new("Close terminal")
+                .variant(ButtonVariant::Danger)
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.close_terminal(&terminal_id, tx)
+                })
+                .build(kit),
+        );
+    Dialog::new(
+        "close-terminal",
+        format!("Close terminal \u{201c}{name}\u{201d}?"),
+    )
+    .description("This stops the running process and clears its history.")
+    .width(440.0)
+    .fit()
+    .open(true)
+    .on_close(|state: &mut AppState| state.terminal_close_confirm = None)
+    .child(actions)
+    .build(kit, overlays);
 }
 
 fn resize_terminal_drawer(state: &mut AppState, drag: &mut Drag) {
     match drag.phase {
         Phase::Down => drag.data = state.terminal_height,
-        Phase::Move => state.terminal_height = (drag.data - drag.dy).clamp(140.0, 560.0),
+        // T3's 180 px floor; the cap keeps the composer on screen.
+        Phase::Move => state.terminal_height = (drag.data - drag.dy).clamp(180.0, 560.0),
         Phase::Up if drag.cancelled() => state.terminal_height = drag.data,
         Phase::Up => {}
     }
 }
 
-fn terminal_screen(state: &AppState, kit: &Kit) -> El {
-    let Some(screen) = &state.terminal_screen else {
-        return col().w_full().h_full().center().child(
-            text("Starting terminal…")
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        );
+fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) -> El {
+    let Some(screen) = state.terminal_panes.screens.get(terminal_id) else {
+        // Holds the pane's focus key until the shell draws, so a new terminal has focus (and its
+        // shortcuts) at once.
+        let key_id = terminal_id.to_owned();
+        let placeholder = col()
+            .key(input_key(terminal_id))
+            .focusable(true)
+            .on_key(move |state: &mut AppState, event, tx| state.terminal_key(&key_id, event, tx))
+            .w_full()
+            .h_full()
+            .center()
+            .child(
+                text("Starting terminal…")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            );
+        // Nested as the grid is, so the focused element keeps its place when the grid comes.
+        return col()
+            .w_full()
+            .h_full()
+            .px(8.0)
+            .py(4.0)
+            .child(el().w_full().h_full().child(placeholder));
     };
     let cell_w = rune::text::measure("M", &[], kit.ty.mono, None).0.max(1.0);
     let cell_h = kit.ty.mono.line_px().max(1.0);
@@ -101,21 +472,26 @@ fn terminal_screen(state: &AppState, kit: &Kit) -> El {
         .iter()
         .map(|row| Rc::new(terminal_row(row, kit)))
         .collect::<Vec<_>>();
+    let (key_id, wheel_id, layout_id) = (
+        terminal_id.to_owned(),
+        terminal_id.to_owned(),
+        terminal_id.to_owned(),
+    );
     let mut grid = rune::grid(
         screen.cols.min(u16::MAX as usize) as u16,
         cell_w,
         cell_h,
         rows,
     )
-    .key("terminal-input")
+    .key(input_key(terminal_id))
     .label("Terminal output. Type to send keys to the shell.")
     .w(screen.cols as f32 * cell_w)
     .h(screen.rows_cells.len() as f32 * cell_h)
     .focusable(true)
     .focus_ring(1.0, 0.0, kit.c.border_focus)
-    .on_key(|state: &mut AppState, event, tx| state.terminal_key(event, tx))
-    .on_wheel(|state: &mut AppState, event, tx| {
-        let handled = state.scroll_terminal(event.dy);
+    .on_key(move |state: &mut AppState, event, tx| state.terminal_key(&key_id, event, tx))
+    .on_wheel(move |state: &mut AppState, event, tx| {
+        let handled = state.scroll_pane(&wheel_id, event.dy);
         if event.dy == 0.0 {
             tx.live_only();
         }
@@ -135,7 +511,7 @@ fn terminal_screen(state: &AppState, kit: &Kit) -> El {
                 .floor()
                 .clamp(2.0, u16::MAX as f32) as u16;
             let rows = (height / cell_h).floor().clamp(1.0, u16::MAX as f32) as u16;
-            if !state.resize_terminal(cols, rows) {
+            if !state.resize_pane(&layout_id, cols, rows) {
                 tx.live_only();
             }
         })

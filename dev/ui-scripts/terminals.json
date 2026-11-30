@@ -1,0 +1,1 @@
+{"events": [{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":1.0,"type":"key","cmd":true,"name":"j"},{"t":5.0,"type":"mark","name":"one"},{"t":5.2,"type":"key","cmd":true,"name":"n"},{"t":8.0,"type":"key","cmd":true,"name":"d"},{"t":11.0,"type":"mark","name":"split"},{"t":11.2,"type":"tap","key":"terminal-row-close-term-1"},{"t":12.0,"type":"mark","name":"confirm"}]}

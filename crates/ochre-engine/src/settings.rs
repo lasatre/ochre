@@ -30,6 +30,8 @@ pub struct Settings {
     pub follow_up: FollowUp,
     /// T3's Diffs settings.
     pub diffs: Diffs,
+    /// T3's `confirmTerminalClose`: ask before closing a terminal and stopping its process.
+    pub confirm_terminal_close: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +170,7 @@ impl Default for Settings {
             tool_calls: ToolCalls::ShowAll,
             follow_up: FollowUp::Steer,
             diffs: Diffs::default(),
+            confirm_terminal_close: true,
         }
     }
 }

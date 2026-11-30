@@ -344,6 +344,21 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                     })
                     .build(kit),
             ),
+            settings_row(
+                kit,
+                "Terminal close confirmation",
+                Some("Ask before closing terminals and stopping their running processes."),
+                switch_row(
+                    "Confirm terminal closing",
+                    state.settings.confirm_terminal_close,
+                    |state: &mut AppState| {
+                        state.settings.confirm_terminal_close =
+                            !state.settings.confirm_terminal_close;
+                        state.save_settings();
+                    },
+                )
+                .build(kit),
+            ),
         ],
     )
 }

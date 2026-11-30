@@ -19,6 +19,7 @@ mod settings_view;
 mod shelf;
 mod sidebar;
 mod terminal_view;
+mod terminals;
 mod theme;
 mod usage;
 mod view;

@@ -281,3 +281,23 @@ icon!(
     ARROW_RIGHT_LONG,
     r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#
 );
+
+// lucide square-split-horizontal, square-split-vertical, plus, square-terminal, square: T3's
+// terminal drawer.
+icon!(
+    SQUARE_SPLIT_HORIZONTAL,
+    r#"<path d="M8 19H5c-1 0-2-1-2-2V7c0-1 1-2 2-2h3"/><path d="M16 5h3c1 0 2 1 2 2v10c0 1-1 2-2 2h-3"/><path d="M12 4v16"/>"#
+);
+icon!(
+    SQUARE_SPLIT_VERTICAL,
+    r#"<path d="M5 8V5c0-1 1-2 2-2h10c1 0 2 1 2 2v3"/><path d="M19 16v3c0 1-1 2-2 2H7c-1 0-2-1-2-2v-3"/><path d="M4 12h16"/>"#
+);
+icon!(PLUS, r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#);
+icon!(
+    TERMINAL_SQUARE,
+    r#"<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>"#
+);
+icon!(
+    SQUARE,
+    r#"<rect width="18" height="18" x="3" y="3" rx="2"/>"#
+);
