@@ -2031,8 +2031,14 @@ fn composer(state: &AppState, kit: &Kit) -> El {
     }
     let input = TextArea::new(&state.composer)
         .label("Message")
-        .placeholder(if plan.is_some() {
+        .placeholder(if state.pending_approval().is_some() {
+            "Send feedback to decline this request"
+        } else if plan.is_some() {
             "Add feedback to refine the plan, or leave this blank to implement it"
+        } else if !state.any_provider_enabled() {
+            "Enable a provider in Settings to send a message"
+        } else if state.selected.is_none() && state.draft_project.is_none() {
+            "Choose a project above to start a thread"
         } else {
             "Ask anything. @ files, $ skills, / commands"
         })
@@ -2213,6 +2219,25 @@ fn stash_badge(state: &AppState, kit: &Kit) -> El {
 fn stash_menu(state: &AppState, kit: &Kit) -> El {
     let now = now_millis();
     let mut list = col().w_full().gap(1.0);
+    if state.memory.stash.is_empty() {
+        list = list.child(
+            col()
+                .w_full()
+                .padding(10.0)
+                .gap(2.0)
+                .child(
+                    text("Nothing stashed yet.")
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    text("Press Ctrl+S with a prompt in the composer to stash it.")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .wrap(),
+                ),
+        );
+    }
     for entry in &state.memory.stash {
         let (restore_id, delete_id) = (entry.id.clone(), entry.id.clone());
         list = list.child(

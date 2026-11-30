@@ -543,14 +543,20 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             thread_id,
             turn_id,
             item_id,
+            note,
         } => {
+            let text = if note.is_empty() {
+                CONTINUE_PROMPT.to_owned()
+            } else {
+                format!("{note}\n\n{CONTINUE_PROMPT}")
+            };
             let mut d2 = decide(
                 state,
                 &Command::SendMessage {
                     thread_id: thread_id.clone(),
                     turn_id: turn_id.clone(),
                     item_id: item_id.clone(),
-                    text: CONTINUE_PROMPT.into(),
+                    text,
                 },
                 now,
             )?;
@@ -990,10 +996,69 @@ pub fn recovery(state: &State, now: Millis) -> Vec<Command> {
                 thread_id: t.thread_id.clone(),
                 turn_id: TurnId::new(),
                 item_id: ItemId::new(),
+                note: restart_note(state, &t.id),
             });
         }
     }
     commands
+}
+
+/// T3's `RestartBackgroundNote`: the background work a restart cut off in `turn` (background
+/// shell commands and subagents still running), so the agent resumes what it still needs.
+fn restart_note(state: &State, turn: &TurnId) -> String {
+    let mut work: Vec<(&str, String)> = vec![];
+    for item in state.items.values().filter(|i| &i.turn_id == turn) {
+        let ItemKind::ToolCall {
+            name,
+            input,
+            output,
+            ..
+        } = &item.kind
+        else {
+            continue;
+        };
+        let text = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+        match name.as_str() {
+            "Bash" if input.get("run_in_background").and_then(|v| v.as_bool()) == Some(true) => {
+                let label = text("description")
+                    .or_else(|| text("command"))
+                    .unwrap_or_else(|| "background command".into());
+                work.push(("shell", label));
+            }
+            "Monitor" if output.is_none() => {
+                work.push((
+                    "monitor",
+                    text("description").unwrap_or_else(|| "background tool".into()),
+                ));
+            }
+            "Agent" | "Task" if output.is_none() => {
+                work.push((
+                    "subagent",
+                    text("description").unwrap_or_else(|| "subagent".into()),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if work.is_empty() {
+        return String::new();
+    }
+    let clip = |s: &str| {
+        let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if s.chars().count() > 160 {
+            format!("{}\u{2026}", s.chars().take(159).collect::<String>())
+        } else {
+            s
+        }
+    };
+    let mut note = "Note: Ochre restarted, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:".to_owned();
+    for (kind, label) in work.iter().take(10) {
+        note.push_str(&format!("\n- {kind}: {}", clip(label)));
+    }
+    if work.len() > 10 {
+        note.push_str(&format!("\n- and {} more", work.len() - 10));
+    }
+    note
 }
 
 /// Ends a turn and settles everything it left open: pending requests are declined and tool

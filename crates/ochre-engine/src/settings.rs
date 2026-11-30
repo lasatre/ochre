@@ -87,6 +87,9 @@ pub struct ProjectOverrides {
     pub auto_settle_after_days: Option<Option<u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_settle_keep_prs: Option<bool>,
+    /// T3's `newWorktreesStartFromOrigin`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_from_origin: Option<bool>,
 }
 
 impl ProjectOverrides {
@@ -401,6 +404,9 @@ impl Settings {
         }
         if let Some(v) = o.auto_settle_keep_prs {
             s.auto_settle_keep_prs = v;
+        }
+        if let Some(v) = o.start_from_origin {
+            s.new_worktrees_start_from_origin = v;
         }
         s.worktree_cleanup = self.cleanup_for(project_id);
         s

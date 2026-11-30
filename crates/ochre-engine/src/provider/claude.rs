@@ -45,7 +45,8 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     .collect();
     a.push(
         match config.permission_mode {
-            PermissionMode::Supervised => "manual",
+            // T3 maps approval-required to the SDK's `default`.
+            PermissionMode::Supervised => "default",
             PermissionMode::AcceptEdits => "acceptEdits",
             PermissionMode::FullAccess => "bypassPermissions",
             PermissionMode::Plan => "plan",
@@ -1368,6 +1369,6 @@ mod tests {
         );
         assert!(a.ends_with("--model haiku --resume s1"));
         c.permission_mode = PermissionMode::Supervised;
-        assert!(args(&c).join(" ").contains("--permission-mode manual"));
+        assert!(args(&c).join(" ").contains("--permission-mode default"));
     }
 }

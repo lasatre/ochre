@@ -722,9 +722,30 @@ impl AppState {
                             let room = 100usize.saturating_sub(self.pending.len());
                             if files.len() > room {
                                 files.truncate(room);
-                                self.error =
-                                    Some("You can attach up to 100 files per message.".into());
+                                self.error = Some(
+                                    "You can attach up to 100 files per message or question response."
+                                        .into(),
+                                );
                             }
+                            // T3's 80 MiB budget for a message's images.
+                            const IMAGES_MAX: u64 = 80 * 1024 * 1024;
+                            let mut images: u64 = self
+                                .pending
+                                .iter()
+                                .filter(|p| p.image())
+                                .map(|p| p.size)
+                                .sum();
+                            files.retain(|f| {
+                                if !f.image() {
+                                    return true;
+                                }
+                                if images + f.size > IMAGES_MAX {
+                                    self.error = Some("Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.".into());
+                                    return false;
+                                }
+                                images += f.size;
+                                true
+                            });
                             self.pending.append(&mut files)
                         }
                         Err(error) => self.error = Some(error),
@@ -1226,7 +1247,14 @@ impl AppState {
         self.load_draft();
         self.draft_project = Some(project_id);
         self.draft_base = None;
-        self.draft_start_from_origin = self.settings.new_worktrees_start_from_origin;
+        self.draft_start_from_origin = self.draft_project.as_ref().map_or(
+            self.settings.new_worktrees_start_from_origin,
+            |p| {
+                self.settings
+                    .for_project(p.as_str())
+                    .new_worktrees_start_from_origin
+            },
+        );
         self.draft_worktree_path = None;
         self.branch_picker = None;
         self.workspace_menu_open = false;
@@ -1490,6 +1518,22 @@ impl AppState {
 
     pub(crate) fn send_composer(&mut self) {
         self.send_composer_as(false);
+    }
+
+    /// The open thread's pending tool approval, which a typed message declines with feedback
+    /// (T3's composer while an approval waits).
+    pub(crate) fn pending_approval(&self) -> Option<RequestId> {
+        self.thread.as_ref()?.requests.iter().find_map(|r| {
+            (r.decision.is_none() && matches!(r.kind, ochre_core::RequestKind::ToolApproval { .. }))
+                .then(|| r.id.clone())
+        })
+    }
+
+    /// Whether any agent can start a thread (T3's "Enable a provider in Settings").
+    pub(crate) fn any_provider_enabled(&self) -> bool {
+        ProviderKind::SUPPORTED
+            .iter()
+            .any(|k| self.settings.provider(*k).enabled)
     }
 
     /// Where the composer's draft belongs: the open thread, or the new-thread draft's project.
@@ -1884,6 +1928,21 @@ impl AppState {
     }
 
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
+        // T3: a message typed while an approval waits declines it, with the message as feedback.
+        if let Some(request) = self.pending_approval() {
+            let text = self.composer.text.trim().to_owned();
+            if text.is_empty() {
+                return;
+            }
+            self.composer.replace_text("");
+            self.respond(
+                request,
+                RequestDecision::Deny {
+                    message: Some(text),
+                },
+            );
+            return;
+        }
         let typed = crate::commands::serialize(&self.composer);
         if (typed.trim().is_empty() && self.pending.is_empty()) || self.launching {
             return;
@@ -2463,6 +2522,9 @@ impl AppState {
         if after.auto_settle_keep_prs != before.auto_settle_keep_prs {
             o.auto_settle_keep_prs = Some(after.auto_settle_keep_prs);
         }
+        if after.new_worktrees_start_from_origin != before.new_worktrees_start_from_origin {
+            o.start_from_origin = Some(after.new_worktrees_start_from_origin);
+        }
         if o.is_empty() {
             self.settings.project_overrides.remove(p.as_str());
         }
@@ -2489,6 +2551,7 @@ impl AppState {
                 Scoped::SettleOnMerge => o.auto_settle_on_merge = None,
                 Scoped::SettleAfterDays => o.auto_settle_after_days = None,
                 Scoped::SettleKeepPrs => o.auto_settle_keep_prs = None,
+                Scoped::StartFromOrigin => o.start_from_origin = None,
             }
             if o.is_empty() {
                 self.settings.project_overrides.remove(p.as_str());

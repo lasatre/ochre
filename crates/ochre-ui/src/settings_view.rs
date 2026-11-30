@@ -211,6 +211,7 @@ pub(crate) enum Scoped {
     SettleOnMerge,
     SettleAfterDays,
     SettleKeepPrs,
+    StartFromOrigin,
 }
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
@@ -253,6 +254,7 @@ fn overridden(state: &AppState, project: &str, key: Scoped) -> bool {
         Scoped::SettleOnMerge => o.auto_settle_on_merge.is_some(),
         Scoped::SettleAfterDays => o.auto_settle_after_days.is_some(),
         Scoped::SettleKeepPrs => o.auto_settle_keep_prs.is_some(),
+        Scoped::StartFromOrigin => o.start_from_origin.is_some(),
     }
 }
 
@@ -1574,9 +1576,11 @@ fn worktrees_page(state: &AppState, kit: &Kit) -> El {
 }
 
 fn start_from_remote_row(state: &AppState, kit: &Kit) -> El {
-    let on = state.settings.new_worktrees_start_from_origin;
-    settings_row(
+    let on = state.scoped().new_worktrees_start_from_origin;
+    scoped_row(
+        state,
         kit,
+        Scoped::StartFromOrigin,
         "Start from remote",
         Some(
             "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
@@ -1585,9 +1589,9 @@ fn start_from_remote_row(state: &AppState, kit: &Kit) -> El {
             "Start new worktrees from remote by default",
             on,
             |state: &mut AppState| {
-                state.settings.new_worktrees_start_from_origin =
-                    !state.settings.new_worktrees_start_from_origin;
-                state.save_settings();
+                state.edit_scoped(|s| {
+                    s.new_worktrees_start_from_origin = !s.new_worktrees_start_from_origin
+                })
             },
         )
         .build(kit),

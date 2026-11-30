@@ -135,6 +135,9 @@ pub enum Command {
         thread_id: ThreadId,
         turn_id: TurnId,
         item_id: ItemId,
+        /// T3's note on background work the restart cancelled; empty when there was none.
+        #[serde(default)]
+        note: String,
     },
     /// After a restart: hand a queued turn that never started to the provider again.
     RequeueTurn {

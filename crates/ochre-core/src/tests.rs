@@ -891,3 +891,50 @@ fn answering_questions_and_pinning_wake_a_snoozed_thread() {
     let shelf = Shelf::default().snoozed(None, 5).pinned(0);
     assert_eq!(shelf.snooze, None, "pinning wakes it");
 }
+
+#[test]
+fn a_restart_names_the_background_work_it_cancelled() {
+    let (mut s, t) = setup();
+    run(
+        &mut s,
+        Command::RecordProviderSession {
+            thread_id: t.clone(),
+            session_id: "sess".into(),
+        },
+    );
+    let (turn, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: turn.clone(),
+        },
+    );
+    run(
+        &mut s,
+        Command::RecordItem {
+            item: Item {
+                id: ItemId::new(),
+                thread_id: t.clone(),
+                turn_id: turn.clone(),
+                kind: ItemKind::ToolCall {
+                    call_id: "c1".into(),
+                    name: "Bash".into(),
+                    input: serde_json::json!({ "command": "npm   run dev", "run_in_background": true }),
+                    output: Some("Command running in background".into()),
+                    is_error: false,
+                },
+                created_at: 2,
+            },
+        },
+    );
+    let plan = recovery(&s, 10);
+    let note = plan
+        .iter()
+        .find_map(|c| match c {
+            Command::ContinueAfterRestart { note, .. } => Some(note.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(note.starts_with("Note: Ochre restarted, and this background work was cancelled"));
+    assert!(note.ends_with("\n- shell: npm run dev"), "{note}");
+}
