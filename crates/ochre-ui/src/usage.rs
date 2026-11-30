@@ -4,6 +4,7 @@
 
 use chrono::{Local, TimeZone};
 use ochre_core::{ContextUsage, Millis, Thread};
+use ochre_engine::ThreadSummary;
 use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
@@ -134,38 +135,74 @@ fn context_row(context: &ContextUsage, kit: &Kit) -> El {
         .child(text(value).font(kit.ty.small_medium).color(value_color))
 }
 
-/// T3's banner after a usage limit: what reset is coming and how to continue.
-pub(crate) fn limit_banner(thread: &Thread, now: Millis, kit: &Kit) -> Option<El> {
+/// T3's `UsageLimitRecoveryBanner`: what reset is coming, and resuming or snoozing until it.
+pub(crate) fn limit_banner(summary: &ThreadSummary, now: Millis, kit: &Kit) -> Option<El> {
+    let thread = &summary.thread;
     let limit = thread.usage_limit.as_ref()?;
     let passed = limit.reset_at.is_some_and(|at| at <= now);
+    // The snooze the banner set: until the reset, which has not come yet.
+    let snoozed = !passed
+        && limit.reset_at.is_some()
+        && thread
+            .shelf
+            .snooze
+            .as_ref()
+            .is_some_and(|z| z.until == limit.reset_at);
+    let shown_at = match (
+        limit.reset_at,
+        thread.shelf.snooze.as_ref().and_then(|z| z.until),
+    ) {
+        (Some(reset), Some(until)) if limit.auto_resume && snoozed && until > reset => until,
+        (Some(reset), _) => reset,
+        (None, _) => 0,
+    };
     let description = match limit.reset_at {
         None => "Reset time unavailable; retry manually".to_owned(),
-        Some(at) if passed => format!("Reset {}", when(at, now)),
-        Some(at) if limit.auto_resume => format!("Resumes {}", when(at, now)),
-        Some(at) => format!("Resets {}", when(at, now)),
+        Some(_) if passed => format!("Reset {}", when(shown_at, now)),
+        Some(_) if limit.auto_resume => format!("Resumes {}", when(shown_at, now)),
+        Some(_) => format!("Resets {}", when(shown_at, now)),
     };
-    let action = |label: &'static str, key: &'static str, on: fn(&mut AppState)| {
-        text(label)
+    // T3 offers the buttons only while the thread can be scheduled.
+    let can_schedule = thread.shelf.settled_at.is_none()
+        && summary.pending_requests == 0
+        && limit.reset_at.is_some();
+    let action = |label: &'static str, key: &'static str, enabled: bool, on: fn(&mut AppState)| {
+        let mut t = text(label)
             .key(key)
             .role("button")
-            .focusable(true)
+            .label(label)
+            .focusable(enabled)
             .font(kit.ty.small_medium)
-            .color(kit.c.text_base)
-            .on_press(on)
+            .color(if enabled {
+                kit.c.text_base
+            } else {
+                kit.c.text_faint
+            });
+        if enabled {
+            t = t.on_press(on);
+        }
+        t
     };
     let mut actions = row().gap(12.0).center_y();
-    if passed {
-        actions = actions.child(action("Resume now", "limit-resume-now", |s| {
-            s.resume_after_limit()
-        }));
-    } else if limit.reset_at.is_some() {
+    if can_schedule {
         actions = actions.child(if limit.auto_resume {
-            action("Cancel auto-resume", "limit-cancel", |s| {
+            action("Cancel auto-resume", "limit-cancel", true, |s| {
                 s.set_auto_resume(false)
             })
+        } else if passed {
+            action("Resume now", "limit-resume-now", true, |s| {
+                s.resume_after_limit()
+            })
         } else {
-            action("Resume at reset", "limit-resume-at-reset", |s| {
+            action("Resume at reset", "limit-resume-at-reset", true, |s| {
                 s.set_auto_resume(true)
+            })
+        });
+        actions = actions.child(if snoozed {
+            action("Wake now", "limit-wake", true, |s| s.wake_selected())
+        } else {
+            action("Snooze until reset", "limit-snooze", !passed, |s| {
+                s.snooze_until_reset()
             })
         });
     }
@@ -197,6 +234,73 @@ pub(crate) fn limit_banner(thread: &Thread, now: Millis, kit: &Kit) -> Option<El
                     .truncate(),
             )
             .child(actions),
+    )
+}
+
+/// T3's lifecycle line for a snoozed thread ("Snoozed, 3h left" with Wake now) or one that
+/// woke ("Woke from snooze" with Dismiss). The usage-limit banner owns a snooze it set.
+pub(crate) fn snooze_line(summary: &ThreadSummary, now: Millis, kit: &Kit) -> Option<El> {
+    let thread = &summary.thread;
+    let snooze = thread.shelf.snooze.as_ref()?;
+    let limit_owned = thread
+        .usage_limit
+        .as_ref()
+        .is_some_and(|l| l.reset_at.is_some_and(|r| r > now) && snooze.until == l.reset_at);
+    let woke = crate::shelf::woke(summary, now);
+    if limit_owned && !woke {
+        return None;
+    }
+    let (label, button, key, on): (String, &str, &str, fn(&mut AppState)) = if woke {
+        (
+            "Woke from snooze".into(),
+            "Dismiss",
+            "snooze-dismiss",
+            |s| s.wake_selected(),
+        )
+    } else {
+        let left = crate::shelf::wake_label(snooze.until, now);
+        (
+            if left == "∞" {
+                "Snoozed".into()
+            } else {
+                format!("Snoozed, {left} left")
+            },
+            "Wake now",
+            "snooze-wake",
+            |s| s.wake_selected(),
+        )
+    };
+    Some(
+        row()
+            .key("snooze-line")
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .radius(kit.radius.lg)
+            .fill(kit.c.layer_01)
+            .border(1.0, kit.c.border_muted)
+            .child(glyph(&icons::CLOCK, 14.0, kit.c.icon_muted))
+            .child(
+                text(label)
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                text(button)
+                    .key(key)
+                    .role("button")
+                    .label(button)
+                    .focusable(true)
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_base)
+                    .on_press(on),
+            ),
     )
 }
 

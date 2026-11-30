@@ -594,6 +594,7 @@ impl Ochre {
                     if let Err(e) = self.dispatch(command).await {
                         tracing::debug!(error = %e, "dropped usage limit");
                     }
+                    self.arm_limit_recovery(&thread_id).await;
                     self.schedule_resume(&thread_id);
                     continue;
                 }
@@ -1402,6 +1403,32 @@ impl Ochre {
         .await?;
         self.schedule_resume(thread_id);
         Ok(())
+    }
+
+    /// T3's `UsageLimitRecoveryWorker` arming: with "Resume after usage limits" the thread
+    /// continues at reset, with "Snooze until limits reset" it sleeps until then. Not for an
+    /// archived or settled thread, one waiting on a request, or a reset over a day ago.
+    async fn arm_limit_recovery(&self, thread_id: &ThreadId) {
+        let settings = self.settings();
+        let now = provider::now_ms();
+        let Some(reset_at) = self.read(|s| {
+            let t = s.threads.get(thread_id)?;
+            let eligible = !t.archived
+                && t.shelf.settled_at.is_none()
+                && s.pending_requests(Some(thread_id)).next().is_none();
+            let reset = t.usage_limit.as_ref()?.reset_at?;
+            (eligible && now - reset <= 24 * 60 * 60 * 1000).then_some(reset)
+        }) else {
+            return;
+        };
+        if settings.auto_resume_limited {
+            let _ = self.set_auto_resume(thread_id, true).await;
+        }
+        if settings.snooze_limited && reset_at > now {
+            let _ = self
+                .shelve(thread_id, ShelfAction::Snooze(Some(reset_at)))
+                .await;
+        }
     }
 
     /// Sleeps until an armed thread's limit resets, then sends T3's continuation text.

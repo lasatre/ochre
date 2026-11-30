@@ -39,6 +39,10 @@ pub struct Settings {
     pub source_control: SourceControl,
     /// T3's worktree cleanup rules.
     pub worktree_cleanup: WorktreeCleanup,
+    /// T3's `autoResumeLimitedThreads`: a thread stopped by a usage limit continues at reset.
+    pub auto_resume_limited: bool,
+    /// T3's `snoozeLimitedThreads`: a thread stopped by a usage limit snoozes until reset.
+    pub snooze_limited: bool,
     /// T3's `projectSettingsOverrides`: per project id, the settings it sets for itself.
     pub project_overrides: BTreeMap<String, ProjectOverrides>,
 }
@@ -345,6 +349,8 @@ impl Default for Settings {
             confirm_terminal_close: true,
             source_control: SourceControl::default(),
             worktree_cleanup: WorktreeCleanup::default(),
+            auto_resume_limited: false,
+            snooze_limited: false,
             project_overrides: BTreeMap::new(),
         }
     }

@@ -46,6 +46,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .gap(24.0)
             .child(new_threads_section(state, kit, overlays))
             .child(chat_section(state, kit)),
+        "Threads" => threads_page(state, kit),
         "Appearance" => appearance_section(state, kit),
         "Diffs" => diffs_section(state, kit),
         "Source control" => source_control_section(state, kit, overlays),
@@ -124,8 +125,9 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 11] = [
+pub(crate) const PAGES: [&str; 12] = [
     "General",
+    "Threads",
     "Projects",
     "Appearance",
     "Diffs",
@@ -205,7 +207,13 @@ pub(crate) enum Scoped {
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
 /// this device only.
-const SCOPED_PAGES: [&str; 4] = ["General", "Projects", "Source control", "Worktrees"];
+const SCOPED_PAGES: [&str; 5] = [
+    "General",
+    "Threads",
+    "Projects",
+    "Source control",
+    "Worktrees",
+];
 
 thread_local! {
     /// A project is picked on a scoped page: rows it cannot override go inert.
@@ -1223,6 +1231,48 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
                 .child(text("seconds").font(kit.ty.small).color(kit.c.text_muted)),
         )],
     )
+}
+
+// ---- Threads (T3's /settings/threads) ----
+
+fn threads_page(state: &AppState, kit: &Kit) -> El {
+    col().w_full().gap(24.0).child(section(
+        kit,
+        "Usage limits",
+        "What happens when a provider's usage limit stops a thread.",
+        vec![
+            settings_row(
+                kit,
+                "Resume after usage limits",
+                Some("Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread."),
+                switch_row(
+                    "Resume after usage limits",
+                    state.settings.auto_resume_limited,
+                    |state: &mut AppState| {
+                        state.settings.auto_resume_limited = !state.settings.auto_resume_limited;
+                        state.save_settings();
+                    },
+                )
+                .build(kit)
+                .key("settings-auto-resume-limited"),
+            ),
+            settings_row(
+                kit,
+                "Snooze until limits reset",
+                Some("Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset."),
+                switch_row(
+                    "Snooze until limits reset",
+                    state.settings.snooze_limited,
+                    |state: &mut AppState| {
+                        state.settings.snooze_limited = !state.settings.snooze_limited;
+                        state.save_settings();
+                    },
+                )
+                .build(kit)
+                .key("settings-snooze-limited"),
+            ),
+        ],
+    ))
 }
 
 // ---- Worktrees (T3's WorktreesSettings and its cleanup rules) ----

@@ -1770,9 +1770,14 @@ fn composer(state: &AppState, kit: &Kit) -> El {
     }
     if let Some(thread) = &state.thread
         && !state.is_running()
-        && let Some(banner) = crate::usage::limit_banner(&thread.summary.thread, now, kit)
+        && let Some(banner) = crate::usage::limit_banner(&thread.summary, now, kit)
     {
         panel = panel.child(banner);
+    }
+    if let Some(thread) = &state.thread
+        && let Some(line) = crate::usage::snooze_line(&thread.summary, now, kit)
+    {
+        panel = panel.child(line);
     }
     let queued = state.queued();
     if !queued.is_empty() {

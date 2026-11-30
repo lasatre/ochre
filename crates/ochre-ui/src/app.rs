@@ -2639,6 +2639,38 @@ impl AppState {
     }
 
     /// T3's "Resume now" once the limit has reset.
+    /// T3's "Wake now" and "Dismiss" on the open thread's snooze.
+    pub(crate) fn wake_selected(&mut self) {
+        if let Some(id) = self.selected.clone() {
+            self.shelve(id, ochre_engine::ShelfAction::Wake);
+        }
+    }
+
+    /// T3's "Snooze until reset" on the usage-limit banner.
+    pub(crate) fn snooze_until_reset(&mut self) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let id = thread.summary.thread.id.clone();
+        match thread
+            .summary
+            .thread
+            .usage_limit
+            .as_ref()
+            .and_then(|l| l.reset_at)
+        {
+            Some(reset) if reset > crate::view::now_millis() => {
+                self.shelve(id, ochre_engine::ShelfAction::Snooze(Some(reset)))
+            }
+            _ => self.toast(
+                "Could not snooze thread",
+                Some("The reset time has passed. Retry the thread manually.".into()),
+                true,
+                ochre_engine::source_control::Cta::None,
+            ),
+        }
+    }
+
     pub(crate) fn resume_after_limit(&mut self) {
         let Some(thread_id) = self.selected.clone() else {
             return;
