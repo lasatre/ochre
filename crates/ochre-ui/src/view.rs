@@ -56,6 +56,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
     crate::branches::overlay(state, &kit, &mut overlays);
+    crate::actions::overlay(state, &kit, &mut overlays);
     crate::attachments::lightbox(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
     rune_kit::root(root, overlays)

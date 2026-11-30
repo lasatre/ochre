@@ -48,7 +48,13 @@ pub(crate) fn when(at: Millis, now: Millis) -> String {
 /// The thread details card: T3's floating card with the Workspace and branch rows and the
 /// Context row.
 pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
-    let branch = crate::branches::details_rows(state, kit);
+    // T3 lists the project's actions under the workspace row; without git they stand alone.
+    let actions = crate::actions::details_row(state, kit);
+    let branch = if state.is_git_folder() {
+        crate::branches::details_rows(state, kit, actions)
+    } else {
+        actions
+    };
     let context = thread.context.as_ref().map(|c| context_row(c, kit));
     if branch.is_none() && context.is_none() {
         return None;

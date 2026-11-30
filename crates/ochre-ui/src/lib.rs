@@ -1,5 +1,6 @@
 //! Ochre's native desktop interface. Engine work stays on Tokio; Rune owns only UI state.
 
+mod actions;
 mod app;
 mod attachments;
 mod branches;

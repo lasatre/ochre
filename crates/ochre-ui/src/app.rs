@@ -50,6 +50,11 @@ pub(crate) enum Incoming {
         thread_id: ThreadId,
         result: Result<ochre_engine::git::ReviewCommits, String>,
     },
+    /// A project's actions were saved; `close` closes the editor.
+    ActionsSaved {
+        result: Result<(), String>,
+        close: bool,
+    },
     Failed(String),
     RefsLoaded {
         scope: crate::branches::RefScope,
@@ -208,6 +213,8 @@ pub(crate) struct AppState {
     pub(crate) terminal_panes: crate::terminals::Panes,
     /// The terminal whose close is waiting on "Close terminal …?".
     pub(crate) terminal_close_confirm: Option<String>,
+    /// The thread details card's project actions (T3's project scripts).
+    pub(crate) actions: crate::actions::Actions,
     pub(crate) settings_open: bool,
     /// The settings sub-page shown (index into `settings_view::PAGES`).
     pub(crate) settings_page: usize,
@@ -335,6 +342,7 @@ impl AppState {
             terminal_layouts,
             terminal_panes: crate::terminals::Panes::default(),
             terminal_close_confirm: None,
+            actions: crate::actions::Actions::default(),
             settings_open: false,
             settings_page: 0,
             provider_status: BTreeMap::new(),
@@ -573,6 +581,13 @@ impl AppState {
                 Incoming::CommitsLoaded { thread_id, result } => {
                     changed = true;
                     self.commits_loaded(thread_id, result);
+                }
+                Incoming::ActionsSaved { result, close } => {
+                    changed = true;
+                    if result.is_ok() {
+                        refresh = true;
+                    }
+                    self.actions_saved(result, close);
                 }
                 Incoming::Failed(error) => {
                     changed = true;
@@ -903,6 +918,9 @@ impl AppState {
                 .replace_text(thread.summary.thread.model.as_deref().unwrap_or(""));
             self.picker_options = thread.summary.thread.model_options.clone();
         }
+        self.actions.menu_open = false;
+        self.refresh_project_file();
+        self.adopt_thread_terminals();
         if self.terminal_open {
             if self.terminal_layout().is_none_or(|l| l.count() == 0) {
                 self.terminal_open = false;
@@ -2506,6 +2524,9 @@ impl AppState {
             .focused()
             .is_some_and(|key| key.ends_with("terminal-input"));
         if terminal_focus && self.terminal_shortcut(event, tx) {
+            return true;
+        }
+        if self.action_shortcut(event, tx) {
             return true;
         }
         let ctrl_z = (event.mods.ctrl || event.mods.cmd)

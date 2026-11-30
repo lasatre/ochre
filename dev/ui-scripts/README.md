@@ -33,6 +33,9 @@ it (`split`: the list with Single and Side by side groups), then asks to close T
 `terminal-menu.json` types in a terminal on `THREAD_KEY`, drags across the first lines
 (`selected`; the coordinates fit `--size 1400x800`), right-clicks (`menu`, the tree's
 `popupMenu`) and picks Add to chat (`added`).
+`actions.json` needs a `t3.json` with scripts in `THREAD_KEY`'s project: it opens the actions
+menu (`menu`), imports the first script (`imported`), runs it (`ran`) and opens its editor
+with a captured shortcut (`editor`). Imports persist in the home, so reseed between runs.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;

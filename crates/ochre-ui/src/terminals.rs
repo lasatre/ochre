@@ -88,6 +88,21 @@ impl Layout {
         id
     }
 
+    /// A terminal opened elsewhere joins as a group of its own; the first one becomes active.
+    pub(crate) fn adopt(&mut self, terminal_id: &str) {
+        if self.ids().any(|t| t == terminal_id) {
+            return;
+        }
+        self.groups.push(Group {
+            id: self.group_id(terminal_id),
+            terminal_ids: vec![terminal_id.to_owned()],
+            split: Split::Horizontal,
+        });
+        if self.active.is_empty() {
+            self.active = terminal_id.to_owned();
+        }
+    }
+
     /// "Split Terminal": a new pane after the active one in its group, up to four. With no
     /// terminal yet it is "New Terminal".
     pub(crate) fn split(&mut self, split: Split) -> Option<String> {
@@ -382,6 +397,47 @@ impl AppState {
         }
     }
 
+    /// A new terminal in the layout for a project action, active.
+    pub(crate) fn add_terminal_for_action(&mut self) -> String {
+        let mut id = String::new();
+        self.edit_layout(|l| id = l.add());
+        id
+    }
+
+    /// Terminals the engine opened on its own (the setup action, an agent's run) join the
+    /// layout, each in a group of its own.
+    pub(crate) fn adopt_thread_terminals(&mut self) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        let live: Vec<String> = self
+            .ochre
+            .terminal_ids(&thread_id)
+            .into_iter()
+            .filter(|id| {
+                self.ochre
+                    .terminal(&thread_id, id)
+                    .is_some_and(|t| t.exit_status().is_none())
+            })
+            .collect();
+        let missing: Vec<String> = live
+            .into_iter()
+            .filter(|id| {
+                !self
+                    .terminal_layout()
+                    .is_some_and(|l| l.ids().any(|t| t == id))
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.edit_layout(|l| {
+            for id in missing {
+                l.adopt(&id);
+            }
+        });
+    }
+
     /// New output, or the shell exited: T3 closes a terminal whose shell exited.
     pub(crate) fn terminal_updated(
         &mut self,
@@ -389,12 +445,20 @@ impl AppState {
         terminal_id: &str,
         tx: &mut Tx,
     ) {
-        if self.selected.as_ref() != Some(thread_id)
-            || !self
+        if self.selected.as_ref() != Some(thread_id) {
+            return;
+        }
+        if !self
+            .terminal_layout()
+            .is_some_and(|l| l.ids().any(|t| t == terminal_id))
+        {
+            self.adopt_thread_terminals();
+            if !self
                 .terminal_layout()
                 .is_some_and(|l| l.ids().any(|t| t == terminal_id))
-        {
-            return;
+            {
+                return;
+            }
         }
         let exited = self
             .pane_terminal(terminal_id)

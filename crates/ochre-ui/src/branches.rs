@@ -597,7 +597,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
 }
 
 /// The thread details card's Workspace and Version Control rows for a started thread.
-pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
+pub(crate) fn details_rows(state: &AppState, kit: &Kit, actions: Option<El>) -> Option<El> {
     let thread = &state.thread.as_ref()?.summary.thread;
     if !state.is_git_folder() {
         return None;
@@ -656,6 +656,7 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
                             .min_w(0.0),
                     ),
             )
+            .children(actions)
             .child(el().w_full().h(1.0).my(4.0).fill(kit.c.border_muted))
             .child(
                 card_row("details-branch")
