@@ -114,7 +114,7 @@ pub fn list() -> Value {
             json!({
                 "name": name,
                 "description": description,
-                "delivery": ["poll", "push"],
+                "delivery": ["poll", "push", "webhook"],
                 "inputSchema": input_schema(),
                 "payloadSchema": payload_schema(name),
             })

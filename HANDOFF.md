@@ -157,3 +157,8 @@ save plan `update_settings` runs, `materialize` for sessions). The UI's `mcp_ser
 `{ "secret": v }` and `{ "stored": true, "as": old }`; agents get T3's `mcp_server_update`.
 1Password waits on T3's feature flag; `request_secret` moved to 3.5, where thread agents get
 Ochre's MCP.
+
+**3.3 (MCP events) is done**: `ochre-engine` `milestones.rs` (hub and derivation), `ochre-mcp`
+`events.rs` (list, poll, SSE stream) and `webhooks.rs` (subscribe, challenge, signing, retries,
+SSRF guard); `ochre mcp`'s bridge is concurrent now. When 3.8 adds PR watches, publish T3's
+`pr.watch_wake` from the same feeder.

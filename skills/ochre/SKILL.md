@@ -34,6 +34,15 @@ is running.
    `thread_rollback` undoes a turn and every later one (files and the agent's memory of them);
    ask the user before using it. `thread_fork` starts a new thread from a turn, sharing the files.
 
+## Events instead of polling
+
+Ochre serves the MCP Events extension (`io.modelcontextprotocol/events`): `thread.run_settled`,
+`thread.needs_input` and `thread.input_resolved`, filtered by `projectIds` or `threadIds`. Poll
+them with `events/poll`, hold `events/stream` open, or have them POSTed to an HTTPS endpoint
+with `events/subscribe` (signed Standard Webhooks, leases up to an hour, refresh before
+`refreshBefore`; the latest 1,000 are kept in memory). For a local receiver, start Ochre with
+`OCHRE_MCP_WEBHOOK_ALLOWED_HOSTS=localhost,127.0.0.1`.
+
 ## CLI equivalents
 
 ```sh

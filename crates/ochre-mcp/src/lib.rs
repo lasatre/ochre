@@ -5,6 +5,7 @@
 pub mod client;
 pub mod events;
 pub mod tools;
+pub mod webhooks;
 
 use axum::extract::State as AxState;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -65,6 +66,8 @@ pub async fn handle(ochre: &Ochre, msg: &Value) -> Option<Value> {
         "ping" => Ok(json!({})),
         "events/list" => Ok(events::list()),
         "events/poll" => events::poll(ochre, &msg["params"]),
+        "events/subscribe" => webhooks::subscribe(ochre, &msg["params"]).await,
+        "events/unsubscribe" => webhooks::unsubscribe(&msg["params"]),
         // Only as the single message of a POST, which answers with a stream.
         "events/stream" => Err(
             json!({ "code": -32600, "message": "events/stream must be sent alone in a POST that accepts text/event-stream" }),
