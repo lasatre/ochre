@@ -323,9 +323,13 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_rollback",
-            "Undo a turn and every later one: restores the files and rewinds the agent's conversation. Ask the user first.",
+            "Undo a turn and every later one: rewinds the agent's conversation and, with restore_files (default true), the files too, which needs the thread's own worktree that no other thread uses. Ask the user first.",
             false,
-            json!({ "thread_id": thread, "turn_id": { "type": "string", "description": "The first turn to undo" } }),
+            json!({
+                "thread_id": thread,
+                "turn_id": { "type": "string", "description": "The first turn to undo" },
+                "restore_files": { "type": "boolean", "description": "Also restore the files (T3's Revert files too); false keeps them (Revert and keep changes)" }
+            }),
             &["thread_id", "turn_id"],
         ),
         tool(
@@ -783,6 +787,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .rollback(
                     &str_arg(args, "thread_id")?.into(),
                     &str_arg(args, "turn_id")?.into(),
+                    args["restore_files"].as_bool().unwrap_or(true),
                 )
                 .await?;
             json!({ "ok": true })

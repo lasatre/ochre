@@ -295,6 +295,8 @@ pub(crate) struct AppState {
     pub(crate) browse: Option<Browse>,
     pub(crate) launching: bool,
     pub(crate) error: Option<String>,
+    /// The rolled-back turn's prompt, back in the composer once the rewind lands.
+    pub(crate) rollback_prompt: Option<String>,
     pub(crate) rollback_confirm: Option<TurnId>,
     pub(crate) rollback_in_flight: Option<TurnId>,
     pub(crate) rollback_error: Option<String>,
@@ -460,6 +462,7 @@ impl AppState {
             browse: None,
             launching: false,
             error: None,
+            rollback_prompt: None,
             rollback_confirm: None,
             rollback_in_flight: None,
             rollback_error: None,
@@ -757,6 +760,10 @@ impl AppState {
                         Ok(()) => {
                             self.rollback_confirm = None;
                             self.rollback_error = None;
+                            // T3: the prompt returns to the composer.
+                            if let Some(prompt) = self.rollback_prompt.take() {
+                                self.composer.replace_text(&prompt);
+                            }
                         }
                         Err(error) => {
                             self.rollback_confirm = Some(turn_id);
@@ -1988,16 +1995,38 @@ impl AppState {
     pub(crate) fn can_rollback(&self, turn_id: &TurnId) -> bool {
         self.rollback_in_flight.is_none()
             && !self.is_running()
-            && self.thread.as_ref().is_some_and(|thread| {
-                thread
-                    .turns
-                    .iter()
-                    .any(|turn| &turn.id == turn_id && turn.checkpoint_before.is_some())
-            })
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.turns.iter().any(|turn| &turn.id == turn_id))
+    }
+
+    /// Whether "Revert files too" can restore the turn's files: a checkpoint, and the
+    /// thread's own worktree (T3's isolated restore).
+    pub(crate) fn can_restore_files(&self, turn_id: &TurnId) -> bool {
+        self.thread.as_ref().is_some_and(|thread| {
+            thread
+                .turns
+                .iter()
+                .any(|turn| &turn.id == turn_id && turn.checkpoint_before.is_some())
+                && self.ochre.restore_isolated(&thread.summary.thread.id)
+        })
     }
 
     pub(crate) fn request_rollback(&mut self, turn_id: TurnId) {
+        if self.is_running() {
+            self.error = Some("Interrupt the current turn before reverting checkpoints.".into());
+            return;
+        }
         if self.can_rollback(&turn_id) {
+            self.rollback_prompt = self.thread.as_ref().and_then(|t| {
+                t.items.iter().find_map(|i| match &i.kind {
+                    ochre_core::ItemKind::UserMessage { text, .. } if i.turn_id == turn_id => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+            });
             self.rollback_confirm = Some(turn_id);
             self.rollback_error = None;
         }
@@ -2010,7 +2039,7 @@ impl AppState {
         }
     }
 
-    pub(crate) fn rollback(&mut self) {
+    pub(crate) fn rollback(&mut self, restore_files: bool) {
         let Some(thread_id) = self.selected.clone() else {
             return;
         };
@@ -2027,7 +2056,7 @@ impl AppState {
         let wake = self.wake.clone();
         let _operation = self.rt.spawn(async move {
             let result = ochre
-                .rollback(&thread_id, &turn_id)
+                .rollback(&thread_id, &turn_id, restore_files)
                 .await
                 .map_err(|error| error.to_string());
             if sender

@@ -266,6 +266,9 @@ enum ThreadCmd {
     Rollback {
         thread: String,
         turn: String,
+        /// Leave the files as they are (T3's "Revert and keep changes").
+        #[arg(long)]
+        keep_changes: bool,
     },
     /// Files changed by the thread, or by one turn; or T3's git sources with --source.
     Diff {
@@ -524,10 +527,14 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
-        Cmd::Thread(ThreadCmd::Rollback { thread, turn }) => (
+        Cmd::Thread(ThreadCmd::Rollback {
+            thread,
+            turn,
+            keep_changes,
+        }) => (
             call(
                 "thread_rollback",
-                json!({ "thread_id": thread, "turn_id": turn }),
+                json!({ "thread_id": thread, "turn_id": turn, "restore_files": !keep_changes }),
             )
             .await?,
             None,

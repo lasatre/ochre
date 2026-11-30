@@ -1960,21 +1960,79 @@ impl Ochre {
     /// Puts the workspace and the agent's conversation back to how they were right before
     /// `turn_id`, and removes that turn and every later one. Refused before any file changes when
     /// the provider cannot rewind its conversation to that point (docs/internals/03_providers.md).
-    pub async fn rollback(&self, thread_id: &ThreadId, turn_id: &TurnId) -> Result<(), OchreError> {
+    /// T3's "Edit from here": rewinds the conversation to before `turn_id`, and with
+    /// `restore_files` ("Revert files too") its files as well, which needs the thread's own
+    /// worktree; "Revert and keep changes" leaves files as they are.
+    /// T3's `isCheckpointRestoreIsolated`: file restore only touches the thread's own
+    /// worktree, which no other thread (archived ones included) works in or around.
+    pub fn restore_isolated(&self, thread_id: &ThreadId) -> bool {
+        self.read(|s| {
+            let Some(own) = s
+                .threads
+                .get(thread_id)
+                .and_then(|t| t.worktree.as_ref())
+                .map(|w| w.path.clone())
+            else {
+                return false;
+            };
+            let key = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+            let mine = key(&own);
+            let overlaps = |other: &str| {
+                let o = key(other);
+                o == mine
+                    || o.starts_with(&format!("{mine}/"))
+                    || mine.starts_with(&format!("{o}/"))
+            };
+            !s.threads
+                .values()
+                .filter(|t| &t.id != thread_id)
+                .any(|t| match &t.worktree {
+                    Some(w) => overlaps(&w.path),
+                    None => s
+                        .projects
+                        .get(&t.project_id)
+                        .is_some_and(|p| overlaps(&p.root)),
+                })
+        })
+    }
+
+    pub async fn rollback(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+        restore_files: bool,
+    ) -> Result<(), OchreError> {
         let command = Command::RollbackThread {
             thread_id: thread_id.clone(),
             turn_id: turn_id.clone(),
         };
+        if !restore_files {
+            self.read(|s| -> Result<(), CommandError> {
+                let t = s
+                    .threads
+                    .get(thread_id)
+                    .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+                if !provider::capabilities(t.provider).rollback {
+                    return Err(CommandError::Invalid(
+                        "This provider does not support reverting conversation history. Start a new thread instead.".into(),
+                    ));
+                }
+                decide(s, &command, 0).map(|_| ())
+            })?;
+            return self.dispatch(command).await;
+        }
+        if !self.restore_isolated(thread_id) {
+            return Err(CommandError::Invalid(SHARED_WORKSPACE_RESTORE.into()).into());
+        }
         let (root, checkpoint) = self.read(|s| -> Result<_, CommandError> {
             let t = s
                 .threads
                 .get(thread_id)
                 .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
             if !provider::capabilities(t.provider).rollback {
-                return Err(CommandError::Invalid(format!(
-                    "{} cannot rewind its conversation",
-                    t.provider.label()
-                )));
+                return Err(CommandError::Invalid(
+                    "This provider does not support reverting conversation history. Start a new thread instead.".into(),
+                ));
             }
             decide(s, &command, 0)?;
             let checkpoint = s
@@ -2369,6 +2427,9 @@ pub fn ready_plan(s: &State, t: &Thread) -> Option<String> {
 
 /// T3's continuation after a usage limit resets.
 pub const RESUME_PROMPT: &str = "Continue where you left off.";
+
+/// T3's `SHARED_WORKSPACE_RESTORE_MESSAGE`.
+pub const SHARED_WORKSPACE_RESTORE: &str = "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
 
 /// T3's implementation prompt (`PLAN_IMPLEMENTATION_PROMPT_PREFIX`).
 pub const IMPLEMENT_PLAN_PREFIX: &str = "PLEASE IMPLEMENT THIS PLAN:\n";

@@ -222,6 +222,10 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         return;
     }
     let in_flight = state.rollback_in_flight.is_some();
+    let can_restore = state
+        .rollback_confirm
+        .as_ref()
+        .is_some_and(|t| state.can_restore_files(t));
     let actions = row()
         .w_full()
         .padding(16.0)
@@ -235,23 +239,28 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .build(kit),
         )
         .child(
-            Button::new(if in_flight {
-                "Restoring files…"
-            } else {
-                "Undo and restore files"
-            })
-            .variant(if in_flight {
-                ButtonVariant::Loading
-            } else {
-                ButtonVariant::Danger
-            })
-            .disabled(in_flight)
-            .on_press(|state: &mut AppState| state.rollback())
-            .build(kit),
+            Button::new("Revert files too")
+                .variant(ButtonVariant::Danger)
+                .disabled(in_flight || !can_restore)
+                .on_press(|state: &mut AppState| state.rollback(true))
+                .build(kit)
+                .key("rollback-restore-files"),
+        )
+        .child(
+            Button::new("Revert and keep changes")
+                .variant(if in_flight {
+                    ButtonVariant::Loading
+                } else {
+                    ButtonVariant::Submit
+                })
+                .disabled(in_flight)
+                .on_press(|state: &mut AppState| state.rollback(false))
+                .build(kit)
+                .key("rollback-keep-changes"),
         );
     Dialog::new("rollback", "Edit from here?")
         .description(
-            "Rewind chat and workspace files to before this message. This removes this turn and every later turn, and also undoes your own edits.",
+            "Rewind chat to before this message. Your prompt and attachments return to the composer. \u{201c}Revert files too\u{201d} also undoes your own edits.",
         )
         .width(440.0)
         .fit()

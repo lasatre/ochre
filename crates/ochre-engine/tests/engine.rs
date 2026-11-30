@@ -539,7 +539,7 @@ async fn interrupt_stops_a_running_turn() {
 }
 
 #[tokio::test]
-async fn rollback_restores_files_and_resumes_at_the_previous_turn() {
+async fn rollback_keeps_shared_files_and_resumes_at_the_previous_turn() {
     let e = env().await;
     let (thread, _) = e.launch("first").await;
     let first = e.settled(&thread).await;
@@ -554,10 +554,18 @@ async fn rollback_restores_files_and_resumes_at_the_previous_turn() {
     let second = e.settled(&thread).await;
     assert!(e.repo.join("later.txt").exists());
 
-    e.ochre.rollback(&thread, &second.id).await.unwrap();
+    // T3 restores files only in the thread's own worktree; the project folder keeps them.
+    let shared = e.ochre.rollback(&thread, &second.id, true).await;
     assert!(
-        !e.repo.join("later.txt").exists(),
-        "the file the undone turn wrote is gone"
+        shared
+            .unwrap_err()
+            .to_string()
+            .contains("File restore requires an isolated worktree")
+    );
+    e.ochre.rollback(&thread, &second.id, false).await.unwrap();
+    assert!(
+        e.repo.join("later.txt").exists(),
+        "Revert and keep changes leaves the files"
     );
     assert_eq!(e.ochre.read_thread(&thread).unwrap().turns.len(), 1);
 
@@ -1285,4 +1293,25 @@ async fn projects_pin_archive_take_icons_and_override_settings() {
         e.ochre.settings().default_permission_mode,
         PermissionMode::Supervised
     );
+}
+
+#[tokio::test]
+async fn revert_files_too_restores_the_threads_own_worktree() {
+    let e = env().await;
+    let (thread, path) = worktree_thread(&e).await;
+    e.send(&thread, "first").await;
+    e.ochre.send(&thread, "write:later.txt").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let second = e.settled(&thread).await;
+    let file = Path::new(&path).join("later.txt");
+    assert!(file.exists());
+    assert!(e.ochre.restore_isolated(&thread));
+    e.ochre.rollback(&thread, &second.id, true).await.unwrap();
+    assert!(!file.exists(), "the file the undone turn wrote is gone");
 }
