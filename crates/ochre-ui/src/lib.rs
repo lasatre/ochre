@@ -8,6 +8,7 @@ mod commands;
 mod composer_memory;
 mod diff_sources;
 mod diff_view;
+mod files;
 mod find;
 mod folders;
 mod fuzzy;

@@ -320,3 +320,9 @@ icon!(
     DOWNLOAD,
     r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>"#
 );
+
+// lucide code-xml: the file viewer's "Show markdown source".
+icon!(
+    CODE,
+    r#"<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>"#
+);

@@ -55,6 +55,13 @@ pub(crate) enum Incoming {
         result: Result<(), String>,
         close: bool,
     },
+    FileRead {
+        path: String,
+        result: Result<ochre_engine::workspace::ReadFile, String>,
+    },
+    TreeLoaded {
+        files: Vec<String>,
+    },
     Failed(String),
     RefsLoaded {
         scope: crate::branches::RefScope,
@@ -153,6 +160,8 @@ pub(crate) struct AppState {
     pub(crate) sidebar_hidden: bool,
     /// The right panel shows T3's "Open a surface" launcher (when no diff fills it).
     pub(crate) surfaces_open: bool,
+    /// The right panel's tabs: Diff, Files and open files (T3's right panel).
+    pub(crate) files: crate::files::Files,
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
     pub(crate) project_scope: Option<ProjectId>,
     pub(crate) ochre: Ochre,
@@ -300,6 +309,7 @@ impl AppState {
             forward: Vec::new(),
             sidebar_hidden: false,
             surfaces_open: false,
+            files: crate::files::Files::default(),
             project_scope: None,
             ochre,
             rt,
@@ -581,6 +591,14 @@ impl AppState {
                 Incoming::CommitsLoaded { thread_id, result } => {
                     changed = true;
                     self.commits_loaded(thread_id, result);
+                }
+                Incoming::FileRead { path, result } => {
+                    changed = true;
+                    self.file_read(path, result);
+                }
+                Incoming::TreeLoaded { files } => {
+                    changed = true;
+                    self.tree_loaded(files);
                 }
                 Incoming::ActionsSaved { result, close } => {
                     changed = true;
@@ -896,6 +914,7 @@ impl AppState {
             .as_ref()
             .and_then(|id| self.ochre.read_thread(id));
         self.diff_panel = None;
+        self.files = crate::files::Files::default();
         self.terminal_panes = crate::terminals::Panes::default();
         self.terminal_close_confirm = None;
         self.error = None;
@@ -950,6 +969,7 @@ impl AppState {
         self.workspace_menu_open = false;
         self.sync_refs(false);
         self.diff_panel = None;
+        self.files = crate::files::Files::default();
         self.terminal_panes = crate::terminals::Panes::default();
         self.error = None;
         self.rollback_confirm = None;
@@ -1818,9 +1838,8 @@ impl AppState {
     /// The header's right-panel button: closes whatever fills the panel, else opens the
     /// surface launcher.
     pub(crate) fn toggle_right_panel(&mut self) {
-        if self.diff_panel.is_some() || self.surfaces_open {
-            self.diff_panel = None;
-            self.surfaces_open = false;
+        if self.right_panel_open() || self.surfaces_open {
+            self.close_right_panel();
         } else {
             self.surfaces_open = true;
         }

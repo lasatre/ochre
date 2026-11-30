@@ -44,8 +44,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         root.child(main_area(state, &kit))
     };
     if !state.settings_open {
-        if state.diff_panel.is_some() {
-            root = root.child(diff_view::diff_panel(state, &kit, &mut overlays));
+        if state.right_panel_open() {
+            root = root.child(crate::files::right_panel(state, &kit, &mut overlays));
         } else if state.surfaces_open {
             root = root.child(surface_launcher(state, &kit));
         }
@@ -138,17 +138,19 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
             .pb(8.0),
     );
     let terminal = surface(&icons::TERMINAL, "Terminal", 'T');
+    let files = surface(&icons::FOLDER, "Files", 'F');
     let diff = surface(&icons::DIFF, "Diff", 'D');
     if has_thread {
         list = list
             .child(
                 terminal.on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_terminal(tx)),
             )
+            .child(files.on_press(|state: &mut AppState| state.open_files_tab()))
             .child(
                 diff.on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_diff_panel(tx)),
             );
     } else {
-        list = list.child(terminal).child(diff);
+        list = list.child(terminal).child(files).child(diff);
     }
     col()
         .key("surface-launcher")
@@ -169,6 +171,10 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
                 }
                 Key::Text(c) if c.eq_ignore_ascii_case("d") => {
                     state.toggle_diff_panel(tx);
+                    true
+                }
+                Key::Text(c) if c.eq_ignore_ascii_case("f") => {
+                    state.open_files_tab();
                     true
                 }
                 _ => false,

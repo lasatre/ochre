@@ -1704,6 +1704,14 @@ impl Ochre {
         self.inner.files.search(root, query, kind, limit)
     }
 
+    /// The folder's whole file index (for the Files tree) and whether it was cut short.
+    pub fn workspace_entries(
+        &self,
+        root: &std::path::Path,
+    ) -> (Arc<Vec<crate::workspace::Entry>>, bool) {
+        self.inner.files.entries(root)
+    }
+
     /// Builds the folder's file index again on the next search.
     pub fn refresh_files(&self, root: &std::path::Path) {
         self.inner.files.invalidate(root);

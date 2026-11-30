@@ -1,0 +1,827 @@
+//! T3's right panel tabs (`RightPanelTabs.tsx`) with its Files tree (`FileBrowserPanel.tsx`) and
+//! read-only file viewer (`FilePreviewPanel.tsx`): files open beside the chat from quick open,
+//! the tree, and `@` mentions.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use ochre_engine::workspace::{EntryKind, ReadFile};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Span, SurfaceFit, TextEdit, Tx, col, el, row, text};
+use rune_kit::markdown::Markdown;
+use rune_kit::{FileNode, FileTree, Kit, Menu, MenuItem, TextInput, Tree, TreeItem, TreeModel};
+
+use crate::app::{AppState, Incoming};
+use crate::icons;
+use crate::view::glyph;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Diff,
+    Files,
+    File(String),
+}
+
+impl Tab {
+    fn id(&self) -> String {
+        match self {
+            Tab::Diff => "diff".into(),
+            Tab::Files => "files".into(),
+            Tab::File(path) => format!("file:{path}"),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Tab::Diff => "Diff".into(),
+            Tab::Files => "Files".into(),
+            Tab::File(path) => path.rsplit('/').next().unwrap_or(path).to_owned(),
+        }
+    }
+}
+
+pub(crate) enum FileLoad {
+    Loading,
+    Text(Rc<ReadFile>),
+    Image(PathBuf),
+    Failed(String),
+}
+
+pub(crate) struct FileView {
+    pub(crate) load: FileLoad,
+    pub(crate) wrap: bool,
+    /// Markdown shows rendered (T3's default) or as source.
+    pub(crate) rendered: bool,
+    /// 1-based line to show and mark.
+    pub(crate) reveal: Option<usize>,
+}
+
+#[derive(Default)]
+pub(crate) struct Files {
+    pub(crate) tabs: Vec<Tab>,
+    pub(crate) active: usize,
+    pub(crate) views: HashMap<String, FileView>,
+    pub(crate) tree: Option<TreeModel<FileNode<()>>>,
+    pub(crate) tree_query: TextEdit,
+    pub(crate) add_menu: bool,
+    pub(crate) hover: Option<String>,
+    pub(crate) copied: Option<String>,
+}
+
+const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff"];
+
+fn extension(path: &str) -> String {
+    path.rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn is_markdown(path: &str) -> bool {
+    matches!(extension(path).as_str(), "md" | "mdx" | "markdown")
+}
+
+/// The highlighter's language for a file name.
+fn language(path: &str) -> Option<&'static str> {
+    Some(match extension(path).as_str() {
+        "rs" => "rust",
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "tsx",
+        "js" | "mjs" | "cjs" | "jsx" => "javascript",
+        "py" => "python",
+        "go" => "go",
+        "json" | "jsonc" => "json",
+        "toml" => "toml",
+        "yaml" | "yml" => "yaml",
+        "md" | "mdx" => "markdown",
+        "sh" | "bash" | "zsh" => "bash",
+        "ps1" => "powershell",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "hpp" => "cpp",
+        "cs" => "csharp",
+        "java" => "java",
+        "kt" => "kotlin",
+        "swift" => "swift",
+        "rb" => "ruby",
+        "php" => "php",
+        "css" | "scss" => "css",
+        "html" | "htm" => "html",
+        "sql" => "sql",
+        "lua" => "lua",
+        _ => return None,
+    })
+}
+
+impl AppState {
+    pub(crate) fn right_panel_open(&self) -> bool {
+        !self.files.tabs.is_empty()
+    }
+
+    /// Shows a tab, adding it after the active one when it is new.
+    pub(crate) fn show_tab(&mut self, tab: Tab) {
+        self.surfaces_open = false;
+        self.files.add_menu = false;
+        if let Some(at) = self.files.tabs.iter().position(|t| *t == tab) {
+            self.files.active = at;
+            return;
+        }
+        let at = if self.files.tabs.is_empty() {
+            0
+        } else {
+            (self.files.active + 1).min(self.files.tabs.len())
+        };
+        self.files.tabs.insert(at, tab);
+        self.files.active = at;
+    }
+
+    pub(crate) fn close_tab(&mut self, index: usize) {
+        if index >= self.files.tabs.len() {
+            return;
+        }
+        let tab = self.files.tabs.remove(index);
+        match &tab {
+            Tab::Diff => self.diff_panel = None,
+            Tab::File(path) => {
+                self.files.views.remove(path);
+            }
+            Tab::Files => {}
+        }
+        if self.files.active >= index && self.files.active > 0 {
+            self.files.active -= 1;
+        }
+        self.files.active = self
+            .files
+            .active
+            .min(self.files.tabs.len().saturating_sub(1));
+    }
+
+    /// Drops the Diff tab once the diff panel went away elsewhere.
+    pub(crate) fn sync_diff_tab(&mut self) {
+        if self.diff_panel.is_none()
+            && let Some(at) = self.files.tabs.iter().position(|t| *t == Tab::Diff)
+        {
+            self.close_tab(at);
+        }
+    }
+
+    pub(crate) fn close_right_panel(&mut self) {
+        self.files = Files::default();
+        self.diff_panel = None;
+        self.surfaces_open = false;
+    }
+
+    pub(crate) fn active_tab(&self) -> Option<&Tab> {
+        self.files.tabs.get(self.files.active)
+    }
+
+    fn workspace(&self) -> Option<PathBuf> {
+        self.ochre
+            .workspace_root(self.selected.as_ref(), self.draft_project.as_ref())
+    }
+
+    /// T3's `openFile`: a tab for the file, at `line` when given.
+    pub(crate) fn open_file(&mut self, path: &str, line: Option<usize>) {
+        let Some(root) = self.workspace() else {
+            return;
+        };
+        let path = path.trim_start_matches("./").to_owned();
+        self.show_tab(Tab::File(path.clone()));
+        if let Some(view) = self.files.views.get_mut(&path) {
+            view.reveal = line;
+            return;
+        }
+        let image = IMAGE_EXTENSIONS.contains(&extension(&path).as_str());
+        self.files.views.insert(
+            path.clone(),
+            FileView {
+                load: if image {
+                    FileLoad::Image(root.join(&path))
+                } else {
+                    FileLoad::Loading
+                },
+                wrap: true,
+                rendered: true,
+                reveal: line,
+            },
+        );
+        if image {
+            return;
+        }
+        self.spawn_message(async move {
+            let read = path.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                ochre_engine::workspace::read_file(&root, &read).map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            Incoming::FileRead { path, result }
+        });
+    }
+
+    pub(crate) fn file_read(&mut self, path: String, result: Result<ReadFile, String>) {
+        if let Some(view) = self.files.views.get_mut(&path) {
+            view.load = match result {
+                Ok(file) => FileLoad::Text(Rc::new(file)),
+                Err(error) => FileLoad::Failed(error),
+            };
+        }
+    }
+
+    /// T3's Files surface: the workspace's tree.
+    pub(crate) fn open_files_tab(&mut self) {
+        self.show_tab(Tab::Files);
+        if self.files.tree.is_none() {
+            self.load_tree();
+        }
+    }
+
+    fn load_tree(&mut self) {
+        let Some(root) = self.workspace() else {
+            return;
+        };
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let files = tokio::task::spawn_blocking(move || {
+                ochre.refresh_files(&root);
+                let (entries, _) = ochre.workspace_entries(&root);
+                entries
+                    .iter()
+                    .filter(|e| e.kind == EntryKind::File)
+                    .map(|e| e.path.clone())
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            Incoming::TreeLoaded { files }
+        });
+    }
+
+    pub(crate) fn tree_loaded(&mut self, files: Vec<String>) {
+        let tree = FileTree::new().build(files.into_iter().map(|p| (p, ())));
+        self.files.tree = Some(tree);
+        self.filter_tree();
+    }
+
+    fn filter_tree(&mut self) {
+        let query = self.files.tree_query.text.trim().to_lowercase();
+        if let Some(tree) = &mut self.files.tree {
+            if query.is_empty() {
+                tree.clear_filter();
+            } else {
+                tree.filter(|n| n.path.to_lowercase().contains(&query));
+            }
+        }
+    }
+}
+
+/// The right panel: T3's tab strip over the active surface.
+pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    let mut strip = row()
+        .key("right-panel-tabs")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(4.0)
+        .center_y();
+    for (index, tab) in state.files.tabs.iter().enumerate() {
+        let id = tab.id();
+        let active = index == state.files.active;
+        let hovered = state.files.hover.as_deref() == Some(id.as_str());
+        let title = tab.title();
+        let tab_icon: &'static rune::Icon = match tab {
+            Tab::Diff => &icons::DIFF,
+            Tab::Files => &icons::FOLDER,
+            Tab::File(path) => rune_kit::file_icon(path),
+        };
+        let hover_id = id.clone();
+        strip = strip.child(
+            row()
+                .key(format!("right-tab-{id}"))
+                .role("tab")
+                .label(title.clone())
+                .help(match tab {
+                    Tab::File(path) => path.clone(),
+                    _ => title.clone(),
+                })
+                .checked(active)
+                .focusable(true)
+                .h(24.0)
+                .max_w(144.0)
+                .shrink()
+                .min_w(0.0)
+                .pl(6.0)
+                .pr(8.0)
+                .gap(2.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .fill(if active {
+                    kit.c.layer_02
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(kit.c.layer_02.alpha(0.6))
+                .on_hover(move |state: &mut AppState| {
+                    state.files.hover = Some(hover_id.clone());
+                })
+                .on_press(move |state: &mut AppState| {
+                    state.files.active = index;
+                    state.files.add_menu = false;
+                })
+                .child(
+                    el().key(format!("right-tab-close-{id}"))
+                        .role("button")
+                        .label(format!("Close {title}"))
+                        .size(16.0, 16.0)
+                        .center()
+                        .radius(kit.radius.sm)
+                        .on_press(move |state: &mut AppState| state.close_tab(index))
+                        .child(glyph(
+                            if hovered || active {
+                                &icons::CLOSE
+                            } else {
+                                tab_icon
+                            },
+                            12.0,
+                            if active {
+                                kit.c.text_base
+                            } else {
+                                kit.c.text_muted
+                            },
+                        )),
+                )
+                .child(
+                    text(title)
+                        .font(kit.ty.small)
+                        .color(if active {
+                            kit.c.text_base
+                        } else {
+                            kit.c.text_muted
+                        })
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        );
+    }
+    strip = strip.child(add_menu(state, kit, overlays));
+    let header = row()
+        .w_full()
+        .h(44.0)
+        .pl(8.0)
+        .pr(8.0)
+        .gap(4.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+        .on_hover_change(|state: &mut AppState, inside: bool, _tx: &mut Tx| {
+            if !inside {
+                state.files.hover = None;
+            }
+        })
+        .child(strip)
+        .child(
+            el().key("right-panel-close")
+                .role("button")
+                .label("Close panel")
+                .help("Close panel")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .center()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(|state: &mut AppState| state.close_right_panel())
+                .child(glyph(&icons::CLOSE, 14.0, kit.c.icon_muted)),
+        );
+    let body = match state.active_tab() {
+        Some(Tab::Diff) => crate::diff_view::diff_panel(state, kit, overlays),
+        Some(Tab::Files) => files_surface(state, kit),
+        Some(Tab::File(path)) => file_surface(state, path, kit),
+        None => el(),
+    };
+    col()
+        .key("right-panel")
+        .w(560.0)
+        .h_full()
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(kit.c.bg_base)
+        .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
+        .child(header)
+        .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body))
+}
+
+/// T3's "Add panel surface" menu, with Ochre's surfaces.
+fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    let has_thread = state.thread.is_some();
+    Menu::new("right-panel-add")
+        .label("Add panel surface")
+        .trigger(
+            el().key("right-panel-add-trigger")
+                .role("button")
+                .label("Add panel surface")
+                .help("Add panel surface")
+                .focusable(true)
+                .size(24.0, 24.0)
+                .center()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(|state: &mut AppState| state.files.add_menu = !state.files.add_menu)
+                .child(glyph(&icons::PLUS, 14.0, kit.c.icon_muted)),
+        )
+        .open(state.files.add_menu)
+        .on_close(|state: &mut AppState| state.files.add_menu = false)
+        .item(
+            MenuItem::new("Terminal")
+                .key("add-surface-terminal")
+                .icon(&icons::TERMINAL_SQUARE)
+                .shortcut("T")
+                .disabled(!has_thread)
+                .on_select_tx(|state: &mut AppState, tx: &mut Tx| {
+                    state.files.add_menu = false;
+                    if !state.terminal_open {
+                        state.toggle_terminal(tx);
+                    }
+                }),
+        )
+        .item(
+            MenuItem::new("Files")
+                .key("add-surface-files")
+                .icon(&icons::FOLDER)
+                .shortcut("F")
+                .on_select(|state: &mut AppState| state.open_files_tab()),
+        )
+        .item(
+            MenuItem::new("Diff")
+                .key("add-surface-diff")
+                .icon(&icons::DIFF)
+                .shortcut("D")
+                .disabled(!has_thread)
+                .on_select_tx(|state: &mut AppState, tx: &mut Tx| {
+                    if state.diff_panel.is_none() {
+                        state.open_diff(None, None, tx);
+                    } else {
+                        state.show_tab(Tab::Diff);
+                    }
+                }),
+        )
+        .build(kit, overlays)
+}
+
+fn subheader(kit: &Kit) -> El {
+    row()
+        .w_full()
+        .h(40.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+}
+
+fn action(
+    key: String,
+    icon: &'static rune::Icon,
+    label: String,
+    kit: &Kit,
+    on: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(kit.radius.md)
+        .hover(kit.c.hover)
+        .on_press_tx(on)
+        .child(glyph(icon, 14.0, kit.c.icon_muted))
+}
+
+fn centered(message: String, kit: &Kit) -> El {
+    col().w_full().grow(1.0).center().padding(20.0).child(
+        text(message)
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .wrap(),
+    )
+}
+
+/// T3's Files surface: refresh, "Search files", and the tree.
+fn files_surface(state: &AppState, kit: &Kit) -> El {
+    let header = subheader(kit)
+        .px(8.0)
+        .gap(4.0)
+        .child(action(
+            "files-refresh".into(),
+            &icons::REFRESH,
+            "Refresh files".into(),
+            kit,
+            |state, _| state.load_tree(),
+        ))
+        .child(
+            TextInput::new(&state.files.tree_query)
+                .label(format!(
+                    "Search {} files",
+                    state
+                        .thread
+                        .as_ref()
+                        .and_then(|t| state
+                            .projects
+                            .iter()
+                            .find(|p| p.id == t.summary.thread.project_id))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default()
+                ))
+                .placeholder("Search files")
+                .plain()
+                .width(None)
+                .on_edit(|state: &mut AppState| &mut state.files.tree_query)
+                .on_change(|state: &mut AppState, _tx: &mut Tx| state.filter_tree())
+                .build(kit)
+                .key("files-search")
+                .grow(1.0),
+        );
+    let body = match &state.files.tree {
+        None => centered("Loading files…".into(), kit),
+        Some(tree) if tree.is_empty() => centered("No matching files.".into(), kit),
+        Some(_) => Tree::new(
+            |state: &AppState| state.files.tree.as_ref().expect("loaded tree"),
+            |state: &mut AppState| state.files.tree.as_mut().expect("loaded tree"),
+            |n: &FileNode<()>| n.name.as_str(),
+        )
+        .name("Files")
+        .row(TreeItem::file)
+        .scroll_bar(true)
+        .on_open(|state: &mut AppState, id: &str, _tx: &mut Tx| {
+            let is_file = state
+                .files
+                .tree
+                .as_ref()
+                .and_then(|t| t.get(id))
+                .is_some_and(|n| !n.dir);
+            if is_file {
+                state.open_file(id, None);
+            }
+        })
+        .build(state, kit)
+        .grow(1.0)
+        .min_h(0.0),
+    };
+    col()
+        .key("files-surface")
+        .w_full()
+        .h_full()
+        .child(header)
+        .child(body)
+}
+
+/// T3's file preview: the path, the view toggles, then the file.
+fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
+    let Some(view) = state.files.views.get(path) else {
+        return el();
+    };
+    let project = state
+        .thread
+        .as_ref()
+        .and_then(|t| {
+            state
+                .projects
+                .iter()
+                .find(|p| p.id == t.summary.thread.project_id)
+        })
+        .map(|p| p.name.clone())
+        .unwrap_or_default();
+    let mut crumbs = row()
+        .key("file-breadcrumbs")
+        .role("navigation")
+        .label("File path")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .center_y();
+    let parts: Vec<&str> = std::iter::once(project.as_str())
+        .chain(path.split('/'))
+        .filter(|p| !p.is_empty())
+        .collect();
+    for (i, part) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        if i > 0 {
+            crumbs = crumbs.child(glyph(&icons::CHEVRON_RIGHT, 14.0, kit.c.text_faint));
+        }
+        crumbs = crumbs.child(
+            text((*part).to_owned())
+                .font(kit.ty.small)
+                .color(if last {
+                    kit.c.text_base
+                } else {
+                    kit.c.text_muted
+                })
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        );
+    }
+    let mut header = subheader(kit).child(crumbs);
+    let markdown = is_markdown(path);
+    if let FileLoad::Text(file) = &view.load {
+        let p = path.to_owned();
+        if markdown {
+            let p = p.clone();
+            header = header.child(action(
+                "file-rendered".into(),
+                if view.rendered {
+                    &icons::CODE
+                } else {
+                    &icons::EYE
+                },
+                if view.rendered {
+                    "Show markdown source".into()
+                } else {
+                    "Show rendered markdown".into()
+                },
+                kit,
+                move |state, _| {
+                    if let Some(v) = state.files.views.get_mut(&p) {
+                        v.rendered = !v.rendered;
+                    }
+                },
+            ));
+        }
+        let wrap_path = p.clone();
+        header = header.child(action(
+            "file-wrap".into(),
+            &icons::TEXT_WRAP,
+            if view.wrap {
+                "Disable word wrap".into()
+            } else {
+                "Enable word wrap".into()
+            },
+            kit,
+            move |state, _| {
+                if let Some(v) = state.files.views.get_mut(&wrap_path) {
+                    v.wrap = !v.wrap;
+                }
+            },
+        ));
+        let contents = file.contents.clone();
+        let copied = state.files.copied.as_deref() == Some(path);
+        header = header.child(action(
+            "file-copy".into(),
+            if copied { &icons::CHECK } else { &icons::COPY },
+            if copied {
+                "Copied".into()
+            } else {
+                "Copy contents".into()
+            },
+            kit,
+            move |state, tx| {
+                tx.copy(contents.clone());
+                state.files.copied = Some(p.clone());
+            },
+        ));
+    }
+    let body = match &view.load {
+        FileLoad::Loading => centered("Loading file".into(), kit),
+        FileLoad::Failed(error) => centered(error.clone(), kit),
+        FileLoad::Image(full) => {
+            let pixels = state.thumbs.get(full, 2000);
+            col()
+                .key("file-image")
+                .w_full()
+                .grow(1.0)
+                .padding(16.0)
+                .center()
+                .child(el().w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fit))
+        }
+        FileLoad::Text(file) if markdown && view.rendered => col()
+            .key("file-markdown")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(
+                col().w_full().padding(16.0).child(
+                    Markdown::new(&file.contents)
+                        .selectable(true)
+                        .wrap_anywhere(true)
+                        .build(kit),
+                ),
+            ),
+        FileLoad::Text(file) => source(file.clone(), path, view, kit),
+    };
+    let notice = match &view.load {
+        FileLoad::Text(file) if file.truncated => Some(
+            text(format!(
+                "Preview limited to the first 1 MB of a {} byte file.",
+                file.byte_length
+            ))
+            .key("file-truncated")
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .w_full()
+            .px(12.0)
+            .py(6.0)
+            .fill(kit.c.layer_01)
+            .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted),
+        ),
+        _ => None,
+    };
+    col()
+        .key(format!("file-surface-{path}"))
+        .w_full()
+        .h_full()
+        .child(header)
+        .children(notice)
+        .child(body)
+}
+
+/// The file's lines with numbers and highlighting, windowed so a long file stays cheap.
+fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
+    let lines: Rc<Vec<(usize, usize)>> = Rc::new({
+        let mut at = 0;
+        let text = file.contents.as_str();
+        let mut out: Vec<(usize, usize)> = text
+            .split_inclusive('\n')
+            .map(|line| {
+                let start = at;
+                at += line.len();
+                (start, start + line.trim_end_matches(['\n', '\r']).len())
+            })
+            .collect();
+        if out.is_empty() {
+            out.push((0, 0));
+        }
+        out
+    });
+    let highlights: Rc<[rune_kit::syntax::Highlight]> =
+        rune_kit::syntax::highlight(language(path), &file.contents);
+    let theme = rune_kit::syntax::SyntaxTheme::from_kit(kit);
+    let digits = lines.len().to_string().len().max(3) as f32;
+    let (number_w, wrap, reveal) = (digits * 8.0 + 16.0, view.wrap, view.reveal);
+    let (text_base, muted, mark) = (
+        kit.c.text_base,
+        kit.c.text_faint,
+        kit.c.warning.fg.alpha(0.12),
+    );
+    let mono = kit.ty.mono;
+    let key_path = path.to_owned();
+    let rows = col()
+        .key("file-lines")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            lines.len(),
+            mono.line_px(),
+            move |_: &AppState, i| format!("{key_path}:{}", i + 1).into(),
+            move |_: &AppState, i| {
+                let (start, end) = lines[i];
+                let code = &file.contents[start..end];
+                let spans: Vec<Span> = theme.spans(
+                    &highlights
+                        .iter()
+                        .filter(|(r, _)| r.start < end && r.end > start)
+                        .map(|(r, p)| (r.start.max(start) - start..r.end.min(end) - start, *p))
+                        .collect::<Vec<_>>(),
+                    0,
+                );
+                let line = text(code.to_owned())
+                    .font(mono)
+                    .color(text_base)
+                    .spans(spans)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0);
+                row()
+                    .w_full()
+                    .fill(if reveal == Some(i + 1) {
+                        mark
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .child(
+                        row()
+                            .w(number_w)
+                            .pr(12.0)
+                            .justify_end()
+                            .child(text((i + 1).to_string()).font(mono).color(muted)),
+                    )
+                    .child(if wrap { line.wrap() } else { line.nowrap() })
+            },
+        );
+    let viewport = col()
+        .key(format!("file-source-{path}"))
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .py(8.0)
+        .scroll(ScrollSpec::default());
+    // Long lines scroll sideways when they do not wrap.
+    let viewport = if view.wrap {
+        viewport
+    } else {
+        viewport.scroll_xy()
+    };
+    viewport.child(rows)
+}

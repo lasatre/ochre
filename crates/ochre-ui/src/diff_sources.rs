@@ -144,6 +144,7 @@ impl AppState {
     pub(crate) fn toggle_diff_panel(&mut self, tx: &mut Tx) {
         if self.diff_panel.is_some() {
             self.diff_panel = None;
+            self.sync_diff_tab();
             return;
         }
         self.open_diff(None, None, tx);
@@ -176,6 +177,7 @@ impl AppState {
             source = DiffSource::LatestTurn;
         }
         self.diff_sources.insert(thread_id.clone(), source.clone());
+        self.show_tab(crate::files::Tab::Diff);
         self.diff_panel = Some(DiffPanel {
             thread_id,
             source,
@@ -208,10 +210,6 @@ impl AppState {
         if base_changed {
             self.load_commits();
         }
-    }
-
-    pub(crate) fn close_diff_panel(&mut self) {
-        self.diff_panel = None;
     }
 
     /// T3's Refresh: the git sources read the folder again.
@@ -583,6 +581,7 @@ impl AppState {
                 && matches!(&panel.source, DiffSource::Turn(turn) if turn_ids.contains(turn))
         }) {
             self.diff_panel = None;
+            self.sync_diff_tab();
         }
     }
 

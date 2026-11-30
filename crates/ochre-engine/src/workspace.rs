@@ -118,6 +118,11 @@ impl Indexes {
             .remove(root);
     }
 
+    /// Every indexed file and folder, and whether the index was cut at [`MAX_ENTRIES`].
+    pub(crate) fn entries(&self, root: &Path) -> (Arc<Vec<Entry>>, bool) {
+        self.get(root)
+    }
+
     pub(crate) fn search(
         &self,
         root: &Path,

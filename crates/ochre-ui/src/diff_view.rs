@@ -476,19 +476,13 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
 
     col()
         .key("diff-panel")
-        .w(PANEL_WIDTH)
+        .w_full()
         .h_full()
-        .shrink()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(kit.c.bg_base)
-        .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
         .child(header)
         .child(body)
 }
-
-/// T3's `DiffPanelShell` inline width: `w-[42vw] min-w-[360px] max-w-[560px]`, at its cap.
-const PANEL_WIDTH: f32 = 560.0;
 
 /// T3's diff header (`DiffPanel.tsx` `headerRow`): the scope menu, a commit's sha or the
 /// head → base comparison on the left; totals and the view toggles on the right.
@@ -645,8 +639,7 @@ fn panel_header(
             state.diff_ignore_whitespace(),
             kit,
             |state: &mut AppState, tx| state.toggle_diff_whitespace(tx),
-        ))
-        .child(panel_close(kit));
+        ));
 
     row()
         .w_full()
@@ -986,19 +979,6 @@ fn centered_message(message: &'static str, kit: &Kit) -> El {
         .center()
         .padding(20.0)
         .child(text(message).font(kit.ty.small).color(kit.c.text_muted))
-}
-
-fn panel_close(kit: &Kit) -> El {
-    el().role("button")
-        .label("Close diff panel")
-        .help("Close diff panel")
-        .size(28.0, 28.0)
-        .center()
-        .radius(kit.radius.md)
-        .hover(kit.c.hover)
-        .focusable(true)
-        .on_press(|state: &mut AppState| state.close_diff_panel())
-        .child(rune::icon(&icons::CLOSE, 14.0).color(kit.c.icon_muted))
 }
 
 #[cfg(test)]
