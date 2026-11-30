@@ -346,6 +346,61 @@ pub(crate) fn serialize(edit: &rune::TextEdit) -> String {
     out
 }
 
+/// Puts `text` in the composer with T3's file links and terminal context blocks as chips again,
+/// as a draft, the stash or an edited message held them.
+pub(crate) fn restore(edit: &mut rune::TextEdit, text: &str) {
+    edit.replace_text(text);
+    let mut chips: Vec<(std::ops::Range<usize>, String, String)> = Vec::new();
+    let (open, close) = ("<terminal_context>\n- ", "</terminal_context>");
+    let mut at = 0;
+    while let Some(found) = text[at..].find(open) {
+        let start = at + found;
+        let Some(len) = text[start..].find(close) else {
+            break;
+        };
+        let end = start + len + close.len();
+        let block = &text[start..end];
+        let label = block[open.len()..]
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(':')
+            .to_owned();
+        chips.push((start..end, block.to_owned(), label));
+        at = end;
+    }
+    let mut at = 0;
+    while let Some(found) = text[at..].find("](./") {
+        let mid = at + found;
+        let close_at = text[mid..].find(')').map(|n| mid + n);
+        let open_at = text[..mid].rfind('[');
+        at = mid + 4;
+        let (Some(open_at), Some(close_at)) = (open_at, close_at) else {
+            continue;
+        };
+        let raw = &text[open_at + 1..mid];
+        if raw.contains(['\n', ']']) || chips.iter().any(|(r, _, _)| r.contains(&open_at)) {
+            continue;
+        }
+        let label = raw
+            .replace("&#91;", "[")
+            .replace("&#93;", "]")
+            .replace(['\\'], "");
+        chips.push((
+            open_at..close_at + 1,
+            text[open_at..close_at + 1].to_owned(),
+            label,
+        ));
+        at = close_at + 1;
+    }
+    chips.sort_by_key(|(r, _, _)| std::cmp::Reverse(r.start));
+    for (range, id, label) in chips {
+        edit.replace_with_pill(range, id, &label);
+    }
+    let end = edit.text.len();
+    edit.set_caret(end);
+}
+
 /// A chip's icon: a terminal for terminal context, else the linked file's.
 pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
     if id.starts_with("<terminal_context>") {
@@ -460,6 +515,23 @@ mod tests {
             "look at [main.rs](./src/main.rs) please"
         );
         assert!(super::chip_icon("[main.rs](./src/main.rs)").is_some());
+    }
+
+    #[test]
+    fn restored_text_gets_its_chips_back() {
+        let mut edit = rune::TextEdit::default();
+        let sent = "see [main.rs](./src/main.rs) and
+<terminal_context>
+- Terminal 1 line 2:
+  ok
+</terminal_context> now";
+        super::restore(&mut edit, sent);
+        assert_eq!(
+            edit.text,
+            "see main.rs and
+Terminal 1 line 2 now"
+        );
+        assert_eq!(super::serialize(&edit), sent);
     }
 
     #[test]

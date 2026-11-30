@@ -25,6 +25,7 @@ pub(crate) enum View {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteAction {
     NewThread,
+    SearchContents,
     ToggleTerminal,
     ToggleDiff,
     ToggleSettings,
@@ -130,6 +131,17 @@ fn actions(state: &AppState) -> Vec<Row> {
             )
             .keywords("go to file open file file picker find file quick open")
             .shortcut("Ctrl+P"),
+        );
+    }
+    if state.thread.is_some() || state.draft_project.is_some() {
+        list.push(
+            row_of(
+                "Search project contents",
+                Glyph::Icon(&icons::SEARCH),
+                Target::Action(PaletteAction::SearchContents),
+            )
+            .keywords("search project find in files grep content search text search")
+            .shortcut("Ctrl+Shift+F"),
         );
     }
     if !state.projects.is_empty() {

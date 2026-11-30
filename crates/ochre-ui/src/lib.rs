@@ -17,6 +17,7 @@ mod labels;
 mod model_picker;
 mod palette;
 mod plan_card;
+mod search;
 mod settings_view;
 mod shelf;
 mod sidebar;

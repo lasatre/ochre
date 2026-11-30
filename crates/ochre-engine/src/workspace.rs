@@ -502,6 +502,165 @@ pub fn read_file(root: &Path, relative: &str) -> Result<ReadFile, ReadError> {
     })
 }
 
+/// T3's `projects.searchContents` options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContentMatch {
+    pub path: String,
+    /// 1-based.
+    pub line_number: usize,
+    /// At most 512 characters.
+    pub line_content: String,
+    /// Byte ranges of the matches in `line_content`.
+    pub match_ranges: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ContentSearch {
+    pub matches: Vec<ContentMatch>,
+    pub truncated: bool,
+    /// The pattern is not a valid regular expression.
+    pub regex_error: bool,
+}
+
+/// T3's `PROJECT_SEARCH_CONTENTS_MAX_LIMIT`.
+pub const MAX_CONTENT_MATCHES: usize = 500;
+const MAX_LINE_CHARS: usize = 512;
+
+/// Searches file contents as T3's fallback does (`git grep --untracked -I -n`, at most 100
+/// matches a file), with git's own colour marks giving the match ranges.
+pub fn search_contents(root: &Path, query: &str, options: ContentOptions) -> ContentSearch {
+    if query.is_empty() {
+        return ContentSearch::default();
+    }
+    let in_repo = std::process::Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let mut args: Vec<&str> = vec![
+        "-c",
+        "core.quotepath=off",
+        "-c",
+        "color.grep.match=bold red",
+        "grep",
+        "--color=always",
+        "-I",
+        "-n",
+        "-z",
+        "-m",
+        "100",
+    ];
+    args.push(if in_repo { "--untracked" } else { "--no-index" });
+    args.push(if options.regex { "-E" } else { "-F" });
+    if !options.case_sensitive {
+        args.push("-i");
+    }
+    if options.whole_word {
+        args.push("-w");
+    }
+    args.extend(["-e", query, "--", "."]);
+    let Ok(out) = std::process::Command::new("git")
+        .args(&args)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .output()
+    else {
+        return ContentSearch::default();
+    };
+    // 1 is "no match"; 128 or more is a bad pattern or another failure.
+    if out.status.code().is_some_and(|c| c > 1) {
+        return ContentSearch {
+            regex_error: options.regex,
+            ..ContentSearch::default()
+        };
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    for line in text.lines() {
+        let mut fields = line.splitn(3, '\0');
+        let (Some(path), Some(number), Some(content)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if matches.len() == MAX_CONTENT_MATCHES {
+            truncated = true;
+            break;
+        }
+        let path = strip_escapes(path);
+        let Ok(line_number) = strip_escapes(number).trim().parse::<usize>() else {
+            continue;
+        };
+        let (line_content, match_ranges) = marked_ranges(content);
+        matches.push(ContentMatch {
+            path: path.trim_start_matches("./").to_owned(),
+            line_number,
+            line_content,
+            match_ranges,
+        });
+    }
+    ContentSearch {
+        matches,
+        truncated,
+        regex_error: false,
+    }
+}
+
+fn strip_escapes(text: &str) -> String {
+    marked_ranges(text).0
+}
+
+/// Drops ANSI colour codes, returning the plain text (cut to 512 characters) and the ranges
+/// git coloured as matches (between its bold-red mark and the reset after it).
+fn marked_ranges(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut plain = String::new();
+    let mut ranges = Vec::new();
+    let mut open: Option<usize> = None;
+    let mut chars = text.chars().peekable();
+    let mut count = 0;
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            let mut code = String::new();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+                code.push(c);
+            }
+            if code.contains("31") {
+                open = Some(plain.len());
+            } else if let Some(start) = open.take()
+                && plain.len() > start
+            {
+                ranges.push((start, plain.len()));
+            }
+            continue;
+        }
+        if count == MAX_LINE_CHARS {
+            break;
+        }
+        plain.push(c);
+        count += 1;
+    }
+    if let Some(start) = open
+        && plain.len() > start
+    {
+        ranges.push((start, plain.len()));
+    }
+    (plain, ranges)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,6 +732,50 @@ mod tests {
         assert_eq!(ignored.len(), 1);
         assert_eq!(ignored[0].path, "target");
         assert_eq!(ignored[0].kind, EntryKind::Directory);
+    }
+
+    #[test]
+    fn content_search_finds_lines_and_marks_matches() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .output()
+            .expect("git");
+        std::fs::write(
+            root.join("a.rs"),
+            "fn main() {}
+let Main = main;
+",
+        )
+        .expect("write");
+        let found = search_contents(root, "main", ContentOptions::default());
+        let lines: Vec<(usize, &str)> = found
+            .matches
+            .iter()
+            .map(|m| (m.line_number, m.line_content.as_str()))
+            .collect();
+        assert_eq!(lines, [(1, "fn main() {}"), (2, "let Main = main;")]);
+        assert_eq!(found.matches[1].match_ranges, [(4, 8), (11, 15)]);
+        let exact = search_contents(
+            root,
+            "Main",
+            ContentOptions {
+                case_sensitive: true,
+                ..ContentOptions::default()
+            },
+        );
+        assert_eq!(exact.matches.len(), 1);
+        let bad = search_contents(
+            root,
+            "(",
+            ContentOptions {
+                regex: true,
+                ..ContentOptions::default()
+            },
+        );
+        assert!(bad.regex_error);
     }
 
     #[test]

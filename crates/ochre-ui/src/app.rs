@@ -70,6 +70,10 @@ pub(crate) enum Incoming {
         query: String,
         entries: Vec<ochre_engine::workspace::Entry>,
     },
+    ContentFound {
+        key: (String, ochre_engine::workspace::ContentOptions),
+        result: ochre_engine::workspace::ContentSearch,
+    },
     Failed(String),
     RefsLoaded {
         scope: crate::branches::RefScope,
@@ -172,6 +176,8 @@ pub(crate) struct AppState {
     pub(crate) files: crate::files::Files,
     /// Quick open's latest results: the query and the paths found.
     pub(crate) file_search: Option<(String, Vec<String>)>,
+    /// T3's project content search dialog, while open.
+    pub(crate) project_search: Option<crate::search::ProjectSearch>,
     /// The composer's `@` menu: the query searched and what it found.
     pub(crate) mention_search: Option<(String, Vec<ochre_engine::workspace::Entry>)>,
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
@@ -324,6 +330,7 @@ impl AppState {
             files: crate::files::Files::default(),
             file_search: None,
             mention_search: None,
+            project_search: None,
             project_scope: None,
             ochre,
             rt,
@@ -575,7 +582,7 @@ impl AppState {
                         }
                         Err(error) => {
                             if self.composer.text.is_empty() {
-                                self.composer.replace_text(prompt);
+                                crate::commands::restore(&mut self.composer, &prompt);
                             }
                             self.error = Some(error);
                         }
@@ -608,7 +615,16 @@ impl AppState {
                 }
                 Incoming::FileRead { path, result } => {
                     changed = true;
-                    self.file_read(path, result);
+                    let reveal = self.files.views.get(&path).and_then(|v| v.reveal);
+                    self.file_read(path.clone(), result);
+                    // A match opened before its file loaded: show its line now.
+                    if let Some(line) = reveal {
+                        tx.scroll_into_view(format!("{path}:{line}"));
+                    }
+                }
+                Incoming::ContentFound { key, result } => {
+                    changed = true;
+                    self.content_found(key, result);
                 }
                 Incoming::MentionsFound { query, entries } => {
                     changed = true;
@@ -1261,7 +1277,7 @@ impl AppState {
             .draft_key()
             .map(|key| self.memory.draft(&key))
             .unwrap_or_default();
-        self.composer.replace_text(text);
+        crate::commands::restore(&mut self.composer, &text);
         self.history = None;
         self.stash_open = false;
     }
@@ -1325,7 +1341,7 @@ impl AppState {
         let Some((next, recalled)) = crate::composer_memory::step(&entries, position, up) else {
             return false;
         };
-        self.composer.replace_text(&recalled);
+        crate::commands::restore(&mut self.composer, &recalled);
         self.history = next.map(|p| (p, recalled));
         true
     }
@@ -1525,7 +1541,7 @@ impl AppState {
     pub(crate) fn restore_stashed(&mut self, id: &str) {
         if let Some(entry) = self.memory.take_stashed(id) {
             let text = crate::composer_memory::restored(&self.composer.text, &entry.prompt);
-            self.composer.replace_text(text);
+            crate::commands::restore(&mut self.composer, &text);
             self.composer_changed();
         }
         self.stash_open = false;
@@ -1684,7 +1700,7 @@ impl AppState {
             return;
         }
         let Some(project_id) = self.draft_project.clone() else {
-            self.composer.replace_text(prompt);
+            crate::commands::restore(&mut self.composer, &prompt);
             return;
         };
         self.launching = true;
@@ -2558,6 +2574,10 @@ impl AppState {
             PaletteAction::NewThread => self.start_new_thread(tx),
             PaletteAction::ToggleTerminal => self.toggle_terminal(tx),
             PaletteAction::ToggleDiff => self.toggle_diff_panel(tx),
+            PaletteAction::SearchContents => {
+                self.palette_open = false;
+                self.toggle_project_search(tx);
+            }
             PaletteAction::ToggleSettings => self.toggle_settings(),
             PaletteAction::ArchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
@@ -2682,6 +2702,11 @@ impl AppState {
                 }
                 (Some('j'), false) => {
                     self.toggle_terminal(tx);
+                    true
+                }
+                // T3's `projectSearch.toggle`.
+                (Some('f'), true) if !terminal_focus => {
+                    self.toggle_project_search(tx);
                     true
                 }
                 // T3's `filePicker.toggle`, outside the terminal.
@@ -2849,11 +2874,14 @@ impl AppState {
     /// T3's Edit: the message goes back to the composer (and leaves the queue).
     pub(crate) fn edit_queued(&mut self, turn_id: TurnId, text: String, tx: &mut Tx) {
         let current = self.composer.text.trim().to_owned();
-        self.composer.replace_text(&if current.is_empty() {
-            text
-        } else {
-            format!("{current}\n\n{text}")
-        });
+        crate::commands::restore(
+            &mut self.composer,
+            &if current.is_empty() {
+                text
+            } else {
+                format!("{current}\n\n{text}")
+            },
+        );
         self.remove_queued(turn_id);
         tx.focus("composer", false);
     }
