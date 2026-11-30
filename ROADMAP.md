@@ -56,7 +56,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 | 2.2 | ✅ done 2026-11-29 (T3's scope menu: Changes vs the automatic or picked base, Uncommitted, Latest turn, Turn and Commits submenus; head → base picker; stacked/split, wrap, Hide whitespace changes (`--ignore-all-space`), Refresh, collapse all; Settings → Diffs; MCP `thread_diff source:` + `git_commits`, CLI `thread diff --source` / `thread commits`. T3 has no find in diff, so none was added) — Diff sources (uncommitted / vs base branch / commits); split view, whitespace, find in diff | M | — | `CheckpointDiffQuery.ts`, `DiffPanel*.tsx` |
 | 2.3 | ✅ done 2026-11-29 (T3's drawer: New / Split side by side / Split stacked / Close with the 144 px list of Single, Side by side and Stacked groups, four panes per group; Ctrl+D, Ctrl+Shift+D, Ctrl+N, Ctrl+W, Ctrl+Alt+[ / ]; history saved to `<home>/logs/terminals` (5,000 lines, 8 MiB) and replayed above a new shell; layouts kept in `terminal-state.json`; close confirmation + setting; a shell that exits closes; `OCHRE_TERMINAL_SHELL`, as T3's env-only `T3CODE_TERMINAL_SHELL`) — Multiple terminals per thread, switching, persistent scrollback, shell override | M | — | `server/terminal/Manager.ts`, `ThreadTerminalDrawer.tsx` |
 | 2.4 | ✅ done 2026-11-29 (projects keep T3's actions; `t3.json` read leniently and offered under "From t3.json", never written; "Run {name}" row + menu + Add/Edit Action dialog with icon, shortcut, command, run on worktree creation, delete; actions run in a new terminal with `T3CODE_PROJECT_ROOT` / `T3CODE_WORKTREE_PATH`; the setup action runs in `setup-<id>` on a new worktree while the agent starts; shortcuts run actions; MCP `project_scripts` / `project_set_scripts` / `thread_run_script`, CLI `project scripts|set-scripts`, `thread run-script`) — Read `t3.json`: project scripts (setup/dev/test, runOnWorktreeCreate, keybindings) | M | 2.3 | `ProjectSetupScriptRunner.ts`, `T3ProjectFileLoader.ts` |
-| 2.5 | ✅ done 2026-11-29 (engine `workspace.rs`: git's tracked + untracked minus ignored files, 25,000 max, T3's scoreSubsequenceMatch ranking, capped safe reads; right panel tabs Diff / Files / files with "Add panel surface"; Files tree with "Search files"; read-only viewer with breadcrumb, highlighting, wrap, copy, rendered Markdown, images, T3's error strings; Ctrl+P "Go to file"; `@` mentions as chips sending `[name](./path)`, terminal context chips; editing with 500 ms autosave (files up to 256 KB); Ctrl+Shift+F content search via `git grep`; tab menu and drag; explorer pane in a file tab; ignored files dimmed; CSV/TSV tables. Not built: PDF, Office, audio/video, notebook, font, archive and SQLite viewers (no renderers in Ochre); refreshing open files after an agent edits them) — File search + file viewer beside chat | L | — | `WorkspaceSearchIndex.ts`, `web/files/` |
+| 2.5 | ✅ done 2026-11-29 (engine `workspace.rs`: git's tracked + untracked minus ignored files, 25,000 max, T3's scoreSubsequenceMatch ranking, capped safe reads; right panel tabs Diff / Files / files with "Add panel surface"; Files tree with "Search files"; read-only viewer with breadcrumb, highlighting, wrap, copy, rendered Markdown, images, T3's error strings; Ctrl+P "Go to file"; `@` mentions as chips sending `[name](./path)`, terminal context chips; editing with 500 ms autosave (files up to 256 KB); Ctrl+Shift+F content search via `git grep`; tab menu and drag; explorer pane in a file tab; ignored files dimmed; CSV/TSV tables. Not built, moved to Phase 5: the other file viewers and refreshing open files after an agent edits them) — File search + file viewer beside chat | L | — | `WorkspaceSearchIndex.ts`, `web/files/` |
 | 2.6 | Review comments: select diff or file lines → context chips in the composer; cite assistant text | M | 2.2, 2.5 | `web/diffs/`, `AssistantSelectionToolbar.tsx` |
 | 2.7 | Commit / push / open PR through `gh` (GitHub only), AI commit and PR text | L | 1.3 | `GitManager.ts`, `GitActionsControl*.tsx` |
 | 2.8 | Worktree hygiene: cleanup rules, "Delete now", restore missing worktree | M | — | `worktreeRemoval.ts`, `restoreMissingWorktree.ts` |
@@ -89,7 +89,23 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 | 4.8 | Provider switch mid-thread with portable context handoff | L | `ProviderSwitchService.ts`, `ContextHandoffService.ts` |
 | 4.9 | i18n (T3's translation catalogs), MSI/winget packaging | M | `apps/web/src/i18n` |
 
-## Phase 5: large items, only on purpose
+## Phase 5: file viewers
+
+T3 previews these in the browser with JavaScript renderers; Ochre needs a Rust crate (or its own
+drawing) for each. Today they show "The file is binary and cannot be displayed as text."
+
+| # | Item | Size | T3 |
+|---|---|---|---|
+| 5.1 | PDF (render pages to images, e.g. `pdfium-render` or `hayro`) | M | `web/files/` PDF preview |
+| 5.2 | Office documents: DOCX, XLSX, PPTX (extract text and tables; read-only) | L | `web/files/` Office previews |
+| 5.3 | Audio and video playback | L | `<audio>` / `<video>` previews |
+| 5.4 | Jupyter notebooks (cells, outputs, embedded images) | M | notebook preview |
+| 5.5 | Fonts (glyph sample sheet) | S | font preview |
+| 5.6 | Archives: zip/tar listing | S | archive preview |
+| 5.7 | SQLite: tables and rows, read-only | M | SQLite preview |
+| 5.8 | Refresh open files when an agent changes them on disk | S | file watcher in `web/files/` |
+
+## Phase 6: large items, only on purpose
 
 | Item | Size | Note |
 |---|---|---|
