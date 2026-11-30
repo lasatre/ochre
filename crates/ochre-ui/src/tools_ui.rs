@@ -22,8 +22,13 @@ pub(crate) struct ServerEditor {
     env: TextEdit,
     url: TextEdit,
     headers: TextEdit,
+    /// The variables as loaded, in order: name and whether it was a secret.
+    loaded: Vec<(String, bool)>,
     error: Option<String>,
 }
+
+/// T3's `SECRET_REDACTED`: what a stored secret shows as.
+const REDACTED: &str = "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
 
 fn edit(text: &str) -> TextEdit {
     let mut e = TextEdit::default();
@@ -35,9 +40,23 @@ impl ServerEditor {
     fn new(name: Option<&str>, transport: Option<&McpTransport>) -> Self {
         let lines = |vars: &[ochre_engine::tools::McpVar], sep: &str| {
             vars.iter()
-                .map(|v| format!("{}{sep}{}", v.name, v.value))
+                .map(|v| {
+                    let value = if v.sensitive {
+                        REDACTED
+                    } else {
+                        v.value.as_str()
+                    };
+                    format!("{}{sep}{value}", v.name)
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
+        };
+        let loaded = match transport {
+            Some(McpTransport::Stdio { env: vars, .. })
+            | Some(McpTransport::Http { headers: vars, .. }) => {
+                vars.iter().map(|v| (v.name.clone(), v.sensitive)).collect()
+            }
+            None => vec![],
         };
         let (kind, command, args, env, url, headers) = match transport {
             Some(McpTransport::Stdio { command, args, env }) => (
@@ -74,17 +93,36 @@ impl ServerEditor {
             env: edit(&env),
             url: edit(&url),
             headers: edit(&headers),
+            loaded,
             error: None,
         }
     }
 
-    /// The server in the shape T3's `t3_mcp_server_update` takes.
+    /// The server in the shape `mcp_server_save` takes: `••••••` keeps a stored secret (the
+    /// variable at the same line when it was renamed); a typed value without `${…}` is stored
+    /// as a secret unless the variable was plain before.
     fn server(&self) -> Value {
         let pairs = |text: &str, sep: char| -> serde_json::Map<String, Value> {
             text.lines()
                 .filter_map(|l| l.split_once(sep))
-                .map(|(k, v)| (k.trim().to_owned(), json!(v.trim())))
+                .map(|(k, v)| (k.trim(), v.trim()))
                 .filter(|(k, _)| !k.is_empty())
+                .enumerate()
+                .map(|(i, (k, v))| {
+                    let was = self.loaded.iter().find(|(n, _)| n == k);
+                    let value = if v == REDACTED {
+                        let at = was
+                            .filter(|(_, secret)| *secret)
+                            .or_else(|| self.loaded.get(i).filter(|(_, secret)| *secret))
+                            .map_or(k, |(n, _)| n.as_str());
+                        json!({ "stored": true, "as": at })
+                    } else if v.is_empty() || v.contains("${") || was.is_some_and(|(_, s)| !s) {
+                        json!(v)
+                    } else {
+                        json!({ "secret": v })
+                    };
+                    (k.to_owned(), value)
+                })
                 .collect()
         };
         if self.kind == 0 {
@@ -311,9 +349,9 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     }
     body = body
         .child(help(if e.kind == 0 {
-            "One KEY=value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back."
+            "One KEY=value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}."
         } else {
-            "One Name: value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back."
+            "One Name: value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}."
         }))
         .children(e.error.clone().map(|error| {
             text(error)
@@ -393,19 +431,10 @@ impl AppState {
         let server = e.server();
         let old = e.editing.clone();
         let project = self.settings_project.clone();
-        let mut result = self
+        let result = self
             .ochre
-            .mcp_server_update(project.as_ref(), &name, Some(&server))
+            .mcp_server_save(project.as_ref(), old.as_deref(), &name, Some(&server), true)
             .map_err(|e| e.to_string());
-        // A rename removes the old name.
-        if result.is_ok()
-            && let Some(old) = old.filter(|o| o != &name)
-        {
-            result = self
-                .ochre
-                .mcp_server_update(project.as_ref(), &old, None)
-                .map_err(|e| e.to_string());
-        }
         self.after_tools_change(result);
     }
 
@@ -444,7 +473,7 @@ impl AppState {
         }
         let result = self
             .ochre
-            .mcp_server_update(project.as_ref(), name, Some(&server))
+            .mcp_server_save(project.as_ref(), None, name, Some(&server), true)
             .map_err(|e| e.to_string());
         self.after_tools_change(result);
     }

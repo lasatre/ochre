@@ -1406,12 +1406,76 @@ async fn mcp_servers_and_tool_switches_follow_settings_project_and_thread() {
             .is_err(),
         "ochre is reserved"
     );
+    // An agent's plain string is saved as written, as T3's.
     let read = e.ochre.mcp_servers_read(None);
     assert_eq!(read["servers"]["docs"]["command"], "docs-mcp");
+    assert_eq!(read["servers"]["docs"]["env"]["TOKEN"], "secret");
+    assert!(
+        e.ochre
+            .mcp_server_update(
+                None,
+                "docs",
+                Some(&serde_json::json!({ "command": "docs-mcp", "env": { "TOKEN": { "stored": true } } })),
+            )
+            .is_err(),
+        "nothing is stored for a plain value"
+    );
+
+    // The Tools page types a secret: it goes to the store, never to settings.json, and a rename
+    // carries it.
+    e.ochre
+        .mcp_server_save(
+            None,
+            None,
+            "docs",
+            Some(&serde_json::json!({ "command": "docs-mcp", "args": ["--stdio"], "env": { "TOKEN": { "secret": "hunter2" } } })),
+            true,
+        )
+        .unwrap();
+    let file = std::fs::read_to_string(e._dirs.0.path().join("settings.json")).unwrap();
+    assert!(!file.contains("hunter2") && file.contains("value_redacted"));
+    e.ochre
+        .mcp_server_save(
+            None,
+            Some("docs"),
+            "docs2",
+            Some(&serde_json::json!({ "command": "docs-mcp", "env": { "KEY": { "stored": true, "as": "TOKEN" } } })),
+            true,
+        )
+        .unwrap();
+    let read = e.ochre.mcp_servers_read(None);
+    assert!(read["servers"].get("docs").is_none());
     assert_eq!(
-        read["servers"]["docs"]["env"]["TOKEN"],
+        read["servers"]["docs2"]["env"]["KEY"],
         serde_json::json!({ "stored": true })
     );
+    let stored = e.ochre.secrets();
+    assert_eq!(
+        stored
+            .get(&ochre_engine::secrets::mcp_name(
+                "env", "docs2", false, "KEY"
+            ))
+            .unwrap()
+            .as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(
+        stored
+            .get(&ochre_engine::secrets::mcp_name(
+                "env", "docs", false, "TOKEN"
+            ))
+            .unwrap(),
+        None
+    );
+    e.ochre
+        .mcp_server_save(
+            None,
+            Some("docs2"),
+            "docs",
+            Some(&serde_json::json!({ "command": "docs-mcp", "args": ["--stdio"], "env": { "KEY": { "stored": true } } })),
+            true,
+        )
+        .unwrap();
 
     // The project switches the inherited server off.
     e.ochre

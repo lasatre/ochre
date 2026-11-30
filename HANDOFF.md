@@ -150,6 +150,10 @@ before tapping message actions.
 
 **3.1 (MCP servers and skills) is done**: `ochre-engine` `tools.rs` (model, resolution, `${VAR}`,
 Claude and ACP shapes) and `agent_tools.rs` (`tools_list`, thread switches, T3's two agent tools);
-core `ToolOverrides` with `SetThreadToolOverrides`; UI `tools_ui.rs` (Settings > Tools, and the thread menu's "Tools…" dialog, which T3 lacks; copy T3's if it ships one). Values
-marked sensitive still sit in `settings.json`; 3.2's secret store should move them out and show
-them redacted, as T3 does. 3.2 is next.
+core `ToolOverrides` with `SetThreadToolOverrides`; UI `tools_ui.rs` (Settings > Tools, and the thread menu's "Tools…" dialog, which T3 lacks; copy T3's if it ships one). 
+
+**3.2's store is done**: `ochre-engine` `secrets.rs` (the store, T3's MCP secret names, the
+save plan `update_settings` runs, `materialize` for sessions). The UI's `mcp_server_save` takes
+`{ "secret": v }` and `{ "stored": true, "as": old }`; agents get T3's `mcp_server_update`.
+1Password waits on T3's feature flag; `request_secret` moved to 3.5, where thread agents get
+Ochre's MCP.

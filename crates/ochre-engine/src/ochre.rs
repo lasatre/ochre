@@ -312,7 +312,13 @@ impl Ochre {
         store.clear_outbox()?;
         store.compact()?;
         let state = store.load()?;
-        let settings = crate::settings::load(&config.home);
+        let mut settings = crate::settings::load(&config.home);
+        if crate::secrets::forget_missing(
+            &mut settings,
+            &crate::secrets::SecretStore::new(&config.home),
+        ) {
+            let _ = crate::settings::save(&config.home, &settings);
+        }
         let recover = ochre_core::recovery(&state, provider::now_ms());
         let (outputs, rx) = mpsc::unbounded_channel();
         let terminals = crate::terminals::Terminals::new(&config.home);
@@ -565,6 +571,7 @@ impl Ochre {
                     &self.settings(),
                     thread.project_id.as_str(),
                     &thread.tool_overrides,
+                    &|n| self.secrets().get(n).ok().flatten(),
                     &|name| std::env::var(name).ok(),
                 ),
             },
@@ -2323,6 +2330,10 @@ impl Ochre {
         })
     }
 
+    pub fn secrets(&self) -> crate::secrets::SecretStore {
+        crate::secrets::SecretStore::new(&self.inner.config.home)
+    }
+
     pub fn settings(&self) -> crate::settings::Settings {
         self.inner
             .settings
@@ -2332,9 +2343,20 @@ impl Ochre {
     }
 
     /// Saves and applies settings. UI only; not reachable over MCP (see `settings` module).
-    pub fn update_settings(&self, settings: crate::settings::Settings) -> Result<(), OchreError> {
-        crate::settings::save(&self.inner.config.home, &settings)?;
+    pub fn update_settings(
+        &self,
+        mut settings: crate::settings::Settings,
+    ) -> Result<(), OchreError> {
         let before = self.settings();
+        // Sensitive values go to the secret store first; a failed settings write puts it back.
+        let plan = crate::secrets::plan(&before, &mut settings);
+        let store = self.secrets();
+        let undo = plan.apply(&store)?;
+        if let Err(e) = crate::settings::save(&self.inner.config.home, &settings) {
+            crate::secrets::Plan::undo(&store, undo);
+            return Err(e.into());
+        }
+        plan.finish(&store);
         // As T3, changed cleanup rules sweep at once.
         let sweep = settings.any_cleanup()
             && (before.worktree_cleanup != settings.worktree_cleanup

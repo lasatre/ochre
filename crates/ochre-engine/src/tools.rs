@@ -12,9 +12,16 @@ use serde::{Deserialize, Serialize};
 pub struct McpVar {
     pub name: String,
     pub value: String,
-    /// A secret: shown redacted (T3 keeps these in its secret store; see roadmap 3.2).
+    /// A secret: kept in the secret store, never shown (see `secrets`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sensitive: bool,
+    /// The value is in the secret store; `value` is empty.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub value_redacted: bool,
+    /// The server and variable names a kept secret was stored under, when an edit renamed
+    /// either; never saved.
+    #[serde(skip)]
+    pub stored_as: Option<(String, String)>,
 }
 
 /// How Ochre reaches an MCP server (T3's `McpServerTransport`).
@@ -205,14 +212,22 @@ pub fn resolve(
     project_id: &str,
     thread: &ochre_core::ToolOverrides,
     env: &dyn Fn(&str) -> Option<String>,
+    secret: &dyn Fn(&str) -> Option<String>,
 ) -> AgentTools {
     let servers = list_servers(settings, project_id, thread)
         .into_iter()
         .filter(|s| s.enabled)
-        .filter_map(|s| match expand_transport(&s.transport, env) {
-            Ok(t) => Some((s.name, t)),
+        .map(|s| {
+            let owner = crate::secrets::owner(
+                (s.defined_by == DefinedBy::Project).then_some(project_id),
+            );
+            let t = crate::secrets::materialize(&s.transport, &owner, &s.name, secret);
+            (s.name, t)
+        })
+        .filter_map(|(name, t)| match expand_transport(&t, env) {
+            Ok(t) => Some((name, t)),
             Err(var) => {
-                tracing::warn!(server = %s.name, %var, "MCP server left out: its variable is not set");
+                tracing::warn!(server = %name, %var, "MCP server left out: its variable is not set");
                 None
             }
         })
@@ -435,6 +450,7 @@ mod tests {
                 name: "K".into(),
                 value: "${TOKEN}".into(),
                 sensitive: true,
+                ..Default::default()
             }],
         };
         let mut s = Settings::default();
@@ -477,7 +493,7 @@ mod tests {
         let mut thread = ochre_core::ToolOverrides::default();
         thread.mcp_servers.insert("off".into(), true);
         thread.skills.insert("pdf".into(), false);
-        let tools = resolve(&s, "p", &thread, &env);
+        let tools = resolve(&s, "p", &thread, &env, &|_| None);
         let names: Vec<&str> = tools.servers.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["local", "off"]);
         assert_eq!(

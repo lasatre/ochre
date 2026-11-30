@@ -84,11 +84,16 @@ impl Ochre {
     /// own entries; a secret shows as `{ "stored": true }`.
     pub fn mcp_servers_read(&self, project_id: Option<&ProjectId>) -> Value {
         let settings = self.settings();
-        let vars = |vars: &[McpVar]| -> Value {
+        let store = self.secrets();
+        let owner = crate::secrets::owner(project_id.map(ProjectId::as_str));
+        let vars = |server: &str, vars: &[McpVar], header: bool| -> Value {
             vars.iter()
                 .map(|v| {
                     let value = if v.sensitive {
-                        json!({ "stored": !v.value.is_empty() })
+                        let name = crate::secrets::mcp_name(&owner, server, header, &v.name);
+                        let stored = !v.value.is_empty()
+                            || (v.value_redacted && matches!(store.get(&name), Ok(Some(_))));
+                        json!({ "stored": stored })
                     } else {
                         json!(v.value)
                     };
@@ -97,17 +102,17 @@ impl Ochre {
                 .collect::<serde_json::Map<_, _>>()
                 .into()
         };
-        let shape = |enabled: bool, t: Option<&McpTransport>| {
+        let shape = |server: &str, enabled: bool, t: Option<&McpTransport>| {
             let mut v = json!({ "enabled": enabled });
             match t {
                 Some(McpTransport::Stdio { command, args, env }) => {
                     v["command"] = json!(command);
                     v["args"] = json!(args);
-                    v["env"] = vars(env);
+                    v["env"] = vars(server, env, false);
                 }
                 Some(McpTransport::Http { url, headers }) => {
                     v["url"] = json!(url);
-                    v["headers"] = vars(headers);
+                    v["headers"] = vars(server, headers, true);
                 }
                 None => {}
             }
@@ -120,14 +125,14 @@ impl Ochre {
                 .map(|o| {
                     o.mcp_servers
                         .iter()
-                        .map(|(k, s)| (k.clone(), shape(s.enabled, s.transport.as_ref())))
+                        .map(|(k, s)| (k.clone(), shape(k, s.enabled, s.transport.as_ref())))
                         .collect()
                 })
                 .unwrap_or_default(),
             None => settings
                 .mcp_servers
                 .iter()
-                .map(|(k, s)| (k.clone(), shape(s.enabled, Some(&s.transport))))
+                .map(|(k, s)| (k.clone(), shape(k, s.enabled, Some(&s.transport))))
                 .collect(),
         };
         json!({ "servers": servers })
@@ -135,32 +140,60 @@ impl Ochre {
 
     /// T3's `t3_mcp_server_update`: adds, replaces or (with `server: null`) removes an MCP server
     /// the settings give agents; with a project, its own entry, where `{ enabled }` alone
-    /// switches the inherited server. Values are saved as written; `{ "stored": true }` keeps a
-    /// saved one.
+    /// switches the inherited server. Values are saved as written (not secret);
+    /// `{ "stored": true }` keeps a stored secret.
     pub fn mcp_server_update(
         &self,
         project_id: Option<&ProjectId>,
         name: &str,
         server: Option<&Value>,
     ) -> Result<(), OchreError> {
+        self.mcp_server_save(project_id, None, name, server, false)
+    }
+
+    /// The Tools page's save: as [`Ochre::mcp_server_update`], and `{ "secret": value }` stores
+    /// a typed value as a secret; `previous` is the name being edited, so a rename keeps its
+    /// secrets and drops the old entry in the same save.
+    pub fn mcp_server_save(
+        &self,
+        project_id: Option<&ProjectId>,
+        previous: Option<&str>,
+        name: &str,
+        server: Option<&Value>,
+        typed_secrets: bool,
+    ) -> Result<(), OchreError> {
         crate::tools::check_name(name).map_err(CommandError::Invalid)?;
         let mut settings = self.settings();
-        let previous: Option<McpTransport> = match project_id {
+        let from = previous.unwrap_or(name);
+        let previous_transport: Option<McpTransport> = match project_id {
             Some(p) => settings
                 .project_overrides
                 .get(p.as_str())
-                .and_then(|o| o.mcp_servers.get(name))
+                .and_then(|o| o.mcp_servers.get(from))
                 .and_then(|s| s.transport.clone()),
-            None => settings.mcp_servers.get(name).map(|s| s.transport.clone()),
+            None => settings.mcp_servers.get(from).map(|s| s.transport.clone()),
         };
         let entry = match server {
             None | Some(Value::Null) => None,
             Some(v) => {
                 let enabled = v["enabled"].as_bool().unwrap_or(true);
-                let transport = transport_from(v, previous.as_ref())?;
+                let transport =
+                    transport_from(v, from, previous_transport.as_ref(), typed_secrets)?;
                 Some((enabled, transport))
             }
         };
+        if from != name {
+            match project_id {
+                Some(p) => {
+                    if let Some(o) = settings.project_overrides.get_mut(p.as_str()) {
+                        o.mcp_servers.remove(from);
+                    }
+                }
+                None => {
+                    settings.mcp_servers.remove(from);
+                }
+            }
+        }
         match project_id {
             Some(p) => {
                 let o = settings
@@ -205,46 +238,67 @@ impl Ochre {
 }
 
 /// A transport from T3's server shape: `command` (+ `args`, `env`) or `url` (+ `headers`), or
-/// none for a bare `{ enabled }`.
+/// none for a bare `{ enabled }`. A value is a string saved as written, `{ "stored": true }`
+/// (optionally `"as"`, the variable's name before an edit) to keep a stored secret, or with
+/// `typed_secrets` `{ "secret": value }`.
 fn transport_from(
     v: &Value,
+    server: &str,
     previous: Option<&McpTransport>,
+    typed_secrets: bool,
 ) -> Result<Option<McpTransport>, OchreError> {
-    let kept = |name: &str, header: bool| -> String {
+    let kept = |name: &str, header: bool| -> Option<McpVar> {
         let vars = match previous {
             Some(McpTransport::Stdio { env, .. }) if !header => env.as_slice(),
             Some(McpTransport::Http { headers, .. }) if header => headers.as_slice(),
             _ => &[],
         };
         vars.iter()
-            .find(|x| x.name == name)
-            .map(|x| x.value.clone())
-            .unwrap_or_default()
+            .find(|x| x.name == name && x.sensitive && (x.value_redacted || !x.value.is_empty()))
+            .cloned()
     };
-    let vars = |field: &str, header: bool| -> Vec<McpVar> {
-        v[field]
-            .as_object()
-            .map(|m| {
-                m.iter()
-                    .map(|(name, value)| {
-                        let (value, sensitive) = match value {
-                            Value::String(s) => (s.clone(), !s.starts_with("${")),
-                            Value::Object(o)
-                                if o.get("stored").and_then(Value::as_bool) == Some(true) =>
-                            {
-                                (kept(name, header), true)
-                            }
-                            _ => (String::new(), true),
-                        };
-                        McpVar {
-                            name: name.clone(),
-                            value,
-                            sensitive,
-                        }
-                    })
-                    .collect()
+    let invalid = |m: String| -> OchreError { CommandError::Invalid(m).into() };
+    let vars = |field: &str, header: bool| -> Result<Vec<McpVar>, OchreError> {
+        let Some(m) = v[field].as_object() else {
+            return Ok(vec![]);
+        };
+        m.iter()
+            .map(|(name, value)| {
+                let plain = |value: String, sensitive: bool| McpVar {
+                    name: name.clone(),
+                    value,
+                    sensitive,
+                    ..Default::default()
+                };
+                Ok(match value {
+                    Value::String(s) => plain(s.clone(), false),
+                    Value::Object(o) if o.get("stored").and_then(Value::as_bool) == Some(true) => {
+                        let was = o.get("as").and_then(Value::as_str).unwrap_or(name);
+                        let mut var = kept(was, header).ok_or_else(|| {
+                            invalid(format!("No secret is stored for {name}."))
+                        })?;
+                        var.stored_as = Some((server.to_owned(), was.to_owned()));
+                        var.name = name.clone();
+                        var
+                    }
+                    Value::Object(o) if typed_secrets && o.contains_key("secret") => plain(
+                        o["secret"].as_str().unwrap_or_default().to_owned(),
+                        true,
+                    ),
+                    Value::Object(o) if o.contains_key("secretRef") => {
+                        return Err(invalid(
+                            "A `secretRef` can only be used from the thread that asked for it."
+                                .into(),
+                        ));
+                    }
+                    _ => {
+                        return Err(invalid(format!(
+                            "{name}: give a string, or {{ \"stored\": true }} to keep a stored secret."
+                        )));
+                    }
+                })
             })
-            .unwrap_or_default()
+            .collect()
     };
     if let Some(command) = v["command"].as_str() {
         if command.trim().is_empty() {
@@ -261,7 +315,7 @@ fn transport_from(
         return Ok(Some(McpTransport::Stdio {
             command: command.trim().to_owned(),
             args,
-            env: vars("env", false),
+            env: vars("env", false)?,
         }));
     }
     if let Some(url) = v["url"].as_str() {
@@ -272,7 +326,7 @@ fn transport_from(
         }
         return Ok(Some(McpTransport::Http {
             url: url.trim().to_owned(),
-            headers: vars("headers", true),
+            headers: vars("headers", true)?,
         }));
     }
     Ok(None)

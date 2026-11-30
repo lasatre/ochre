@@ -12,6 +12,7 @@ pub mod process;
 pub mod project_file;
 pub mod provider;
 pub mod scm_text;
+pub mod secrets;
 pub mod settings;
 pub mod store;
 pub mod terminals;

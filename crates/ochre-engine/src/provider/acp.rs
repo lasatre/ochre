@@ -1173,6 +1173,7 @@ mod tests {
                         name: "K".into(),
                         value: "v".into(),
                         sensitive: true,
+                        ..Default::default()
                     }],
                 },
             ),
