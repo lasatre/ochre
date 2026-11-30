@@ -59,6 +59,16 @@ pub(crate) enum Incoming {
         path: String,
         result: Result<ochre_engine::workspace::ReadFile, String>,
     },
+    /// An open file's autosave delay passed after edit number `edits`.
+    SaveDue {
+        path: String,
+        edits: u64,
+    },
+    FileSaved {
+        path: String,
+        contents: String,
+        result: Result<(), String>,
+    },
     TreeLoaded {
         files: Vec<(String, crate::files::Ignored)>,
     },
@@ -633,6 +643,15 @@ impl AppState {
                 Incoming::FilesFound { query, entries } => {
                     changed = true;
                     self.file_search = Some((query, entries));
+                }
+                Incoming::SaveDue { path, edits } => self.save_due(path, edits),
+                Incoming::FileSaved {
+                    path,
+                    contents,
+                    result,
+                } => {
+                    changed = true;
+                    self.file_saved(path, contents, result);
                 }
                 Incoming::TreeLoaded { files } => {
                     changed = true;

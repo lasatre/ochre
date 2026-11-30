@@ -318,6 +318,28 @@ pub fn search(
     }
 }
 
+/// T3's `projects.writeFile` for an open file: replaces an existing workspace file's text
+/// (through a temporary file, so a failed write leaves the old one).
+pub fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), ReadError> {
+    let path = inside(root, relative)?;
+    let meta = std::fs::metadata(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ReadError::Missing(relative.to_owned()),
+        _ => ReadError::Failed,
+    })?;
+    if !meta.is_file() {
+        return Err(ReadError::NotAFile);
+    }
+    let tmp = path.with_extension(format!(
+        "{}.ochre-save",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("")
+    ));
+    std::fs::write(&tmp, contents).map_err(|_| ReadError::Failed)?;
+    std::fs::rename(&tmp, &path).map_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+        ReadError::Failed
+    })
+}
+
 /// What git ignores in the workspace, for the tree to show dimmed: files, and folders whole
 /// (`--directory`), 5,000 at most. Empty outside git.
 pub fn ignored_entries(root: &Path) -> Vec<Entry> {
@@ -785,6 +807,13 @@ let Main = main;
         std::fs::create_dir_all(root.join("src")).expect("mkdir");
         std::fs::write(root.join("src/a.txt"), "hello").expect("write");
         std::fs::write(root.join("bin.dat"), [1u8, 0, 2]).expect("write");
+        write_file(root, "src/a.txt", "hi there").expect("write");
+        assert_eq!(
+            write_file(root, "../out.txt", "x").expect_err("outside"),
+            ReadError::OutsideRoot
+        );
+        assert!(write_file(root, "src/new.txt", "x").is_err());
+        std::fs::write(root.join("src/a.txt"), "hello").expect("write");
         let read = read_file(root, "src/a.txt").expect("read");
         assert_eq!(read.contents, "hello");
         assert!(!read.truncated);

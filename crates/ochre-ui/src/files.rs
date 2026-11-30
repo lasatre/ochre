@@ -54,6 +54,25 @@ pub(crate) struct FileView {
     pub(crate) rendered: bool,
     /// 1-based line to show and mark.
     pub(crate) reveal: Option<usize>,
+    /// The editor, for a whole text file small enough to edit.
+    pub(crate) editor: Option<TextEdit>,
+    /// What is on disk, and the edit count the next save answers.
+    pub(crate) saved: String,
+    pub(crate) edits: u64,
+    pub(crate) save_error: Option<String>,
+}
+
+/// Files larger than this open read-only (T3 edits up to its 1 MB read limit; Ochre's editor
+/// lays the whole file out, so it stops sooner).
+const EDIT_MAX_BYTES: u64 = 256 * 1024;
+/// T3's autosave debounce (`fileSaveSessions.ts`).
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl FileView {
+    /// Unsaved edits: the tab shows a dot.
+    pub(crate) fn pending(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.text != self.saved)
+    }
 }
 
 /// A tree row git ignores: shown dimmed; `folder` for a whole ignored folder.
@@ -91,6 +110,87 @@ fn extension(path: &str) -> String {
 
 fn is_markdown(path: &str) -> bool {
     matches!(extension(path).as_str(), "md" | "mdx" | "markdown")
+}
+
+/// T3 shows CSV and TSV as a table by default.
+fn table_separator(path: &str) -> Option<char> {
+    match extension(path).as_str() {
+        "csv" => Some(','),
+        "tsv" => Some('\t'),
+        _ => None,
+    }
+}
+
+/// Rows of delimited text, with RFC 4180 quoting (`""` inside quotes is a quote).
+pub(crate) fn parse_table(text: &str, separator: char) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' if quoted => quoted = false,
+            '"' if cell.is_empty() => quoted = true,
+            c if c == separator && !quoted => row.push(std::mem::take(&mut cell)),
+            '\r' if !quoted => {}
+            '\n' if !quoted => {
+                row.push(std::mem::take(&mut cell));
+                rows.push(std::mem::take(&mut row));
+            }
+            c => cell.push(c),
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows
+}
+
+/// T3's table preview: the first row as the header, the rest below, 2,000 rows at most.
+fn table_view(source: &str, separator: char, kit: &Kit) -> El {
+    let rows = parse_table(source, separator);
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut grid = col().gap(0.0);
+    for (index, cells) in rows.iter().take(2_000).enumerate() {
+        let mut line = row().border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted);
+        for c in 0..columns {
+            let value = cells.get(c).cloned().unwrap_or_default();
+            line = line.child(
+                text(value)
+                    .font(if index == 0 {
+                        kit.ty.small_medium
+                    } else {
+                        kit.ty.small
+                    })
+                    .color(if index == 0 {
+                        kit.c.text_base
+                    } else {
+                        kit.c.text_muted
+                    })
+                    .w(160.0)
+                    .px(8.0)
+                    .py(4.0)
+                    .truncate()
+                    .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted),
+            );
+        }
+        grid = grid.child(line);
+    }
+    col()
+        .key("file-table")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .scroll_xy()
+        .child(grid)
 }
 
 /// The highlighter's language for a file name.
@@ -329,6 +429,10 @@ impl AppState {
                 wrap: true,
                 rendered: true,
                 reveal: line,
+                editor: None,
+                saved: String::new(),
+                edits: 0,
+                save_error: None,
             },
         );
         if image {
@@ -347,10 +451,78 @@ impl AppState {
 
     pub(crate) fn file_read(&mut self, path: String, result: Result<ReadFile, String>) {
         if let Some(view) = self.files.views.get_mut(&path) {
+            if let Ok(file) = &result
+                && !file.truncated
+                && file.byte_length <= EDIT_MAX_BYTES
+            {
+                let mut edit = TextEdit::default();
+                edit.replace_text(&file.contents);
+                edit.set_caret(0);
+                view.editor = Some(edit);
+                view.saved = file.contents.clone();
+            }
             view.load = match result {
                 Ok(file) => FileLoad::Text(Rc::new(file)),
                 Err(error) => FileLoad::Failed(error),
             };
+        }
+    }
+
+    /// An edit: save once typing rests (T3's autosave).
+    fn file_edited(&mut self, path: &str) {
+        let Some(view) = self.files.views.get_mut(path) else {
+            return;
+        };
+        view.edits += 1;
+        let (path, edits) = (path.to_owned(), view.edits);
+        self.spawn_message(async move {
+            tokio::time::sleep(SAVE_AFTER).await;
+            Incoming::SaveDue { path, edits }
+        });
+    }
+
+    pub(crate) fn save_due(&mut self, path: String, edits: u64) {
+        let Some(root) = self.workspace_root() else {
+            return;
+        };
+        let Some(view) = self.files.views.get(&path) else {
+            return;
+        };
+        if view.edits != edits || !view.pending() {
+            return;
+        }
+        let Some(contents) = view.editor.as_ref().map(|e| e.text.clone()) else {
+            return;
+        };
+        self.spawn_message(async move {
+            let (p, text) = (path.clone(), contents.clone());
+            let result = tokio::task::spawn_blocking(move || {
+                ochre_engine::workspace::write_file(&root, &p, &text).map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            Incoming::FileSaved {
+                path,
+                contents,
+                result,
+            }
+        });
+    }
+
+    pub(crate) fn file_saved(
+        &mut self,
+        path: String,
+        contents: String,
+        result: Result<(), String>,
+    ) {
+        if let Some(view) = self.files.views.get_mut(&path) {
+            match result {
+                Ok(()) => {
+                    view.saved = contents;
+                    view.save_error = None;
+                }
+                Err(error) => view.save_error = Some(error),
+            }
         }
     }
 
@@ -505,6 +677,15 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                                 kit.c.text_muted
                             },
                         )),
+                )
+                .children(
+                    match tab {
+                        Tab::File(path) => {
+                            state.files.views.get(path).is_some_and(FileView::pending)
+                        }
+                        _ => false,
+                    }
+                    .then(|| el().size(6.0, 6.0).radius(3.0).fill(kit.c.text_muted)),
                 )
                 .child(
                     text(title)
@@ -804,6 +985,28 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
     let markdown = is_markdown(path);
     if let FileLoad::Text(file) = &view.load {
         let p = path.to_owned();
+        if table_separator(path).is_some() {
+            let p = p.clone();
+            header = header.child(action(
+                "file-rendered".into(),
+                if view.rendered {
+                    &icons::CODE
+                } else {
+                    &icons::TABLE
+                },
+                if view.rendered {
+                    "Show source".into()
+                } else {
+                    "Show table".into()
+                },
+                kit,
+                move |state, _| {
+                    if let Some(v) = state.files.views.get_mut(&p) {
+                        v.rendered = !v.rendered;
+                    }
+                },
+            ));
+        }
         if markdown {
             let p = p.clone();
             header = header.child(action(
@@ -842,7 +1045,11 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                 }
             },
         ));
-        let contents = file.contents.clone();
+        // What the editor holds now, else the file as read.
+        let contents = view
+            .editor
+            .as_ref()
+            .map_or_else(|| file.contents.clone(), |e| e.text.clone());
         let copied = state.files.copied.as_deref() == Some(path);
         header = header.child(action(
             "file-explorer-toggle".into(),
@@ -888,6 +1095,14 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                 .center()
                 .child(el().w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fit))
         }
+        FileLoad::Text(file) if view.rendered && table_separator(path).is_some() => table_view(
+            &view
+                .editor
+                .as_ref()
+                .map_or_else(|| file.contents.clone(), |e| e.text.clone()),
+            table_separator(path).unwrap_or(','),
+            kit,
+        ),
         FileLoad::Text(file) if markdown && view.rendered => col()
             .key("file-markdown")
             .w_full()
@@ -903,6 +1118,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                         .build(kit),
                 ),
             ),
+        FileLoad::Text(_) if view.editor.is_some() => editor(path, view, kit),
         FileLoad::Text(file) => source(file.clone(), path, view, kit),
     };
     let notice = match &view.load {
@@ -951,6 +1167,90 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .h_full()
         .child(header)
         .child(main)
+}
+
+/// The editable file: numbered lines beside a monospace field, highlighted as it is typed.
+fn editor(path: &str, view: &FileView, kit: &Kit) -> El {
+    let Some(edit) = &view.editor else {
+        return el();
+    };
+    let lines = edit.text.split('\n').count().max(1);
+    let mono = kit.ty.mono;
+    let digits = lines.to_string().len().max(3) as f32;
+    let mut numbers = col().w(digits * 8.0 + 16.0).pr(12.0).items_end();
+    for n in 1..=lines {
+        numbers = numbers.child(
+            text(n.to_string())
+                .font(mono)
+                .color(if view.reveal == Some(n) {
+                    kit.c.text_base
+                } else {
+                    kit.c.text_faint
+                }),
+        );
+    }
+    let highlights = rune_kit::syntax::highlight(language(path), &edit.text);
+    let spans = rune_kit::syntax::SyntaxTheme::from_kit(kit).spans(&highlights, 0);
+    let (edit_path, change_path, key_path) = (path.to_owned(), path.to_owned(), path.to_owned());
+    let mut field = rune::text_input(edit, mono)
+        .key(format!("file-editor-{path}"))
+        .label(format!("Edit {path}"))
+        .focusable(true)
+        .color(kit.c.text_base)
+        .spans(spans)
+        .grow(1.0)
+        .min_w(0.0)
+        .on_edit(move |state: &mut AppState| {
+            state
+                .files
+                .views
+                .get_mut(&edit_path)
+                .and_then(|v| v.editor.as_mut())
+                .expect("open editor")
+        })
+        .on_input_change(move |state: &mut AppState, _tx: &mut Tx| state.file_edited(&change_path))
+        // A code editor breaks lines on Return and indents on Tab.
+        .on_submit(move |state: &mut AppState, _tx: &mut Tx| {
+            if let Some(e) = state
+                .files
+                .views
+                .get_mut(&key_path)
+                .and_then(|v| v.editor.as_mut())
+            {
+                e.insert("\n");
+            }
+        });
+    if !view.wrap {
+        field = field.nowrap();
+    }
+    let body = row().w_full().py(8.0).child(numbers).child(field);
+    let viewport = col()
+        .key(format!("file-edit-{path}"))
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default());
+    let viewport = if view.wrap {
+        viewport
+    } else {
+        viewport.scroll_xy()
+    };
+    col()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .children(view.save_error.clone().map(|e| {
+            text(format!("Couldn't save: {e}"))
+                .key("file-save-error")
+                .font(kit.ty.small)
+                .color(kit.c.danger.fg)
+                .w_full()
+                .px(12.0)
+                .py(6.0)
+        }))
+        .child(viewport.child(body))
 }
 
 /// The file's lines with numbers and highlighting, windowed so a long file stays cheap.
@@ -1041,4 +1341,26 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
         viewport.scroll_xy()
     };
     viewport.child(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_table;
+
+    #[test]
+    fn tables_parse_quotes_and_line_ends() {
+        let rows = parse_table("name,note\r\nAda,\"says \"\"hi\"\", ok\"\nBob,\n", ',');
+        assert_eq!(
+            rows,
+            vec![
+                vec!["name".to_owned(), "note".to_owned()],
+                vec!["Ada".to_owned(), "says \"hi\", ok".to_owned()],
+                vec!["Bob".to_owned(), String::new()],
+            ]
+        );
+        assert_eq!(
+            parse_table("a\tb", '\t'),
+            vec![vec!["a".to_owned(), "b".to_owned()]]
+        );
+    }
 }
