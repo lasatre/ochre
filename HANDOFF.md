@@ -44,10 +44,16 @@ explorer pane, ignored files, CSV tables and composer chips (`commands::serializ
 
 **2.6 (review comments and citations) is done**: `ochre-ui` `review.rs` (T3's records and
 wire text: `to_wire` on send, `parse_wire` to read sent text back into chips) and `review_ui.rs`
-(diff and file comment cards, draft, "Cite"). A comment exists only as its composer chip, whose
-id is T3's `<context kind="review-comment">` element; `poll` syncs the diff's annotations to the
-chips each frame. 2.7 (commit / push / PR) is next.
-Headless scripts can't hold Shift on a tap, so Shift-click stretching was not run headlessly.
+(diff and file comment cards, draft, "Cite" and its comment editor) and `file_comments.rs` (an
+editable file with comments is split into one field per run of lines ending at a commented line,
+cards between; edits remap the comments and rebuild their records, as T3's annotations do). A
+comment exists only as its composer chip, whose id is T3's `<context kind="review-comment">`
+element (terminal chips: `kind="terminal"`); `poll` syncs the diff's annotations and the file
+splits to the chips each frame. 2.7 (commit / push / PR) is next.
+
+Rule (2026-11-30): match every T3 behavior; leave a difference only when Ochre's
+way is genuinely better, or matching costs far more than T3's own version (the Phase 5 file
+viewers). Say which, for each one left.
 
 Seed threads for headless checks with `ochre-fake-claude` (dev/ui-scripts/README.md): set
 `OCHRE_CLAUDE_BIN` before the first CLI command on a home. The CLI refuses an owner started with
