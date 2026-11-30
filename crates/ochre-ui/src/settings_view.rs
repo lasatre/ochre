@@ -786,7 +786,8 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
                 kit,
                 "Tool calls in chat",
                 Some(
-                    "Hide the commands, edits, and searches agents run. Hide successful keeps failures.                  Zen shows only final answers. Approvals, questions, and errors always show.",
+                    "Hide the commands, edits, and searches agents run. Hide successful keeps failures. \
+                     Zen shows only final answers. Approvals, questions, and errors always show.",
                 ),
                 menu_select(
                     kit,
