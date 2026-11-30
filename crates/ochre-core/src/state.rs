@@ -22,6 +22,14 @@ impl State {
             Event::ProjectDeleted { project_id } => {
                 self.projects.remove(project_id);
             }
+            Event::ProjectScriptsSet {
+                project_id,
+                scripts,
+            } => {
+                if let Some(project) = self.projects.get_mut(project_id) {
+                    project.scripts = scripts.clone();
+                }
+            }
             Event::ThreadUpserted { thread } => {
                 self.threads.insert(thread.id.clone(), thread.clone());
             }

@@ -380,6 +380,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
         name: "p".into(),
         root: root.into(),
         created_at: 5,
+        scripts: Vec::new(),
     };
     let thread = ThreadId::new();
     let turn = TurnId::new();
@@ -755,4 +756,65 @@ fn a_thread_moves_between_worktrees_only_when_idle() {
         decide(&s, &set(None), 1),
         Err(CommandError::Conflict(_))
     ));
+}
+
+#[test]
+fn project_scripts_get_t3_ids_and_one_setup_role() {
+    let (mut s, _) = setup();
+    let project_id = s.projects.keys().next().unwrap().clone();
+    let script = |id: &str, name: &str, setup: bool| ProjectScript {
+        id: id.into(),
+        name: name.into(),
+        command: " bun test ".into(),
+        icon: ScriptIcon::Test,
+        run_on_worktree_create: setup,
+        keybinding: Some("".into()),
+    };
+    run(
+        &mut s,
+        Command::SetProjectScripts {
+            project_id: project_id.clone(),
+            scripts: vec![
+                script("", "Run Tests!", true),
+                script("run-tests", "Run tests", true),
+                script("Bad Id", "Lint", false),
+            ],
+        },
+    );
+    let scripts = &s.projects[&project_id].scripts;
+    let ids: Vec<&str> = scripts.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["run-tests", "run-tests-2", "lint"]);
+    assert_eq!(scripts[0].command, "bun test");
+    assert!(scripts[0].run_on_worktree_create);
+    assert!(!scripts[1].run_on_worktree_create);
+    assert_eq!(scripts[0].keybinding, None);
+
+    let empty = ProjectScript {
+        command: " ".into(),
+        ..script("x", "x", false)
+    };
+    let err = decide(
+        &s,
+        &Command::SetProjectScripts {
+            project_id,
+            scripts: vec![empty],
+        },
+        1,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        CommandError::Invalid("Command is required.".into()).to_string()
+    );
+}
+
+#[test]
+fn script_ids_follow_t3() {
+    assert_eq!(normalize_script_id("  Dev Server  "), "dev-server");
+    assert_eq!(normalize_script_id("!!!"), "script");
+    assert_eq!(
+        normalize_script_id("a very long name for a script indeed"),
+        "a-very-long-name-for-a-s"
+    );
+    assert_eq!(next_script_id("Test", ["test", "test-2"]), "test-3");
 }

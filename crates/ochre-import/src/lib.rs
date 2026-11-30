@@ -157,6 +157,7 @@ impl Import<'_> {
                 name: title,
                 root,
                 created_at: parse_millis(&created_at).unwrap_or_default(),
+                scripts: Vec::new(),
             });
             self.stats().projects_imported += 1;
         }

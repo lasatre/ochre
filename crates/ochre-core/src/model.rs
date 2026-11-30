@@ -89,6 +89,107 @@ pub struct Project {
     /// Workspace root on this machine.
     pub root: String,
     pub created_at: Millis,
+    /// T3's project actions ("project scripts"): commands run in a thread's terminal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<ProjectScript>,
+}
+
+/// T3's `ProjectScriptIcon`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScriptIcon {
+    #[default]
+    Play,
+    Test,
+    Lint,
+    Configure,
+    Build,
+    Debug,
+}
+
+impl ScriptIcon {
+    pub const ALL: [ScriptIcon; 6] = [
+        ScriptIcon::Play,
+        ScriptIcon::Test,
+        ScriptIcon::Lint,
+        ScriptIcon::Configure,
+        ScriptIcon::Build,
+        ScriptIcon::Debug,
+    ];
+
+    /// T3's icon picker label.
+    pub fn label(self) -> &'static str {
+        match self {
+            ScriptIcon::Play => "Play",
+            ScriptIcon::Test => "Test",
+            ScriptIcon::Lint => "Lint",
+            ScriptIcon::Configure => "Configure",
+            ScriptIcon::Build => "Build",
+            ScriptIcon::Debug => "Debug",
+        }
+    }
+}
+
+/// T3's `ProjectScript`: a named command, run in a terminal at the thread's worktree (or the
+/// project root). Ochre keeps the shortcut on the action; T3 keeps it in its keybindings file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectScript {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub icon: ScriptIcon,
+    /// Runs on its own after a new thread's worktree is created (T3's setup script).
+    #[serde(default)]
+    pub run_on_worktree_create: bool,
+    /// T3's key string, e.g. `mod+shift+t`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keybinding: Option<String>,
+}
+
+/// T3's `MAX_SCRIPT_ID_LENGTH`.
+pub const MAX_SCRIPT_ID_LENGTH: usize = 24;
+
+/// T3's `normalizeScriptId`: lowercase, runs of other characters as `-`, at most 24.
+pub fn normalize_script_id(name: &str) -> String {
+    let mut id = String::new();
+    for c in name.trim().to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            id.push(c);
+        } else if !id.ends_with('-') {
+            id.push('-');
+        }
+    }
+    let id: String = id
+        .trim_matches('-')
+        .chars()
+        .take(MAX_SCRIPT_ID_LENGTH)
+        .collect();
+    let id = id.trim_end_matches('-').to_owned();
+    if id.is_empty() {
+        "script".to_owned()
+    } else {
+        id
+    }
+}
+
+/// T3's `nextProjectScriptId`: the name's id, or `-2`, `-3`, ... until unused.
+pub fn next_script_id<'a>(name: &str, taken: impl IntoIterator<Item = &'a str> + Clone) -> String {
+    let base = normalize_script_id(name);
+    let used = |id: &str| taken.clone().into_iter().any(|t| t == id);
+    if !used(&base) {
+        return base;
+    }
+    for n in 2..10_000 {
+        let suffix = format!("-{n}");
+        let keep = MAX_SCRIPT_ID_LENGTH.saturating_sub(suffix.len());
+        let head: String = base.chars().take(keep).collect();
+        let id = format!("{}{suffix}", head.trim_end_matches('-'));
+        if !used(&id) {
+            return id;
+        }
+    }
+    base
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -54,6 +54,11 @@ pub enum Command {
     DeleteProject {
         project_id: ProjectId,
     },
+    /// Replaces a project's actions (T3's project scripts).
+    SetProjectScripts {
+        project_id: ProjectId,
+        scripts: Vec<ProjectScript>,
+    },
     CreateThread {
         thread_id: ThreadId,
         project_id: ProjectId,
@@ -186,6 +191,10 @@ pub enum Event {
     },
     ProjectDeleted {
         project_id: ProjectId,
+    },
+    ProjectScriptsSet {
+        project_id: ProjectId,
+        scripts: Vec<ProjectScript>,
     },
     ThreadUpserted {
         thread: Thread,

@@ -146,6 +146,17 @@ fn project(tx: &rusqlite::Transaction<'_>, event: &Event) -> Result<(), StoreErr
             )?;
             Ok(())
         }
+        Event::ProjectScriptsSet {
+            project_id,
+            scripts,
+        } => {
+            tx.execute(
+                "UPDATE entities SET body = json_set(body, '$.scripts', json(?2))
+                 WHERE kind = 'project' AND id = ?1",
+                params![project_id.as_str(), serde_json::to_string(scripts)?],
+            )?;
+            Ok(())
+        }
         Event::ThreadUpserted { thread } => upsert(
             tx,
             "thread",
@@ -228,6 +239,17 @@ mod tests {
                 turn_id: TurnId::new(),
                 item_id: ItemId::new(),
                 text: "hi".into(),
+            },
+            Command::SetProjectScripts {
+                project_id: p.clone(),
+                scripts: vec![ProjectScript {
+                    id: "dev".into(),
+                    name: "Dev".into(),
+                    command: "bun dev".into(),
+                    icon: ScriptIcon::Play,
+                    run_on_worktree_create: false,
+                    keybinding: Some("mod+shift+r".into()),
+                }],
             },
         ];
         for c in cmds {

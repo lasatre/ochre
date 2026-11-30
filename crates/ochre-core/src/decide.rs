@@ -36,7 +36,57 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     name,
                     root: root.clone(),
                     created_at: now,
+                    scripts: Vec::new(),
                 },
+            });
+        }
+        Command::SetProjectScripts {
+            project_id,
+            scripts,
+        } => {
+            project(state, project_id)?;
+            let mut clean: Vec<ProjectScript> = Vec::new();
+            for script in scripts {
+                let name = script.name.trim();
+                let command = script.command.trim();
+                if name.is_empty() {
+                    return Err(CommandError::Invalid("Name is required.".into()));
+                }
+                if command.is_empty() {
+                    return Err(CommandError::Invalid("Command is required.".into()));
+                }
+                let id = if script.id.trim().is_empty()
+                    || normalize_script_id(&script.id) != script.id
+                    || clean.iter().any(|s| s.id == script.id)
+                {
+                    next_script_id(name, clean.iter().map(|s| s.id.as_str()))
+                } else {
+                    script.id.clone()
+                };
+                clean.push(ProjectScript {
+                    id,
+                    name: name.to_owned(),
+                    command: command.to_owned(),
+                    icon: script.icon,
+                    // T3 keeps the setup role on one action: the first that claims it.
+                    run_on_worktree_create: script.run_on_worktree_create
+                        && !clean.iter().any(|s| s.run_on_worktree_create),
+                    keybinding: script
+                        .keybinding
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|k| !k.is_empty())
+                        .map(str::to_owned),
+                });
+            }
+            if clean.len() > 50 {
+                return Err(CommandError::Invalid(
+                    "A project has at most 50 actions.".into(),
+                ));
+            }
+            d.events.push(Event::ProjectScriptsSet {
+                project_id: project_id.clone(),
+                scripts: clean,
             });
         }
         Command::DeleteProject { project_id } => {

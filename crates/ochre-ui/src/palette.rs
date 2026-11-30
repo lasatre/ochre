@@ -898,6 +898,7 @@ mod tests {
             name: name.into(),
             root: format!("C:\\src\\{name}"),
             created_at: 0,
+            scripts: Vec::new(),
         }
     }
 
