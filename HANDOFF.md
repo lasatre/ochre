@@ -32,7 +32,10 @@ diff, so the roadmap's "find in diff" was left out.
 **2.3 (terminals) is done**: several terminals per thread in groups and splits with T3's list,
 history saved per terminal and replayed after a restart, close confirmation, and the
 `OCHRE_TERMINAL_SHELL` override (`ochre-engine` `terminals.rs`, `ochre-ui` `terminals.rs` and
-`terminal_view.rs`). 2.4 (`t3.json` project scripts) is next.
+`terminal_view.rs`).
+
+**2.4 (project actions / `t3.json`) is done**: `ProjectScript` on projects (`ochre-core`),
+`project_file.rs` and `run_project_script` (`ochre-engine`), and `ochre-ui` `actions.rs`. 2.5 (file search and viewer) is next.
 
 Seed threads for headless checks with `ochre-fake-claude` (dev/ui-scripts/README.md): set
 `OCHRE_CLAUDE_BIN` before the first CLI command on a home. The CLI refuses an owner started with
