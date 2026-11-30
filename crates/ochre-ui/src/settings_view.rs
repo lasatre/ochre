@@ -44,6 +44,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(new_threads_section(state, kit, overlays))
             .child(chat_section(state, kit)),
         "Appearance" => appearance_section(state, kit),
+        "Diffs" => diffs_section(state, kit),
         "Notifications" => webhook_section(state, kit),
         "Providers" => providers_section(state, kit),
         "Connections" => connect_section(state, kit),
@@ -109,9 +110,10 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 6] = [
+pub(crate) const PAGES: [&str; 7] = [
     "General",
     "Appearance",
+    "Diffs",
     "Providers",
     "Notifications",
     "Connections",
@@ -813,6 +815,59 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
 }
 
 // ---- Appearance (T3's AppearanceSettingsPanel) ----
+
+/// T3's Diffs settings (`DiffsSettingsPanel`): the layout and whether whitespace-only edits
+/// start hidden.
+fn diffs_section(state: &AppState, kit: &Kit) -> El {
+    use ochre_engine::settings::DiffLayout;
+    section(
+        kit,
+        "Diffs",
+        "How the diff panel shows changes.",
+        vec![
+            settings_row(
+                kit,
+                "Diff layout",
+                Some(
+                    "Show diffs stacked or side by side. The toggle in the diff toolbar changes \
+                     this too.",
+                ),
+                menu_select(
+                    kit,
+                    "settings-diff-layout",
+                    "Diff layout",
+                    &[("stacked", "Stacked"), ("split", "Split")],
+                    match state.settings.diffs.layout {
+                        DiffLayout::Stacked => "stacked",
+                        DiffLayout::Split => "split",
+                    },
+                    |state, id| {
+                        state.set_diff_layout(if id == "split" {
+                            DiffLayout::Split
+                        } else {
+                            DiffLayout::Stacked
+                        });
+                    },
+                ),
+            ),
+            settings_row(
+                kit,
+                "Hide whitespace changes",
+                Some("Set whether the diff panel ignores whitespace-only edits by default."),
+                switch_row(
+                    "Hide whitespace changes by default",
+                    state.settings.diffs.ignore_whitespace,
+                    |state: &mut AppState| {
+                        state.settings.diffs.ignore_whitespace =
+                            !state.settings.diffs.ignore_whitespace;
+                        state.save_settings();
+                    },
+                )
+                .build(kit),
+            ),
+        ],
+    )
+}
 
 fn appearance_section(state: &AppState, kit: &Kit) -> El {
     let a = &state.settings.appearance;

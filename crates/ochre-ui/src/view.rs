@@ -45,7 +45,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     };
     if !state.settings_open {
         if state.diff_panel.is_some() {
-            root = root.child(diff_view::diff_panel(state, &kit));
+            root = root.child(diff_view::diff_panel(state, &kit, &mut overlays));
         } else if state.surfaces_open {
             root = root.child(surface_launcher(state, &kit));
         }

@@ -9,14 +9,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ochre_core::{
     Event, ItemId, PermissionMode, Project, ProjectId, ProviderKind, RequestDecision, RequestId,
-    ThreadActivity, ThreadId, Turn, TurnId,
+    ThreadActivity, ThreadId, TurnId,
 };
-use ochre_engine::git::FileDiff;
 use ochre_engine::settings::{Settings, Webhook};
 use ochre_engine::terminal::{Key, Modifiers, Screen, Terminal, encode_key};
 use ochre_engine::{LaunchThread, Ochre, ThreadSummary, ThreadView, Update};
 use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
-use rune_kit::diff::{self, DiffState};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -25,37 +23,7 @@ pub(crate) struct StreamingText {
     pub(crate) text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DiffScope {
-    pub(crate) thread_id: ThreadId,
-    pub(crate) turn_id: Option<TurnId>,
-}
-
-impl DiffScope {
-    pub(crate) fn key(&self) -> String {
-        match &self.turn_id {
-            Some(turn_id) => format!("turn:{}:{turn_id}", self.thread_id),
-            None => format!("thread:{}", self.thread_id),
-        }
-    }
-}
-
-pub(crate) enum DiffLoad {
-    Loading,
-    Loaded(Arc<Vec<FileDiff>>),
-    Failed(String),
-}
-
-pub(crate) struct DiffCache {
-    pub(crate) signature: String,
-    pub(crate) load: DiffLoad,
-}
-
-pub(crate) struct DiffPanel {
-    pub(crate) scope: DiffScope,
-    pub(crate) selected_file: Option<usize>,
-    pub(crate) view: DiffState,
-}
+pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, DiffSource};
 
 pub(crate) enum Incoming {
     /// Files saved as attachments, or why not.
@@ -76,7 +44,11 @@ pub(crate) enum Incoming {
     DiffLoaded {
         scope: DiffScope,
         signature: String,
-        result: Result<Vec<FileDiff>, String>,
+        result: Result<crate::diff_sources::LoadedDiff, String>,
+    },
+    CommitsLoaded {
+        thread_id: ThreadId,
+        result: Result<ochre_engine::git::ReviewCommits, String>,
     },
     Failed(String),
     RefsLoaded {
@@ -222,6 +194,12 @@ pub(crate) struct AppState {
     pub(crate) rollback_error: Option<String>,
     pub(crate) diffs: BTreeMap<String, DiffCache>,
     pub(crate) diff_panel: Option<DiffPanel>,
+    /// The panel's last source per thread, for this session (T3 keeps it per thread).
+    pub(crate) diff_sources: std::collections::HashMap<ThreadId, DiffSource>,
+    /// The toolbar's whitespace toggle; `None` follows the setting (T3's session store).
+    pub(crate) diff_whitespace_override: Option<bool>,
+    /// The toolbar's line wrapping; T3's `wordWrap` starts on.
+    pub(crate) diff_wrap: bool,
     pub(crate) terminal_open: bool,
     pub(crate) terminal_height: f32,
     pub(crate) terminal_screen: Option<Screen>,
@@ -345,6 +323,9 @@ impl AppState {
             rollback_error: None,
             diffs: BTreeMap::new(),
             diff_panel: None,
+            diff_sources: std::collections::HashMap::new(),
+            diff_whitespace_override: None,
+            diff_wrap: true,
             terminal_open: false,
             terminal_height: 260.0,
             terminal_screen: None,
@@ -581,32 +562,11 @@ impl AppState {
                     signature,
                     result,
                 } => {
-                    let key = scope.key();
-                    if self
-                        .diffs
-                        .get(&key)
-                        .is_some_and(|cache| cache.signature == signature)
-                    {
-                        changed = true;
-                        let load = match result {
-                            Ok(files) => DiffLoad::Loaded(Arc::new(files)),
-                            Err(error) => DiffLoad::Failed(error),
-                        };
-                        self.diffs.insert(
-                            key,
-                            DiffCache {
-                                signature: signature.clone(),
-                                load,
-                            },
-                        );
-                        if self
-                            .diff_panel
-                            .as_ref()
-                            .is_some_and(|panel| panel.scope == scope)
-                        {
-                            self.rebuild_panel_diff(tx);
-                        }
-                    }
+                    changed |= self.diff_loaded(scope, signature, result, tx);
+                }
+                Incoming::CommitsLoaded { thread_id, result } => {
+                    changed = true;
+                    self.commits_loaded(thread_id, result);
                 }
                 Incoming::Failed(error) => {
                     changed = true;
@@ -654,26 +614,6 @@ impl AppState {
         }
         self.sync_diffs();
         self.sync_refs(false);
-    }
-
-    fn invalidate_turn_diffs(&mut self, thread_id: &ThreadId, turn_ids: &[TurnId]) {
-        for turn_id in turn_ids {
-            let scope = DiffScope {
-                thread_id: thread_id.clone(),
-                turn_id: Some(turn_id.clone()),
-            };
-            self.diffs.remove(&scope.key());
-        }
-        if self.diff_panel.as_ref().is_some_and(|panel| {
-            panel.scope.thread_id == *thread_id
-                && panel
-                    .scope
-                    .turn_id
-                    .as_ref()
-                    .is_some_and(|turn_id| turn_ids.contains(turn_id))
-        }) {
-            self.diff_panel = None;
-        }
     }
 
     pub(crate) fn location(&self) -> Option<Location> {
@@ -1836,106 +1776,10 @@ impl AppState {
         });
     }
 
-    pub(crate) fn toggle_diff_panel(&mut self, tx: &mut Tx) {
-        if self.diff_panel.is_some() {
-            self.diff_panel = None;
-            return;
-        }
-        self.open_diff(None, None, tx);
-    }
-
-    pub(crate) fn open_diff(
-        &mut self,
-        turn_id: Option<TurnId>,
-        selected_file: Option<usize>,
-        tx: &mut Tx,
-    ) {
-        let Some(thread_id) = self.selected.clone() else {
-            return;
-        };
-        let scope = DiffScope { thread_id, turn_id };
-        self.diff_panel = Some(DiffPanel {
-            scope: scope.clone(),
-            selected_file,
-            view: DiffState::default(),
-        });
-        self.rebuild_panel_diff(tx);
-        if let Some(signature) = self.signature_for_scope(&scope) {
-            self.ensure_diff(scope, signature, false);
-        }
-    }
-
-    pub(crate) fn close_diff_panel(&mut self) {
-        self.diff_panel = None;
-    }
-
-    pub(crate) fn retry_diff(&mut self) {
-        let Some(scope) = self.diff_panel.as_ref().map(|panel| panel.scope.clone()) else {
-            return;
-        };
-        if let Some(signature) = self.signature_for_scope(&scope) {
-            self.ensure_diff(scope, signature, true);
-        }
-    }
-
-    pub(crate) fn select_diff_file(&mut self, file: usize, tx: &mut Tx) {
-        if let Some(panel) = &mut self.diff_panel {
-            panel.selected_file = Some(file);
-            panel.view.scroll_to_file(file, tx);
-        }
-    }
-
-    pub(crate) fn panel_files(&self) -> Option<Arc<Vec<FileDiff>>> {
-        let panel = self.diff_panel.as_ref()?;
-        match &self.diffs.get(&panel.scope.key())?.load {
-            DiffLoad::Loaded(files) => Some(files.clone()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn turn_diff(&self, turn_id: &TurnId) -> Option<&DiffCache> {
-        let scope = DiffScope {
-            thread_id: self.selected.clone()?,
-            turn_id: Some(turn_id.clone()),
-        };
-        self.diffs.get(&scope.key())
-    }
-
-    fn rebuild_panel_diff(&mut self, tx: &mut Tx) {
-        let files = self.panel_files();
-        let patches = files.as_deref().map(|files| {
-            files
-                .iter()
-                .map(|file| file.patch.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-        if let Some(panel) = &mut self.diff_panel {
-            panel.view = DiffState::new(diff::parse(patches.as_deref().unwrap_or("")));
-            if let Some(file) = panel.selected_file {
-                panel.view.scroll_to_file(file, tx);
-            }
-        }
-    }
-
-    /// The last finished turn of a thread that has checkpoints to diff.
-    fn latest_diff_turn(&self, thread_id: &ThreadId) -> Option<Turn> {
-        self.ochre.read(|s| {
-            s.turns_of(thread_id)
-                .filter(|t| !t.status.is_open() && turn_signature(t).is_some())
-                .max_by_key(|t| t.created_at)
-                .cloned()
-        })
-    }
-
     /// T3's sidebar meta line: what the thread's latest run changed, once loaded.
     pub(crate) fn latest_diff(&self, thread_id: &ThreadId) -> Option<(u64, u64)> {
         let turn = self.latest_diff_turn(thread_id)?;
-        let key = DiffScope {
-            thread_id: thread_id.clone(),
-            turn_id: Some(turn.id),
-        }
-        .key();
+        let key = DiffScope::turn(thread_id.clone(), turn.id).key();
         match &self.diffs.get(&key)?.load {
             DiffLoad::Loaded(files) => {
                 let totals = files
@@ -1945,110 +1789,6 @@ impl AppState {
             }
             _ => None,
         }
-    }
-
-    fn sync_diffs(&mut self) {
-        let mut requests = Vec::new();
-        // Each sidebar thread's latest run, for its "+12 −3".
-        for summary in &self.threads {
-            if let Some(turn) = self.latest_diff_turn(&summary.thread.id)
-                && let Some(signature) = turn_signature(&turn)
-            {
-                let scope = DiffScope {
-                    thread_id: turn.thread_id.clone(),
-                    turn_id: Some(turn.id.clone()),
-                };
-                requests.push((scope, signature));
-            }
-        }
-        if let Some(thread) = &self.thread {
-            for turn in thread.turns.iter().filter(|turn| {
-                !turn.status.is_open()
-                    && turn.checkpoint_before.is_some()
-                    && turn.checkpoint_after.is_some()
-            }) {
-                let scope = DiffScope {
-                    thread_id: turn.thread_id.clone(),
-                    turn_id: Some(turn.id.clone()),
-                };
-                if let Some(signature) = turn_signature(turn) {
-                    requests.push((scope, signature));
-                }
-            }
-        }
-        if let Some(scope) = self.diff_panel.as_ref().map(|panel| panel.scope.clone())
-            && let Some(signature) = self.signature_for_scope(&scope)
-        {
-            requests.push((scope, signature));
-        }
-        for (scope, signature) in requests {
-            self.ensure_diff(scope, signature, false);
-        }
-    }
-
-    fn signature_for_scope(&self, scope: &DiffScope) -> Option<String> {
-        let thread = self.thread.as_ref()?;
-        if thread.summary.thread.id != scope.thread_id {
-            return None;
-        }
-        match &scope.turn_id {
-            Some(turn_id) => thread
-                .turns
-                .iter()
-                .find(|turn| &turn.id == turn_id)
-                .and_then(turn_signature),
-            None => {
-                let mut signatures = thread
-                    .turns
-                    .iter()
-                    .filter_map(turn_signature)
-                    .collect::<Vec<_>>();
-                if signatures.is_empty() {
-                    None
-                } else {
-                    signatures.sort();
-                    Some(signatures.join("|"))
-                }
-            }
-        }
-    }
-
-    fn ensure_diff(&mut self, scope: DiffScope, signature: String, force: bool) {
-        let key = scope.key();
-        if !force
-            && self
-                .diffs
-                .get(&key)
-                .is_some_and(|cache| cache.signature == signature)
-        {
-            return;
-        }
-        self.diffs.insert(
-            key.clone(),
-            DiffCache {
-                signature: signature.clone(),
-                load: DiffLoad::Loading,
-            },
-        );
-        let ochre = self.ochre.clone();
-        let sender = self.sender.clone();
-        let wake = self.wake.clone();
-        let _operation = self.rt.spawn(async move {
-            let result = ochre
-                .diff(&scope.thread_id, scope.turn_id.as_ref(), false)
-                .await
-                .map_err(|error| error.to_string());
-            if sender
-                .send(Incoming::DiffLoaded {
-                    scope,
-                    signature,
-                    result,
-                })
-                .is_ok()
-            {
-                wake();
-            }
-        });
     }
 
     pub(crate) fn toggle_terminal(&mut self, tx: &mut Tx) {
@@ -3084,16 +2824,6 @@ impl AppState {
     }
 }
 
-fn turn_signature(turn: &Turn) -> Option<String> {
-    let before = turn.checkpoint_before.as_ref()?;
-    let after = turn
-        .checkpoint_after
-        .as_ref()
-        .map(|checkpoint| checkpoint.commit.as_str())
-        .unwrap_or("working-tree");
-    Some(format!("{}:{after}", before.commit))
-}
-
 /// The archived half of `list_threads(None, true)`, oldest last.
 fn archived_threads(ochre: &Ochre) -> Vec<ThreadSummary> {
     ochre
@@ -3369,7 +3099,7 @@ impl AppState {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
@@ -3377,7 +3107,7 @@ fn now_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::turn_signature;
+    use crate::diff_sources::turn_signature;
     use ochre_core::{CheckpointRef, ThreadId, Turn, TurnId, TurnStatus};
 
     #[test]

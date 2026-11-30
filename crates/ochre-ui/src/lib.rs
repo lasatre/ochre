@@ -5,6 +5,7 @@ mod attachments;
 mod branches;
 mod commands;
 mod composer_memory;
+mod diff_sources;
 mod diff_view;
 mod find;
 mod folders;

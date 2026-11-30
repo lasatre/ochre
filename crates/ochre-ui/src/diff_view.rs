@@ -2,12 +2,18 @@ use std::collections::BTreeMap;
 
 use ochre_core::TurnId;
 use ochre_engine::git::{FileDiff, FileStatus};
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use ochre_engine::settings::DiffLayout;
+use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::diff::DiffView;
-use rune_kit::{Kit, ScrollBar as _};
+use rune_kit::{Kit, Menu, MenuEntry, MenuItem, ScrollBar as _};
 
-use crate::app::{AppState, DiffCache, DiffLoad};
+use crate::app::AppState;
+use crate::diff_sources::{
+    CommitsLoad, DiffCache, DiffLoad, DiffMenus, DiffPanel, DiffSource, relative_time, short_sha,
+    short_timestamp,
+};
 use crate::icons;
+use crate::view::glyph;
 
 pub(crate) fn changed_files_card(
     turn_id: &TurnId,
@@ -96,9 +102,10 @@ fn open_diff_button(turn_id: TurnId, file: Option<usize>, label: &'static str, k
         .hover(kit.c.hover)
         .focusable(true)
         .on_press_tx(move |state: &mut AppState, tx| {
-            state.open_diff(Some(turn_id.clone()), file, tx);
             if label == "Retry" {
-                state.retry_diff();
+                state.retry_turn_diff(&turn_id);
+            } else {
+                state.open_diff(Some(DiffSource::Turn(turn_id.clone())), file, tx);
             }
         })
         .child(rune::icon(&icons::DIFF, 12.0).color(kit.c.icon_muted))
@@ -279,7 +286,7 @@ fn render_tree(
                 .focusable(true)
                 .help(previous.map_or(file.path.clone(), |old| format!("{old} → {}", file.path)))
                 .on_press_tx(move |state: &mut AppState, tx| {
-                    state.open_diff(Some(turn.clone()), Some(index), tx)
+                    state.open_diff(Some(DiffSource::Turn(turn.clone())), Some(index), tx)
                 })
                 .child(rune::icon(&icons::FILE, 12.0).color(kit.c.icon_faint))
                 .child(
@@ -321,43 +328,23 @@ fn status_color(status: FileStatus, kit: &Kit) -> Color {
     }
 }
 
-pub(crate) fn diff_panel(state: &AppState, kit: &Kit) -> El {
+pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let Some(panel) = &state.diff_panel else {
         return el();
     };
-    let scope = panel.scope.clone();
-    let cache = state.diffs.get(&scope.key());
+    let cache = state.panel_cache();
     let files = state.panel_files();
-    let title = if scope.turn_id.is_some() {
-        "Turn changes"
-    } else {
-        "Thread changes"
-    };
-    let mut header = row()
-        .w_full()
-        .h(44.0)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
-        .child(rune::icon(&icons::DIFF, 15.0).color(kit.c.icon_muted))
-        .child(
-            text(title)
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base)
-                .grow(1.0)
-                .truncate(),
-        );
-    if let Some(files) = &files {
-        let (additions, deletions) = diff_stats(files);
-        header = header
-            .child(stat(additions, true, kit))
-            .child(stat(deletions, false, kit));
-    }
-    header = header.child(panel_close(kit));
+    let header = panel_header(state, panel, files.as_deref(), kit, overlays);
 
+    let loading_label = match &panel.source {
+        DiffSource::Changes { .. } => "Loading changes...",
+        DiffSource::Uncommitted => "Loading uncommitted changes...",
+        DiffSource::Commit { .. } => "Loading commit...",
+        DiffSource::LatestTurn | DiffSource::Turn(_) => "Loading checkpoint diff...",
+    };
     let body = match cache.map(|cache| &cache.load) {
-        Some(DiffLoad::Loading) if files.is_none() => centered_message("Loading diff…", kit),
+        _ if state.panel_scope().is_none() => centered_message("No completed turns yet.", kit),
+        Some(DiffLoad::Loading) | None if files.is_none() => centered_message(loading_label, kit),
         Some(DiffLoad::Failed(error)) => col()
             .w_full()
             .grow(1.0)
@@ -387,10 +374,9 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit) -> El {
                             .color(kit.c.text_base),
                     ),
             ),
-        _ if files.as_deref().is_some_and(Vec::is_empty) => {
-            centered_message("No changes in this scope.", kit)
+        _ if files.as_deref().is_none_or(Vec::is_empty) => {
+            centered_message("No net changes in this selection.", kit)
         }
-        _ if files.is_none() => centered_message("No checkpoint changes yet.", kit),
         _ => {
             let files = files.unwrap_or_default();
             let list = col()
@@ -490,7 +476,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit) -> El {
 
     col()
         .key("diff-panel")
-        .w(500.0)
+        .w(PANEL_WIDTH)
         .h_full()
         .shrink()
         .min_w(0.0)
@@ -499,6 +485,498 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit) -> El {
         .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
         .child(header)
         .child(body)
+}
+
+/// T3's `DiffPanelShell` inline width: `w-[42vw] min-w-[360px] max-w-[560px]`, at its cap.
+const PANEL_WIDTH: f32 = 560.0;
+
+/// T3's diff header (`DiffPanel.tsx` `headerRow`): the scope menu, a commit's sha or the
+/// head → base comparison on the left; totals and the view toggles on the right.
+fn panel_header(
+    state: &AppState,
+    panel: &DiffPanel,
+    files: Option<&Vec<FileDiff>>,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) -> El {
+    let mut left = row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(12.0)
+        .center_y()
+        .child(scope_menu(state, panel, kit, overlays));
+    if let DiffSource::Commit { sha, .. } = &panel.source {
+        left = left.child(
+            text(short_sha(sha).to_owned())
+                .key("diff-commit-sha")
+                .font(kit.ty.mono)
+                .color(kit.c.text_muted),
+        );
+    }
+    if let DiffSource::Changes { base } = &panel.source {
+        left = left.child(comparison(state, base.as_deref(), kit, overlays));
+    }
+
+    let mut right = row().gap(4.0).center_y();
+    if let Some(files) = files.filter(|files| !files.is_empty()) {
+        let (additions, deletions) = diff_stats(files);
+        right = right.child(
+            row()
+                .key("diff-totals")
+                .label(format!("{additions} additions, {deletions} deletions"))
+                .gap(4.0)
+                .mr(4.0)
+                .child(stat(additions, true, kit))
+                .child(stat(deletions, false, kit)),
+        );
+    }
+    let git_source = !matches!(panel.source, DiffSource::LatestTurn | DiffSource::Turn(_));
+    if git_source {
+        let refreshing = matches!(
+            state.panel_cache().map(|c| &c.load),
+            Some(DiffLoad::Loading)
+        );
+        right = right.child(tool(
+            "diff-refresh",
+            &icons::REFRESH,
+            if refreshing {
+                "Refreshing diff…"
+            } else {
+                "Refresh diff"
+            },
+            false,
+            kit,
+            |state: &mut AppState, _| state.refresh_diff(),
+        ));
+    }
+    if files.is_some_and(|files| !files.is_empty()) {
+        let collapsed = state.diff_all_collapsed();
+        right = right.child(tool(
+            "diff-collapse-all",
+            if collapsed {
+                &icons::CHEVRONS_UP_DOWN
+            } else {
+                &icons::CHEVRONS_DOWN_UP
+            },
+            if collapsed {
+                "Expand all files"
+            } else {
+                "Collapse all files"
+            },
+            false,
+            kit,
+            |state: &mut AppState, _| state.toggle_diff_collapse_all(),
+        ));
+    }
+    let layout = state.settings.diffs.layout;
+    let segment =
+        |key: &'static str, icon: &'static Icon, label: &'static str, value: DiffLayout| {
+            let pressed = layout == value;
+            el().key(key)
+                .role("radio")
+                .label(label)
+                .help(label)
+                .checked(pressed)
+                .focusable(true)
+                .h(24.0)
+                .px(10.0)
+                .center()
+                .radius(kit.radius.md)
+                .fill(if pressed {
+                    kit.c.bg_base
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(move |state: &mut AppState| state.set_diff_layout(value))
+                .child(glyph(
+                    icon,
+                    14.0,
+                    if pressed {
+                        kit.c.text_base
+                    } else {
+                        kit.c.text_muted
+                    },
+                ))
+        };
+    right = right
+        .child(
+            row()
+                .key("diff-layout")
+                .role("radiogroup")
+                .label("Diff layout")
+                .gap(2.0)
+                .padding(2.0)
+                .radius(kit.radius.lg)
+                .fill(kit.c.layer_02)
+                .child(segment(
+                    "diff-layout-stacked",
+                    &icons::ROWS_3,
+                    "Stacked diff view",
+                    DiffLayout::Stacked,
+                ))
+                .child(segment(
+                    "diff-layout-split",
+                    &icons::COLUMNS_2,
+                    "Split diff view",
+                    DiffLayout::Split,
+                )),
+        )
+        .child(tool(
+            "diff-wrap",
+            &icons::TEXT_WRAP,
+            if state.diff_wrap {
+                "Disable line wrapping"
+            } else {
+                "Enable line wrapping"
+            },
+            state.diff_wrap,
+            kit,
+            |state: &mut AppState, _| state.toggle_diff_wrap(),
+        ))
+        .child(tool(
+            "diff-whitespace",
+            &icons::PILCROW,
+            if state.diff_ignore_whitespace() {
+                "Show whitespace changes"
+            } else {
+                "Hide whitespace changes"
+            },
+            state.diff_ignore_whitespace(),
+            kit,
+            |state: &mut AppState, tx| state.toggle_diff_whitespace(tx),
+        ))
+        .child(panel_close(kit));
+
+    row()
+        .w_full()
+        .h(40.0)
+        .pl(16.0)
+        .pr(8.0)
+        .gap(12.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
+        .child(left)
+        .child(right)
+}
+
+/// A ghost icon button (T3's `icon-sm` Button or `sm` Toggle); `pressed` paints a toggle on.
+fn tool(
+    key: &'static str,
+    icon: &'static Icon,
+    label: &'static str,
+    pressed: bool,
+    kit: &Kit,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(kit.radius.md)
+        .fill(if pressed {
+            kit.c.layer_02
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(kit.c.hover)
+        .on_press_tx(on_press)
+        .child(glyph(
+            icon,
+            14.0,
+            if pressed {
+                kit.c.text_base
+            } else {
+                kit.c.icon_muted
+            },
+        ))
+}
+
+/// T3's secondary `xs` button: the label and a chevron.
+fn menu_trigger(key: &'static str, label: String, a11y: String, secondary: bool, kit: &Kit) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(a11y)
+        .focusable(true)
+        .h(24.0)
+        .px(7.0)
+        .gap(6.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .radius(kit.radius.md)
+        .fill(if secondary {
+            kit.c.layer_02
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(kit.c.hover)
+        .child(
+            text(label)
+                .font(kit.ty.small_medium)
+                .color(if secondary {
+                    kit.c.text_base
+                } else {
+                    kit.c.text_muted
+                })
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(glyph(
+            &icons::CHEVRON_DOWN,
+            14.0,
+            kit.c.icon_muted.alpha(0.7),
+        ))
+}
+
+/// T3's scope dropdown: Changes, Uncommitted and Latest turn, then the Turn and Commits
+/// submenus. A folder that is not a git repository only has turns.
+fn scope_menu(state: &AppState, panel: &DiffPanel, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    let label = state.diff_source_label();
+    let menus = panel.menus;
+    let pick = |label: &str, checked: bool, source: DiffSource| {
+        MenuItem::new(label)
+            .key(format!(
+                "diff-scope-{}",
+                label.to_lowercase().replace(' ', "-")
+            ))
+            .checked(checked)
+            .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.set_diff_source(source.clone(), tx)
+            })
+    };
+    let mut menu = Menu::new("diff-scope")
+        .label("Diff scope")
+        .trigger(
+            menu_trigger(
+                "diff-scope-trigger",
+                label.clone(),
+                format!("Diff scope: {label}"),
+                true,
+                kit,
+            )
+            .on_press(move |state: &mut AppState| {
+                state.set_diff_menus(DiffMenus {
+                    scope: !menus.scope,
+                    ..DiffMenus::default()
+                })
+            }),
+        )
+        .open(menus.scope)
+        .on_close(|state: &mut AppState| state.set_diff_menus(DiffMenus::default()));
+    if panel.git {
+        menu = menu
+            .item(pick(
+                "Changes",
+                matches!(panel.source, DiffSource::Changes { .. }),
+                DiffSource::Changes { base: None },
+            ))
+            .item(pick(
+                "Uncommitted",
+                panel.source == DiffSource::Uncommitted,
+                DiffSource::Uncommitted,
+            ));
+    }
+    menu = menu.item(pick(
+        "Latest turn",
+        panel.source == DiffSource::LatestTurn,
+        DiffSource::LatestTurn,
+    ));
+
+    let turns: Vec<MenuEntry> = state
+        .turn_choices()
+        .into_iter()
+        .map(|choice| {
+            let checked = panel.source == DiffSource::Turn(choice.id.clone());
+            MenuEntry::item(
+                pick(
+                    &format!("Turn {}", choice.number),
+                    checked,
+                    DiffSource::Turn(choice.id),
+                )
+                .shortcut(choice.ended_at.map(short_timestamp).unwrap_or_default()),
+            )
+        })
+        .collect();
+    menu = menu.item(
+        MenuItem::new("Turn")
+            .key("diff-scope-turn")
+            .submenu(turns, menus.turns)
+            .on_submenu(move |state: &mut AppState, open| {
+                state.set_diff_menus(DiffMenus {
+                    scope: true,
+                    turns: open,
+                    ..DiffMenus::default()
+                })
+            }),
+    );
+
+    if panel.git {
+        menu = menu.item(
+            MenuItem::new("Commits")
+                .key("diff-scope-commits")
+                .submenu(commit_entries(panel), menus.commits)
+                .submenu_min_width(240.0)
+                .on_submenu(move |state: &mut AppState, open| {
+                    state.set_diff_menus(DiffMenus {
+                        scope: true,
+                        commits: open,
+                        ..DiffMenus::default()
+                    })
+                }),
+        );
+    }
+    menu.build(kit, overlays)
+}
+
+/// T3's Commits submenu: subject and relative time per commit, newest first, then its status
+/// line ("Loading commits...", "No commits on this branch.", "Showing latest N commits").
+fn commit_entries(panel: &DiffPanel) -> Vec<MenuEntry> {
+    let selected = match &panel.source {
+        DiffSource::Commit { sha, .. } => Some(sha.as_str()),
+        _ => None,
+    };
+    let (commits, status) = match &panel.commits {
+        CommitsLoad::Loaded(commits) => (Some(commits), None),
+        CommitsLoad::Loading(previous) => {
+            (previous.as_ref(), Some("Loading commits...".to_owned()))
+        }
+        CommitsLoad::Failed(error) => (None, Some(error.clone())),
+        CommitsLoad::Idle => (None, Some("Loading commits...".to_owned())),
+    };
+    let now = crate::app::now_ms();
+    let mut entries: Vec<MenuEntry> = commits
+        .map(|c| c.commits.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .map(|commit| {
+            let source = DiffSource::Commit {
+                sha: commit.sha.clone(),
+                subject: commit.subject.clone(),
+            };
+            MenuEntry::item(
+                MenuItem::new(commit.subject.clone())
+                    .key(format!("diff-commit-{}", short_sha(&commit.sha)))
+                    .checked(selected == Some(commit.sha.as_str()))
+                    .badge(short_sha(&commit.sha).to_owned())
+                    .shortcut(relative_time(&commit.committed_at, now))
+                    .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.set_diff_source(source.clone(), tx)
+                    }),
+            )
+        })
+        .collect();
+    let status = status.or_else(|| {
+        commits.and_then(|c| {
+            if c.commits.is_empty() {
+                Some("No commits on this branch.".to_owned())
+            } else if c.truncated {
+                Some(format!("Showing latest {} commits", c.commits.len()))
+            } else {
+                None
+            }
+        })
+    });
+    if let Some(status) = status {
+        entries.push(MenuEntry::item(MenuItem::new(status).disabled(true)));
+    }
+    entries
+}
+
+/// T3's "head → base" with the base picker (Changes only): "Automatic" picks the branch the
+/// way the server does; any other branch is compared with directly.
+fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    let cache = state.panel_cache();
+    let head = cache.and_then(|c| c.head.clone());
+    let resolved = cache.and_then(|c| c.base.clone());
+    let shown = base
+        .map(str::to_owned)
+        .or(resolved)
+        .unwrap_or_else(|| "Automatic".to_owned());
+    let open = state.diff_panel.as_ref().is_some_and(|p| p.menus.base);
+    let pick = |label: String, checked: bool, base: Option<String>| {
+        MenuItem::new(label).checked(checked).on_select_tx(
+            move |state: &mut AppState, tx: &mut Tx| {
+                state.set_diff_source(DiffSource::Changes { base: base.clone() }, tx)
+            },
+        )
+    };
+    let mut menu = Menu::new("diff-base")
+        .label("Comparison target")
+        .min_width(220.0)
+        .trigger(
+            menu_trigger(
+                "diff-base-trigger",
+                shown.clone(),
+                format!("Change comparison target. Currently {shown}"),
+                false,
+                kit,
+            )
+            .max_w(192.0)
+            .on_press(move |state: &mut AppState| {
+                state.set_diff_menus(DiffMenus {
+                    base: !open,
+                    ..DiffMenus::default()
+                })
+            }),
+        )
+        .open(open)
+        .on_close(|state: &mut AppState| state.set_diff_menus(DiffMenus::default()))
+        .item(pick("Automatic".to_owned(), base.is_none(), None));
+    // The branch toolbar's list of the thread folder's refs.
+    let refs = state.listed_refs().unwrap_or(&[]);
+    let (local, remote): (Vec<_>, Vec<_>) = refs
+        .iter()
+        .filter(|r| Some(&r.name) != head.as_ref())
+        .partition(|r| !r.remote);
+    if !local.is_empty() {
+        menu = menu.group_label("Branch");
+        for r in local.iter().take(100) {
+            menu = menu.item(pick(
+                r.name.clone(),
+                base == Some(r.name.as_str()),
+                Some(r.name.clone()),
+            ));
+        }
+    }
+    if !remote.is_empty() {
+        menu = menu.group_label("Remote");
+        for r in remote.iter().take(100) {
+            menu = menu.item(pick(
+                r.name.clone(),
+                base == Some(r.name.as_str()),
+                Some(r.name.clone()),
+            ));
+        }
+    }
+    let mut out = row().gap(6.0).center_y().shrink().min_w(0.0);
+    if let Some(head) = head {
+        let tip = format!("{head} → {shown}");
+        out = out.child(
+            row()
+                .key("diff-head")
+                .help(tip)
+                .gap(6.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(
+                    text(head)
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(glyph(&icons::ARROW_RIGHT_LONG, 14.0, kit.c.text_muted)),
+        );
+    }
+    out.child(menu.build(kit, overlays))
 }
 
 fn centered_message(message: &'static str, kit: &Kit) -> El {

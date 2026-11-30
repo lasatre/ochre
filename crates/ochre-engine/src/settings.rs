@@ -28,6 +28,34 @@ pub struct Settings {
     pub tool_calls: ToolCalls,
     /// What sending does while a turn runs (T3's follow-up behavior; Ctrl+Enter does the other).
     pub follow_up: FollowUp,
+    /// T3's Diffs settings.
+    pub diffs: Diffs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Diffs {
+    /// T3's `diffLayout`; the diff toolbar's toggle changes it too.
+    pub layout: DiffLayout,
+    /// T3's `diffIgnoreWhitespace`: the diff panel starts hiding whitespace-only edits.
+    pub ignore_whitespace: bool,
+}
+
+impl Default for Diffs {
+    fn default() -> Self {
+        Self {
+            layout: DiffLayout::Stacked,
+            ignore_whitespace: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiffLayout {
+    #[default]
+    Stacked,
+    Split,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +167,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             tool_calls: ToolCalls::ShowAll,
             follow_up: FollowUp::Steer,
+            diffs: Diffs::default(),
         }
     }
 }

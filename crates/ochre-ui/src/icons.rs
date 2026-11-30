@@ -250,3 +250,34 @@ icon!(
     CHECKOUT,
     r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#
 );
+
+// lucide rows-3, columns-2, text-wrap, pilcrow, chevrons-down-up, chevrons-up-down, arrow-right:
+// T3's diff toolbar.
+icon!(
+    ROWS_3,
+    r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/>"#
+);
+icon!(
+    COLUMNS_2,
+    r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"#
+);
+icon!(
+    TEXT_WRAP,
+    r#"<path d="m16 16-3 3 3 3"/><path d="M3 12h14.5a1 1 0 0 1 0 7H13"/><path d="M3 19h6"/><path d="M3 5h18"/>"#
+);
+icon!(
+    PILCROW,
+    r#"<path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/>"#
+);
+icon!(
+    CHEVRONS_DOWN_UP,
+    r#"<path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/>"#
+);
+icon!(
+    CHEVRONS_UP_DOWN,
+    r#"<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>"#
+);
+icon!(
+    ARROW_RIGHT_LONG,
+    r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#
+);

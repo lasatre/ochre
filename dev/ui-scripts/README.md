@@ -21,6 +21,11 @@ shelves first with `ochre thread shelve`).
 picker as a worktree base with Start from remote on (`base`), then types a new ref name (`end`).
 Git calls run in real time while the script's clock runs faster, so snap a picked branch on a
 later run.
+`diff-sources.json` opens the diff panel on `THREAD_KEY` (a thread in a git project on a
+branch with commits and uncommitted edits): Changes (`changes`), the Commits submenu
+(`commits`), Uncommitted with whitespace edits shown (`uncommitted`) and split view (`split`).
+Leave a second or more between opening a menu and tapping its rows: a menu takes presses only
+once it has opened.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;
