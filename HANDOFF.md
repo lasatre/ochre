@@ -100,3 +100,31 @@ cargo build -p ochre
 $env:OCHRE_HOME = "$env:TEMP\ochre-try"   # keep test data out of the real data dir
 ./target/debug/ochre-app                    # or: ochre import-t3; ochre thread launch --worktree ...
 ```
+
+## Audit 2026-11-30 (done items: Phase 0, 1.1-1.11, 2.1-2.9, against T3's source)
+Fixed in small commits (see `git log`): feature-branch collision loop, title cleanup and
+truncation markers and the branch-name prompt, favicon rel and image types, "Start from remote"
+setting (default on) and cleanup first-enable age 8 days with "Off", snooze wake label and turn
+duration format, delete-thread prompt text, question panel strings, 100-attachment cap, terminal
+focus guards for Ctrl+K / Ctrl+Shift+P / Ctrl+Shift+M, inline pull result, restart continuation
+and auto-resume guards for settled / snoozed / archived threads, `/` menu fallback descriptions.
+
+Still open (differences left, each a candidate for a decision):
+- Question panel is one card with all questions; T3 steps through them ("Next question").
+- Title prompts lack T3's rules about tool lookups, images and fork/linked context (Ochre's call
+  has no tools); initial prompt label is "The user's first message", not "User message".
+- Idle compaction: fixed 70 minutes, no "Before the cache expires" / "Never" modes, no
+  compaction failed/stopped rows; Claude `contextWindow` and Ultrathink options not offered.
+- Tool visibility "hide all" hides every tool call; T3 hides only command, file, search and
+  dynamic tools.
+- Snooze wakes only on a new request; T3 also wakes on a fresh run failure.
+- Auto-settle days fixed at 7 and view-derived (T3: 1-90 days or never, server-side, PR merge).
+- Diff panel: no "Hide test files" / "Hide file tree" toggles and no incomplete-diff status lines.
+- `t3.json` `runOnSettle`, `stopOnSettle`, `async`, `previewUrl` and the length limits are dropped.
+- Usage-limit banner lacks "Snooze until reset" / "Wake now"; failure text is the fixed fallback.
+- Rollback always restores files (no "Revert and keep changes", no shared-workspace refusal).
+- Missing keybindings: Ctrl+Shift+N/C/E/H/K/T/[/], Ctrl+Alt+N/B, Ctrl+U, F6, Alt+Up (queue edit).
+- Composer: no `/side`, `/btw` (Phase 4.7); approval/send placeholders and the stash empty
+  state text are not T3's; attachments lack the 80 MiB image total cap.
+- Restart continuation does not prepend T3's cancelled-background-work note.
+- `--permission-mode manual` is what Claude's CLI accepts today; T3 sends `default`.
