@@ -6,8 +6,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Image types a project icon may be (T3's `PROJECT_FAVICON_EXTENSIONS`).
-pub const ICON_EXTENSIONS: [&str; 9] = [
-    "avif", "gif", "icns", "ico", "jpg", "jpeg", "png", "svg", "webp",
+pub const ICON_EXTENSIONS: [&str; 14] = [
+    "avif", "bmp", "gif", "heic", "heif", "icns", "ico", "jpeg", "jpg", "png", "svg", "tif",
+    "tiff", "webp",
 ];
 
 /// Well-known icon files, in T3's order.
@@ -60,10 +61,10 @@ fn is_icon(path: &Path) -> bool {
             .is_some_and(|e| ICON_EXTENSIONS.contains(&e.as_str()))
 }
 
-/// `rel` lists an icon (`icon`, `shortcut icon`, `apple-touch-icon`).
+/// `rel` lists an icon (`icon`, `shortcut icon`), as T3 reads it.
 fn rel_is_icon(rel: &str) -> bool {
     rel.split_ascii_whitespace()
-        .any(|t| t.eq_ignore_ascii_case("icon") || t.eq_ignore_ascii_case("apple-touch-icon"))
+        .any(|t| t.eq_ignore_ascii_case("icon"))
 }
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
