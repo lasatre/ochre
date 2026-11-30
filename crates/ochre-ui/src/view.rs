@@ -1867,6 +1867,7 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .scroll_bar(true)
         .disabled(state.launching)
         .on_edit(|state: &mut AppState| &mut state.composer)
+        .pill_icon(crate::commands::chip_icon)
         .on_change(|state: &mut AppState, _| state.composer_changed())
         .on_input_paste(|state: &mut AppState, content, _| state.composer_paste(content))
         .on_key(|state: &mut AppState, event, tx| {

@@ -769,14 +769,17 @@ impl AppState {
         if text.trim().is_empty() {
             return;
         }
-        let block = context_block(&context_label(&label(terminal_id), start, end), &text);
-        let current = self.composer.text.trim_end().to_owned();
-        let next = if current.is_empty() {
-            format!("{block}\n")
-        } else {
-            format!("{current}\n\n{block}\n")
-        };
-        self.composer.replace_text(next);
+        // T3's terminal context chip ("Terminal 1 lines 3-5"), sent as its context block.
+        let chip = context_label(&label(terminal_id), start, end);
+        let block = context_block(&chip, &text);
+        let end_at = self.composer.text.len();
+        self.composer.set_caret(end_at);
+        if !self.composer.text.is_empty() && !self.composer.text.ends_with([' ', '\n']) {
+            self.composer.insert(" ");
+        }
+        self.composer.insert_pill(block, &chip);
+        self.composer.insert(" ");
+        self.composer_changed();
         self.terminal_panes.selections.remove(terminal_id);
         tx.focus("composer", false);
     }

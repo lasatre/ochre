@@ -20,6 +20,8 @@ pub(crate) enum Pick {
     Model,
     /// `/clear`: the next message starts a fresh session.
     Clear,
+    /// An `@` file or folder: a chip that sends as T3's file link.
+    File(String),
 }
 
 #[derive(Clone, Debug)]
@@ -331,6 +333,32 @@ pub(crate) fn file_link(path: &str) -> String {
     format!("[{label}](./{destination})")
 }
 
+/// The text a composer sends: each chip replaced by what it stands for (its id).
+pub(crate) fn serialize(edit: &rune::TextEdit) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for (range, id) in edit.pills() {
+        out.push_str(&edit.text[at..range.start]);
+        out.push_str(id);
+        at = range.end;
+    }
+    out.push_str(&edit.text[at..]);
+    out
+}
+
+/// A chip's icon: a terminal for terminal context, else the linked file's.
+pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
+    if id.starts_with("<terminal_context>") {
+        return Some(&crate::icons::TERMINAL_SQUARE);
+    }
+    let path = id.rsplit_once("](").map(|(_, p)| p.trim_end_matches(')'))?;
+    Some(if path.ends_with('/') {
+        &crate::icons::FOLDER
+    } else {
+        rune_kit::file_icon(path)
+    })
+}
+
 /// The `@` menu's rows: workspace files and folders, the search's order kept.
 pub(crate) fn mention_entries(found: &[ochre_engine::workspace::Entry]) -> Vec<Entry> {
     found
@@ -342,7 +370,7 @@ pub(crate) fn mention_entries(found: &[ochre_engine::workspace::Entry]) -> Vec<E
                 name: name.to_owned(),
                 description: parent.to_owned(),
                 badge: None,
-                pick: Pick::Insert(format!("{} ", file_link(&e.path))),
+                pick: Pick::File(e.path.clone()),
                 icon: Some(if dir {
                     &crate::icons::FOLDER
                 } else {
@@ -418,6 +446,20 @@ mod tests {
             super::file_link("a#b(c).rs"),
             "[a#b(c).rs](./a%23b%28c%29.rs)"
         );
+    }
+
+    #[test]
+    fn chips_send_as_their_links() {
+        let mut edit = rune::TextEdit::default();
+        edit.replace_text("look at @ma");
+        edit.replace_with_pill(8..11, super::file_link("src/main.rs"), "main.rs");
+        edit.insert(" please");
+        assert_eq!(edit.text, "look at main.rs please");
+        assert_eq!(
+            super::serialize(&edit),
+            "look at [main.rs](./src/main.rs) please"
+        );
+        assert!(super::chip_icon("[main.rs](./src/main.rs)").is_some());
     }
 
     #[test]

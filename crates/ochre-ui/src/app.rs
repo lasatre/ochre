@@ -1282,7 +1282,7 @@ impl AppState {
             self.command_dismissed = None;
         }
         if let Some(key) = self.draft_key() {
-            let text = self.composer.text.clone();
+            let text = crate::commands::serialize(&self.composer);
             self.memory.set_draft(&key, &text);
         }
         if self
@@ -1405,19 +1405,33 @@ impl AppState {
         let Some((range, _)) = self.command_menu() else {
             return;
         };
-        let mut text = self.composer.text.clone();
-        let insert = match &pick {
-            crate::commands::Pick::Insert(s) => s.clone(),
-            _ => String::new(),
-        };
-        text.replace_range(range, &insert);
-        self.composer.replace_text(text);
+        // Edited in place, so chips already in the composer stay chips.
+        match &pick {
+            crate::commands::Pick::File(path) => {
+                let name = path
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(path);
+                self.composer
+                    .replace_with_pill(range, crate::commands::file_link(path), name);
+                self.composer.insert(" ");
+            }
+            crate::commands::Pick::Insert(s) => {
+                self.composer.set_selection(range.start, range.end);
+                self.composer.insert(s);
+            }
+            _ => {
+                self.composer.set_selection(range.start, range.end);
+                self.composer.insert("");
+            }
+        }
         self.composer_changed();
         self.command_active = 0;
         match pick {
             crate::commands::Pick::Model => self.toggle_picker(),
             crate::commands::Pick::Clear => self.arm_fresh(),
-            crate::commands::Pick::Insert(_) => {}
+            crate::commands::Pick::Insert(_) | crate::commands::Pick::File(_) => {}
         }
         tx.focus("composer", false);
     }
@@ -1491,7 +1505,7 @@ impl AppState {
 
     /// T3's Ctrl+S: stash what's typed; with nothing typed, restore a lone entry or open the list.
     pub(crate) fn stash_key(&mut self) {
-        let text = self.composer.text.trim().to_owned();
+        let text = crate::commands::serialize(&self.composer).trim().to_owned();
         if !text.is_empty() {
             if self.memory.stash(&text, now_ms()) {
                 self.composer.replace_text("");
@@ -1617,7 +1631,7 @@ impl AppState {
     }
 
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
-        let typed = self.composer.text.clone();
+        let typed = crate::commands::serialize(&self.composer);
         if (typed.trim().is_empty() && self.pending.is_empty()) || self.launching {
             return;
         }
