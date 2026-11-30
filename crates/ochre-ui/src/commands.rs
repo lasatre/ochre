@@ -22,12 +22,14 @@ pub(crate) enum Pick {
     Clear,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Entry {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) badge: Option<&'static str>,
     pub(crate) pick: Pick,
+    /// A file or folder row of the `@` menu shows its icon instead of `/` or `$`.
+    pub(crate) icon: Option<&'static rune::Icon>,
 }
 
 /// The word being typed when it opens the menu: its byte range and text.
@@ -41,6 +43,8 @@ pub(crate) fn trigger(text: &str, caret: usize) -> Option<(std::ops::Range<usize
     match chars.next()? {
         // A path such as `/src/main.rs` is not a command.
         '/' if !word[1..].contains('/') => Some((start..caret, word.to_owned())),
+        // T3's path trigger: workspace files and folders.
+        '@' => Some((start..caret, word.to_owned())),
         // `$5` is an amount, not a skill.
         '$' if !chars.next().is_some_and(|c| c.is_ascii_digit()) => {
             Some((start..caret, word.to_owned()))
@@ -103,6 +107,7 @@ pub(crate) fn entries(
         description: description.clone(),
         badge: Some("Skill"),
         pick: Pick::Insert(format!("${name} ")),
+        icon: None,
     };
     let mut all: Vec<Entry> = Vec::new();
     if kind == "$" {
@@ -113,6 +118,7 @@ pub(crate) fn entries(
             description: "Switch response model for this thread".into(),
             badge: None,
             pick: Pick::Model,
+            icon: None,
         });
         if at_start {
             if has_messages {
@@ -121,6 +127,7 @@ pub(crate) fn entries(
                     description: "Start a fresh session; earlier messages stay visible".into(),
                     badge: None,
                     pick: Pick::Clear,
+                    icon: None,
                 });
             }
             if alone {
@@ -129,6 +136,7 @@ pub(crate) fn entries(
                     description: "Summarize the conversation and reduce context usage".into(),
                     badge: None,
                     pick: Pick::Insert("/compact ".into()),
+                    icon: None,
                 });
             }
             let skill_names: Vec<&str> = skills.iter().map(|(n, _)| n.as_str()).collect();
@@ -142,6 +150,7 @@ pub(crate) fn entries(
                         description: describe(c).into(),
                         badge: None,
                         pick: Pick::Insert(format!("/{c} ")),
+                        icon: None,
                     }),
             );
         }
@@ -222,12 +231,16 @@ pub(crate) fn menu(state: &AppState, list: &[Entry], kit: &Kit) -> El {
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     state.pick_command(pick.clone(), tx)
                 })
+                .children(entry.icon.map(|i| glyph(i, 14.0, kit.c.icon_muted)))
                 .child(
-                    text(format!(
-                        "{}{}",
-                        if entry.badge.is_some() { "$" } else { "/" },
-                        entry.name
-                    ))
+                    text(match entry.icon {
+                        Some(_) => entry.name.clone(),
+                        None => format!(
+                            "{}{}",
+                            if entry.badge.is_some() { "$" } else { "/" },
+                            entry.name
+                        ),
+                    })
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_base)
                     .max_w(260.0)
@@ -253,12 +266,21 @@ pub(crate) fn menu(state: &AppState, list: &[Entry], kit: &Kit) -> El {
         );
     }
     if list.is_empty() {
+        let mentions = crate::commands::trigger(&state.composer.text, state.composer.focus)
+            .is_some_and(|(_, token)| token.starts_with('@'));
+        let searching = mentions && state.mention_search.is_none();
         rows = rows.child(
-            text("No matching command.")
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .px(8.0)
-                .py(6.0),
+            text(if searching {
+                "Searching workspace files..."
+            } else if mentions {
+                "No matching files or folders."
+            } else {
+                "No matching command."
+            })
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .px(8.0)
+            .py(6.0),
         );
     }
     col()
@@ -275,6 +297,60 @@ pub(crate) fn menu(state: &AppState, list: &[Entry], kit: &Kit) -> El {
                 .scroll(rune::ScrollSpec::default())
                 .child(rows),
         )
+}
+
+/// T3's `serializeComposerFileLink`: `[name](./path)`, the name's Markdown escaped and the
+/// path percent-encoded as `encodeURI` does, plus `( ) & # ? \`.
+pub(crate) fn file_link(path: &str) -> String {
+    let name = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path);
+    let mut label = String::new();
+    for c in name.chars() {
+        match c {
+            '[' => label.push_str("&#91;"),
+            ']' => label.push_str("&#93;"),
+            '\\' | '*' | '_' | '~' | '&' => {
+                label.push('\\');
+                label.push(c);
+            }
+            c => label.push(c),
+        }
+    }
+    let mut destination = String::new();
+    for b in path.bytes() {
+        let keep = b.is_ascii_alphanumeric() || b"-_.!~*';,/:@=+$".contains(&b);
+        if keep {
+            destination.push(b as char);
+        } else {
+            destination.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("[{label}](./{destination})")
+}
+
+/// The `@` menu's rows: workspace files and folders, the search's order kept.
+pub(crate) fn mention_entries(found: &[ochre_engine::workspace::Entry]) -> Vec<Entry> {
+    found
+        .iter()
+        .map(|e| {
+            let (parent, name) = e.path.rsplit_once('/').unwrap_or(("", &e.path));
+            let dir = e.kind == ochre_engine::workspace::EntryKind::Directory;
+            Entry {
+                name: name.to_owned(),
+                description: parent.to_owned(),
+                badge: None,
+                pick: Pick::Insert(format!("{} ", file_link(&e.path))),
+                icon: Some(if dir {
+                    &crate::icons::FOLDER
+                } else {
+                    rune_kit::file_icon(name)
+                }),
+            }
+        })
+        .collect()
 }
 
 /// T3's compaction counts: `968K`, `21.9K`, `1.25M`.
@@ -329,6 +405,20 @@ pub(crate) fn divider(key: String, icon: &'static rune::Icon, label: String, kit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mentions_link_files_as_t3_does() {
+        assert_eq!(trigger("see @ma", 7), Some((4..7, "@ma".to_owned())));
+        assert_eq!(super::file_link("src/main.rs"), "[main.rs](./src/main.rs)");
+        assert_eq!(
+            super::file_link("docs/my notes_[1].md"),
+            r"[my notes\_&#91;1&#93;.md](./docs/my%20notes_%5B1%5D.md)"
+        );
+        assert_eq!(
+            super::file_link("a#b(c).rs"),
+            "[a#b(c).rs](./a%23b%28c%29.rs)"
+        );
+    }
 
     #[test]
     fn triggers_start_words_and_skip_paths_and_amounts() {

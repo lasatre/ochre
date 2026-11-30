@@ -66,6 +66,10 @@ pub(crate) enum Incoming {
         query: String,
         entries: Vec<String>,
     },
+    MentionsFound {
+        query: String,
+        entries: Vec<ochre_engine::workspace::Entry>,
+    },
     Failed(String),
     RefsLoaded {
         scope: crate::branches::RefScope,
@@ -168,6 +172,8 @@ pub(crate) struct AppState {
     pub(crate) files: crate::files::Files,
     /// Quick open's latest results: the query and the paths found.
     pub(crate) file_search: Option<(String, Vec<String>)>,
+    /// The composer's `@` menu: the query searched and what it found.
+    pub(crate) mention_search: Option<(String, Vec<ochre_engine::workspace::Entry>)>,
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
     pub(crate) project_scope: Option<ProjectId>,
     pub(crate) ochre: Ochre,
@@ -317,6 +323,7 @@ impl AppState {
             surfaces_open: false,
             files: crate::files::Files::default(),
             file_search: None,
+            mention_search: None,
             project_scope: None,
             ochre,
             rt,
@@ -602,6 +609,10 @@ impl AppState {
                 Incoming::FileRead { path, result } => {
                     changed = true;
                     self.file_read(path, result);
+                }
+                Incoming::MentionsFound { query, entries } => {
+                    changed = true;
+                    self.mention_search = Some((query, entries));
                 }
                 Incoming::FilesFound { query, entries } => {
                     changed = true;
@@ -1260,8 +1271,13 @@ impl AppState {
         // T3 closes the stash list on any prompt change.
         self.stash_open = false;
         self.command_active = 0;
-        if crate::commands::trigger(&self.composer.text, self.composer.focus).is_some() {
-            self.load_skill_descriptions();
+        if let Some((_, token)) = crate::commands::trigger(&self.composer.text, self.composer.focus)
+        {
+            if let Some(query) = token.strip_prefix('@') {
+                self.search_mentions(query.to_owned());
+            } else {
+                self.load_skill_descriptions();
+            }
         } else {
             self.command_dismissed = None;
         }
@@ -1322,6 +1338,16 @@ impl AppState {
         let (range, token) = crate::commands::trigger(text, self.composer.focus)?;
         if self.command_dismissed.as_deref() == Some(token.as_str()) {
             return None;
+        }
+        if let Some(query) = token.strip_prefix('@') {
+            self.workspace_root()?;
+            let found = self
+                .mention_search
+                .as_ref()
+                .filter(|(q, _)| q == query)
+                .map(|(_, entries)| crate::commands::mention_entries(entries))
+                .unwrap_or_default();
+            return Some((range, found));
         }
         let catalog = self.ochre.catalog().unwrap_or_default();
         let descriptions = self.skill_descriptions.as_ref().map(|(_, d)| d);

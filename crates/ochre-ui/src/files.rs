@@ -182,6 +182,31 @@ impl AppState {
         self.workspace_root()
     }
 
+    /// The composer's `@` search: files and folders, 80 at most (T3's `useComposerPathSearch`).
+    pub(crate) fn search_mentions(&mut self, query: String) {
+        if self
+            .mention_search
+            .as_ref()
+            .is_some_and(|(q, _)| *q == query)
+        {
+            return;
+        }
+        let Some(root) = self.workspace_root() else {
+            return;
+        };
+        self.mention_search = None;
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let q = query.clone();
+            let entries = tokio::task::spawn_blocking(move || {
+                ochre.search_files(&root, &q, None, 80).entries
+            })
+            .await
+            .unwrap_or_default();
+            Incoming::MentionsFound { query, entries }
+        });
+    }
+
     /// Quick open's search, off the UI thread; results for an older query are dropped.
     pub(crate) fn search_palette_files(&mut self) {
         if self.palette_view.last() != Some(&crate::palette::View::Files) {

@@ -36,6 +36,10 @@ it (`split`: the list with Single and Side by side groups), then asks to close T
 `actions.json` needs a `t3.json` with scripts in `THREAD_KEY`'s project: it opens the actions
 menu (`menu`), imports the first script (`imported`), runs it (`ran`) and opens its editor
 with a captured shortcut (`editor`). Imports persist in the home, so reseed between runs.
+`files.json` opens the Files tab on `THREAD_KEY`, opens `main.rs` from the tree (`file`), then
+`todo.md` and the Diff (`tabs`). `quick-open.json` types `ma` in Ctrl+P (`search`) and opens it
+(`opened`). `mentions.json` types `@ma` in the composer (`menu`) and picks it (`inserted`). They
+need a project with `main.rs` and `todo.md`, as the 2.2 seeding has.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;

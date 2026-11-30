@@ -1,0 +1,1 @@
+{"events": [{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":1.0,"type":"key","cmd":true,"name":"p"},{"t":2.0,"type":"type","text":"ma","every":0.05},{"t":3.5,"type":"mark","name":"search"},{"t":3.7,"type":"key","name":"Enter"},{"t":5.0,"type":"mark","name":"opened"}]}
