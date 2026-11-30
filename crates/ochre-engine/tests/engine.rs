@@ -872,11 +872,8 @@ async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree()
         .unwrap();
     let term = e.ochre.terminal(&thread, "term-1").unwrap();
     let repo = e.repo.to_string_lossy().into_owned();
-    assert!(screen_shows(&term, "ochre-root=").await);
-    assert!(
-        term.history_text(5_000, 8 << 20)
-            .contains(&format!("ochre-root={repo}"))
-    );
+    // The typed command already shows "ochre-root="; wait for the expanded path itself.
+    assert!(screen_shows(&term, &format!("ochre-root={repo}")).await);
     assert!(
         e.ochre
             .run_project_script(&thread, "missing", "term-2")
