@@ -1,76 +1,100 @@
 //! T3's file comments between an editable file's lines (`FilePreviewPanel.tsx`: the editor's
-//! `lineAnnotations`, remapped as the file is edited). Rune's text field can't open a gap
-//! between its lines, so a file with comments is edited as parts: one field per run of lines
-//! ending at a commented line, with the comment cards between them. The parts join back into
-//! the one text the editor saves; arrows, Backspace and Delete cross the joins.
+//! `lineAnnotations`, remapped as the file is edited).
+//!
+//! Rune's text field can't open a gap between its lines, so the file stays one field (one
+//! selection, one undo history) and a commented line ends in a zero-width "gap" chip whose
+//! inline image is as tall as the line's cards: that line grows to make room. The chip is a
+//! mark, so it moves with edits, and it tells each comment where its line went. Behind the
+//! field, a gutter lays each line out again, invisibly and at the field's width, so the line
+//! numbers sit beside wrapped lines and the cards can be placed over the gaps above the field.
 
-use rune::{Drag, El, Key, KeyEvent, LineFill, Phase, ScrollSpec, TextEdit, Tx, col, row};
+use rune::{
+    Color, Drag, El, InlineImage, Key, KeyEvent, LineFill, Mark, MarkRange, Phase, Pixels,
+    ScrollSpec, TextEdit, Tx, col, el, row, text,
+};
 use rune_kit::Kit;
 
 use crate::app::AppState;
+use crate::files::FileView;
 use crate::review::ReviewComment;
 use crate::review_ui::{DraftTarget, ReviewDraft};
 
-/// An editable file split at its commented lines.
-pub(crate) struct Parts {
-    pub(crate) edits: Vec<TextEdit>,
-    /// How many leading parts end at a commented line; a last part after them holds the rest.
-    pub(crate) anchored: usize,
+/// The gap chip's label: a word joiner, which draws nothing.
+const GAP: &str = "\u{2060}";
+const GAP_ID: &str = "gap:";
+/// The open draft's id in a gap chip.
+const DRAFT_ID: &str = "draft";
+
+pub(crate) fn is_gap(id: &str) -> bool {
+    id.starts_with(GAP_ID)
 }
 
-fn line_count(text: &str) -> usize {
-    text.split('\n').count()
+/// The gap chips in `edit`: their byte ranges and the comment ids they hold room for.
+fn gaps(edit: &TextEdit) -> Vec<(std::ops::Range<usize>, Vec<String>)> {
+    edit.pills()
+        .filter_map(|(range, id)| {
+            let ids = id.strip_prefix(GAP_ID)?;
+            Some((range, ids.split(',').map(str::to_owned).collect()))
+        })
+        .collect()
 }
 
-impl Parts {
-    /// Splits `text` after each of `anchors` (1-based lines, ascending).
-    pub(crate) fn split(text: &str, anchors: &[usize]) -> Parts {
-        let lines: Vec<&str> = text.split('\n').collect();
-        let mut edits = Vec::new();
-        let mut at = 0;
-        for &a in anchors {
-            let mut e = TextEdit::default();
-            e.replace_text(lines[at..a].join("\n"));
-            e.set_caret(0);
-            edits.push(e);
-            at = a;
-        }
-        let anchored = edits.len();
-        if at < lines.len() {
-            let mut e = TextEdit::default();
-            e.replace_text(lines[at..].join("\n"));
-            e.set_caret(0);
-            edits.push(e);
-        }
-        Parts { edits, anchored }
-    }
+/// The 1-based line byte `at` of `text` is on.
+fn line_at(text: &str, at: usize) -> usize {
+    1 + text[..at].bytes().filter(|&b| b == b'\n').count()
+}
 
-    /// The commented lines the anchored parts end at.
-    pub(crate) fn anchors(&self) -> Vec<usize> {
-        let mut out = Vec::new();
-        let mut total = 0;
-        for e in &self.edits[..self.anchored] {
-            total += line_count(&e.text);
-            out.push(total);
-        }
-        out
+/// The file's text: `edit` without its gap chips.
+pub(crate) fn plain(edit: &TextEdit) -> String {
+    let mut out = String::with_capacity(edit.text.len());
+    let mut at = 0;
+    for (range, _) in gaps(edit) {
+        out.push_str(&edit.text[at..range.start]);
+        at = range.end;
     }
+    out.push_str(&edit.text[at..]);
+    out
+}
 
-    pub(crate) fn joined(&self) -> String {
-        self.edits
+/// Puts a gap chip at the end of each of `wanted`'s lines (line, ids) and none elsewhere,
+/// keeping the caret where it was in the file's text. It changes no undo history: the chips
+/// are layout, not the user's edit.
+fn set_gaps(edit: &mut TextEdit, wanted: &[(usize, String)]) {
+    let old = gaps(edit);
+    let to_plain = |raw: usize| {
+        raw - old
             .iter()
-            .map(|e| e.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// The first line of part `k`.
-    fn first_line(&self, k: usize) -> usize {
-        1 + self.edits[..k]
-            .iter()
-            .map(|e| line_count(&e.text))
+            .map(|(r, _)| raw.clamp(r.start, r.end) - r.start)
             .sum::<usize>()
+    };
+    let (anchor, focus) = (to_plain(edit.anchor), to_plain(edit.focus));
+    let file = plain(edit);
+    let mut text = String::with_capacity(file.len() + wanted.len() * GAP.len());
+    let mut marks = Vec::new();
+    // Where each gap went in the file's text, for the caret.
+    let mut at_plain = Vec::new();
+    let mut offset = 0;
+    for (i, line) in file.split('\n').enumerate() {
+        if i > 0 {
+            text.push('\n');
+            offset += 1;
+        }
+        text.push_str(line);
+        offset += line.len();
+        if let Some((_, ids)) = wanted.iter().find(|(n, _)| *n == i + 1) {
+            let start = text.len();
+            text.push_str(GAP);
+            marks.push(MarkRange::new(
+                start..text.len(),
+                Mark::Pill(format!("{GAP_ID}{ids}")),
+            ));
+            at_plain.push(offset);
+        }
     }
+    let to_raw = |p: usize| p + GAP.len() * at_plain.iter().filter(|&&g| g < p).count();
+    edit.text = text;
+    edit.set_marks(marks);
+    edit.set_selection(to_raw(anchor), to_raw(focus));
 }
 
 /// Where a line of `old` lands in `new`: unchanged before the edit, moved by the edit after
@@ -95,14 +119,23 @@ fn map_line(old: &[&str], new: &[&str], line: usize) -> usize {
 }
 
 impl AppState {
-    /// The lines a file's comments and its open draft end at, ascending, within `total`.
-    fn comment_anchors(&self, path: &str, total: usize) -> Vec<usize> {
-        let mut anchors: Vec<usize> = self
-            .composer_reviews()
-            .iter()
-            .filter(|c| c.section_title == "File comment" && c.file_path == path)
-            .map(|c| c.file_lines().1)
-            .collect();
+    /// The lines a file's comments and its open draft end at, each with their ids, in order.
+    fn wanted_gaps(&self, path: &str, total: usize) -> Vec<(usize, String)> {
+        let mut by_line: Vec<(usize, Vec<String>)> = Vec::new();
+        let mut add = |line: usize, id: String| {
+            if !(1..=total).contains(&line) {
+                return;
+            }
+            match by_line.iter_mut().find(|(n, _)| *n == line) {
+                Some((_, ids)) => ids.push(id),
+                None => by_line.push((line, vec![id])),
+            }
+        };
+        for c in self.composer_reviews() {
+            if c.section_title == "File comment" && c.file_path == path {
+                add(c.file_lines().1, c.context_id);
+            }
+        }
         if let Some(ReviewDraft {
             target:
                 DraftTarget::File {
@@ -114,87 +147,80 @@ impl AppState {
         }) = &self.review_draft
             && p == path
         {
-            anchors.push((*anchor).max(*focus));
+            add((*anchor).max(*focus), DRAFT_ID.to_owned());
         }
-        anchors.retain(|&a| a >= 1 && a <= total);
-        anchors.sort_unstable();
-        anchors.dedup();
-        anchors
+        by_line.sort_by_key(|(n, _)| *n);
+        by_line
+            .into_iter()
+            .map(|(n, ids)| (n, ids.join(",")))
+            .collect()
     }
 
-    /// Splits each open editor at its comments (or joins it when they go). Runs each frame
-    /// from `poll`; true when a split changed.
-    pub(crate) fn sync_file_parts(&mut self) -> bool {
-        let wanted: Vec<(String, Vec<usize>)> = self
+    /// Gives each open editor a gap at each commented line and nowhere else. Runs each frame
+    /// from `poll`; true when a gap changed.
+    pub(crate) fn sync_file_gaps(&mut self) -> bool {
+        let wanted: Vec<(String, Vec<(usize, String)>)> = self
             .files
             .views
             .iter()
-            .filter_map(|(path, view)| {
-                let edit = view.editor.as_ref()?;
-                Some((
-                    path.clone(),
-                    self.comment_anchors(path, line_count(&edit.text)),
-                ))
+            .filter(|(_, v)| v.editor.is_some())
+            .map(|(path, v)| {
+                let total = v.plain.split('\n').count();
+                (path.clone(), self.wanted_gaps(path, total))
             })
             .collect();
         let mut changed = false;
-        for (path, anchors) in wanted {
-            let Some(view) = self.files.views.get_mut(&path) else {
+        for (path, wanted) in wanted {
+            let Some(edit) = self
+                .files
+                .views
+                .get_mut(&path)
+                .and_then(|v| v.editor.as_mut())
+            else {
                 continue;
             };
-            let current = view.parts.as_ref().map(Parts::anchors).unwrap_or_default();
-            if current == anchors {
-                continue;
+            let current: Vec<(usize, String)> = gaps(edit)
+                .into_iter()
+                .map(|(r, ids)| (line_at(&edit.text, r.start), ids.join(",")))
+                .collect();
+            if current != wanted {
+                set_gaps(edit, &wanted);
+                changed = true;
             }
-            let text = match &view.parts {
-                Some(parts) => parts.joined(),
-                None => view
-                    .editor
-                    .as_ref()
-                    .map(|e| e.text.clone())
-                    .unwrap_or_default(),
-            };
-            view.parts = (!anchors.is_empty()).then(|| Parts::split(&text, &anchors));
-            changed = true;
         }
         changed
     }
 
-    /// After the parts changed: the editor takes their text, and each comment and the draft
-    /// move with their lines (T3's `remapFileCommentAnnotations`), their records rebuilt from
-    /// the new text. `index` maps an old anchor's index to its part now.
-    fn parts_changed(&mut self, path: &str, index: impl Fn(usize) -> usize) {
-        let Some(old_text) = self
-            .files
-            .views
-            .get(path)
-            .and_then(|v| v.editor.as_ref())
-            .map(|e| e.text.clone())
-        else {
-            return;
-        };
-        let old_anchors = self.comment_anchors(path, line_count(&old_text));
+    /// The file changed: each comment and the draft move with their lines (their gap chip
+    /// says where; T3's `remapFileCommentAnnotations`), their records rebuilt from the new
+    /// text, and the file saves once typing rests.
+    pub(crate) fn file_text_changed(&mut self, path: &str) {
         let Some(view) = self.files.views.get_mut(path) else {
             return;
         };
-        let (Some(parts), Some(editor)) = (&view.parts, &mut view.editor) else {
+        let Some(edit) = &view.editor else {
             return;
         };
-        let new_text = parts.joined();
-        let new_anchors = parts.anchors();
-        editor.replace_text(new_text.clone());
+        let new_text = plain(edit);
+        let moved_to: Vec<(String, usize)> = gaps(edit)
+            .into_iter()
+            .flat_map(|(r, ids)| {
+                let line = line_at(&edit.text, r.start);
+                ids.into_iter().map(move |id| (id, line))
+            })
+            .collect();
+        let old_text = std::mem::replace(&mut view.plain, new_text.clone());
         let (old, new): (Vec<&str>, Vec<&str>) = (
             old_text.split('\n').collect(),
             new_text.split('\n').collect(),
         );
-        let end_of = |e: usize| {
-            old_anchors
+        let end_of = |id: &str, e: usize| {
+            moved_to
                 .iter()
-                .position(|&a| a == e)
-                .and_then(|j| new_anchors.get(index(j)).copied())
-                .unwrap_or_else(|| map_line(&old, &new, e))
+                .find(|(i, _)| i == id)
+                .map_or_else(|| map_line(&old, &new, e), |(_, line)| *line)
         };
-        let moved: Vec<(std::ops::Range<usize>, ReviewComment)> = self
+        let comments: Vec<(std::ops::Range<usize>, ReviewComment)> = self
             .composer
             .pills()
             .filter_map(|(range, id)| {
@@ -202,15 +228,17 @@ impl AppState {
                 (c.section_title == "File comment" && c.file_path == path).then_some((range, c))
             })
             .collect();
-        for (range, c) in moved.into_iter().rev() {
+        let mut rebuilt = false;
+        for (range, c) in comments.into_iter().rev() {
             let (s, e) = c.file_lines();
-            let e2 = end_of(e);
+            let e2 = end_of(&c.context_id, e);
             let s2 = map_line(&old, &new, s).clamp(1, e2);
             let id = c.context_id.trim_start_matches("review-comment_");
             let next = ReviewComment::for_file(id, path, s2, e2, &c.text, &new_text);
             if next != c {
                 self.composer
                     .replace_with_pill(range, next.element(), &next.label());
+                rebuilt = true;
             }
         }
         if let Some(ReviewDraft {
@@ -224,99 +252,41 @@ impl AppState {
         }) = &mut self.review_draft
             && p == path
         {
-            let end = (*anchor).max(*focus);
-            let (a, f) = (end_of(end), map_line(&old, &new, (*anchor).min(*focus)));
-            (*anchor, *focus) = (f.min(a), a);
+            let end = end_of(DRAFT_ID, (*anchor).max(*focus));
+            let start = map_line(&old, &new, (*anchor).min(*focus)).min(end);
+            (*anchor, *focus) = (start, end);
         }
-        self.composer_changed();
+        if rebuilt {
+            self.composer_changed();
+        }
         self.file_edited(path);
     }
 
-    /// Typing in a part.
-    pub(crate) fn part_edited(&mut self, path: &str) {
-        self.parts_changed(path, |j| j);
-    }
-
-    /// Arrows, Backspace and Delete at a part's edge cross into the next part.
-    fn part_key(&mut self, path: &str, k: usize, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let plain = !(event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
-        let Some(parts) = self
+    /// Keys at a gap chip pass over it, so it never takes a keypress: Backspace after it
+    /// deletes what is before it, Return at a commented line's end keeps the comment there.
+    pub(crate) fn gap_key(&mut self, path: &str, event: &KeyEvent) -> bool {
+        let Some(edit) = self
             .files
             .views
             .get_mut(path)
-            .and_then(|v| v.parts.as_mut())
+            .and_then(|v| v.editor.as_mut())
         else {
             return false;
         };
-        let count = parts.edits.len();
-        let e = &parts.edits[k];
-        let (a, b) = e.range();
-        let caret = e.focus;
-        let line_start = e.text[..caret].rfind('\n').map_or(0, |i| i + 1);
-        let column = caret - line_start;
-        match event.key {
-            Key::Up if plain && k > 0 && !e.text[..caret].contains('\n') => {
-                let prev = &mut parts.edits[k - 1];
-                let start = prev.text.rfind('\n').map_or(0, |i| i + 1);
-                let to = (start + column).min(prev.text.len());
-                prev.set_caret(to);
-                tx.focus(part_key_name(path, k - 1), false);
-                true
-            }
-            Key::Down if plain && k + 1 < count && !e.text[caret..].contains('\n') => {
-                let next = &mut parts.edits[k + 1];
-                let end = next.text.find('\n').unwrap_or(next.text.len());
-                next.set_caret(column.min(end));
-                tx.focus(part_key_name(path, k + 1), false);
-                true
-            }
-            Key::Backspace if a == b && caret == 0 && k > 0 => {
-                self.merge_parts(path, k - 1, tx);
-                true
-            }
-            Key::Delete if a == b && caret == e.text.len() && k + 1 < count => {
-                self.merge_parts(path, k, tx);
-                true
-            }
-            _ => false,
+        let (a, b) = edit.range();
+        if a != b || event.mods.shift {
+            return false;
         }
-    }
-
-    /// Joins part `a`'s last line with the next part's first, as deleting that line break
-    /// does: the comment on part `a`'s last line stays on the joined line.
-    fn merge_parts(&mut self, path: &str, a: usize, tx: &mut Tx) {
-        let Some(parts) = self
-            .files
-            .views
-            .get_mut(path)
-            .and_then(|v| v.parts.as_mut())
-        else {
-            return;
-        };
-        let next = std::mem::take(&mut parts.edits[a + 1].text);
-        let (first, rest) = next
-            .split_once('\n')
-            .map_or((next.as_str(), None), |(f, r)| (f, Some(r)));
-        let caret = parts.edits[a].text.len();
-        let joined = format!("{}{first}", parts.edits[a].text);
-        parts.edits[a].replace_text(joined);
-        parts.edits[a].set_caret(caret);
-        let removed = match rest {
-            Some(rest) => {
-                parts.edits[a + 1].replace_text(rest.to_owned());
-                parts.edits[a + 1].set_caret(0);
-                false
-            }
-            None => {
-                parts.edits.remove(a + 1);
-                if a + 1 < parts.anchored {
-                    parts.anchored -= 1;
-                }
-                true
-            }
-        };
-        tx.focus(part_key_name(path, a), false);
-        self.parts_changed(path, move |j| if removed && j > a { j - 1 } else { j });
+        for (r, _) in gaps(edit) {
+            let to = match event.key {
+                Key::Backspace | Key::Left if a == r.end => r.start,
+                Key::Delete | Key::Right | Key::Enter if a == r.start => r.end,
+                _ => continue,
+            };
+            edit.set_caret(to);
+            return false;
+        }
+        false
     }
 
     /// A drag down a file's line numbers selects lines; letting go opens the draft on them
@@ -336,8 +306,7 @@ impl AppState {
             .files
             .views
             .get(path)
-            .and_then(|v| v.editor.as_ref().map(|e| line_count(&e.text)))
-            .unwrap_or(usize::MAX);
+            .map_or(usize::MAX, |v| v.plain.split('\n').count());
         match drag.phase {
             Phase::Down => self.file_line_drag = Some((path.to_owned(), line, line)),
             Phase::Move => {
@@ -369,17 +338,13 @@ impl AppState {
         self.review_draft = Some(ReviewDraft {
             target: DraftTarget::File {
                 path: path.to_owned(),
-                anchor,
-                focus,
+                anchor: anchor.min(focus),
+                focus: anchor.max(focus),
             },
             edit: TextEdit::default(),
         });
         tx.focus_when_shown(crate::review_ui::INPUT, false);
     }
-}
-
-fn part_key_name(path: &str, k: usize) -> String {
-    format!("file-editor-{path}-{k}")
 }
 
 /// The lines a draft or a drag covers, for marking.
@@ -403,24 +368,18 @@ pub(crate) fn marked_lines(state: &AppState, path: &str) -> Option<(usize, usize
     }
 }
 
-/// Line fills over the marked lines of a field showing lines `first..`.
-pub(crate) fn mark_fills(
-    state: &AppState,
-    path: &str,
-    text: &str,
-    first: usize,
-    kit: &Kit,
-) -> Vec<LineFill> {
+/// Line fills over the marked lines of `text` (which starts at line 1).
+fn mark_fills(state: &AppState, path: &str, text: &str, kit: &Kit) -> Vec<LineFill> {
     let Some((a, b)) = marked_lines(state, path) else {
         return Vec::new();
     };
     let mut fills = Vec::new();
     let mut at = 0;
     for (i, line) in text.split('\n').enumerate() {
-        let n = first + i;
-        if (a..=b).contains(&n) {
+        if (a..=b).contains(&(i + 1)) && at < text.len() {
+            let end = (at + line.len()).max(at + 1).min(text.len());
             fills.push(
-                LineFill::new(at, at + line.len().max(1).min(text.len() - at))
+                LineFill::new(at, end)
                     .bg(kit.c.text_accent.alpha(0.12))
                     .radius(0.0),
             );
@@ -430,87 +389,158 @@ pub(crate) fn mark_fills(
     fills
 }
 
-/// The parts with their numbers, each commented line's cards after its part.
-pub(crate) fn parts_view(
+fn card_key(path: &str, ids: &str) -> String {
+    format!("file-cards-{path}-{ids}")
+}
+
+const CALIBRATE: &str = "file-gap-calibration";
+/// The calibration line's image depth.
+const PROBE: f32 = 100.0;
+
+/// The room a gap makes: its line grows by its cards' height as last laid out (a guess
+/// before). An image `d` below the baseline makes a line `d - below` taller, `below` being
+/// what the line already had under its baseline, which the calibration line measures.
+fn gap_image(path: &str, ids: &str, line_h: f32) -> InlineImage {
+    let guess =
+        44.0 * ids.split(',').count() as f32 + if ids.contains(DRAFT_ID) { 60.0 } else { 0.0 };
+    let cards = rune::memo::layout_size(&card_key(path, ids)).map_or(guess, |[_, h]| h);
+    let probed = rune::memo::layout_size(CALIBRATE).map_or(line_h + PROBE * 0.75, |[_, h]| h);
+    // `probed` is the line's height above its baseline plus PROBE.
+    let below = line_h - (probed - PROBE);
+    InlineImage::new(Pixels::new(), 0.5, 0.0, cards + below.max(0.0))
+}
+
+/// The editable file: numbered lines beside one field, each commented line's cards in the
+/// room its gap makes.
+pub(crate) fn editor_view(
     state: &AppState,
     path: &str,
-    parts: &Parts,
-    wrap: bool,
-    reveal: Option<usize>,
+    view: &FileView,
+    edit: &TextEdit,
     kit: &Kit,
     number: impl Fn(usize, bool) -> El,
 ) -> El {
     let mono = kit.ty.mono;
-    let full = parts.joined();
-    let highlights = rune_kit::syntax::highlight(crate::files::language(path), &full);
-    let theme = rune_kit::syntax::SyntaxTheme::from_kit(kit);
-    let total = line_count(&full);
-    let digits = total.to_string().len().max(3) as f32;
-    let anchors = parts.anchors();
-    let mut body = col().w_full().py(8.0);
-    let mut offset = 0;
-    for (k, edit) in parts.edits.iter().enumerate() {
-        let first = parts.first_line(k);
-        let lines = line_count(&edit.text);
-        let mut numbers = col().w(digits * 8.0 + 16.0).items_end();
-        for n in first..first + lines {
-            numbers = numbers.child(number(n, reveal == Some(n)));
-        }
-        let end = offset + edit.text.len();
-        let local: Vec<_> = highlights
+    let line_h = mono.line_px();
+    let lines: Vec<&str> = edit.text.split('\n').collect();
+    let digits = lines.len().to_string().len().max(3) as f32;
+    let number_w = digits * 8.0 + 16.0;
+    let gap_list = gaps(edit);
+    let gap_on = |n: usize| {
+        gap_list
             .iter()
-            .filter(|(r, _)| r.start < end && r.end > offset)
-            .map(|(r, p)| (r.start.max(offset) - offset..r.end.min(end) - offset, *p))
-            .collect();
-        let (p_edit, p_change, p_key, p_submit) = (
-            path.to_owned(),
-            path.to_owned(),
-            path.to_owned(),
-            path.to_owned(),
+            .find(|(r, _)| line_at(&edit.text, r.start) == n)
+            .map(|(r, ids)| (r.clone(), ids.join(",")))
+    };
+    // The gutter: each line again, invisibly, so its row is as tall as the field's line, and
+    // each commented line's cards after it, over the room its gap makes in the field.
+    let mut gutter = col().w_full();
+    for (i, line) in lines.iter().enumerate() {
+        let n = i + 1;
+        let gap = gap_on(n);
+        let copy = if view.wrap || gap.is_some() {
+            let t = text((*line).to_owned())
+                .font(mono)
+                .color(Color::TRANSPARENT)
+                .a11y_hidden();
+            let t = if view.wrap { t.wrap() } else { t.nowrap() };
+            t.grow(1.0).shrink().min_w(0.0)
+        } else {
+            el().h(line_h).grow(1.0)
+        };
+        gutter = gutter.child(
+            row()
+                .key(format!("{path}:{n}"))
+                .w_full()
+                .items_start()
+                .child(
+                    row()
+                        .w(number_w)
+                        .justify_end()
+                        .child(number(n, view.reveal == Some(n))),
+                )
+                .child(copy),
         );
-        let mut field = rune::text_input(edit, mono)
-            .key(part_key_name(path, k))
-            .label(format!("Edit {path}"))
-            .focusable(true)
-            .color(kit.c.text_base)
-            .spans(theme.spans(&local, 0))
-            .line_fills(mark_fills(state, path, &edit.text, first, kit))
-            .grow(1.0)
-            .min_w(0.0)
-            .on_edit(move |state: &mut AppState| {
-                &mut state
-                    .files
-                    .views
-                    .get_mut(&p_edit)
-                    .and_then(|v| v.parts.as_mut())
-                    .expect("open parts")
-                    .edits[k]
-            })
-            .on_input_change(move |state: &mut AppState, _tx: &mut Tx| state.part_edited(&p_change))
-            .on_input_key(move |state: &mut AppState, event: &KeyEvent, tx: &mut Tx| {
-                state.part_key(&p_key, k, event, tx)
-            })
-            .on_submit(move |state: &mut AppState, _tx: &mut Tx| {
-                if let Some(e) = state
-                    .files
-                    .views
-                    .get_mut(&p_submit)
-                    .and_then(|v| v.parts.as_mut())
-                    .and_then(|p| p.edits.get_mut(k))
-                {
-                    e.insert("\n");
-                }
-                state.part_edited(&p_submit);
-            });
-        if !wrap {
-            field = field.nowrap();
+        if let Some((_, ids)) = gap {
+            gutter = gutter.child(
+                col()
+                    .key(card_key(path, &ids))
+                    .w_full()
+                    .fill(kit.c.bg_base)
+                    .children(crate::review_ui::file_line_cards(state, path, n, kit)),
+            );
         }
-        body = body.child(row().w_full().child(numbers).child(field));
-        if let Some(&line) = anchors.get(k) {
-            body = body.children(crate::review_ui::file_line_cards(state, path, line, kit));
-        }
-        offset = end + 1;
     }
+    let highlights = rune_kit::syntax::highlight(crate::files::language(path), &edit.text);
+    let spans = rune_kit::syntax::SyntaxTheme::from_kit(kit).spans(&highlights, 0);
+    let (edit_path, change_path, key_path, submit_path, image_path) = (
+        path.to_owned(),
+        path.to_owned(),
+        path.to_owned(),
+        path.to_owned(),
+        path.to_owned(),
+    );
+    let mut field = rune::text_input(edit, mono)
+        .key(format!("file-editor-{path}"))
+        .label(format!("Edit {path}"))
+        .focusable(true)
+        .color(kit.c.text_base)
+        .spans(spans)
+        .line_fills(mark_fills(state, path, &edit.text, kit))
+        .pill_inline_image(move |id| {
+            id.strip_prefix(GAP_ID)
+                .map(|ids| gap_image(&image_path, ids, line_h))
+        })
+        .pill_copy_text(|id| is_gap(id).then(String::new))
+        .pin(Some(number_w), Some(0.0), Some(0.0), None)
+        .on_edit(move |state: &mut AppState| {
+            state
+                .files
+                .views
+                .get_mut(&edit_path)
+                .and_then(|v| v.editor.as_mut())
+                .expect("open editor")
+        })
+        .on_input_key(
+            move |state: &mut AppState, event: &KeyEvent, _tx: &mut Tx| {
+                state.gap_key(&key_path, event)
+            },
+        )
+        .on_input_change(move |state: &mut AppState, _tx: &mut Tx| {
+            state.file_text_changed(&change_path)
+        })
+        // A code editor breaks lines on Return and indents on Tab.
+        .on_submit(move |state: &mut AppState, _tx: &mut Tx| {
+            if let Some(e) = state
+                .files
+                .views
+                .get_mut(&submit_path)
+                .and_then(|v| v.editor.as_mut())
+            {
+                e.insert("\n");
+            }
+            state.file_text_changed(&submit_path);
+        });
+    if !view.wrap {
+        field = field.nowrap();
+    }
+    // The field behind; the gutter over it (its copies of the lines take no presses).
+    let calibrate = text(GAP)
+        .key(CALIBRATE)
+        .font(mono)
+        .inline_image(
+            0..GAP.len(),
+            InlineImage::new(Pixels::new(), 0.5, 0.0, PROBE),
+        )
+        .color(Color::TRANSPARENT)
+        .absolute(0.0, 0.0)
+        .a11y_hidden();
+    let body = col()
+        .key(format!("file-body-{path}"))
+        .w_full()
+        .child(field)
+        .child(calibrate)
+        .child(gutter);
     let viewport = col()
         .key(format!("file-edit-{path}"))
         .w_full()
@@ -518,8 +548,12 @@ pub(crate) fn parts_view(
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default());
-    let viewport = if wrap { viewport } else { viewport.scroll_xy() };
-    viewport.child(body)
+    let viewport = if view.wrap {
+        viewport
+    } else {
+        viewport.scroll_xy()
+    };
+    viewport.child(col().w_full().py(8.0).child(body))
 }
 
 #[cfg(test)]
@@ -527,18 +561,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parts_split_at_comments_and_join_back() {
-        let text = "a\nb\nc\nd";
-        let parts = Parts::split(text, &[2, 4]);
-        assert_eq!(parts.edits.len(), 2);
-        assert_eq!(parts.anchored, 2);
-        assert_eq!(parts.edits[0].text, "a\nb");
-        assert_eq!(parts.anchors(), vec![2, 4]);
-        assert_eq!(parts.joined(), text);
-        let parts = Parts::split(text, &[1]);
-        assert_eq!(parts.edits.len(), 2);
-        assert_eq!(parts.edits[1].text, "b\nc\nd");
-        assert_eq!(parts.first_line(1), 2);
+    fn gaps_sit_at_line_ends_and_keep_the_caret() {
+        let mut edit = TextEdit::default();
+        edit.replace_text("a\nbb\nc");
+        edit.set_caret(4);
+        set_gaps(&mut edit, &[(2, "x".into())]);
+        assert_eq!(edit.text, format!("a\nbb{GAP}\nc"));
+        assert_eq!(plain(&edit), "a\nbb\nc");
+        assert_eq!(edit.focus, 4);
+        assert_eq!(gaps(&edit)[0].1, vec!["x".to_owned()]);
+        set_gaps(&mut edit, &[(3, "x".into())]);
+        assert_eq!(edit.text, format!("a\nbb\nc{GAP}"));
+        set_gaps(&mut edit, &[]);
+        assert_eq!(edit.text, "a\nbb\nc");
     }
 
     #[test]

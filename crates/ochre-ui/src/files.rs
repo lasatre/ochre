@@ -60,8 +60,8 @@ pub(crate) struct FileView {
     pub(crate) saved: String,
     pub(crate) edits: u64,
     pub(crate) save_error: Option<String>,
-    /// The editor split at its commented lines, while it has comments.
-    pub(crate) parts: Option<crate::file_comments::Parts>,
+    /// The file's text as the editor holds it, without the gap chips comments make room with.
+    pub(crate) plain: String,
 }
 
 /// Files larger than this open read-only (T3 edits up to its 1 MB read limit; Ochre's editor
@@ -73,7 +73,7 @@ const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 impl FileView {
     /// Unsaved edits: the tab shows a dot.
     pub(crate) fn pending(&self) -> bool {
-        self.editor.as_ref().is_some_and(|e| e.text != self.saved)
+        self.editor.is_some() && self.plain != self.saved
     }
 }
 
@@ -435,7 +435,7 @@ impl AppState {
                 saved: String::new(),
                 edits: 0,
                 save_error: None,
-                parts: None,
+                plain: String::new(),
             },
         );
         if image {
@@ -462,6 +462,7 @@ impl AppState {
                 edit.replace_text(&file.contents);
                 edit.set_caret(0);
                 view.editor = Some(edit);
+                view.plain = file.contents.clone();
                 view.saved = file.contents.clone();
             }
             view.load = match result {
@@ -494,7 +495,7 @@ impl AppState {
         if view.edits != edits || !view.pending() {
             return;
         }
-        let Some(contents) = view.editor.as_ref().map(|e| e.text.clone()) else {
+        let Some(contents) = view.editor.as_ref().map(|_| view.plain.clone()) else {
             return;
         };
         self.spawn_message(async move {
@@ -1052,7 +1053,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         let contents = view
             .editor
             .as_ref()
-            .map_or_else(|| file.contents.clone(), |e| e.text.clone());
+            .map_or_else(|| file.contents.clone(), |_| view.plain.clone());
         let copied = state.files.copied.as_deref() == Some(path);
         header = header.child(action(
             "file-explorer-toggle".into(),
@@ -1102,7 +1103,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             &view
                 .editor
                 .as_ref()
-                .map_or_else(|| file.contents.clone(), |e| e.text.clone()),
+                .map_or_else(|| file.contents.clone(), |_| view.plain.clone()),
             table_separator(path).unwrap_or(','),
             kit,
         ),
@@ -1214,76 +1215,6 @@ fn editor(state: &AppState, path: &str, view: &FileView, kit: &Kit) -> El {
     let Some(edit) = &view.editor else {
         return el();
     };
-    if let Some(parts) = &view.parts {
-        return col().w_full().grow(1.0).shrink().min_h(0.0).child(
-            crate::file_comments::parts_view(
-                state,
-                path,
-                parts,
-                view.wrap,
-                view.reveal,
-                kit,
-                |n, current| line_number(state, path, n, current, kit),
-            ),
-        );
-    }
-    let lines = edit.text.split('\n').count().max(1);
-    let mono = kit.ty.mono;
-    let digits = lines.to_string().len().max(3) as f32;
-    let mut numbers = col().w(digits * 8.0 + 16.0).items_end();
-    for n in 1..=lines {
-        numbers = numbers.child(line_number(state, path, n, view.reveal == Some(n), kit));
-    }
-    let highlights = rune_kit::syntax::highlight(language(path), &edit.text);
-    let spans = rune_kit::syntax::SyntaxTheme::from_kit(kit).spans(&highlights, 0);
-    let (edit_path, change_path, key_path) = (path.to_owned(), path.to_owned(), path.to_owned());
-    let mut field = rune::text_input(edit, mono)
-        .key(format!("file-editor-{path}"))
-        .label(format!("Edit {path}"))
-        .focusable(true)
-        .color(kit.c.text_base)
-        .spans(spans)
-        .line_fills(crate::file_comments::mark_fills(
-            state, path, &edit.text, 1, kit,
-        ))
-        .grow(1.0)
-        .min_w(0.0)
-        .on_edit(move |state: &mut AppState| {
-            state
-                .files
-                .views
-                .get_mut(&edit_path)
-                .and_then(|v| v.editor.as_mut())
-                .expect("open editor")
-        })
-        .on_input_change(move |state: &mut AppState, _tx: &mut Tx| state.file_edited(&change_path))
-        // A code editor breaks lines on Return and indents on Tab.
-        .on_submit(move |state: &mut AppState, _tx: &mut Tx| {
-            if let Some(e) = state
-                .files
-                .views
-                .get_mut(&key_path)
-                .and_then(|v| v.editor.as_mut())
-            {
-                e.insert("\n");
-            }
-        });
-    if !view.wrap {
-        field = field.nowrap();
-    }
-    let body = row().w_full().py(8.0).child(numbers).child(field);
-    let viewport = col()
-        .key(format!("file-edit-{path}"))
-        .w_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec::default());
-    let viewport = if view.wrap {
-        viewport
-    } else {
-        viewport.scroll_xy()
-    };
     col()
         .w_full()
         .grow(1.0)
@@ -1298,7 +1229,14 @@ fn editor(state: &AppState, path: &str, view: &FileView, kit: &Kit) -> El {
                 .px(12.0)
                 .py(6.0)
         }))
-        .child(viewport.child(body))
+        .child(crate::file_comments::editor_view(
+            state,
+            path,
+            view,
+            edit,
+            kit,
+            |n, current| line_number(state, path, n, current, kit),
+        ))
 }
 
 /// The file's lines with numbers and highlighting, windowed so a long file stays cheap.

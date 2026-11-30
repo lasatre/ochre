@@ -490,7 +490,7 @@ impl AppState {
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
-        let mut changed = self.sync_review_annotations() | self.sync_file_parts();
+        let mut changed = self.sync_review_annotations() | self.sync_file_gaps();
         if self.undo.as_ref().is_some_and(|u| clock >= u.due) {
             self.undo = None;
             changed = true;

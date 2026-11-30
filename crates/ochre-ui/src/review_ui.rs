@@ -116,7 +116,7 @@ impl AppState {
                 focus,
             } => self.files.views.get(path).and_then(|view| {
                 let contents = match (&view.editor, &view.load) {
-                    (Some(e), _) => e.text.clone(),
+                    (Some(_), _) => view.plain.clone(),
                     (None, crate::files::FileLoad::Text(f)) => f.contents.clone(),
                     _ => return None,
                 };
