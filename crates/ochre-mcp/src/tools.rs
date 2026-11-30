@@ -65,6 +65,20 @@ pub fn definitions() -> Vec<Value> {
             &["project_id", "scripts"],
         ),
         tool(
+            "project_update",
+            "Rename, pin, archive or change the icon of a project (T3's project update). Pinned projects come first in project pickers; an archived one is hidden from them, its threads and files kept. `icon` is {kind: lucide, name, color} | {kind: emoji, emoji} | {kind: monogram, text, color} with color one of gray, red, orange, amber, yellow, lime, green, emerald, teal, cyan, sky, blue, indigo, violet, purple, fuchsia, pink, rose; null returns to the automatic icon. `favicon_path` is an image file to use as the icon; null clears it. Returns the project.",
+            false,
+            json!({
+                "project_id": { "type": "string" },
+                "name": { "type": "string" },
+                "pinned": { "type": "boolean" },
+                "archived": { "type": "boolean" },
+                "icon": { "type": ["object", "null"] },
+                "favicon_path": { "type": ["string", "null"] }
+            }),
+            &["project_id"],
+        ),
+        tool(
             "thread_run_script",
             "Run one of the project's actions in a terminal of the thread (its worktree, else the project folder), as the Run button does. Opens `terminal_id`, or a new terminal. Returns the terminal id.",
             false,
@@ -393,6 +407,26 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .ok_or_else(|| ToolError(format!("project {project_id} not found")))?;
             json!({ "scripts": scripts, "t3_json": ochre.project_file(&project_id)? })
         }
+        "project_update" => {
+            let project_id: ProjectId = str_arg(args, "project_id")?.into();
+            let mut patch = ProjectPatch {
+                name: args["name"].as_str().map(str::to_owned),
+                pinned: args["pinned"].as_bool(),
+                archived: args["archived"].as_bool(),
+                ..Default::default()
+            };
+            if let Some(icon) = args.get("icon") {
+                patch.icon = Some(
+                    serde_json::from_value(icon.clone())
+                        .map_err(|e| ToolError(format!("`icon`: {e}")))?,
+                );
+            }
+            if let Some(path) = args.get("favicon_path") {
+                patch.favicon_path = Some(path.as_str().map(str::to_owned));
+            }
+            ochre.update_project(&project_id, patch).await?;
+            json!({ "project": ochre.read(|s| s.projects.get(&project_id).cloned()) })
+        }
         "project_set_scripts" => {
             let project_id: ProjectId = str_arg(args, "project_id")?.into();
             let mut scripts: Vec<ProjectScript> = Vec::new();
@@ -444,8 +478,12 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "threads": ochre.list_threads(project.as_ref(), include) })
         }
         "thread_launch" => {
-            // Missing choices fall back to the user's defaults from Settings.
-            let defaults = ochre.settings();
+            // Missing choices fall back to the user's defaults from Settings, as the project
+            // overrides them.
+            let defaults = match args["project_id"].as_str() {
+                Some(p) => ochre.settings_for(&ProjectId::from(p)),
+                None => ochre.settings(),
+            };
             let provider: ProviderKind = match args.get("provider").filter(|v| !v.is_null()) {
                 Some(v) => serde_json::from_value(v.clone())
                     .map_err(|e| ToolError(format!("`provider`: {e}")))?,

@@ -34,6 +34,13 @@ pub(crate) enum Incoming {
     CleanupDone(ochre_engine::cleanup::CleanupReport),
     /// A thread was deleted; the worktree removal asked for with it failed (path, why).
     ThreadDeleted(Option<(String, String)>),
+    /// Background work that only reports failure finished.
+    Done,
+    /// An error toast from background work.
+    Toast {
+        title: String,
+        description: Option<String>,
+    },
     ProviderStatus(ochre_engine::ProviderStatus),
     Resync,
     ProjectCreated(Result<ProjectId, String>),
@@ -351,10 +358,15 @@ pub(crate) struct AppState {
     pub(crate) delete_confirm: Option<ThreadId>,
     /// T3's second question on delete: the thread, its project, and the worktree only it uses.
     pub(crate) delete_worktree: Option<(ThreadId, ProjectId, String)>,
-    /// Worktree cleanup settings: a "Delete now" sweep running, the project whose rules are
-    /// shown (`None`: every project), and the Advanced and Last run folds.
+    /// Worktree cleanup settings: a "Delete now" sweep running, and the Advanced and Last run
+    /// folds.
     pub(crate) cleanup_pending: bool,
-    pub(crate) cleanup_scope: Option<ProjectId>,
+    /// The project the settings pages show and change (`None`: every project; T3's scope).
+    pub(crate) settings_project: Option<ProjectId>,
+    pub(crate) project_name_edit: TextEdit,
+    pub(crate) icon_picker: Option<crate::projects::IconPicker>,
+    pub(crate) favicon_picker: Option<crate::projects::FaviconPicker>,
+    pub(crate) remove_project_confirm: Option<ProjectId>,
     pub(crate) cleanup_advanced_open: bool,
     pub(crate) cleanup_last_run_open: bool,
     pub(crate) palette_open: bool,
@@ -510,7 +522,11 @@ impl AppState {
             delete_confirm: None,
             delete_worktree: None,
             cleanup_pending: false,
-            cleanup_scope: None,
+            settings_project: None,
+            project_name_edit: TextEdit::default(),
+            icon_picker: None,
+            favicon_picker: None,
+            remove_project_confirm: None,
             cleanup_advanced_open: false,
             cleanup_last_run_open: false,
             palette_open: false,
@@ -633,6 +649,16 @@ impl AppState {
                             ochre_engine::source_control::Cta::None,
                         );
                     }
+                }
+                Incoming::Done => changed = true,
+                Incoming::Toast { title, description } => {
+                    changed = true;
+                    self.toast(
+                        title,
+                        description,
+                        true,
+                        ochre_engine::source_control::Cta::None,
+                    );
                 }
                 Incoming::ThreadDeleted(failed) => {
                     if let Some((path, message)) = failed {
@@ -1178,11 +1204,16 @@ impl AppState {
         self.rollback_confirm = None;
         self.rollback_error = None;
         self.rename = None;
-        // A fresh draft starts from the saved defaults, as T3's composer does.
-        self.draft_provider = self.settings.default_provider;
-        self.permission_mode = self.settings.default_permission_mode;
+        // A fresh draft starts from the saved defaults (as its project overrides them), as T3's
+        // composer does.
+        let defaults = match &self.draft_project {
+            Some(p) => self.settings.for_project(p.as_str()),
+            None => self.settings.clone(),
+        };
+        self.draft_provider = defaults.default_provider;
+        self.permission_mode = defaults.default_permission_mode;
         self.picker_model
-            .replace_text(self.settings.default_model.as_deref().unwrap_or(""));
+            .replace_text(defaults.default_model.as_deref().unwrap_or(""));
         self.picker_options.clear();
     }
 
@@ -2245,9 +2276,88 @@ impl AppState {
         })
     }
 
+    /// The settings as the settings pages show them: the picked project's, or every project's.
+    pub(crate) fn scoped(&self) -> ochre_engine::settings::Settings {
+        match &self.settings_project {
+            Some(p) => self.settings.for_project(p.as_str()),
+            None => self.settings.clone(),
+        }
+    }
+
+    /// Changes settings as the settings pages show them. With a project picked, what changes
+    /// becomes that project's overrides (T3's project scope); the rest stays as it is.
+    fn apply_scoped(&mut self, f: impl FnOnce(&mut ochre_engine::settings::Settings)) {
+        let Some(p) = self.settings_project.clone() else {
+            f(&mut self.settings);
+            return;
+        };
+        let before = self.settings.for_project(p.as_str());
+        let mut after = before.clone();
+        f(&mut after);
+        let o = self
+            .settings
+            .project_overrides
+            .entry(p.as_str().to_owned())
+            .or_default();
+        if (after.default_provider, &after.default_model)
+            != (before.default_provider, &before.default_model)
+        {
+            o.default_model = Some((after.default_provider, after.default_model.clone()));
+        }
+        if after.default_permission_mode != before.default_permission_mode {
+            o.default_permission_mode = Some(after.default_permission_mode);
+        }
+        let (a, b) = (&after.source_control, &before.source_control);
+        if a.writing_style != b.writing_style {
+            o.writing_style = Some(a.writing_style);
+        }
+        if (a.writer_provider, &a.writer_model) != (b.writer_provider, &b.writer_model) {
+            o.writer_model = Some(a.writer_model.clone().map(|m| (a.writer_provider, m)));
+        }
+        if o.is_empty() {
+            self.settings.project_overrides.remove(p.as_str());
+        }
+    }
+
+    pub(crate) fn edit_scoped(&mut self, f: impl FnOnce(&mut ochre_engine::settings::Settings)) {
+        self.apply_scoped(f);
+        self.save_settings();
+    }
+
+    /// Drops the picked project's override of one setting (T3's "Reset to inherited value").
+    pub(crate) fn reset_override(&mut self, key: crate::settings_view::Scoped) {
+        use crate::settings_view::Scoped;
+        let Some(p) = self.settings_project.clone() else {
+            return;
+        };
+        if let Some(o) = self.settings.project_overrides.get_mut(p.as_str()) {
+            match key {
+                Scoped::Model => o.default_model = None,
+                Scoped::Permission => o.default_permission_mode = None,
+                Scoped::WritingStyle => o.writing_style = None,
+                Scoped::Writer => o.writer_model = None,
+                Scoped::Cleanup => o.worktree_cleanup = None,
+            }
+            if o.is_empty() {
+                self.settings.project_overrides.remove(p.as_str());
+            }
+        }
+        self.reseed_scoped_edits();
+        self.save_settings();
+    }
+
+    /// The settings text fields a project can override show the picked scope's values.
+    pub(crate) fn reseed_scoped_edits(&mut self) {
+        let s = self.scoped();
+        self.settings_edits
+            .model
+            .replace_text(s.default_model.as_deref().unwrap_or(""));
+    }
+
     /// Folds the text fields into the saved settings and writes them at once.
     pub(crate) fn save_settings(&mut self) {
-        self.settings.default_model = non_empty(self.settings_edits.model.text.trim());
+        let model = non_empty(self.settings_edits.model.text.trim());
+        self.apply_scoped(|s| s.default_model = model);
         self.settings.worktrees_dir =
             non_empty(self.settings_edits.worktrees.text.trim()).map(std::path::PathBuf::from);
         self.settings.webhook = self.webhook_from_edits();
@@ -2294,19 +2404,19 @@ impl AppState {
     }
 
     pub(crate) fn set_default_provider(&mut self, kind: ProviderKind) {
-        self.settings.default_provider = kind;
-        if !ochre_engine::provider::capabilities(kind)
-            .permission_modes
-            .contains(&self.settings.default_permission_mode)
-        {
-            self.settings.default_permission_mode = PermissionMode::Supervised;
-        }
-        self.save_settings();
+        self.edit_scoped(|s| {
+            s.default_provider = kind;
+            if !ochre_engine::provider::capabilities(kind)
+                .permission_modes
+                .contains(&s.default_permission_mode)
+            {
+                s.default_permission_mode = PermissionMode::Supervised;
+            }
+        });
     }
 
     pub(crate) fn set_default_permission(&mut self, mode: PermissionMode) {
-        self.settings.default_permission_mode = mode;
-        self.save_settings();
+        self.edit_scoped(|s| s.default_permission_mode = mode);
     }
 
     pub(crate) fn toggle_webhook_idle(&mut self) {
@@ -2402,7 +2512,14 @@ impl AppState {
         let Some(thread_id) = self.selected.clone() else {
             return;
         };
-        let mode = self.settings.default_permission_mode;
+        let mode = match &self.thread {
+            Some(t) => {
+                self.settings
+                    .for_project(t.summary.thread.project_id.as_str())
+                    .default_permission_mode
+            }
+            None => self.settings.default_permission_mode,
+        };
         let ochre = self.ochre.clone();
         self.spawn_unit(async move {
             ochre
@@ -2697,6 +2814,23 @@ impl AppState {
             RuneKey::Command(c) => c.to_digit(10),
             _ => None,
         };
+        // T3's pin shortcut (Ctrl+Shift+P) pins the highlighted project in a project list.
+        let p_key = match &event.key {
+            RuneKey::Text(text) => text.eq_ignore_ascii_case("p"),
+            RuneKey::Command(c) => c.eq_ignore_ascii_case(&'p'),
+            _ => false,
+        };
+        if p_key
+            && (event.mods.ctrl || event.mods.cmd)
+            && event.mods.shift
+            && let Some(crate::palette::Target::Project(id)) = crate::palette::rows(self)
+                .into_iter()
+                .nth(self.palette_active)
+                .map(|r| r.target)
+        {
+            self.toggle_project_pin(id);
+            return true;
+        }
         if let Some(n @ 1..=9) = digit.filter(|_| event.mods.ctrl || event.mods.cmd) {
             // T3's Ctrl+1..9 jump to the numbered project rows.
             let wanted = format!("Ctrl+{n}");
@@ -2799,6 +2933,16 @@ impl AppState {
             PaletteAction::UnarchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
                     self.unarchive_thread(thread_id);
+                }
+            }
+            PaletteAction::PinProject => {
+                let current = self.draft_project.clone().or_else(|| {
+                    self.thread
+                        .as_ref()
+                        .map(|t| t.summary.thread.project_id.clone())
+                });
+                if let Some(id) = current {
+                    self.toggle_project_pin(id);
                 }
             }
             PaletteAction::DeleteCurrent => {

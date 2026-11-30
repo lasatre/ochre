@@ -37,8 +37,53 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     root: root.clone(),
                     created_at: now,
                     scripts: Vec::new(),
+                    pinned_at: None,
+                    archived_at: None,
+                    icon: None,
+                    favicon_path: None,
                 },
             });
+        }
+        Command::UpdateProject { project_id, patch } => {
+            let mut p = project(state, project_id)?.clone();
+            if let Some(name) = &patch.name {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err(CommandError::Invalid("Project name is required.".into()));
+                }
+                p.name = name.to_owned();
+            }
+            if let Some(pinned) = patch.pinned {
+                p.pinned_at = if pinned {
+                    p.pinned_at.or(Some(now))
+                } else {
+                    None
+                };
+            }
+            if let Some(archived) = patch.archived {
+                p.archived_at = if archived {
+                    p.archived_at.or(Some(now))
+                } else {
+                    None
+                };
+            }
+            if let Some(icon) = &patch.icon {
+                if let Some(icon) = icon {
+                    check_icon(icon)?;
+                }
+                p.icon = icon.clone();
+            }
+            if let Some(path) = &patch.favicon_path {
+                p.favicon_path = path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                if p.favicon_path.as_ref().is_some_and(|s| s.len() > 1024) {
+                    return Err(CommandError::Invalid("The icon path is too long.".into()));
+                }
+            }
+            d.events.push(Event::ProjectUpdated { project: p });
         }
         Command::SetProjectScripts {
             project_id,
@@ -982,6 +1027,34 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
     turn.status = status;
     turn.ended_at = Some(now);
     d.events.push(Event::TurnUpserted { turn });
+}
+
+/// T3's `projectIcon` limits: a kebab-case Lucide name (64), an emoji (32), a monogram of one
+/// or two letters or digits, and a known color.
+fn check_icon(icon: &ProjectIcon) -> Result<(), CommandError> {
+    let color_ok = |c: &str| PROJECT_ICON_COLORS.contains(&c);
+    let ok = match icon {
+        ProjectIcon::Lucide { name, color } => {
+            !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && color_ok(color)
+        }
+        ProjectIcon::Emoji { emoji } => !emoji.trim().is_empty() && emoji.len() <= 32,
+        ProjectIcon::Monogram { text, color } => {
+            let n = text.chars().count();
+            (1..=2).contains(&n) && text.chars().all(char::is_alphanumeric) && color_ok(color)
+        }
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(CommandError::Invalid(
+            "That project icon is not valid.".into(),
+        ))
+    }
 }
 
 fn project<'a>(state: &'a State, id: &ProjectId) -> Result<&'a Project, CommandError> {

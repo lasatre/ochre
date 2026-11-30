@@ -130,22 +130,44 @@ impl Import<'_> {
     }
 
     fn projects(&mut self) -> Result<(), ImportError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT project_id, title, workspace_root, created_at
+        // Older T3 databases lack the pin, archive and icon columns.
+        let columns: Vec<String> = self
+            .conn
+            .prepare("SELECT name FROM pragma_table_info('projection_projects')")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        let column = |name: &str| {
+            if columns.iter().any(|c| c == name) {
+                name.to_owned()
+            } else {
+                "NULL".to_owned()
+            }
+        };
+        let sql = format!(
+            "SELECT project_id, title, workspace_root, created_at, {}, {}, {}, {}
              FROM projection_projects
              WHERE deleted_at IS NULL
              ORDER BY created_at, project_id",
-        )?;
+            column("pinned_at"),
+            column("archived_at"),
+            column("project_icon_json"),
+            column("favicon_path"),
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
             ))
         })?;
         for row in rows {
-            let (id, title, root, created_at) = row?;
+            let (id, title, root, created_at, pinned_at, archived_at, icon, favicon_path) = row?;
             if root.trim().is_empty() {
                 self.stats().skip("project:empty-root");
                 continue;
@@ -158,6 +180,10 @@ impl Import<'_> {
                 root,
                 created_at: parse_millis(&created_at).unwrap_or_default(),
                 scripts: Vec::new(),
+                pinned_at: pinned_at.as_deref().and_then(parse_millis),
+                archived_at: archived_at.as_deref().and_then(parse_millis),
+                icon: icon.and_then(|j| serde_json::from_str(&j).ok()),
+                favicon_path: favicon_path.filter(|p| !p.trim().is_empty()),
             });
             self.stats().projects_imported += 1;
         }

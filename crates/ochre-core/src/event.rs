@@ -54,6 +54,11 @@ pub enum Command {
     DeleteProject {
         project_id: ProjectId,
     },
+    /// Renames, pins, archives or changes the icon of a project.
+    UpdateProject {
+        project_id: ProjectId,
+        patch: ProjectPatch,
+    },
     /// Replaces a project's actions (T3's project scripts).
     SetProjectScripts {
         project_id: ProjectId,
@@ -191,6 +196,9 @@ pub enum Event {
     },
     ProjectDeleted {
         project_id: ProjectId,
+    },
+    ProjectUpdated {
+        project: Project,
     },
     ProjectScriptsSet {
         project_id: ProjectId,

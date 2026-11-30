@@ -381,6 +381,10 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
         root: root.into(),
         created_at: 5,
         scripts: Vec::new(),
+        pinned_at: None,
+        archived_at: None,
+        icon: None,
+        favicon_path: None,
     };
     let thread = ThreadId::new();
     let turn = TurnId::new();

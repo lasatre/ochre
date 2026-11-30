@@ -356,8 +356,8 @@ fn summarize(r: &ActionResult) -> (String, Option<String>) {
 
 impl Ochre {
     /// The agent and model that write commit messages, pull request text and branch names.
-    fn writer(&self) -> (ProviderKind, super::LaunchSpec, String) {
-        let sc = self.settings().source_control;
+    fn writer(&self, cwd: &Path) -> (ProviderKind, super::LaunchSpec, String) {
+        let sc = self.folder_settings(cwd).source_control;
         let (kind, model) = match sc.writer_model {
             Some(m) => (sc.writer_provider, m),
             None => (ProviderKind::ClaudeCode, "haiku".into()),
@@ -372,7 +372,7 @@ impl Ochre {
         schema: serde_json::Value,
         operation: &str,
     ) -> Result<serde_json::Value, String> {
-        let (kind, spec, model) = self.writer();
+        let (kind, spec, model) = self.writer(cwd);
         if !spec.enabled {
             return Err("No text generation provider is available. Enable a provider that can generate text in Settings → Providers.".into());
         }
@@ -398,8 +398,16 @@ impl Ochre {
         result.map_err(|e| format!("Text generation failed in {operation}: {e}"))
     }
 
+    /// The settings of the project `cwd` belongs to.
+    fn folder_settings(&self, cwd: &Path) -> crate::settings::Settings {
+        match self.project_of_folder(cwd) {
+            Some(p) => self.settings_for(&p),
+            None => self.settings(),
+        }
+    }
+
     fn policy(&self, cwd: &Path) -> (Policy, bool, bool) {
-        let sc = self.settings().source_control;
+        let sc = self.folder_settings(cwd).source_control;
         let policy = scm_text::policy(sc.writing_style, &sc.custom_instructions, cwd);
         (
             policy,

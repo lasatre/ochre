@@ -133,7 +133,7 @@ fn upsert(
 
 fn project(tx: &rusqlite::Transaction<'_>, event: &Event) -> Result<(), StoreError> {
     match event {
-        Event::ProjectCreated { project } => upsert(
+        Event::ProjectCreated { project } | Event::ProjectUpdated { project } => upsert(
             tx,
             "project",
             project.id.as_str(),

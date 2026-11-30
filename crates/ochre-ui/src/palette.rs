@@ -32,6 +32,8 @@ pub(crate) enum PaletteAction {
     ArchiveCurrent,
     UnarchiveCurrent,
     DeleteCurrent,
+    /// T3's "Pin project" / "Unpin project" on the current project.
+    PinProject,
 }
 
 /// What picking a row does.
@@ -111,7 +113,9 @@ fn current_project(state: &AppState) -> Option<&Project> {
 
 fn actions(state: &AppState) -> Vec<Row> {
     let mut list = Vec::new();
-    if let Some(project) = current_project(state).or(state.projects.first()) {
+    if let Some(project) = current_project(state)
+        .or_else(|| crate::projects::pickable(&state.projects).first().copied())
+    {
         list.push(
             row_of(
                 format!("New thread in {}", project.name),
@@ -188,6 +192,21 @@ fn actions(state: &AppState) -> Vec<Row> {
         )
         .keywords("preferences appearance theme providers"),
     );
+    if let Some(project) = current_project(state) {
+        list.push(
+            row_of(
+                if project.pinned_at.is_some() {
+                    "Unpin project"
+                } else {
+                    "Pin project"
+                },
+                Glyph::Icon(&icons::PIN),
+                Target::Action(PaletteAction::PinProject),
+            )
+            .detail(project.name.clone())
+            .keywords("pin unpin project favorite"),
+        );
+    }
     if let Some(thread) = &state.thread {
         let title = non_empty_title(&thread.summary);
         if thread.summary.thread.archived {
@@ -257,10 +276,13 @@ pub(crate) fn project_rows(state: &AppState) -> Vec<Row> {
             .max()
             .unwrap_or(0)
     };
-    let mut projects: Vec<&Project> = state.projects.iter().collect();
+    // T3's pickers leave archived projects out and put pinned ones first, the current one
+    // ahead of all.
+    let mut projects = crate::projects::pickable(&state.projects);
     projects.sort_by_key(|p| {
         (
             current.as_ref() != Some(&p.id),
+            p.pinned_at.is_none(),
             std::cmp::Reverse(last_active(&p.id)),
         )
     });
@@ -268,10 +290,10 @@ pub(crate) fn project_rows(state: &AppState) -> Vec<Row> {
         .into_iter()
         .enumerate()
         .map(|(index, project)| {
-            let detail = if current.as_ref() == Some(&project.id) {
-                format!("Current · {}", project.root)
-            } else {
-                project.root.clone()
+            let detail = match (current.as_ref() == Some(&project.id), project.pinned_at) {
+                (true, _) => format!("Current · {}", project.root),
+                (false, Some(_)) => format!("Pinned · {}", project.root),
+                (false, None) => project.root.clone(),
             };
             let mut row = row_of(
                 project.name.clone(),
@@ -566,7 +588,13 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
                 .pb(4.0),
         );
         for r in &group.rows {
-            list = list.child(palette_row(kit, r, index, index == state.palette_active));
+            list = list.child(palette_row(
+                state,
+                kit,
+                r,
+                index,
+                index == state.palette_active,
+            ));
             index += 1;
         }
     }
@@ -607,10 +635,10 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
     )
 }
 
-fn palette_row(kit: &Kit, r: &Row, index: usize, active: bool) -> El {
+fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool) -> El {
     let leading = match &r.glyph {
         Glyph::Icon(icon) => rune::icon(icon, 16.0).color(kit.c.icon_muted),
-        Glyph::Project(project) => project_chip(project, 16.0),
+        Glyph::Project(project) => project_chip(state, kit, project, 16.0),
         Glyph::Theme(_, _) => rune::icon(&icons::PALETTE, 16.0).color(kit.c.icon_muted),
     };
     let trailing = match (&r.glyph, &r.shortcut) {
@@ -820,7 +848,7 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
             target: Target::LocalFolder,
         };
         list = list.child(
-            palette_row(kit, &item, index, browse.active == Some(index))
+            palette_row(state, kit, &item, index, browse.active == Some(index))
                 .on_hover(move |state: &mut AppState| {
                     if let Some(browse) = state.browse.as_mut() {
                         browse.active = Some(index);
@@ -965,6 +993,10 @@ mod tests {
             root: format!("C:\\src\\{name}"),
             created_at: 0,
             scripts: Vec::new(),
+            pinned_at: None,
+            archived_at: None,
+            icon: None,
+            favicon_path: None,
         }
     }
 

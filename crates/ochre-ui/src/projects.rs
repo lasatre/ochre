@@ -1,0 +1,1434 @@
+//! T3's project identity and project settings: the icon that stands for a project (one the user
+//! chose, an image found in its files, or its monogram), the icon pickers, the Projects
+//! settings page, and the "Applying settings for" scope.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use ochre_core::{PROJECT_ICON_COLORS, Project, ProjectIcon, ProjectId, ProjectPatch};
+use rune::{Color, El, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextInput,
+};
+
+use crate::app::{AppState, Incoming};
+use crate::icons;
+use crate::view::glyph;
+use rune::TextEdit;
+
+// ---- Lucide ----
+
+static LUCIDE_DATA: &str = include_str!("../resources/lucide.tsv");
+
+/// Every Lucide icon by name (aliases included), sorted by name.
+fn lucide() -> &'static [(&'static str, Icon)] {
+    static ICONS: OnceLock<Vec<(&'static str, Icon)>> = OnceLock::new();
+    ICONS.get_or_init(|| {
+        LUCIDE_DATA
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(name, body)| {
+                let body: &'static str = Box::leak(
+                    format!(
+                        r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{body}</g>"#
+                    )
+                    .into_boxed_str(),
+                );
+                let id: &'static str = Box::leak(format!("lucide-{name}").into_boxed_str());
+                (
+                    name,
+                    Icon {
+                        name: id,
+                        view: 24.0,
+                        body,
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+pub(crate) fn lucide_icon(name: &str) -> Option<&'static Icon> {
+    let all = lucide();
+    all.binary_search_by(|(n, _)| (*n).cmp(name))
+        .ok()
+        .map(|i| &all[i].1)
+}
+
+/// T3's icons shown before a search.
+const SUGGESTED_ICONS: [&str; 24] = [
+    "folder-code",
+    "code-2",
+    "terminal",
+    "globe-2",
+    "server",
+    "database",
+    "bot",
+    "sparkles",
+    "smartphone",
+    "monitor",
+    "cloud-cog",
+    "package",
+    "book-open",
+    "flask-conical",
+    "shield-check",
+    "rocket",
+    "gamepad-2",
+    "music",
+    "image",
+    "shopping-bag",
+    "git-branch",
+    "workflow",
+    "wrench",
+    "layers-3",
+];
+
+/// T3's `PROJECT_EMOJIS`.
+const EMOJIS: [(&str, &str); 30] = [
+    ("💻", "Computer"),
+    ("🛠️", "Tools"),
+    ("🚀", "Rocket"),
+    ("🤖", "Robot"),
+    ("✨", "Sparkles"),
+    ("⚡", "Lightning"),
+    ("🌐", "Web"),
+    ("📱", "Mobile"),
+    ("🖥️", "Desktop"),
+    ("⌨️", "Keyboard"),
+    ("⚙️", "Gear"),
+    ("🗄️", "Database"),
+    ("☁️", "Cloud"),
+    ("📦", "Package"),
+    ("📚", "Books"),
+    ("🧪", "Test tube"),
+    ("🔒", "Lock"),
+    ("🎮", "Game"),
+    ("🎵", "Music"),
+    ("🎬", "Movie"),
+    ("🖼️", "Picture"),
+    ("🛍️", "Shopping"),
+    ("🔥", "Fire"),
+    ("💡", "Idea"),
+    ("🧩", "Puzzle"),
+    ("📊", "Chart"),
+    ("🧠", "Brain"),
+    ("🦄", "Unicorn"),
+    ("🐙", "Octopus"),
+    ("🌱", "Seedling"),
+];
+
+/// "folder-code" → "Folder Code".
+fn title_case(name: &str) -> String {
+    name.split('-')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// ---- Monogram and colors ----
+
+fn single_glyph_script(c: char) -> bool {
+    matches!(c as u32,
+        0x3040..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+        | 0x20000..=0x2FFFF | 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
+}
+
+/// T3's `projectMonogram`: the first glyph of the first word, then its first digit, the last
+/// word's first glyph, or the word's last glyph; one glyph for CJK scripts; "PR" for none.
+pub(crate) fn monogram(name: &str) -> String {
+    let words: Vec<Vec<char>> = name
+        .trim()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.chars().collect())
+        .collect();
+    let Some(word) = words.first() else {
+        return "PR".into();
+    };
+    let first = word[0];
+    if single_glyph_script(first) {
+        return first.to_string();
+    }
+    let second = word[1..]
+        .iter()
+        .find(|c| c.is_numeric())
+        .copied()
+        .or_else(|| {
+            if words.len() > 1 {
+                words.last().and_then(|w| w.first().copied())
+            } else {
+                word.last().copied()
+            }
+        })
+        .unwrap_or(first);
+    format!("{first}{second}")
+        .to_uppercase()
+        .chars()
+        .take(2)
+        .collect()
+}
+
+/// T3's automatic color: a hash of the lowercased name over the 18 colors.
+pub(crate) fn auto_color(name: &str) -> &'static str {
+    let seed = name.trim().to_lowercase();
+    let seed = if seed.is_empty() {
+        "project".into()
+    } else {
+        seed
+    };
+    let index = seed.chars().fold(0u64, |i, c| {
+        (i * 31 + c as u64) % PROJECT_ICON_COLORS.len() as u64
+    });
+    PROJECT_ICON_COLORS[index as usize]
+}
+
+/// Tailwind's 600 (light), 400 (dark) and 500 (swatch) shades, as T3's classes use them.
+fn shades(color: &str) -> [&'static str; 3] {
+    match color {
+        "gray" => ["#4b5563", "#9ca3af", "#6b7280"],
+        "red" => ["#dc2626", "#f87171", "#ef4444"],
+        "orange" => ["#ea580c", "#fb923c", "#f97316"],
+        "amber" => ["#d97706", "#fbbf24", "#f59e0b"],
+        "yellow" => ["#ca8a04", "#facc15", "#eab308"],
+        "lime" => ["#65a30d", "#a3e635", "#84cc16"],
+        "green" => ["#16a34a", "#4ade80", "#22c55e"],
+        "emerald" => ["#059669", "#34d399", "#10b981"],
+        "teal" => ["#0d9488", "#2dd4bf", "#14b8a6"],
+        "cyan" => ["#0891b2", "#22d3ee", "#06b6d4"],
+        "sky" => ["#0284c7", "#38bdf8", "#0ea5e9"],
+        "indigo" => ["#4f46e5", "#818cf8", "#6366f1"],
+        "violet" => ["#7c3aed", "#a78bfa", "#8b5cf6"],
+        "purple" => ["#9333ea", "#c084fc", "#a855f7"],
+        "fuchsia" => ["#c026d3", "#e879f9", "#d946ef"],
+        "pink" => ["#db2777", "#f472b6", "#ec4899"],
+        "rose" => ["#e11d48", "#fb7185", "#f43f5e"],
+        _ => ["#2563eb", "#60a5fa", "#3b82f6"],
+    }
+}
+
+pub(crate) fn icon_color(kit: &Kit, color: &str) -> Color {
+    let [light, dark, _] = shades(color);
+    rune::color::hex(if kit.dark { dark } else { light }).unwrap_or(Color::WHITE)
+}
+
+fn swatch(color: &str) -> Color {
+    rune::color::hex(shades(color)[2]).unwrap_or(Color::WHITE)
+}
+
+/// T3's `ProjectMonogram`: the letters in a rounded tile tinted 14% with their color.
+fn monogram_tile(kit: &Kit, letters: &str, color: &str, size: f32) -> El {
+    let tint = icon_color(kit, color);
+    let glyphs = letters.chars().count().max(1) as f32;
+    col()
+        .size(size, size)
+        .center()
+        .radius(size * 0.25)
+        .fill(tint.alpha(0.14))
+        .child(
+            text(letters)
+                .font(
+                    TextStyle::new(size * if glyphs > 1.0 { 0.44 } else { 0.52 }, 700.0)
+                        .lh(size * 0.7),
+                )
+                .color(tint),
+        )
+}
+
+/// The icon that stands for a project, `size` points square (T3's `ProjectFavicon`): the one
+/// the user chose, else the image found in its files, else its monogram.
+pub(crate) fn project_icon(state: &AppState, kit: &Kit, project: &Project, size: f32) -> El {
+    match &project.icon {
+        Some(icon) => custom_icon(kit, icon, size),
+        None => {
+            let pixels = state
+                .ochre
+                .project_favicon(&project.id)
+                .map(|path| state.thumbs.get(&path, 96));
+            match pixels.filter(|p| p.size().0 > 0) {
+                Some(pixels) => el()
+                    .size(size, size)
+                    .radius(size * 0.25)
+                    .pixels_fit(&pixels, SurfaceFit::Fit),
+                None => monogram_tile(
+                    kit,
+                    &monogram(&project.name),
+                    auto_color(&project.name),
+                    size,
+                ),
+            }
+        }
+    }
+}
+
+fn custom_icon(kit: &Kit, icon: &ProjectIcon, size: f32) -> El {
+    match icon {
+        ProjectIcon::Lucide { name, color } => col().size(size, size).center().child(glyph(
+            lucide_icon(name).unwrap_or(&icons::FOLDER),
+            size,
+            icon_color(kit, color),
+        )),
+        ProjectIcon::Emoji { emoji } => col()
+            .size(size, size)
+            .center()
+            .child(text(emoji.as_str()).font(TextStyle::new(size * 0.85, 400.0).lh(size))),
+        ProjectIcon::Monogram { text, color } => monogram_tile(kit, text, color, size),
+    }
+}
+
+/// The settings row's description of the icon (T3's "Project icon" row).
+fn icon_summary(project: &Project) -> String {
+    match (&project.icon, &project.favicon_path) {
+        (Some(ProjectIcon::Lucide { name, color }), _) => format!("{name} \u{b7} {color}"),
+        (Some(ProjectIcon::Monogram { text, color }), _) => format!("{text} \u{b7} {color}"),
+        (Some(ProjectIcon::Emoji { emoji }), _) => emoji.clone(),
+        (None, Some(path)) => path.clone(),
+        (None, None) => "Automatic".into(),
+    }
+}
+
+// ---- Project pickers ----
+
+/// Projects as T3's pickers list them: archived ones left out, pinned ones first.
+pub(crate) fn pickable(projects: &[Project]) -> Vec<&Project> {
+    let mut out: Vec<&Project> = projects
+        .iter()
+        .filter(|p| p.archived_at.is_none())
+        .collect();
+    out.sort_by_key(|p| p.pinned_at.is_none());
+    out
+}
+
+// ---- The icon picker dialog (T3's `ProjectIconPickerDialog`) ----
+
+pub(crate) struct IconPicker {
+    project: ProjectId,
+    project_name: String,
+    /// 0 Icons, 1 Emoji, 2 Monogram.
+    tab: usize,
+    icon: String,
+    color: String,
+    emoji: String,
+    pub(crate) search: TextEdit,
+    pub(crate) custom_emoji: TextEdit,
+    pub(crate) letters: TextEdit,
+}
+
+impl IconPicker {
+    fn new(project: &Project) -> Self {
+        let auto = auto_color(&project.name).to_owned();
+        let (tab, icon, color, emoji, letters) = match &project.icon {
+            Some(ProjectIcon::Lucide { name, color }) => (
+                0,
+                name.clone(),
+                color.clone(),
+                "💻".into(),
+                monogram(&project.name),
+            ),
+            Some(ProjectIcon::Emoji { emoji }) => (
+                1,
+                "folder-code".into(),
+                auto,
+                emoji.clone(),
+                monogram(&project.name),
+            ),
+            Some(ProjectIcon::Monogram { text, color }) => (
+                2,
+                "folder-code".into(),
+                color.clone(),
+                "💻".into(),
+                text.clone(),
+            ),
+            None => (
+                0,
+                "folder-code".into(),
+                auto,
+                "💻".into(),
+                monogram(&project.name),
+            ),
+        };
+        let mut edit = TextEdit::default();
+        edit.replace_text(&letters);
+        IconPicker {
+            project: project.id.clone(),
+            project_name: project.name.clone(),
+            tab,
+            icon,
+            color,
+            emoji,
+            search: TextEdit::default(),
+            custom_emoji: TextEdit::default(),
+            letters: edit,
+        }
+    }
+
+    /// The letters typed, as T3 keeps them: trimmed, uppercased, one or two letters or digits.
+    fn valid_letters(&self) -> Option<String> {
+        let t = self.letters.text.trim().to_uppercase();
+        let n = t.chars().count();
+        ((1..=2).contains(&n) && t.chars().all(char::is_alphanumeric)).then_some(t)
+    }
+
+    fn chosen(&self) -> Option<ProjectIcon> {
+        match self.tab {
+            0 => Some(ProjectIcon::Lucide {
+                name: self.icon.clone(),
+                color: self.color.clone(),
+            }),
+            1 => Some(ProjectIcon::Emoji {
+                emoji: self.emoji.clone(),
+            }),
+            _ => self.valid_letters().map(|text| ProjectIcon::Monogram {
+                text,
+                color: self.color.clone(),
+            }),
+        }
+    }
+}
+
+/// The first emoji in pasted text (T3's `firstEmoji`): a pictograph, a flag or a keycap, with
+/// the joiners and selectors that follow it.
+fn first_emoji(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let first = *chars.first()?;
+    let code = first as u32;
+    let regional = |c: char| (0x1F1E6..=0x1F1FF).contains(&(c as u32));
+    if regional(first) {
+        return chars
+            .get(1)
+            .filter(|c| regional(**c))
+            .map(|second| format!("{first}{second}"));
+    }
+    let keycap = first.is_ascii_digit() || first == '#' || first == '*';
+    let pictograph = matches!(code, 0x2190..=0x2BFF | 0x1F000..=0x1FAFF)
+        || first == '\u{a9}'
+        || first == '\u{ae}';
+    if !pictograph && !keycap {
+        return None;
+    }
+    let mut out = String::from(first);
+    let mut joined = false;
+    for &c in &chars[1..] {
+        let extends = matches!(c as u32, 0xFE0F | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F);
+        if extends || c == '\u{200d}' || joined {
+            joined = c == '\u{200d}';
+            out.push(c);
+        } else {
+            break;
+        }
+    }
+    if keycap && !out.contains('\u{20e3}') {
+        return None;
+    }
+    Some(out)
+}
+
+const CELL: f32 = 40.0;
+const COLUMNS: usize = 10;
+
+fn grid(cells: Vec<El>) -> El {
+    let mut g = col().w_full().gap(4.0);
+    let mut cells = cells.into_iter().peekable();
+    while cells.peek().is_some() {
+        let line: Vec<El> = cells.by_ref().take(COLUMNS).collect();
+        g = g.child(row().gap(4.0).children(line));
+    }
+    g
+}
+
+fn cell(kit: &Kit, key: String, label: String, selected: bool, child: El) -> El {
+    col()
+        .key(key)
+        .role("radio")
+        .label(label.clone())
+        .help(label)
+        .focusable(true)
+        .size(CELL, CELL)
+        .center()
+        .radius(kit.radius.md)
+        .border(
+            1.0,
+            if selected {
+                kit.c.border_strong
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .fill(if selected {
+            kit.c.layer_03
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(kit.c.hover)
+        .child(child)
+}
+
+fn picker_mut(state: &mut AppState) -> Option<&mut IconPicker> {
+    state.icon_picker.as_mut()
+}
+
+pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(p) = &state.icon_picker else {
+        return;
+    };
+    let tabs = SegmentedControl::new(&["Icons", "Emoji", "Monogram"], Some(p.tab))
+        .label("Icon type")
+        .fit()
+        .on_pick(|state: &mut AppState, i, _| {
+            if let Some(p) = picker_mut(state) {
+                p.tab = i;
+            }
+        })
+        .build(kit);
+    let mut body = col().w_full().gap(12.0).px(16.0).child(tabs);
+    if p.tab != 1 {
+        let swatches: Vec<El> = PROJECT_ICON_COLORS
+            .iter()
+            .map(|c| {
+                let chosen = p.color == *c;
+                let label = title_case(c);
+                col()
+                    .key(format!("icon-color-{c}"))
+                    .role("radio")
+                    .label(label.clone())
+                    .help(label)
+                    .focusable(true)
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(12.0)
+                    .border(
+                        2.0,
+                        if chosen {
+                            kit.c.text_base.alpha(0.64)
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .on_press(move |state: &mut AppState| {
+                        if let Some(p) = picker_mut(state) {
+                            p.color = (*c).to_owned();
+                        }
+                    })
+                    .child(el().size(16.0, 16.0).radius(8.0).fill(swatch(c)))
+            })
+            .collect();
+        body = body.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text("Color")
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_muted),
+                )
+                .child(row().label("Icon color").gap(2.0).wrap().children(swatches)),
+        );
+    }
+    let tint = icon_color(kit, &p.color);
+    match p.tab {
+        0 => {
+            let query = p.search.text.trim().to_lowercase().replace(' ', "-");
+            let names: Vec<&str> = if query.is_empty() {
+                SUGGESTED_ICONS.to_vec()
+            } else {
+                lucide()
+                    .iter()
+                    .map(|(n, _)| *n)
+                    .filter(|n| n.contains(&query))
+                    .take(60)
+                    .collect()
+            };
+            let cells: Vec<El> = names
+                .iter()
+                .filter_map(|name| Some((*name, lucide_icon(name)?)))
+                .map(|(name, icon)| {
+                    let owned = name.to_owned();
+                    cell(
+                        kit,
+                        format!("icon-lucide-{name}"),
+                        title_case(name),
+                        p.icon == name,
+                        glyph(icon, 20.0, tint),
+                    )
+                    .on_press(move |state: &mut AppState| {
+                        if let Some(p) = picker_mut(state) {
+                            p.icon = owned.clone();
+                        }
+                    })
+                })
+                .collect();
+            let list = if cells.is_empty() {
+                col().w_full().h(256.0).center().child(
+                    text("No icons found.")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+            } else {
+                col()
+                    .key("icon-grid")
+                    .w_full()
+                    .h(256.0)
+                    .scroll(ScrollSpec::default())
+                    .child(grid(cells))
+            };
+            body = body
+                .child(
+                    TextInput::new(&p.search)
+                        .label("Search Lucide icons")
+                        .placeholder("Search all Lucide icons")
+                        .width(None)
+                        .on_edit(|state: &mut AppState| {
+                            &mut state.icon_picker.as_mut().expect("icon picker").search
+                        })
+                        .build(kit)
+                        .key("icon-search"),
+                )
+                .child(list);
+        }
+        1 => {
+            let cells: Vec<El> = EMOJIS
+                .iter()
+                .map(|(emoji, label)| {
+                    cell(
+                        kit,
+                        format!("icon-emoji-{label}"),
+                        (*label).to_owned(),
+                        p.emoji == *emoji,
+                        text(*emoji).font(TextStyle::new(20.0, 400.0).lh(24.0)),
+                    )
+                    .on_press(move |state: &mut AppState| {
+                        if let Some(p) = picker_mut(state) {
+                            p.emoji = (*emoji).to_owned();
+                        }
+                    })
+                })
+                .collect();
+            body = body.child(grid(cells)).child(
+                col()
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        text("Or paste any emoji")
+                            .font(kit.ty.small_medium)
+                            .color(kit.c.text_muted),
+                    )
+                    .child(
+                        TextInput::new(&p.custom_emoji)
+                            .label("Custom emoji")
+                            .placeholder("Paste an emoji")
+                            .width(None)
+                            .on_edit(|state: &mut AppState| {
+                                &mut state
+                                    .icon_picker
+                                    .as_mut()
+                                    .expect("icon picker")
+                                    .custom_emoji
+                            })
+                            .on_change(|state: &mut AppState, _| {
+                                if let Some(p) = picker_mut(state)
+                                    && let Some(e) = first_emoji(&p.custom_emoji.text)
+                                {
+                                    p.emoji = e;
+                                }
+                            })
+                            .build(kit)
+                            .key("icon-custom-emoji"),
+                    ),
+            );
+        }
+        _ => {
+            let letters = p
+                .valid_letters()
+                .unwrap_or_else(|| monogram(&p.project_name));
+            body = body.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .gap(6.0)
+                            .child(
+                                text("Letters")
+                                    .font(kit.ty.small_medium)
+                                    .color(kit.c.text_base),
+                            )
+                            .child(
+                                TextInput::new(&p.letters)
+                                    .label("Letters")
+                                    .width(None)
+                                    .on_edit(|state: &mut AppState| {
+                                        &mut state
+                                            .icon_picker
+                                            .as_mut()
+                                            .expect("icon picker")
+                                            .letters
+                                    })
+                                    .build(kit)
+                                    .key("icon-letters"),
+                            )
+                            .child(
+                                text("One or two letters or numbers.")
+                                    .font(kit.ty.small)
+                                    .color(if p.valid_letters().is_some() {
+                                        kit.c.text_muted
+                                    } else {
+                                        kit.c.danger.fg
+                                    }),
+                            ),
+                    )
+                    .child(monogram_tile(kit, &letters, &p.color, 48.0)),
+            );
+        }
+    }
+    let can_save = p.chosen().is_some();
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.icon_picker = None)
+                .build(kit),
+        )
+        .child(
+            Button::new("Save icon")
+                .disabled(!can_save)
+                .on_press(|state: &mut AppState| state.save_project_icon())
+                .build(kit)
+                .key("icon-save"),
+        );
+    Dialog::new("project-icon-picker", "Choose project icon")
+        .description("Choose an icon, emoji, or monogram.")
+        .width(512.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.icon_picker = None)
+        .child(body)
+        .child(actions)
+        .build(kit, overlays);
+}
+
+// ---- The image picker (T3's `ProjectFaviconPickerDialog`) ----
+
+pub(crate) struct FaviconPicker {
+    project: ProjectId,
+    root: String,
+    pub(crate) query: TextEdit,
+}
+
+fn is_image(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .is_some_and(|e| ochre_engine::favicon::ICON_EXTENSIONS.contains(&e.as_str()))
+}
+
+pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(f) = &state.favicon_picker else {
+        return;
+    };
+    let root = Path::new(&f.root);
+    let found = state.ochre.search_files(
+        root,
+        f.query.text.trim(),
+        Some(ochre_engine::workspace::EntryKind::File),
+        2000,
+    );
+    let images: Vec<&str> = found
+        .entries
+        .iter()
+        .map(|e| e.path.as_str())
+        .filter(|p| is_image(p))
+        .take(200)
+        .collect();
+    let mut list = col().w_full().gap(2.0);
+    if images.is_empty() {
+        list = list.child(
+            el().w_full().padding(16.0).center().child(
+                text(if f.query.text.trim().is_empty() {
+                    "No image files found."
+                } else {
+                    "No matching image files."
+                })
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+            ),
+        );
+    }
+    for (i, rel) in images.iter().enumerate() {
+        let pixels = state.thumbs.get(&root.join(rel), 48);
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_owned();
+        let path = (*rel).to_owned();
+        list = list.child(
+            row()
+                .key(format!("favicon-file-{i}"))
+                .role("option")
+                .label(name.clone())
+                .focusable(true)
+                .w_full()
+                .h(40.0)
+                .px(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| state.set_project_favicon(Some(path.clone())))
+                .child(el().size(20.0, 20.0).pixels_fit(&pixels, SurfaceFit::Fit))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(text(name).font(kit.ty.ui).color(kit.c.text_base).truncate())
+                        .child(
+                            text(*rel)
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted)
+                                .truncate(),
+                        ),
+                ),
+        );
+    }
+    let explorer = if cfg!(target_os = "macos") {
+        "Open in Finder"
+    } else {
+        "Open in Explorer"
+    };
+    let dir = f.root.clone();
+    let footer = row().w_full().padding(12.0).gap(8.0).justify_end().child(
+        Button::new(explorer)
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                let options = rune::FileDialogOptions {
+                    title: "Choose project icon".into(),
+                    directory: Some(std::path::PathBuf::from(&dir)),
+                    ..Default::default()
+                };
+                tx.open_file(options, |state: &mut AppState, picked, _| match picked {
+                    Ok(Some(path)) => {
+                        state.set_project_favicon(Some(path.to_string_lossy().into_owned()))
+                    }
+                    Ok(None) => {}
+                    Err(e) => state.toast(
+                        "Could not open image picker",
+                        Some(e.to_string()),
+                        true,
+                        ochre_engine::source_control::Cta::None,
+                    ),
+                });
+            })
+            .build(kit)
+            .key("favicon-browse"),
+    );
+    Dialog::new("project-favicon-picker", "Choose project icon")
+        .width(520.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.favicon_picker = None)
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .px(12.0)
+                .child(
+                    TextInput::new(&f.query)
+                        .label("Choose project icon")
+                        .placeholder("Search image files\u{2026}")
+                        .width(None)
+                        .on_edit(|state: &mut AppState| {
+                            &mut state.favicon_picker.as_mut().expect("favicon picker").query
+                        })
+                        .build(kit)
+                        .key("favicon-search"),
+                )
+                .child(
+                    col()
+                        .key("favicon-list")
+                        .w_full()
+                        .max_h(320.0)
+                        .scroll(ScrollSpec::default())
+                        .child(list),
+                ),
+        )
+        .child(footer)
+        .build(kit, overlays);
+}
+
+// ---- Remove project (T3's Danger row) ----
+
+pub(crate) fn remove_project_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(id) = &state.remove_project_confirm else {
+        return;
+    };
+    let Some(project) = state.projects.iter().find(|p| &p.id == id) else {
+        return;
+    };
+    let threads = state.ochre.read(|s| {
+        s.threads
+            .values()
+            .filter(|t| &t.project_id == id && !t.archived)
+            .count()
+    });
+    let title = match threads {
+        0 => format!("Remove project \u{201c}{}\u{201d}?", project.name),
+        1 => format!(
+            "Remove project \u{201c}{}\u{201d} and delete its 1 thread?",
+            project.name
+        ),
+        n => format!(
+            "Remove project \u{201c}{}\u{201d} and delete its {n} threads?",
+            project.name
+        ),
+    };
+    let threads_line = if threads > 0 {
+        "Those threads and any archived threads are deleted from Ochre. Provider sessions are kept."
+    } else {
+        "Any archived threads are deleted from Ochre. Provider sessions are kept."
+    };
+    let description = format!(
+        "Path: {}\n{threads_line}\nThis removes only the project entries, not the files on disk.\nThis action cannot be undone.",
+        project.root
+    );
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.remove_project_confirm = None)
+                .build(kit),
+        )
+        .child(
+            Button::new("Remove project")
+                .variant(ButtonVariant::Danger)
+                .on_press(|state: &mut AppState| state.remove_project())
+                .build(kit)
+                .key("remove-project-confirm"),
+        );
+    Dialog::new("remove-project", title)
+        .description(description)
+        .width(480.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.remove_project_confirm = None)
+        .child(actions)
+        .build(kit, overlays);
+}
+
+// ---- Settings: scope and the Projects page ----
+
+/// T3's `SettingsScopeSentence`: "Applying settings for [project]".
+pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
+    // A menu item needs a non-empty id.
+    let mut items = vec![("all".to_owned(), "All projects".to_owned())];
+    let mut ordered: Vec<&Project> = state.projects.iter().collect();
+    ordered.sort_by_key(|p| (p.archived_at.is_some(), p.pinned_at.is_none()));
+    items.extend(ordered.iter().map(|p| {
+        let label = if p.archived_at.is_some() {
+            format!("{} \u{b7} Archived", p.name)
+        } else {
+            p.name.clone()
+        };
+        (p.id.as_str().to_owned(), label)
+    }));
+    let current = state
+        .settings_project
+        .as_ref()
+        .map_or_else(|| "all".to_owned(), |p| p.as_str().to_owned());
+    let shown = items
+        .iter()
+        .find(|(id, _)| *id == current)
+        .map_or_else(|| "All projects".to_owned(), |(_, l)| l.clone());
+    let project = state
+        .settings_project
+        .as_ref()
+        .and_then(|id| state.projects.iter().find(|p| &p.id == id));
+    let mut button = row()
+        .key("settings-scope-project")
+        .role("button")
+        .label("Project scope")
+        .focusable(true)
+        .h(28.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            tx.popup_menu(
+                rune::PopupMenu::picker(items.clone(), &current),
+                "settings-scope-project",
+                |state: &mut AppState, picked, _| {
+                    if let Some(id) = picked {
+                        let project = state
+                            .projects
+                            .iter()
+                            .find(|p| p.id.as_str() == id)
+                            .map(|p| p.id.clone());
+                        state.set_settings_project(project);
+                    }
+                },
+            );
+        });
+    if let Some(p) = project {
+        button = button.child(project_icon(state, kit, p, 14.0));
+    }
+    button = button
+        .child(text(shown).font(kit.ty.ui_medium).color(kit.c.text_base))
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text("Applying settings for")
+                .font(kit.ty.ui)
+                .color(kit.c.text_muted),
+        )
+        .child(button)
+}
+
+/// T3's Projects settings page: a project's name, icon, pin and archive, and removing it; with
+/// every project in scope, the list to pick one from.
+pub(crate) fn projects_page(
+    state: &AppState,
+    kit: &Kit,
+    section: impl Fn(&Kit, &str, &str, Vec<El>) -> El,
+    row_of: impl Fn(&Kit, &str, Option<&str>, El) -> El,
+) -> El {
+    let Some(project) = state
+        .settings_project
+        .as_ref()
+        .and_then(|id| state.projects.iter().find(|p| &p.id == id))
+    else {
+        let mut rows = vec![];
+        if state.projects.is_empty() {
+            rows.push(
+                el().w_full().padding(16.0).child(
+                    text("Add a project from the sidebar to configure it here.")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                ),
+            );
+        }
+        for p in &state.projects {
+            let id = p.id.clone();
+            rows.push(
+                row()
+                    .key(format!("settings-project-{}", p.id))
+                    .role("button")
+                    .label(p.name.clone())
+                    .focusable(true)
+                    .w_full()
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(10.0)
+                    .center_y()
+                    .hover(kit.c.hover)
+                    .on_press(move |state: &mut AppState| {
+                        state.set_settings_project(Some(id.clone()))
+                    })
+                    .child(project_icon(state, kit, p, 16.0))
+                    .child(
+                        text(p.name.clone())
+                            .font(kit.ty.ui_medium)
+                            .color(kit.c.text_base),
+                    )
+                    .child(
+                        text(p.root.clone())
+                            .font(kit.ty.small)
+                            .color(kit.c.text_muted)
+                            .truncate()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    ),
+            );
+        }
+        return section(
+            kit,
+            "Projects",
+            "Choose a project to manage its name, icon, checkouts and actions.",
+            rows,
+        );
+    };
+    let name = TextInput::new(&state.project_name_edit)
+        .label("Project name")
+        .width(Some(256.0))
+        .on_edit(|state: &mut AppState| &mut state.project_name_edit)
+        .on_submit(|state: &mut AppState, _| state.save_project_name())
+        .on_blur(|state: &mut AppState, _| state.save_project_name())
+        .build(kit)
+        .key("settings-project-name");
+    let automatic = project.icon.is_none() && project.favicon_path.is_none();
+    let mut icon_controls = row()
+        .gap(8.0)
+        .center_y()
+        .child(project_icon(state, kit, project, 24.0))
+        .child(
+            Button::new("Choose icon")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(|state: &mut AppState| state.open_icon_picker())
+                .build(kit)
+                .label("Choose a project icon")
+                .key("settings-project-choose-icon"),
+        )
+        .child(
+            Button::new("Choose file")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(|state: &mut AppState| state.open_favicon_picker())
+                .build(kit)
+                .label("Choose a project icon file")
+                .key("settings-project-choose-file"),
+        );
+    if !automatic {
+        icon_controls = icon_controls.child(
+            el().key("settings-project-icon-reset")
+                .role("button")
+                .label("Reset project icon to default")
+                .help("Reset project icon to default")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .center()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(|state: &mut AppState| state.reset_project_icon())
+                .child(glyph(&icons::UNDO, 14.0, kit.c.icon_faint)),
+        );
+    }
+    let pinned = project.pinned_at.is_some();
+    let archived = project.archived_at.is_some();
+    let note = row()
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .center_y()
+        .radius(kit.radius.lg)
+        .fill(kit.c.layer_02)
+        .child(glyph(&icons::INFO, 14.0, kit.c.icon_faint))
+        .child(
+            text("Can't find a setting? Keep this project picked above and hop to any other settings page.")
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        );
+    col()
+        .w_full()
+        .gap(24.0)
+        .child(note)
+        .child(section(
+            kit,
+            "Project",
+            "Its name, icon and place in project pickers.",
+            vec![
+                row_of(
+                    kit,
+                    "Name",
+                    Some("The shared name for this project group in the sidebar and thread lists."),
+                    name,
+                ),
+                row_of(
+                    kit,
+                    "Project icon",
+                    Some(&icon_summary(project)),
+                    icon_controls,
+                ),
+                row_of(
+                    kit,
+                    "Pin",
+                    Some("Pinned projects come first in project pickers."),
+                    Switch::new(pinned)
+                        .web()
+                        .label("Pin project")
+                        .hide_label()
+                        .on_toggle(move |state: &mut AppState| {
+                            state.patch_settings_project(
+                                ProjectPatch {
+                                    pinned: Some(!pinned),
+                                    ..Default::default()
+                                },
+                                if pinned {
+                                    "Failed to unpin project"
+                                } else {
+                                    "Failed to pin project"
+                                },
+                            )
+                        })
+                        .build(kit)
+                        .key("settings-project-pin"),
+                ),
+                row_of(
+                    kit,
+                    "Archive",
+                    Some(if archived {
+                        "Hidden from project pickers. Threads and files are kept."
+                    } else {
+                        "Hides the project from project pickers. Threads and files are kept."
+                    }),
+                    Button::new(if archived { "Unarchive" } else { "Archive" })
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |state: &mut AppState| {
+                            state.patch_settings_project(
+                                ProjectPatch {
+                                    archived: Some(!archived),
+                                    ..Default::default()
+                                },
+                                if archived {
+                                    "Failed to unarchive project"
+                                } else {
+                                    "Failed to archive project"
+                                },
+                            )
+                        })
+                        .build(kit)
+                        .key("settings-project-archive"),
+                ),
+            ],
+        ))
+        .child(section(
+            kit,
+            "Danger",
+            "Removing a project cannot be undone.",
+            vec![row_of(
+                kit,
+                "Remove project",
+                Some("Deletes the project entry and its threads. Files on disk are not touched."),
+                Button::new("Remove project")
+                    .variant(ButtonVariant::Danger)
+                    .control_size(ControlSize::Small)
+                    .on_press(|state: &mut AppState| {
+                        state.remove_project_confirm = state.settings_project.clone();
+                    })
+                    .build(kit)
+                    .key("settings-project-remove"),
+            )],
+        ))
+}
+
+// ---- Behavior ----
+
+impl AppState {
+    /// Picks the project whose settings the settings pages show (`None`: every project).
+    pub(crate) fn set_settings_project(&mut self, project: Option<ProjectId>) {
+        self.settings_project = project;
+        let name = self
+            .settings_project
+            .as_ref()
+            .and_then(|id| self.projects.iter().find(|p| &p.id == id))
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        self.project_name_edit.replace_text(&name);
+        self.reseed_scoped_edits();
+    }
+
+    fn settings_project_ref(&self) -> Option<&Project> {
+        let id = self.settings_project.as_ref()?;
+        self.projects.iter().find(|p| &p.id == id)
+    }
+
+    pub(crate) fn patch_settings_project(&mut self, patch: ProjectPatch, failure: &'static str) {
+        let Some(id) = self.settings_project.clone() else {
+            return;
+        };
+        self.patch_project(id, patch, failure);
+    }
+
+    pub(crate) fn patch_project(
+        &mut self,
+        id: ProjectId,
+        patch: ProjectPatch,
+        failure: &'static str,
+    ) {
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            match ochre.update_project(&id, patch).await {
+                Ok(()) => Incoming::Done,
+                Err(e) => Incoming::Toast {
+                    title: failure.to_owned(),
+                    description: Some(e.to_string()),
+                },
+            }
+        });
+    }
+
+    pub(crate) fn save_project_name(&mut self) {
+        let Some(project) = self.settings_project_ref() else {
+            return;
+        };
+        let (id, current) = (project.id.clone(), project.name.clone());
+        let typed = self.project_name_edit.text.trim().to_owned();
+        if typed == current {
+            return;
+        }
+        if typed.is_empty() {
+            self.project_name_edit.replace_text(&current);
+            self.toast(
+                "Project title cannot be empty",
+                None,
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+            return;
+        }
+        self.patch_project(
+            id,
+            ProjectPatch {
+                name: Some(typed),
+                ..Default::default()
+            },
+            "Failed to rename project",
+        );
+    }
+
+    pub(crate) fn open_icon_picker(&mut self) {
+        if let Some(p) = self.settings_project_ref() {
+            self.icon_picker = Some(IconPicker::new(p));
+        }
+    }
+
+    pub(crate) fn save_project_icon(&mut self) {
+        let Some(picker) = self.icon_picker.take() else {
+            return;
+        };
+        let Some(icon) = picker.chosen() else {
+            self.icon_picker = Some(picker);
+            return;
+        };
+        self.patch_project(
+            picker.project,
+            ProjectPatch {
+                icon: Some(Some(icon)),
+                favicon_path: Some(None),
+                ..Default::default()
+            },
+            "Failed to update project icon",
+        );
+    }
+
+    pub(crate) fn reset_project_icon(&mut self) {
+        self.patch_settings_project(
+            ProjectPatch {
+                icon: Some(None),
+                favicon_path: Some(None),
+                ..Default::default()
+            },
+            "Failed to update project icon",
+        );
+    }
+
+    pub(crate) fn open_favicon_picker(&mut self) {
+        if let Some(p) = self.settings_project_ref() {
+            self.favicon_picker = Some(FaviconPicker {
+                project: p.id.clone(),
+                root: p.root.clone(),
+                query: TextEdit::default(),
+            });
+        }
+    }
+
+    pub(crate) fn set_project_favicon(&mut self, path: Option<String>) {
+        let Some(picker) = self.favicon_picker.take() else {
+            return;
+        };
+        self.patch_project(
+            picker.project,
+            ProjectPatch {
+                icon: Some(None),
+                favicon_path: Some(path),
+                ..Default::default()
+            },
+            "Failed to update project icon",
+        );
+    }
+
+    pub(crate) fn remove_project(&mut self) {
+        let Some(id) = self.remove_project_confirm.take() else {
+            return;
+        };
+        if self.settings_project.as_ref() == Some(&id) {
+            self.set_settings_project(None);
+        }
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            match ochre.delete_project(&id).await {
+                Ok(()) => Incoming::Done,
+                Err(e) => Incoming::Toast {
+                    title: "Failed to remove project".into(),
+                    description: Some(e.to_string()),
+                },
+            }
+        });
+    }
+
+    /// T3's "Pin project" / "Unpin project" on a project.
+    pub(crate) fn toggle_project_pin(&mut self, id: ProjectId) {
+        let pinned = self
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .is_some_and(|p| p.pinned_at.is_some());
+        self.patch_project(
+            id,
+            ProjectPatch {
+                pinned: Some(!pinned),
+                ..Default::default()
+            },
+            if pinned {
+                "Failed to unpin project"
+            } else {
+                "Failed to pin project"
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monograms_and_colors_follow_t3() {
+        assert_eq!(monogram("t3coderust"), "T3");
+        assert_eq!(monogram("Ochre UI"), "OU");
+        assert_eq!(monogram("demo"), "DO");
+        assert_eq!(monogram("a"), "AA");
+        assert_eq!(monogram("  "), "PR");
+        assert_eq!(monogram("東京 app"), "東");
+        assert!(PROJECT_ICON_COLORS.contains(&auto_color("ochre")));
+        assert_eq!(auto_color(""), auto_color("project"));
+    }
+
+    #[test]
+    fn lucide_has_every_suggested_icon() {
+        for name in SUGGESTED_ICONS {
+            assert!(lucide_icon(name).is_some(), "{name}");
+        }
+        assert!(lucide().len() > 1500);
+    }
+
+    #[test]
+    fn pasted_emoji_take_their_joiners() {
+        assert_eq!(first_emoji("🚀 go").as_deref(), Some("🚀"));
+        assert_eq!(first_emoji("👩‍💻!").as_deref(), Some("👩‍💻"));
+        assert_eq!(first_emoji("🇯🇵").as_deref(), Some("🇯🇵"));
+        assert_eq!(first_emoji("abc"), None);
+    }
+}

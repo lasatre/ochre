@@ -282,6 +282,7 @@ struct Inner {
     /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
     cleanup_report: Mutex<Option<cleanup::CleanupReport>>,
     cleanup_running: tokio::sync::Mutex<()>,
+    favicons: crate::favicon::Cache,
 }
 
 impl Ochre {
@@ -321,6 +322,7 @@ impl Ochre {
                 runtime: tokio::runtime::Handle::current(),
                 cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
                 cleanup_running: tokio::sync::Mutex::new(()),
+                favicons: Default::default(),
             }),
         };
         for cmd in recover {
@@ -626,13 +628,23 @@ impl Ochre {
         let root = std::fs::canonicalize(root)
             .map(|p| strip_verbatim(&p))
             .map_err(|e| CommandError::Invalid(format!("{root}: {e}")))?;
-        // Adding a folder that is already a project opens that project.
-        if let Some(existing) = self.read(|s| {
+        // Adding a folder that is already a project opens that project, out of the archive.
+        if let Some((existing, archived)) = self.read(|s| {
             s.projects
                 .values()
                 .find(|p| ochre_core::same_path(&p.root, &root))
-                .map(|p| p.id.clone())
+                .map(|p| (p.id.clone(), p.archived_at.is_some()))
         }) {
+            if archived {
+                self.update_project(
+                    &existing,
+                    ProjectPatch {
+                        archived: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            }
             return Ok(existing);
         }
         let project_id = ProjectId::new();
@@ -676,6 +688,30 @@ impl Ochre {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         self.create_project(&name, &dir.to_string_lossy()).await
+    }
+
+    /// Renames, pins, archives or changes the icon of a project (T3's `project.update`).
+    pub async fn update_project(
+        &self,
+        project_id: &ProjectId,
+        patch: ProjectPatch,
+    ) -> Result<(), OchreError> {
+        self.dispatch(Command::UpdateProject {
+            project_id: project_id.clone(),
+            patch,
+        })
+        .await
+    }
+
+    /// The image file that stands for a project: the one the user chose, else one found in its
+    /// files (T3's favicon resolver). Cached; cheap to call per frame.
+    pub fn project_favicon(&self, project_id: &ProjectId) -> Option<std::path::PathBuf> {
+        let (root, chosen) = self.read(|s| {
+            s.projects
+                .get(project_id)
+                .map(|p| (p.root.clone(), p.favicon_path.clone()))
+        })?;
+        self.inner.favicons.get(&root, chosen.as_deref())
     }
 
     pub async fn delete_project(&self, project_id: &ProjectId) -> Result<(), OchreError> {
@@ -2060,6 +2096,28 @@ impl Ochre {
         status
     }
 
+    /// The settings as one project sees them, its overrides applied.
+    pub fn settings_for(&self, project_id: &ProjectId) -> crate::settings::Settings {
+        self.settings().for_project(project_id.as_str())
+    }
+
+    /// The project a folder belongs to: its root, or a thread's worktree of it.
+    pub fn project_of_folder(&self, cwd: &std::path::Path) -> Option<ProjectId> {
+        let same = |p: &str| ochre_git::same_folder(std::path::Path::new(p), cwd);
+        self.read(|s| {
+            s.projects
+                .values()
+                .find(|p| same(&p.root))
+                .map(|p| p.id.clone())
+                .or_else(|| {
+                    s.threads
+                        .values()
+                        .find(|t| t.worktree.as_ref().is_some_and(|w| same(&w.path)))
+                        .map(|t| t.project_id.clone())
+                })
+        })
+    }
+
     pub fn settings(&self) -> crate::settings::Settings {
         self.inner
             .settings
@@ -2075,7 +2133,14 @@ impl Ochre {
         // As T3, changed cleanup rules sweep at once.
         let sweep = settings.any_cleanup()
             && (before.worktree_cleanup != settings.worktree_cleanup
-                || before.project_cleanup != settings.project_cleanup);
+                || before
+                    .project_overrides
+                    .iter()
+                    .map(|(k, o)| (k, &o.worktree_cleanup))
+                    .ne(settings
+                        .project_overrides
+                        .iter()
+                        .map(|(k, o)| (k, &o.worktree_cleanup))));
         *self
             .inner
             .settings

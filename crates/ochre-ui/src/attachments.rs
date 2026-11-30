@@ -89,7 +89,7 @@ impl Thumbnails {
         self.0.borrow_mut().insert(key, pixels.clone());
         let (path, target) = (path.to_path_buf(), pixels.clone());
         std::thread::spawn(move || {
-            if let Ok(img) = image::open(&path) {
+            if let Some(img) = decode(&path, edge) {
                 let img = if img.width().max(img.height()) > edge {
                     img.thumbnail(edge, edge)
                 } else {
@@ -381,6 +381,64 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .color(Color::WHITE.alpha(0.8)),
             ),
     );
+}
+
+/// Decodes an image file: what the `image` crate reads, plus SVG (rendered at `edge`) and
+/// ICNS (its largest embedded PNG, as T3 serves `.icns` project icons).
+fn decode(path: &Path, edge: u32) -> Option<image::DynamicImage> {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "svg" => {
+            let data = std::fs::read(path).ok()?;
+            let tree =
+                resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
+            let size = tree.size();
+            let scale = edge as f32 / size.width().max(size.height()).max(1.0);
+            let (w, h) = (
+                (size.width() * scale).ceil().max(1.0) as u32,
+                (size.height() * scale).ceil().max(1.0) as u32,
+            );
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(scale, scale),
+                &mut pixmap.as_mut(),
+            );
+            let rgba: Vec<u8> = pixmap
+                .pixels()
+                .iter()
+                .flat_map(|p| {
+                    let c = p.demultiply();
+                    [c.red(), c.green(), c.blue(), c.alpha()]
+                })
+                .collect();
+            image::RgbaImage::from_raw(w, h, rgba).map(image::DynamicImage::ImageRgba8)
+        }
+        "icns" => {
+            let data = std::fs::read(path).ok()?;
+            let mut best: Option<image::DynamicImage> = None;
+            let mut at = 8;
+            while at + 8 <= data.len() {
+                let len = u32::from_be_bytes(data[at + 4..at + 8].try_into().ok()?) as usize;
+                if len < 8 || at + len > data.len() {
+                    break;
+                }
+                let body = &data[at + 8..at + len];
+                if body.starts_with(&[0x89, b'P', b'N', b'G'])
+                    && let Ok(img) = image::load_from_memory(body)
+                    && best.as_ref().is_none_or(|b| img.width() > b.width())
+                {
+                    best = Some(img);
+                }
+                at += len;
+            }
+            best
+        }
+        _ => image::open(path).ok(),
+    }
 }
 
 #[cfg(test)]

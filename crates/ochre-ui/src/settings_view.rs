@@ -37,7 +37,10 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         );
 
     // T3 splits settings into sub-pages; a page taller than the window scrolls.
-    let section = match PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]) {
+    let page = PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]);
+    let scoped_page = SCOPED_PAGES.contains(&page);
+    PROJECT_SCOPE.set(scoped_page && state.settings_project.is_some() && page != "Projects");
+    let section = match page {
         "General" => col()
             .w_full()
             .gap(24.0)
@@ -47,6 +50,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "Diffs" => diffs_section(state, kit),
         "Source control" => source_control_section(state, kit, overlays),
         "Worktrees" => worktrees_page(state, kit),
+        "Projects" => crate::projects::projects_page(state, kit, section, settings_row),
         "Maintenance" => col()
             .w_full()
             .gap(24.0)
@@ -102,6 +106,9 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .as_deref()
                 .map(|error| error_banner(error, kit).max_w(PAGE_WIDTH)),
         )
+        .children(
+            scoped_page.then(|| crate::projects::scope_sentence(state, kit).max_w(PAGE_WIDTH)),
+        )
         .child(section.w_full().max_w(PAGE_WIDTH).key("settings-page"));
 
     col()
@@ -117,8 +124,9 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 10] = [
+pub(crate) const PAGES: [&str; 11] = [
     "General",
+    "Projects",
     "Appearance",
     "Diffs",
     "Source control",
@@ -185,7 +193,137 @@ fn section_card(kit: &Kit, rows: Vec<El>) -> El {
     card
 }
 
+/// The settings a project can override (T3's project-scoped keys Ochre has).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scoped {
+    Model,
+    Permission,
+    WritingStyle,
+    Writer,
+    Cleanup,
+}
+
+/// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
+/// this device only.
+const SCOPED_PAGES: [&str; 4] = ["General", "Projects", "Source control", "Worktrees"];
+
+thread_local! {
+    /// A project is picked on a scoped page: rows it cannot override go inert.
+    static PROJECT_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// T3's message on a setting a project cannot override.
+const DEVICE_ONLY: &str = "Saved on this device. Select All projects to change it.";
+
+/// T3 dims a control a project cannot override and explains why on hover.
+fn inert_in_project_scope(el: El) -> El {
+    if PROJECT_SCOPE.get() {
+        el.inert().opacity(0.5)
+    } else {
+        el
+    }
+}
+
+fn overridden(state: &AppState, project: &str, key: Scoped) -> bool {
+    let Some(o) = state.settings.project_overrides.get(project) else {
+        return false;
+    };
+    match key {
+        Scoped::Model => o.default_model.is_some(),
+        Scoped::Permission => o.default_permission_mode.is_some(),
+        Scoped::WritingStyle => o.writing_style.is_some(),
+        Scoped::Writer => o.writer_model.is_some(),
+        Scoped::Cleanup => o.worktree_cleanup.is_some(),
+    }
+}
+
+/// A row a project can override: in project scope it says whether it does and offers T3's
+/// reset; with every project in scope it counts the projects that override it.
+fn scoped_row(
+    state: &AppState,
+    kit: &Kit,
+    key: Scoped,
+    title: &str,
+    description: Option<&str>,
+    control: El,
+) -> El {
+    let status = match &state.settings_project {
+        Some(p) => Some(if overridden(state, p.as_str(), key) {
+            "Overridden for this project".to_owned()
+        } else {
+            "Inherited from all projects".to_owned()
+        }),
+        None => {
+            let n = state
+                .settings
+                .project_overrides
+                .keys()
+                .filter(|p| overridden(state, p, key))
+                .count();
+            match n {
+                0 => None,
+                1 => Some("1 project override".to_owned()),
+                n => Some(format!("{n} project overrides")),
+            }
+        }
+    };
+    let reset = state
+        .settings_project
+        .as_ref()
+        .filter(|p| overridden(state, p.as_str(), key))
+        .map(|_| {
+            let label = format!("Reset {title} to default");
+            el().role("button")
+                .label(label)
+                .help("Reset to inherited value")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .center()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| state.reset_override(key))
+                .child(rune::icon(&icons::UNDO, 14.0).color(kit.c.icon_faint))
+        });
+    let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+        text(title)
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base)
+            .truncate(),
+    );
+    if let Some(d) = description {
+        words = words.child(text(d).font(kit.ty.small).color(kit.c.text_muted).wrap());
+    }
+    if let Some(s) = status {
+        words = words.child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(rune::icon(&icons::ROWS_3, 11.0).color(kit.c.icon_faint))
+                .child(text(s).font(kit.ty.small).color(kit.c.text_faint)),
+        );
+    }
+    row()
+        .w_full()
+        .px(16.0)
+        .py(12.0)
+        .gap(24.0)
+        .center_y()
+        .child(words)
+        .children(reset)
+        .child(control)
+}
+
 fn settings_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
+    let control = if PROJECT_SCOPE.get() {
+        el().help(DEVICE_ONLY).child(control.inert().opacity(0.5))
+    } else {
+        control
+    };
+    plain_row(kit, title, description, control)
+}
+
+/// A settings row that stays usable in project scope (a project's own rules).
+fn plain_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
     row()
         .w_full()
         .px(16.0)
@@ -256,7 +394,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         .appearance(SelectAppearance::Field)
         .width(220.0)
         .label("Default provider")
-        .current(Some(state.settings.default_provider.label()))
+        .current(Some(state.scoped().default_provider.label()))
         .open(state.provider_select_open)
         .on_toggle(|state: &mut AppState| {
             state.provider_select_open = !state.provider_select_open;
@@ -280,15 +418,14 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         .on_change(|state: &mut AppState, _| state.save_settings())
         .build(kit);
 
-    let modes = supported_modes(state.settings.default_provider);
+    let scoped = state.scoped();
+    let modes = supported_modes(scoped.default_provider);
     let mode_labels: Vec<&str> = modes.iter().map(|mode| permission_label(*mode)).collect();
     let permission = Select::new("settings-permission", &mode_labels)
         .appearance(SelectAppearance::Field)
         .width(220.0)
         .label("Default permission mode")
-        .current(Some(permission_label(
-            state.settings.default_permission_mode,
-        )))
+        .current(Some(permission_label(scoped.default_permission_mode)))
         .open(state.permission_select_open)
         .on_toggle(|state: &mut AppState| {
             state.permission_select_open = !state.permission_select_open;
@@ -306,20 +443,34 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         "New threads",
         "What every thread starts with unless you change it in the composer.",
         vec![
-            settings_row(
+            scoped_row(
+                state,
                 kit,
+                Scoped::Model,
                 "Default provider",
-                Some("The agent new threads run."),
+                Some(if state.settings_project.is_some() {
+                    "The agent new threads in this project run."
+                } else {
+                    "The agent new threads run. Projects can override it."
+                }),
                 provider,
             ),
-            settings_row(
+            scoped_row(
+                state,
                 kit,
+                Scoped::Model,
                 "Default model",
-                Some("Empty uses the provider's own default model."),
+                Some(if state.settings_project.is_some() {
+                    "Model for new threads in this project."
+                } else {
+                    "Empty uses the provider's own default model. Projects can override it."
+                }),
                 model,
             ),
-            settings_row(
+            scoped_row(
+                state,
                 kit,
+                Scoped::Permission,
                 "Default permission mode",
                 Some("Only modes the provider enforces natively are offered."),
                 permission,
@@ -848,7 +999,8 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
 /// whether pull request templates are followed, and the model that writes them.
 fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     use ochre_engine::scm_text::WritingStyle;
-    let sc = &state.settings.source_control;
+    let scoped = state.scoped();
+    let sc = &scoped.source_control;
     let (current, description) = match sc.writing_style {
         WritingStyle::RepoConventions => (
             "repo_conventions",
@@ -863,8 +1015,10 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             "Your instructions shape commit messages and pull request titles and descriptions.",
         ),
     };
-    let mut rows = vec![settings_row(
+    let mut rows = vec![scoped_row(
+        state,
         kit,
+        Scoped::WritingStyle,
         "Commit and pull request writing",
         Some(description),
         menu_select(
@@ -878,18 +1032,18 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             ],
             current,
             |state, id| {
-                state.settings.source_control.writing_style = match id {
+                let style = match id {
                     "conventional_commits" => WritingStyle::ConventionalCommits,
                     "custom" => WritingStyle::Custom,
                     _ => WritingStyle::RepoConventions,
                 };
-                state.save_settings();
+                state.edit_scoped(|s| s.source_control.writing_style = style);
             },
         ),
     )];
     if sc.writing_style == WritingStyle::Custom {
         rows.push(
-            col().w_full().px(16.0).py(12.0).child(
+            inert_in_project_scope(col().w_full().px(16.0).py(12.0)).child(
                 rune_kit::TextArea::new(&state.settings_edits.custom_instructions)
                     .label("Custom commit and pull request instructions")
                     .placeholder(
@@ -963,13 +1117,15 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                     let pick = picks
                         .iter()
                         .find(|(l, k, _)| {
-                            l == option && *k == state.settings.source_control.writer_provider
+                            l == option && *k == state.scoped().source_control.writer_provider
                         })
                         .or_else(|| picks.iter().find(|(l, _, _)| l == option));
                     if let Some((_, kind, slug)) = pick {
-                        state.settings.source_control.writer_provider = *kind;
-                        state.settings.source_control.writer_model = Some(slug.clone());
-                        state.save_settings();
+                        let (kind, slug) = (*kind, slug.clone());
+                        state.edit_scoped(|s| {
+                            s.source_control.writer_provider = kind;
+                            s.source_control.writer_model = Some(slug);
+                        });
                     }
                 })
                 .build(kit, overlays),
@@ -987,20 +1143,21 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                     .iter()
                     .find(|m| m.slug.contains("haiku"))
                     .map_or_else(|| "haiku".to_owned(), |m| m.slug.clone());
-                state.settings.source_control.writer_provider =
-                    ochre_core::ProviderKind::ClaudeCode;
-                state.settings.source_control.writer_model =
-                    match state.settings.source_control.writer_model {
+                state.edit_scoped(|s| {
+                    s.source_control.writer_provider = ochre_core::ProviderKind::ClaudeCode;
+                    s.source_control.writer_model = match s.source_control.writer_model {
                         Some(_) => None,
                         None => Some(haiku),
                     };
-                state.save_settings();
+                });
             },
         )
         .build(kit),
     );
-    rows.push(settings_row(
+    rows.push(scoped_row(
+        state,
         kit,
+        Scoped::Writer,
         "Source control writer model",
         Some(
             "Model for commit messages, pull request text, and branch or bookmark names. When \
@@ -1101,9 +1258,14 @@ fn worktrees_page(state: &AppState, kit: &Kit) -> El {
 /// custom rules).
 fn shown_rules(state: &AppState) -> Option<&ochre_engine::settings::WorktreeCleanup> {
     use ochre_engine::settings::ProjectCleanup;
-    match &state.cleanup_scope {
+    match &state.settings_project {
         None => Some(&state.settings.worktree_cleanup),
-        Some(p) => match state.settings.project_cleanup.get(p.as_str()) {
+        Some(p) => match state
+            .settings
+            .project_overrides
+            .get(p.as_str())
+            .and_then(|o| o.worktree_cleanup.as_ref())
+        {
             Some(ProjectCleanup::Custom { rules }) => Some(rules),
             _ => None,
         },
@@ -1112,9 +1274,14 @@ fn shown_rules(state: &AppState) -> Option<&ochre_engine::settings::WorktreeClea
 
 fn edit_rules(state: &mut AppState, f: impl FnOnce(&mut ochre_engine::settings::WorktreeCleanup)) {
     use ochre_engine::settings::ProjectCleanup;
-    let rules = match state.cleanup_scope.clone() {
+    let rules = match state.settings_project.clone() {
         None => Some(&mut state.settings.worktree_cleanup),
-        Some(p) => match state.settings.project_cleanup.get_mut(p.as_str()) {
+        Some(p) => match state
+            .settings
+            .project_overrides
+            .get_mut(p.as_str())
+            .and_then(|o| o.worktree_cleanup.as_mut())
+        {
             Some(ProjectCleanup::Custom { rules }) => Some(rules),
             _ => None,
         },
@@ -1252,41 +1419,13 @@ fn fold_row(
 fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
     use ochre_engine::settings::ProjectCleanup;
     let mut rows = vec![];
-    if !state.projects.is_empty() {
-        let mut items = vec![("".to_owned(), "All projects".to_owned())];
-        items.extend(
-            state
-                .projects
-                .iter()
-                .map(|p| (p.id.as_str().to_owned(), p.name.clone())),
-        );
-        let current = state
-            .cleanup_scope
-            .as_ref()
-            .map(|p| p.as_str().to_owned())
-            .unwrap_or_default();
-        rows.push(settings_row(
-            kit,
-            "Rules for",
-            Some("Set the rules for every project, or override them for one."),
-            owned_select(
-                kit,
-                "settings-cleanup-scope",
-                "Rules for",
-                items,
-                current,
-                |state, id| {
-                    state.cleanup_scope = state
-                        .projects
-                        .iter()
-                        .find(|p| p.id.as_str() == id)
-                        .map(|p| p.id.clone());
-                },
-            ),
-        ));
-    }
-    if let Some(project) = &state.cleanup_scope {
-        let (mode, description) = match state.settings.project_cleanup.get(project.as_str()) {
+    if let Some(project) = &state.settings_project {
+        let (mode, description) = match state
+            .settings
+            .project_overrides
+            .get(project.as_str())
+            .and_then(|o| o.worktree_cleanup.as_ref())
+        {
             None => ("inherit", "Use each machine's worktree cleanup settings."),
             Some(ProjectCleanup::Off) => (
                 "off",
@@ -1294,8 +1433,10 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
             ),
             Some(ProjectCleanup::Custom { .. }) => ("custom", "Use these rules for this project."),
         };
-        rows.push(settings_row(
+        rows.push(scoped_row(
+            state,
             kit,
+            Scoped::Cleanup,
             "Automatic worktree cleanup",
             Some(description),
             menu_select(
@@ -1305,28 +1446,25 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
                 &[("inherit", "Inherit"), ("off", "Off"), ("custom", "Custom")],
                 mode,
                 |state, id| {
-                    let Some(project) = state.cleanup_scope.clone() else {
+                    let Some(project) = state.settings_project.clone() else {
                         return;
                     };
+                    let mode = match id {
+                        "off" => Some(ProjectCleanup::Off),
+                        "custom" => Some(ProjectCleanup::Custom {
+                            rules: Default::default(),
+                        }),
+                        _ => None,
+                    };
                     let key = project.as_str().to_owned();
-                    match id {
-                        "off" => {
-                            state
-                                .settings
-                                .project_cleanup
-                                .insert(key, ProjectCleanup::Off);
-                        }
-                        "custom" => {
-                            state.settings.project_cleanup.insert(
-                                key,
-                                ProjectCleanup::Custom {
-                                    rules: Default::default(),
-                                },
-                            );
-                        }
-                        _ => {
-                            state.settings.project_cleanup.remove(&key);
-                        }
+                    let o = state
+                        .settings
+                        .project_overrides
+                        .entry(key.clone())
+                        .or_default();
+                    o.worktree_cleanup = mode;
+                    if o.is_empty() {
+                        state.settings.project_overrides.remove(&key);
                     }
                     state.save_settings();
                 },
@@ -1334,7 +1472,7 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
         ));
     }
     if let Some(rules) = shown_rules(state) {
-        rows.push(settings_row(
+        rows.push(plain_row(
             kit,
             "Delete worktrees with deleted threads",
             Some("Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept."),
@@ -1343,7 +1481,7 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
             })
             .build(kit),
         ));
-        rows.push(settings_row(
+        rows.push(plain_row(
             kit,
             "Delete merged worktrees",
             Some("Remove worktrees whose pull request is merged and whose commits are included in the default branch."),
@@ -1352,7 +1490,7 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
             })
             .build(kit),
         ));
-        rows.push(settings_row(
+        rows.push(plain_row(
             kit,
             "Delete inactive worktrees",
             Some("Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."),
@@ -1368,13 +1506,13 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
         ));
         if state.cleanup_advanced_open {
             use ochre_git::cleanup::KeepWhen;
-            rows.push(settings_row(
+            rows.push(plain_row(
                 kit,
                 "Delete settled worktrees",
                 Some("Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept."),
                 retention(kit, "settings-cleanup-settled", "Delete settled worktrees", rules.settled_after_days, 0, 7, |r| &mut r.settled_after_days),
             ));
-            rows.push(settings_row(
+            rows.push(plain_row(
                 kit,
                 "Delete unchanged worktrees",
                 Some("Remove worktrees with no commits beyond the default branch."),
@@ -1399,7 +1537,7 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
                     "Deletes untracked and ignored files, including .env.",
                 ),
             };
-            rows.push(settings_row(
+            rows.push(plain_row(
                 kit,
                 "Keep worktrees with local changes",
                 Some(description),

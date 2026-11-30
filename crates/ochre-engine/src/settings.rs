@@ -34,10 +34,48 @@ pub struct Settings {
     pub confirm_terminal_close: bool,
     /// T3's Source control writing settings and its Git fetch interval.
     pub source_control: SourceControl,
-    /// T3's worktree cleanup rules, and each project's override of them (by project id; a
-    /// missing entry inherits).
+    /// T3's worktree cleanup rules.
     pub worktree_cleanup: WorktreeCleanup,
-    pub project_cleanup: BTreeMap<String, ProjectCleanup>,
+    /// T3's `projectSettingsOverrides`: per project id, the settings it sets for itself.
+    pub project_overrides: BTreeMap<String, ProjectOverrides>,
+}
+
+/// The settings a project can set for itself (T3's `ProjectSettingsOverrides`, the keys Ochre
+/// has). A missing field inherits the setting for all projects.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectOverrides {
+    /// T3's `defaultModelSelection`: the agent and model of new threads (`None`: its default).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<(ProviderKind, Option<String>)>,
+    /// T3's `defaultRuntimeMode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_permission_mode: Option<PermissionMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writing_style: Option<crate::scm_text::WritingStyle>,
+    /// T3's `sourceControlWriterModelSelection`; `Some(None)` uses the text generation model.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub writer_model: Option<Option<(ProviderKind, String)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_cleanup: Option<ProjectCleanup>,
+}
+
+impl ProjectOverrides {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// A present `null` is `Some(None)`, not a missing field.
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// T3's `WorktreeCleanupRules`. Every rule is off by default; branches and thread history are
@@ -229,7 +267,11 @@ impl Settings {
 
     /// The cleanup rules that apply to a project's worktrees (T3's `resolveWorktreeCleanup`).
     pub fn cleanup_for(&self, project_id: &str) -> WorktreeCleanup {
-        match self.project_cleanup.get(project_id) {
+        match self
+            .project_overrides
+            .get(project_id)
+            .and_then(|o| o.worktree_cleanup.as_ref())
+        {
             None => self.worktree_cleanup.clone(),
             Some(ProjectCleanup::Off) => WorktreeCleanup {
                 keep_when: self.worktree_cleanup.keep_when,
@@ -242,10 +284,43 @@ impl Settings {
     /// Whether any project's worktrees have a cleanup rule on.
     pub fn any_cleanup(&self) -> bool {
         self.worktree_cleanup.any()
-            || self.project_cleanup.values().any(|p| match p {
-                ProjectCleanup::Off => false,
-                ProjectCleanup::Custom { rules } => rules.any(),
-            })
+            || self
+                .project_overrides
+                .values()
+                .any(|p| match &p.worktree_cleanup {
+                    Some(ProjectCleanup::Custom { rules }) => rules.any(),
+                    _ => false,
+                })
+    }
+
+    /// The settings as one project sees them: its overrides over the settings for all projects
+    /// (T3's `resolveProjectSettings`).
+    pub fn for_project(&self, project_id: &str) -> Settings {
+        let mut s = self.clone();
+        let Some(o) = self.project_overrides.get(project_id) else {
+            return s;
+        };
+        if let Some((provider, model)) = &o.default_model {
+            s.default_provider = *provider;
+            s.default_model = model.clone();
+        }
+        if let Some(mode) = o.default_permission_mode {
+            s.default_permission_mode = mode;
+        }
+        if let Some(style) = o.writing_style {
+            s.source_control.writing_style = style;
+        }
+        if let Some(writer) = &o.writer_model {
+            match writer {
+                Some((provider, model)) => {
+                    s.source_control.writer_provider = *provider;
+                    s.source_control.writer_model = Some(model.clone());
+                }
+                None => s.source_control.writer_model = None,
+            }
+        }
+        s.worktree_cleanup = self.cleanup_for(project_id);
+        s
     }
 }
 
@@ -266,7 +341,7 @@ impl Default for Settings {
             confirm_terminal_close: true,
             source_control: SourceControl::default(),
             worktree_cleanup: WorktreeCleanup::default(),
-            project_cleanup: BTreeMap::new(),
+            project_overrides: BTreeMap::new(),
         }
     }
 }

@@ -141,12 +141,15 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let side = &look.side;
     let now = now_millis();
     let query = state.search.text.trim().to_lowercase();
-    let in_scope = |summary: &ThreadSummary| {
+    // An archived project's saved scope reads as every project.
+    let scope = state.project_scope.as_ref().filter(|id| {
         state
-            .project_scope
-            .as_ref()
-            .is_none_or(|scope| &summary.thread.project_id == scope)
-    };
+            .projects
+            .iter()
+            .any(|p| &p.id == *id && p.archived_at.is_none())
+    });
+    let in_scope =
+        |summary: &ThreadSummary| scope.is_none_or(|scope| &summary.thread.project_id == scope);
     let mut visible = Vec::new();
     for summary in state.threads.iter().filter(|s| in_scope(s)) {
         let Some(project) = state
@@ -398,11 +401,13 @@ fn header(state: &AppState, look: &Look) -> El {
 fn search_row(state: &AppState, look: &Look) -> El {
     let kit = &look.kit;
     let side = &look.side;
-    let scope_label = match state
+    // An archived project's saved scope reads as every project, as T3's does.
+    let scoped = state
         .project_scope
         .as_ref()
         .and_then(|id| state.projects.iter().find(|p| &p.id == id))
-    {
+        .filter(|p| p.archived_at.is_none());
+    let scope_label = match scoped {
         Some(project) => format!("Showing {} (change projects)", project.name),
         None => "Projects".to_owned(),
     };
@@ -411,16 +416,12 @@ fn search_row(state: &AppState, look: &Look) -> El {
         ("all".to_owned(), "All projects".to_owned()),
     ];
     items.extend(
-        state
-            .projects
-            .iter()
+        crate::projects::pickable(&state.projects)
+            .into_iter()
             .map(|p| (format!("p:{}", p.id), p.name.clone())),
     );
-    let selected = state
-        .project_scope
-        .as_ref()
-        .map_or("all".to_owned(), |id| format!("p:{id}"));
-    let scope_icon = if state.project_scope.is_some() {
+    let selected = scoped.map_or("all".to_owned(), |p| format!("p:{}", p.id));
+    let scope_icon = if scoped.is_some() {
         &icons::FOLDER
     } else {
         &icons::FOLDER_PLUS
@@ -1065,7 +1066,7 @@ fn thread_row(
         line.child(provider())
     });
     let mut surface = if thread.slim {
-        let chip = project_chip(project, 16.0);
+        let chip = project_chip(state, kit, project, 16.0);
         row()
             .w_full()
             .h(36.0)
@@ -1090,7 +1091,7 @@ fn thread_row(
                     .h(20.0)
                     .gap(6.0)
                     .center_y()
-                    .child(project_chip(project, 16.0))
+                    .child(project_chip(state, kit, project, 16.0))
                     .children(pin_button)
                     .child(
                         text(project.name.clone())

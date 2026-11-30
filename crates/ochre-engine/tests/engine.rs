@@ -1197,3 +1197,91 @@ async fn delete_now_removes_an_unchanged_worktree_and_a_send_recreates_it() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), branch);
 }
+
+#[tokio::test]
+async fn projects_pin_archive_take_icons_and_override_settings() {
+    let e = env().await;
+    e.ochre
+        .update_project(
+            &e.project,
+            ProjectPatch {
+                name: Some("Renamed".into()),
+                pinned: Some(true),
+                archived: Some(true),
+                icon: Some(Some(ProjectIcon::Monogram {
+                    text: "RN".into(),
+                    color: "teal".into(),
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let p = e.ochre.read(|s| s.projects[&e.project].clone());
+    assert_eq!(p.name, "Renamed");
+    assert!(p.pinned_at.is_some() && p.archived_at.is_some());
+    let bad = e
+        .ochre
+        .update_project(
+            &e.project,
+            ProjectPatch {
+                icon: Some(Some(ProjectIcon::Monogram {
+                    text: "ABC".into(),
+                    color: "teal".into(),
+                })),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(bad.is_err(), "a monogram has one or two letters");
+
+    // Adding the folder again brings the project back from the archive.
+    let again = e
+        .ochre
+        .create_project("", e.repo.to_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(again, e.project);
+    assert!(
+        e.ochre
+            .read(|s| s.projects[&e.project].archived_at.is_none())
+    );
+
+    assert_eq!(e.ochre.project_favicon(&e.project), None);
+    std::fs::create_dir_all(e.repo.join("public")).unwrap();
+    std::fs::write(e.repo.join("public/favicon.png"), b"png").unwrap();
+    let chosen = e.repo.join("readme.txt");
+    e.ochre
+        .update_project(
+            &e.project,
+            ProjectPatch {
+                favicon_path: Some(Some(chosen.to_string_lossy().into_owned())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // A chosen file that is not an image falls back to the one found in the project.
+    assert_eq!(
+        e.ochre.project_favicon(&e.project),
+        Some(e.repo.join("public/favicon.png"))
+    );
+
+    let mut settings = e.ochre.settings();
+    settings.project_overrides.insert(
+        e.project.as_str().to_owned(),
+        ochre_engine::settings::ProjectOverrides {
+            default_permission_mode: Some(PermissionMode::FullAccess),
+            ..Default::default()
+        },
+    );
+    e.ochre.update_settings(settings).unwrap();
+    assert_eq!(
+        e.ochre.settings_for(&e.project).default_permission_mode,
+        PermissionMode::FullAccess
+    );
+    assert_eq!(
+        e.ochre.settings().default_permission_mode,
+        PermissionMode::Supervised
+    );
+}

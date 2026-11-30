@@ -92,6 +92,50 @@ pub struct Project {
     /// T3's project actions ("project scripts"): commands run in a thread's terminal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<ProjectScript>,
+    /// Pinned projects come first in project pickers (T3's `pinnedAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<Millis>,
+    /// Hidden from project pickers; threads and files are kept (T3's `archivedAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Millis>,
+    /// The icon the user chose, over the one found in the project's files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ProjectIcon>,
+    /// An image file the user chose as the project's icon (T3's `faviconPath`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon_path: Option<String>,
+}
+
+/// T3's `PROJECT_ICON_COLORS` names, in order.
+pub const PROJECT_ICON_COLORS: [&str; 18] = [
+    "gray", "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky",
+    "blue", "indigo", "violet", "purple", "fuchsia", "pink", "rose",
+];
+
+/// T3's `projectIcon`: a Lucide icon, an emoji or a monogram, the first and last tinted with
+/// one of [`PROJECT_ICON_COLORS`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ProjectIcon {
+    Lucide { name: String, color: String },
+    Emoji { emoji: String },
+    Monogram { text: String, color: String },
+}
+
+/// A change to a project's name, pin, archive or icon; `None` fields stay as they are.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+    /// `Some(None)` returns to the automatic icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Option<ProjectIcon>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon_path: Option<Option<String>>,
 }
 
 /// T3's `ProjectScriptIcon`.

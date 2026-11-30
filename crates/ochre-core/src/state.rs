@@ -22,6 +22,9 @@ impl State {
             Event::ProjectDeleted { project_id } => {
                 self.projects.remove(project_id);
             }
+            Event::ProjectUpdated { project } => {
+                self.projects.insert(project.id.clone(), project.clone());
+            }
             Event::ProjectScriptsSet {
                 project_id,
                 scripts,

@@ -151,6 +151,25 @@ enum ProjectCmd {
         project: String,
         scripts: String,
     },
+    /// Rename, pin, archive or change the icon of a project.
+    Update {
+        project: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// true or false.
+        #[arg(long)]
+        pinned: Option<bool>,
+        /// true or false.
+        #[arg(long)]
+        archived: Option<bool>,
+        /// JSON: {"kind":"emoji","emoji":"🚀"}, {"kind":"monogram","text":"AB","color":"blue"},
+        /// {"kind":"lucide","name":"rocket","color":"red"}, or null for the automatic icon.
+        #[arg(long)]
+        icon: Option<String>,
+        /// An image file to use as the icon; an empty value clears it.
+        #[arg(long)]
+        favicon_path: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -383,6 +402,32 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 .await?,
                 None,
             )
+        }
+        Cmd::Project(ProjectCmd::Update {
+            project,
+            name,
+            pinned,
+            archived,
+            icon,
+            favicon_path,
+        }) => {
+            let mut args = json!({ "project_id": project });
+            if let Some(name) = name {
+                args["name"] = json!(name);
+            }
+            if let Some(pinned) = pinned {
+                args["pinned"] = json!(pinned);
+            }
+            if let Some(archived) = archived {
+                args["archived"] = json!(archived);
+            }
+            if let Some(icon) = icon {
+                args["icon"] = serde_json::from_str(&icon).context("icon must be JSON")?;
+            }
+            if let Some(path) = favicon_path {
+                args["favicon_path"] = if path.is_empty() { json!(null) } else { json!(path) };
+            }
+            (call("project_update", args).await?, None)
         }
         Cmd::Project(ProjectCmd::Create { root, name }) => {
             let root = std::path::absolute(&root).with_context(|| root.clone())?;

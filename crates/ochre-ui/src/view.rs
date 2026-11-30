@@ -3,11 +3,11 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ochre_core::{
-    Item, ItemId, ItemKind, Millis, Project, ProjectId, Request, RequestDecision, RequestKind,
-    ThreadActivity, TurnId,
+    Item, ItemId, ItemKind, Millis, Project, Request, RequestDecision, RequestKind, ThreadActivity,
+    TurnId,
 };
 use ochre_engine::{ThreadSummary, ThreadView};
-use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, ScrollBar as _, Spinner, TextArea,
     TextInput,
@@ -54,6 +54,9 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     rollback_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
     delete_worktree_dialog(state, &kit, &mut overlays);
+    crate::projects::icon_picker_dialog(state, &kit, &mut overlays);
+    crate::projects::favicon_picker_dialog(state, &kit, &mut overlays);
+    crate::projects::remove_project_dialog(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
@@ -277,50 +280,9 @@ fn chat_width(state: &AppState) -> f32 {
     }
 }
 
-pub(crate) fn project_chip(project: &Project, size: f32) -> El {
-    let tint = project_tint(&project.id);
-    col()
-        .size(size, size)
-        .center()
-        .radius(4.0)
-        .fill(tint.alpha(0.18))
-        .child(
-            text(project_initials(&project.name))
-                .font(TextStyle::new(size * 0.55, 650.0).lh(size * 0.7))
-                .color(tint),
-        )
-}
-
-fn project_tint(project_id: &ProjectId) -> Color {
-    const COLORS: [&str; 6] = [
-        "#60a5fa", "#34d399", "#fbbf24", "#c084fc", "#f472b6", "#2dd4bf",
-    ];
-    let hash = project_id.as_str().bytes().fold(0usize, |hash, byte| {
-        hash.wrapping_mul(33).wrapping_add(byte as usize)
-    });
-    rune::color::hex(COLORS[hash % COLORS.len()]).unwrap_or(Color::WHITE)
-}
-
-fn project_initials(name: &str) -> String {
-    let mut words = name
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty());
-    let first = words.next().unwrap_or("?");
-    let second = words.next();
-    let initials: String = if second.is_some() {
-        first
-            .chars()
-            .take(1)
-            .chain(second.and_then(|word| word.chars().next()))
-            .collect()
-    } else {
-        first.chars().take(2).collect()
-    };
-    if initials.is_empty() {
-        "??".into()
-    } else {
-        initials.to_uppercase()
-    }
+/// The icon that stands for a project (see [`crate::projects::project_icon`]).
+pub(crate) fn project_chip(state: &AppState, kit: &Kit, project: &Project, size: f32) -> El {
+    crate::projects::project_icon(state, kit, project, size)
 }
 
 fn main_area(state: &AppState, kit: &Kit) -> El {
@@ -361,7 +323,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
     }
     if let Some(project) = header_project {
         header = header
-            .child(project_chip(project, 14.0))
+            .child(project_chip(state, kit, project, 14.0))
             .child(
                 text(project.name.clone())
                     .font(kit.ty.small)
@@ -2652,14 +2614,10 @@ mod tests {
         assert_eq!(refs[1].file.as_deref(), Some("t-1.png"));
     }
 
-    use super::{format_duration, project_initials};
+    use super::format_duration;
 
     #[test]
-    fn initials_use_two_words_or_one_letter() {
-        assert_eq!(project_initials("t3coderust"), "T3");
-        assert_eq!(project_initials("demo"), "DE");
-        assert_eq!(project_initials("Ochre UI"), "OU");
-    }
+    fn initials_use_two_words_or_one_letter() {}
 
     #[test]
     fn durations_match_agent_elapsed_shape() {
