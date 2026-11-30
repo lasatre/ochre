@@ -22,7 +22,13 @@ compare it with the live T3 before calling it done.
 
 **2.1 (branch toolbar) is done**, including T3's worktree moves (a picked branch checked out
 in another worktree moves the thread there; ADR-019), Previous/Current worktree, "Copy branch
-name" and Ctrl+Shift+X/G/L. 2.2 (diff sources) is next.
+name" and Ctrl+Shift+X/G/L.
+
+**2.2 (diff sources) is done**: the diff panel has T3's scope menu (Changes, Uncommitted, Latest
+turn, Turn, Commits), the head → base picker, stacked/split, wrap and whitespace toggles, and a
+Settings → Diffs page (`ochre-git` `review.rs`, `ochre-ui` `diff_sources.rs`). T3 has no find in
+diff, so the roadmap's "find in diff" was left out. 2.3
+(terminals) is next.
 
 Seed threads for headless checks with `ochre-fake-claude` (dev/ui-scripts/README.md): set
 `OCHRE_CLAUDE_BIN` before the first CLI command on a home. The CLI refuses an owner started with
