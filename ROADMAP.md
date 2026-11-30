@@ -131,9 +131,33 @@ drawing) for each. Today they show "The file is binary and cannot be displayed a
 | Multi-repo projects, SnapShots, prompt links, other git hosts | L each | |
 | Codex | M | Deferred (ADR-016); needs a subscription to record |
 
+## Phase 7: remote control (last, once the core is ready; ADR-020)
+
+Drive Ochre from a phone, a browser or another computer while the agents run on this one, as T3's
+remote access does. T3's model to keep: the host runs everything and every surface is a client of
+its HTTP/WebSocket API; sessions are paired and scoped by the host; how a client reaches the host
+(LAN, Tailscale, a tunnel) is separate from who it is. Ochre's event-sourced core makes the
+client side simpler than T3's: a client keeps a replica of `State` by applying the same `Event`
+stream, with no second wire schema.
+
+| # | Item | Size | Depends on | T3 reference |
+|---|---|---|---|---|
+| 7.1 | Engine API server: the facade's commands as WebSocket RPC, a snapshot plus event stream with a resume cursor, terminal output, file reads and diffs; grows out of `ochre serve` | M-L | — | `apps/server/src/ws*`, `packages/contracts` RPC |
+| 7.2 | Pairing and sessions: one-time pairing links / QR, scoped sessions checked per call, short-lived socket tickets, Sharing & access page with revoke, `ochre pair` | M | 7.1 | `docs/internals/04_environment-auth.md`, `auth/` |
+| 7.3 | Split `ochre-ui` from the in-process engine: one client interface with a local implementation and a remote one that replicates `State` from events (the riskiest item) | L | 7.1 | `packages/client-runtime` (connection supervisor, registry) |
+| 7.4 | Browser and phone client: `ochre-ui` built for wasm32, served by the host; a narrow phone layout; reconnect with one retry owner and cached state shown as offline | M-L | 7.2, 7.3 | `docs/internals/09_connection-runtime.md` |
+| 7.5 | Reachability: LAN and Tailscale HTTPS routes; Ochre starts and supervises `cloudflared` for a quick tunnel or the user's own named Cloudflare tunnel (T3 Connect's practical benefit without a relay) | S-M | 7.2 | `apps/server/src/cloud/ManagedEndpointRuntime.ts` |
+
+Not in this phase: T3's relay and cloud accounts, device approval through a relay, guest links,
+peer links between machines, compatibility with app.t3.codes or T3's mobile app (their API moves
+fast and Connect needs T3's own relay accounts).
+
+Until then: send new UI work through the `Ochre` facade rather than reading engine internals
+directly, so 7.3 stays a refactor of one boundary.
+
 ## Not planned (ADR-001/002)
 
-Remote access, devices and pairing, guest links, T3 Connect/relay, mobile, telemetry, T3's update
+Guest links, T3 Connect's relay and cloud accounts, a native mobile app, telemetry, T3's update
 infrastructure, macOS-only features (default browser, APFS checkout cache).
 
 ## Why this order

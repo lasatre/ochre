@@ -159,3 +159,18 @@ Deleting a thread removes its worktree only when it lies inside Ochre's worktree
 T3's automatic cleanup does, so a reused worktree the user made by hand is never removed.
 Consequences: Ochre writes transcript copies into Claude's config folder. A worktree created
 under an earlier worktrees folder setting is kept on delete.
+Amended 2026-11-30 (roadmap 2.8): deleting a thread no longer removes its worktree by itself; as in
+T3, the cleanup rules or the "Delete the worktree too?" prompt do, still only inside Ochre's
+worktrees folder.
+
+## ADR-020: Remote control comes back, without T3's relay
+Status: accepted (2026-11-30); amends ADR-001
+Context: T3 Code can be driven from other devices, and Ochre should be too, after the core is done.
+ADR-001 dropped remote access, the relay, T3 Connect and mobile to keep Ochre one binary.
+Decision: Ochre gets a host API (WebSocket RPC over the engine facade, paired scoped sessions) and
+a remote client built from `ochre-ui` for the browser (wasm32), reached over LAN, Tailscale or a
+`cloudflared` tunnel Ochre supervises with the user's own Cloudflare account. No relay, cloud
+accounts, guest links or native mobile app; no compatibility with T3's hosted clients.
+Consequences: A wire contract exists again, but it is the core's own `Command`/`Event` types, so
+it does not drift from the engine. UI code goes through the facade so it can run over the network
+(roadmap Phase 7).
