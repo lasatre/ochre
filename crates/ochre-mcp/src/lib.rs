@@ -3,6 +3,7 @@
 //! [`client`]. JSON-RPC is small enough to keep by hand; no SDK churn to track.
 
 pub mod client;
+pub mod events;
 pub mod tools;
 
 use axum::extract::State as AxState;
@@ -54,11 +55,20 @@ pub async fn handle(ochre: &Ochre, msg: &Value) -> Option<Value> {
     let result = match method {
         "initialize" => Ok(json!({
             "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
-            "capabilities": { "tools": { "listChanged": false } },
+            "capabilities": {
+                "tools": { "listChanged": false },
+                "extensions": { (events::EXTENSION_ID): {} },
+            },
             "serverInfo": { "name": "ochre", "version": env!("CARGO_PKG_VERSION") },
             "instructions": INSTRUCTIONS,
         })),
         "ping" => Ok(json!({})),
+        "events/list" => Ok(events::list()),
+        "events/poll" => events::poll(ochre, &msg["params"]),
+        // Only as the single message of a POST, which answers with a stream.
+        "events/stream" => Err(
+            json!({ "code": -32600, "message": "events/stream must be sent alone in a POST that accepts text/event-stream" }),
+        ),
         "tools/list" => Ok(json!({ "tools": tools::definitions() })),
         "tools/call" => {
             let name = msg["params"]["name"].as_str().unwrap_or_default();
@@ -105,6 +115,18 @@ async fn post_mcp(AxState(ctx): AxState<Ctx>, headers: HeaderMap, body: String) 
     let Ok(msg) = serde_json::from_str::<Value>(&body) else {
         return (StatusCode::BAD_REQUEST, "body is not JSON").into_response();
     };
+    if msg["method"] == "events/stream"
+        && let Some(id) = msg.get("id").cloned()
+    {
+        return match events::target(&msg["params"]) {
+            Ok((name, filter)) => event_stream(ctx.ochre, id, name, filter, msg["params"].clone()),
+            Err(e) => (
+                [(header::CONTENT_TYPE, "application/json")],
+                json!({ "jsonrpc": "2.0", "id": id, "error": e }).to_string(),
+            )
+                .into_response(),
+        };
+    }
     let reply = if let Some(batch) = msg.as_array() {
         let mut out = vec![];
         for m in batch {
@@ -118,6 +140,32 @@ async fn post_mcp(AxState(ctx): AxState<Ctx>, headers: HeaderMap, body: String) 
         Some(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+/// A push subscription answers its POST with an SSE stream that stays open until the client
+/// closes it (T3's `events/stream`).
+fn event_stream(
+    ochre: Ochre,
+    id: Value,
+    name: String,
+    filter: ochre_engine::milestones::Filter,
+    params: Value,
+) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
+    tokio::spawn(events::stream(ochre, id, name, filter, params, tx));
+    let body = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|frame| (Ok::<_, std::convert::Infallible>(frame), rx))
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "text/event-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        axum::body::Body::from_stream(body),
+    )
+        .into_response()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

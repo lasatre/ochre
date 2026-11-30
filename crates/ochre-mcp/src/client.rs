@@ -60,6 +60,70 @@ pub async fn post(endpoint: &Endpoint, msg: &Value) -> Result<Option<Value>, Cli
     }
 }
 
+/// Posts a request whose answer may be an SSE stream (`events/stream`) and hands on each message
+/// as it arrives. Asked as HTTP/1.0, so the body comes unchunked until the server closes it.
+pub async fn post_stream(
+    endpoint: &Endpoint,
+    msg: &Value,
+    mut on: impl FnMut(Value),
+) -> Result<(), ClientError> {
+    use tokio::io::AsyncBufReadExt;
+    let err = |e: std::io::Error| ClientError(format!("Ochre at port {}: {e}", endpoint.port));
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", endpoint.port))
+        .await
+        .map_err(err)?;
+    let body = msg.to_string();
+    let req = format!(
+        "POST /mcp HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+        endpoint.port,
+        endpoint.token,
+        body.len()
+    );
+    stream.write_all(req.as_bytes()).await.map_err(err)?;
+    let mut lines = tokio::io::BufReader::new(stream).lines();
+    let mut sse = false;
+    let mut status = 0u16;
+    while let Some(line) = lines.next_line().await.map_err(err)? {
+        if status == 0 {
+            status = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            continue;
+        }
+        if line.is_empty() {
+            break;
+        }
+        sse |= line
+            .to_ascii_lowercase()
+            .starts_with("content-type: text/event-stream");
+    }
+    let mut rest = String::new();
+    while let Some(line) = lines.next_line().await.map_err(err)? {
+        if !sse {
+            rest.push_str(&line);
+        } else if let Some(data) = line.strip_prefix("data: ")
+            && let Ok(v) = serde_json::from_str(data)
+        {
+            on(v);
+        }
+    }
+    if !sse {
+        match (status, serde_json::from_str(&rest)) {
+            (200, Ok(v)) => on(v),
+            _ => {
+                return Err(ClientError(format!(
+                    "Ochre answered HTTP {status}: {}",
+                    rest.trim()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn dechunk(body: &str) -> String {
     let mut out = String::new();
     let mut rest = body;

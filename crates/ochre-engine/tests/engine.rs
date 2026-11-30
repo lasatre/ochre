@@ -397,6 +397,46 @@ async fn a_turn_streams_completes_and_records_the_session() {
 }
 
 #[tokio::test]
+async fn an_approval_and_a_finished_turn_are_milestones() {
+    use ochre_engine::milestones::{Filter, FollowItem};
+    let e = env().await;
+    let hub = e.ochre.milestones();
+    let start = hub.read(None, None, &Filter::default(), 1, 0).cursor;
+    let (thread, _) = e.launch("write:new.txt").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let mut follow = hub.follow(Some(&start), None, Filter::default(), 0);
+    let mut seen = vec![];
+    while seen.len() < 3 {
+        match tokio::time::timeout(WAIT, follow.next()).await.unwrap() {
+            Some(FollowItem::Milestone(m, _)) => seen.push(m),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let types: Vec<_> = seen.iter().map(|m| m["type"].as_str().unwrap()).collect();
+    assert_eq!(
+        types,
+        [
+            "thread.needs_input",
+            "thread.input_resolved",
+            "thread.run_settled"
+        ]
+    );
+    assert_eq!(seen[0]["kind"], "approval");
+    assert_eq!(seen[0]["requestId"], request.id.to_string());
+    assert_eq!(seen[1]["resolution"], "resolved");
+    assert_eq!(seen[1]["actor"]["type"], "user");
+    assert_eq!(seen[2]["outcome"], "completed");
+    assert_eq!(seen[2]["threadId"], thread.to_string());
+    assert_eq!(seen[2]["actor"]["id"], "claudeAgent");
+}
+
+#[tokio::test]
 async fn approving_a_write_changes_the_workspace_and_the_turn_diff_shows_it() {
     let e = env().await;
     let (thread, activity) = e.launch("write:new.txt").await;

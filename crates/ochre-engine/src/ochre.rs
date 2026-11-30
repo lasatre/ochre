@@ -271,6 +271,7 @@ pub struct Ochre {
 
 struct Inner {
     config: Config,
+    milestones: Arc<crate::milestones::Hub>,
     state: RwLock<State>,
     store: tokio::sync::Mutex<Store>,
     updates: broadcast::Sender<Update>,
@@ -326,6 +327,7 @@ impl Ochre {
         let ochre = Self {
             inner: Arc::new(Inner {
                 config,
+                milestones: Arc::new(crate::milestones::Hub::new(provider::now_ms())),
                 settings: RwLock::new(settings),
                 state: RwLock::new(state),
                 store: tokio::sync::Mutex::new(store),
@@ -362,6 +364,7 @@ impl Ochre {
             ochre.schedule_resume(&thread_id);
         }
         tokio::spawn(crate::notify::run(ochre.clone()));
+        tokio::spawn(crate::milestones::run(ochre.clone()));
         ochre.start_cleanup_schedule();
         ochre.start_settle_schedule();
         Ok(ochre)
@@ -2328,6 +2331,11 @@ impl Ochre {
                         .map(|t| t.project_id.clone())
                 })
         })
+    }
+
+    /// T3's milestone hub, which outside clients read as MCP events.
+    pub fn milestones(&self) -> Arc<crate::milestones::Hub> {
+        self.inner.milestones.clone()
     }
 
     pub fn secrets(&self) -> crate::secrets::SecretStore {

@@ -124,9 +124,24 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
 
 /// MCP over stdio, forwarded to the owner. One JSON-RPC message per line, as the spec says.
 pub async fn stdio_bridge() -> anyhow::Result<()> {
-    let endpoint = connect().await?;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    let endpoint = Arc::new(connect().await?);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
+    // Requests run side by side, so a long `thread_wait` or an event stream blocks nothing.
+    let (out, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(v) = rx.recv().await {
+            if stdout.write_all(format!("{v}\n").as_bytes()).await.is_err()
+                || stdout.flush().await.is_err()
+            {
+                return;
+            }
+        }
+    });
+    let streams: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>> = Default::default();
+    let mut pending = tokio::task::JoinSet::new();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
@@ -134,20 +149,65 @@ pub async fn stdio_bridge() -> anyhow::Result<()> {
         let msg: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(e) => {
-                let err = json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } });
-                stdout.write_all(format!("{err}\n").as_bytes()).await?;
+                let _ = out.send(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }));
                 continue;
             }
         };
-        let reply = match ochre_mcp::client::post(&endpoint, &msg).await {
-            Ok(r) => r,
-            Err(e) => msg.get("id").map(|id| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": e.0 } })),
-        };
-        if let Some(r) = reply {
-            stdout.write_all(format!("{r}\n").as_bytes()).await?;
-            stdout.flush().await?;
+        // Cancelling an event stream closes its connection, which ends it on the owner.
+        if msg["method"] == "notifications/cancelled"
+            && let Some(h) = streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&msg["params"]["requestId"].to_string())
+        {
+            h.abort();
+            continue;
         }
+        let (endpoint, out) = (endpoint.clone(), out.clone());
+        let failed = |id: Option<&Value>, e: ochre_mcp::client::ClientError| {
+            id.map(|id| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": e.0 } }))
+        };
+        if msg["method"] == "events/stream"
+            && let Some(id) = msg.get("id").cloned()
+        {
+            let key = id.to_string();
+            let (streams_done, key_done) = (streams.clone(), key.clone());
+            let task = tokio::spawn(async move {
+                let sent = out.clone();
+                if let Err(e) =
+                    ochre_mcp::client::post_stream(&endpoint, &msg, |v| drop(sent.send(v))).await
+                    && let Some(r) = failed(Some(&id), e)
+                {
+                    let _ = out.send(r);
+                }
+                streams_done
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key_done);
+            });
+            streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, task.abort_handle());
+            continue;
+        }
+        pending.spawn(async move {
+            let reply = match ochre_mcp::client::post(&endpoint, &msg).await {
+                Ok(r) => r,
+                Err(e) => failed(msg.get("id"), e),
+            };
+            if let Some(r) = reply {
+                let _ = out.send(r);
+            }
+        });
     }
+    // Input ended: answer what was asked, then stop the streams and flush.
+    while pending.join_next().await.is_some() {}
+    for (_, h) in streams.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        h.abort();
+    }
+    drop(out);
+    let _ = writer.await;
     Ok(())
 }
 
