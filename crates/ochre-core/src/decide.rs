@@ -611,7 +611,18 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 native_id: r.native_id.clone(),
                 decision: decision.clone(),
             });
+            let answered = matches!(decision, RequestDecision::Answer { .. });
+            let thread_id = r.thread_id.clone();
             d.events.push(Event::RequestUpserted { request: r });
+            // T3: answering the agent's questions wakes a snoozed thread.
+            if answered
+                && let Some(t) = state.threads.get(&thread_id)
+                && t.shelf.snooze.is_some()
+            {
+                let mut t = t.clone();
+                t.shelf = t.shelf.woken();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
         }
         Command::RecordProviderSession {
             thread_id,

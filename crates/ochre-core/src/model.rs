@@ -299,6 +299,9 @@ pub struct Shelf {
 pub struct Snooze {
     /// When it wakes; `None` snoozes indefinitely.
     pub until: Option<Millis>,
+    /// When it was snoozed: only a question asked or a failure after this wakes it early.
+    #[serde(default)]
+    pub at: Option<Millis>,
 }
 
 impl Shelf {
@@ -306,6 +309,8 @@ impl Shelf {
         Shelf {
             pin: Some(order),
             settled_at: None,
+            // T3: pinning wakes a snoozed thread.
+            snooze: None,
             ..self.clone()
         }
     }
@@ -336,10 +341,13 @@ impl Shelf {
         }
     }
 
-    pub fn snoozed(&self, until: Option<Millis>) -> Shelf {
+    pub fn snoozed(&self, until: Option<Millis>, now: Millis) -> Shelf {
         Shelf {
             settled_at: None,
-            snooze: Some(Snooze { until }),
+            snooze: Some(Snooze {
+                until,
+                at: Some(now),
+            }),
             ..self.clone()
         }
     }

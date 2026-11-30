@@ -153,12 +153,17 @@ pub(crate) fn place(summary: &ThreadSummary, now: Millis) -> Place {
     if summary.activity == ThreadActivity::Running {
         return Place::Working;
     }
-    // Approvals and questions wake a snoozed thread early.
+    // T3 wakes a snoozed thread early on an approval, a question asked after the snooze, or a
+    // failure after it (the engine's `woke_at`).
+    if shelf.sleeping(now) {
+        return if summary.woke_at.is_some() {
+            Place::Active
+        } else {
+            Place::Snoozed
+        };
+    }
     if summary.activity == ThreadActivity::WaitingOnRequest {
         return Place::Active;
-    }
-    if shelf.sleeping(now) {
-        return Place::Snoozed;
     }
     let woke = shelf.snooze.is_some();
     let last_active = thread.updated_at.max(shelf.unsettled_at.unwrap_or(0));
@@ -175,7 +180,8 @@ pub(crate) fn place(summary: &ThreadSummary, now: Millis) -> Place {
 
 /// Snoozed until a time that has passed, and not opened since (T3's "Woke").
 pub(crate) fn woke(summary: &ThreadSummary, now: Millis) -> bool {
-    summary.thread.shelf.snooze.is_some() && !summary.thread.shelf.sleeping(now)
+    summary.thread.shelf.snooze.is_some()
+        && (!summary.thread.shelf.sleeping(now) || summary.woke_at.is_some())
 }
 
 /// Orders threads within their section as T3 does.

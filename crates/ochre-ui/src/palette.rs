@@ -983,6 +983,7 @@ mod tests {
             pending_requests: 0,
             pending_questions: 0,
             plan_ready: false,
+            woke_at: None,
         }
     }
 

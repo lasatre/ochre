@@ -851,7 +851,10 @@ fn t3_shelf(payload: &Value) -> ochre_core::Shelf {
         let until = (!until.starts_with("9999"))
             .then(|| parse_millis(until))
             .flatten();
-        shelf.snooze = Some(ochre_core::Snooze { until });
+        shelf.snooze = Some(ochre_core::Snooze {
+            until,
+            at: at("snoozedAt"),
+        });
         shelf.settled_at = None;
     }
     shelf

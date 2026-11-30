@@ -241,6 +241,10 @@ pub struct ThreadSummary {
     /// The thread is in plan mode, idle, and its latest turn proposed a plan (T3's "Plan Ready").
     #[serde(default)]
     pub plan_ready: bool,
+    /// A snoozed thread raised its hand (T3's `threadRaisedHandWhileSnoozed`): when an
+    /// approval, a question asked after the snooze, or a failure after it woke the thread.
+    #[serde(default)]
+    pub woke_at: Option<Millis>,
 }
 
 /// A thread with its history, for reading.
@@ -1462,7 +1466,7 @@ impl Ochre {
             ShelfAction::Unpin => current.unpinned(),
             ShelfAction::Settle => current.settled(provider::now_ms()),
             ShelfAction::Unsettle => current.unsettled(provider::now_ms()),
-            ShelfAction::Snooze(until) => current.snoozed(until),
+            ShelfAction::Snooze(until) => current.snoozed(until, provider::now_ms()),
             ShelfAction::Wake => current.woken(),
         };
         self.set_shelf(thread_id, shelf.clone()).await?;
@@ -2195,7 +2199,32 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
             .filter(|r| matches!(r.kind, RequestKind::Questions { .. }))
             .count(),
         plan_ready: ready_plan(s, t).is_some(),
+        woke_at: raised_hand(s, t),
     }
+}
+
+/// T3's early wake for a snoozed thread: any pending approval, a question asked after the
+/// snooze, or a turn that failed after it.
+fn raised_hand(s: &State, t: &Thread) -> Option<Millis> {
+    let snooze = t.shelf.snooze.as_ref()?;
+    let since = snooze.at;
+    let after = |at: Millis| since.is_none_or(|s| at > s);
+    let mut woke = s
+        .pending_requests(Some(&t.id))
+        .filter(|r| match r.kind {
+            RequestKind::ToolApproval { .. } => true,
+            RequestKind::Questions { .. } => after(r.created_at),
+        })
+        .map(|r| r.created_at)
+        .max();
+    if let Some(turn) = s.turns_of(&t.id).max_by_key(|turn| turn.created_at)
+        && matches!(turn.status, TurnStatus::Failed { .. })
+        && let Some(ended) = turn.ended_at
+        && after(ended)
+    {
+        woke = woke.max(Some(ended));
+    }
+    woke
 }
 
 /// The plan the thread's latest turn proposed, while the thread is in plan mode and idle.

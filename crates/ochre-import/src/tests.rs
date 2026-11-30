@@ -651,7 +651,13 @@ fn t3_settle_and_snooze_state_comes_across() {
         parse_millis("2026-02-03T00:00:00.000Z")
     );
     let forever = shelf(r#"{"snoozedUntil":"9999-12-31T23:59:59.000Z"}"#);
-    assert_eq!(forever.snooze, Some(ochre_core::Snooze { until: None }));
+    assert_eq!(
+        forever.snooze,
+        Some(ochre_core::Snooze {
+            until: None,
+            at: None
+        })
+    );
     let until = shelf(r#"{"snoozedUntil":"2026-03-01T09:00:00.000Z"}"#);
     assert_eq!(
         until.snooze.and_then(|s| s.until),

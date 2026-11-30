@@ -519,9 +519,9 @@ fn recovery_does_not_continue_a_settled_or_snoozed_thread() {
     let (turn, _) = send(&mut s, &t);
     run(&mut s, Command::MarkTurnStarted { turn_id: turn });
     let shelf = s.threads[&t].shelf.clone();
-    s.threads.get_mut(&t).expect("thread").shelf = shelf.snoozed(None);
+    s.threads.get_mut(&t).expect("thread").shelf = shelf.snoozed(None, 0);
     assert!(matches!(&recovery(&s, 1)[..], [Command::FinishTurn { .. }]));
-    s.threads.get_mut(&t).expect("thread").shelf = shelf.snoozed(Some(0)).woken();
+    s.threads.get_mut(&t).expect("thread").shelf = shelf.snoozed(Some(0), 0).woken();
     assert_eq!(recovery(&s, 1).len(), 2, "a woken thread continues");
 }
 
@@ -692,10 +692,10 @@ fn shelves_follow_t3_and_a_new_message_brings_a_thread_back() {
             shelf: settled,
         },
     );
-    let snoozed = shelf(&s).snoozed(Some(100));
+    let snoozed = shelf(&s).snoozed(Some(100), 0);
     assert_eq!(snoozed.settled_at, None, "snoozing unsettles");
     assert!(snoozed.sleeping(99) && !snoozed.sleeping(100));
-    assert!(shelf(&s).snoozed(None).sleeping(i64::MAX));
+    assert!(shelf(&s).snoozed(None, 0).sleeping(i64::MAX));
     run(
         &mut s,
         Command::SetThreadShelf {
@@ -840,4 +840,52 @@ fn script_ids_follow_t3() {
         "a-very-long-name-for-a-s"
     );
     assert_eq!(next_script_id("Test", ["test", "test-2"]), "test-3");
+}
+
+#[test]
+fn answering_questions_and_pinning_wake_a_snoozed_thread() {
+    let (mut s, t) = setup();
+    let (turn, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: turn.clone(),
+        },
+    );
+    s.threads.get_mut(&t).expect("thread").shelf = Shelf::default().snoozed(Some(i64::MAX), 5);
+    let req = RequestId::new();
+    let question = Question {
+        question: "Which?".into(),
+        header: String::new(),
+        options: vec![],
+        multi_select: false,
+    };
+    run(
+        &mut s,
+        Command::OpenRequest {
+            request: Request {
+                id: req.clone(),
+                thread_id: t.clone(),
+                turn_id: turn.clone(),
+                native_id: "n1".into(),
+                kind: RequestKind::Questions {
+                    questions: vec![question],
+                },
+                decision: None,
+                created_at: 9,
+            },
+        },
+    );
+    run(
+        &mut s,
+        Command::RespondRequest {
+            request_id: req,
+            decision: RequestDecision::Answer {
+                answers: [("Which?".to_owned(), "This".to_owned())].into(),
+            },
+        },
+    );
+    assert_eq!(s.threads[&t].shelf.snooze, None);
+    let shelf = Shelf::default().snoozed(None, 5).pinned(0);
+    assert_eq!(shelf.snooze, None, "pinning wakes it");
 }
