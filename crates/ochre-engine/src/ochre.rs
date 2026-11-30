@@ -10,6 +10,8 @@ use tokio::sync::{broadcast, mpsc};
 
 #[path = "cleanup.rs"]
 pub mod cleanup;
+#[path = "scripts.rs"]
+mod scripts;
 #[path = "settle.rs"]
 mod settle;
 #[path = "source_control.rs"]
@@ -289,6 +291,10 @@ struct Inner {
     cleanup_report: Mutex<Option<cleanup::CleanupReport>>,
     cleanup_running: tokio::sync::Mutex<()>,
     favicons: crate::favicon::Cache,
+    /// Terminals of "Stop this action when the thread settles" actions, by thread.
+    stop_on_settle: Mutex<HashMap<ThreadId, std::collections::HashSet<String>>>,
+    /// Settle actions run one at a time (T3's settle script semaphore).
+    settle_slot: tokio::sync::Mutex<()>,
 }
 
 impl Ochre {
@@ -329,6 +335,8 @@ impl Ochre {
                 cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
                 cleanup_running: tokio::sync::Mutex::new(()),
                 favicons: Default::default(),
+                stop_on_settle: Mutex::new(HashMap::new()),
+                settle_slot: tokio::sync::Mutex::new(()),
             }),
         };
         for cmd in recover {
@@ -845,7 +853,6 @@ impl Ochre {
             tokio::spawn(async move { ochre.name_worktree_branch(&id, &path, &prompt).await });
         }
         let new_worktree = worktree.is_some() && !reused;
-        let project_id = args.project_id.clone();
         self.dispatch(Command::CreateThread {
             thread_id: thread_id.clone(),
             project_id: args.project_id,
@@ -858,20 +865,9 @@ impl Ochre {
         })
         .await?;
         // T3's setup script: the action marked "Run automatically on worktree creation" runs in
-        // terminal `setup-<id>` while the agent starts.
-        if new_worktree
-            && let Some(setup) = self.read(|s| {
-                s.projects.get(&project_id).and_then(|p| {
-                    p.scripts
-                        .iter()
-                        .find(|x| x.run_on_worktree_create)
-                        .map(|x| x.id.clone())
-                })
-            })
-            && let Err(error) =
-                self.run_project_script(&thread_id, &setup, &format!("setup-{setup}"))
-        {
-            tracing::warn!(%error, "setup script did not start");
+        // terminal `setup-<id>` while the agent starts, or first when it is waited for.
+        if new_worktree {
+            self.run_setup(&thread_id).await?;
         }
         let turn = match args.prompt {
             Some(p) => Some(self.send(&thread_id, &p).await?),
@@ -1560,11 +1556,21 @@ impl Ochre {
         thread_id: &ThreadId,
         shelf: ochre_core::Shelf,
     ) -> Result<(), OchreError> {
+        let was_settled = self.read(|s| {
+            s.threads
+                .get(thread_id)
+                .is_some_and(|t| t.shelf.settled_at.is_some())
+        });
+        let settles = shelf.settled_at.is_some();
         self.dispatch(Command::SetThreadShelf {
             thread_id: thread_id.clone(),
             shelf,
         })
-        .await
+        .await?;
+        if settles && !was_settled {
+            self.on_settled(thread_id);
+        }
+        Ok(())
     }
 
     /// T3's pin, settle and snooze actions on a thread's current shelf. A new pin goes on top.
@@ -1789,6 +1795,7 @@ impl Ochre {
                     cols,
                     rows,
                     env,
+                    command: None,
                 },
                 Box::new(move || {
                     let _ = updates.send(Update::Terminal {
@@ -1870,6 +1877,9 @@ impl Ochre {
             .terminal(thread_id, terminal_id)
             .is_none_or(|t| t.exit_status().is_some());
         let terminal = self.open_terminal_with(thread_id, terminal_id, 120, 30, env)?;
+        if script.stop_on_settle {
+            self.note_stop_on_settle(thread_id, terminal_id);
+        }
         let input = format!(" {}\r", script.command);
         if !fresh {
             terminal

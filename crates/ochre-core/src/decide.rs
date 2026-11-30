@@ -90,6 +90,12 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             scripts,
         } => {
             project(state, project_id)?;
+            // T3's `T3_PROJECT_FILE_MAX_SCRIPTS`.
+            if scripts.len() > 50 {
+                return Err(CommandError::Invalid(
+                    "A project can have at most 50 actions.".into(),
+                ));
+            }
             let mut clean: Vec<ProjectScript> = Vec::new();
             for script in scripts {
                 let name = script.name.trim();
@@ -122,6 +128,21 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         .map(str::trim)
                         .filter(|k| !k.is_empty())
                         .map(str::to_owned),
+                    // As the setup role, the settle role goes to the first action claiming it.
+                    wait_for_setup: script.wait_for_setup && script.run_on_worktree_create,
+                    run_on_settle: script.run_on_settle && !clean.iter().any(|s| s.run_on_settle),
+                    stop_on_settle: script.stop_on_settle,
+                    preview_url: script
+                        .preview_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|u| !u.is_empty())
+                        .map(str::to_owned),
+                    auto_open_preview: script.auto_open_preview
+                        && script
+                            .preview_url
+                            .as_deref()
+                            .is_some_and(|u| !u.trim().is_empty()),
                 });
             }
             if clean.len() > 50 {

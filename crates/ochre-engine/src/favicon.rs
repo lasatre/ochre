@@ -191,6 +191,15 @@ pub fn resolve(root: &Path, chosen: Option<&str>) -> Option<PathBuf> {
         }
     }
     let ok = |p: PathBuf| (is_icon(&p) && inside(root, &p)).then_some(p);
+    // T3's `iconPath` in the project's t3.json.
+    if let crate::project_file::ProjectFile::Valid {
+        icon_path: Some(path),
+        ..
+    } = crate::project_file::read(root)
+        && let Some(found) = ok(root.join(path.trim_start_matches('/')))
+    {
+        return Some(found);
+    }
     if let Some(found) = CANDIDATES.iter().find_map(|c| ok(root.join(c))) {
         return Some(found);
     }

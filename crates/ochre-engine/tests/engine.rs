@@ -845,6 +845,7 @@ async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree()
         icon: ScriptIcon::Play,
         run_on_worktree_create: setup,
         keybinding: None,
+        ..Default::default()
     };
     e.ochre
         .set_project_scripts(
@@ -1314,4 +1315,73 @@ async fn revert_files_too_restores_the_threads_own_worktree() {
     assert!(e.ochre.restore_isolated(&thread));
     e.ochre.rollback(&thread, &second.id, true).await.unwrap();
     assert!(!file.exists(), "the file the undone turn wrote is gone");
+}
+
+#[tokio::test]
+async fn a_waited_setup_that_fails_stops_the_start_and_settling_runs_the_settle_action() {
+    use ochre_core::ProjectScript;
+    let e = env().await;
+    let launch = || {
+        e.ochre.launch_thread_in(
+            LaunchThread {
+                project_id: e.project.clone(),
+                title: "t".into(),
+                provider: ProviderKind::ClaudeCode,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: Some("hello".into()),
+            },
+            Some(ochre_engine::NewWorktree::default()),
+        )
+    };
+    e.ochre
+        .set_project_scripts(
+            &e.project,
+            vec![ProjectScript {
+                name: "setup".into(),
+                command: "exit 3".into(),
+                run_on_worktree_create: true,
+                wait_for_setup: true,
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+    let failed = launch().await.expect_err("the setup failed").to_string();
+    assert!(failed.contains("exited with code 3"), "{failed}");
+
+    e.ochre
+        .set_project_scripts(
+            &e.project,
+            vec![ProjectScript {
+                name: "wrap up".into(),
+                command: "echo done > settled.txt".into(),
+                run_on_settle: true,
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+    let (thread, _) = launch().await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let path = e
+        .ochre
+        .read_thread(&thread)
+        .unwrap()
+        .summary
+        .thread
+        .worktree
+        .unwrap()
+        .path;
+    e.ochre
+        .shelve(&thread, ochre_engine::ShelfAction::Settle)
+        .await
+        .unwrap();
+    let file = Path::new(&path).join("settled.txt");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !file.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(file.exists(), "the settle action ran in the worktree");
 }

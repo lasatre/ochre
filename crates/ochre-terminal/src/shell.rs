@@ -12,6 +12,23 @@ use std::path::{Path, PathBuf};
 pub(crate) const POWERSHELL_UTF8_SETUP: &str =
     "[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new()";
 
+/// Arguments that make `program` run `command` once and exit with its status.
+pub(crate) fn run_args(program: &Path, command: &str) -> Vec<String> {
+    let name = file_name_lower(program);
+    if name.starts_with("pwsh") || name.starts_with("powershell") {
+        vec![
+            "-NoLogo".into(),
+            "-NoProfile".into(),
+            "-Command".into(),
+            format!("{POWERSHELL_UTF8_SETUP}; {command}; exit $LASTEXITCODE"),
+        ]
+    } else if name.starts_with("cmd") {
+        vec!["/d".into(), "/s".into(), "/c".into(), command.into()]
+    } else {
+        vec!["-c".into(), command.into()]
+    }
+}
+
 pub(crate) struct ShellCommand {
     pub program: PathBuf,
     pub args: Vec<String>,

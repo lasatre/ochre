@@ -69,6 +69,8 @@ pub struct SpawnOptions {
     /// Text a previous shell of this terminal left (its saved history), shown above the new
     /// shell's first prompt, as T3 replays a terminal's log when it starts again.
     pub history: String,
+    /// Runs this command and exits with its status, instead of an interactive shell.
+    pub command: Option<String>,
 }
 
 impl Default for SpawnOptions {
@@ -83,6 +85,7 @@ impl Default for SpawnOptions {
             scrollback: 5_000,
             waker: Box::new(no_op_waker),
             history: String::new(),
+            command: None,
         }
     }
 }
@@ -211,7 +214,10 @@ impl Terminal {
             .take_writer()
             .map_err(|error| TerminalError::open_pty(&*error))?;
 
-        let shell_command = resolve_shell_command(options.shell.as_deref(), &options.args);
+        let mut shell_command = resolve_shell_command(options.shell.as_deref(), &options.args);
+        if let Some(run) = &options.command {
+            shell_command.args = crate::shell::run_args(&shell_command.program, run);
+        }
         let mut command = CommandBuilder::new(shell_command.program.as_os_str());
         command.args(&shell_command.args);
         command.cwd(&options.cwd);

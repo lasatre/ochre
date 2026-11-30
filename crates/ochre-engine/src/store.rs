@@ -249,6 +249,7 @@ mod tests {
                     icon: ScriptIcon::Play,
                     run_on_worktree_create: false,
                     keybinding: Some("mod+shift+r".into()),
+                    ..Default::default()
                 }],
             },
         ];

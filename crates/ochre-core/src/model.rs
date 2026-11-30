@@ -176,7 +176,7 @@ impl ScriptIcon {
 
 /// T3's `ProjectScript`: a named command, run in a terminal at the thread's worktree (or the
 /// project root). Ochre keeps the shortcut on the action; T3 keeps it in its keybindings file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectScript {
     pub id: String,
     pub name: String,
@@ -189,6 +189,21 @@ pub struct ProjectScript {
     /// T3's key string, e.g. `mod+shift+t`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keybinding: Option<String>,
+    /// T3's `async: false` on the setup action: the agent waits for it to finish, and a failure
+    /// stops the thread from starting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait_for_setup: bool,
+    /// Runs in the thread's worktree when the thread settles (T3's `runOnSettle`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_on_settle: bool,
+    /// Its terminal closes when the thread settles (T3's `stopOnSettle`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_on_settle: bool,
+    /// T3's `previewUrl` and `autoOpenPreview`: opened when the action runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_open_preview: bool,
 }
 
 /// T3's `MAX_SCRIPT_ID_LENGTH`.

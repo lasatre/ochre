@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub const PROJECT_FILE_NAME: &str = "t3.json";
 
 /// A script as `t3.json` declares it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileScript {
     pub name: String,
@@ -20,6 +20,17 @@ pub struct FileScript {
     pub icon: Option<ScriptIcon>,
     #[serde(default)]
     pub run_on_worktree_create: bool,
+    /// `false` holds the agent until the setup script exits; absent means `true`.
+    #[serde(default, rename = "async", skip_serializing_if = "Option::is_none")]
+    pub run_async: Option<bool>,
+    #[serde(default)]
+    pub run_on_settle: bool,
+    #[serde(default)]
+    pub stop_on_settle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    #[serde(default)]
+    pub auto_open_preview: bool,
 }
 
 /// What the project's `t3.json` holds.
@@ -31,13 +42,19 @@ pub enum ProjectFile {
     Invalid,
     Valid {
         scripts: Vec<FileScript>,
+        /// T3's `iconPath`: the project's icon, inside the project.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        icon_path: Option<String>,
     },
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct File {
     #[serde(default)]
     scripts: Vec<FileScript>,
+    #[serde(default)]
+    icon_path: Option<String>,
 }
 
 /// Reads `<root>/t3.json`, accepting comments and trailing commas as T3's lenient parser does.
@@ -52,21 +69,26 @@ pub fn parse(text: &str) -> ProjectFile {
     let Ok(file) = serde_json::from_str::<File>(&strip_lenient(text)) else {
         return ProjectFile::Invalid;
     };
+    // T3's `T3_PROJECT_FILE_MAX_SCRIPTS` and `T3_PROJECT_FILE_PATH_MAX_LENGTH`.
     let valid = file.scripts.len() <= 50
-        && file
-            .scripts
-            .iter()
-            .all(|s| !s.name.trim().is_empty() && !s.command.trim().is_empty());
+        && file.icon_path.as_ref().is_none_or(|p| p.len() <= 512)
+        && file.scripts.iter().all(|s| {
+            !s.name.trim().is_empty()
+                && !s.command.trim().is_empty()
+                && s.preview_url.as_ref().is_none_or(|u| !u.trim().is_empty())
+        });
     if !valid {
         return ProjectFile::Invalid;
     }
     ProjectFile::Valid {
+        icon_path: file.icon_path.filter(|p| !p.trim().is_empty()),
         scripts: file
             .scripts
             .into_iter()
             .map(|s| FileScript {
                 name: s.name.trim().to_owned(),
                 command: s.command.trim().to_owned(),
+                preview_url: s.preview_url.map(|u| u.trim().to_owned()),
                 ..s
             })
             .collect(),
@@ -137,26 +159,39 @@ mod tests {
         let text = r#"{
             // T3 accepts comments
             "$schema": "https://t3.codes/schema/t3.json",
+            "iconPath": "public/logo.svg",
             "scripts": [
-                { "name": " Test ", "command": "bun test", "icon": "test", },
-                { "name": "Setup", "command": "bun i // not a comment", "runOnWorktreeCreate": true },
+                { "name": " Test ", "command": "bun test", "icon": "test", "stopOnSettle": true },
+                { "name": "Setup", "command": "bun i // not a comment", "runOnWorktreeCreate": true, "async": false },
+                { "name": "Dev", "command": "bun dev", "runOnSettle": true, "previewUrl": " http://localhost:5173 ", "autoOpenPreview": true },
             ],
         }"#;
         assert_eq!(
             parse(text),
             ProjectFile::Valid {
+                icon_path: Some("public/logo.svg".into()),
                 scripts: vec![
                     FileScript {
                         name: "Test".into(),
                         command: "bun test".into(),
                         icon: Some(ScriptIcon::Test),
-                        run_on_worktree_create: false,
+                        stop_on_settle: true,
+                        ..Default::default()
                     },
                     FileScript {
                         name: "Setup".into(),
                         command: "bun i // not a comment".into(),
-                        icon: None,
                         run_on_worktree_create: true,
+                        run_async: Some(false),
+                        ..Default::default()
+                    },
+                    FileScript {
+                        name: "Dev".into(),
+                        command: "bun dev".into(),
+                        run_on_settle: true,
+                        preview_url: Some("http://localhost:5173".into()),
+                        auto_open_preview: true,
+                        ..Default::default()
                     },
                 ]
             }

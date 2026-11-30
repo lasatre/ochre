@@ -793,6 +793,7 @@ fn project_scripts_get_t3_ids_and_one_setup_role() {
         icon: ScriptIcon::Test,
         run_on_worktree_create: setup,
         keybinding: Some("".into()),
+        ..Default::default()
     };
     run(
         &mut s,

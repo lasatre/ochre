@@ -31,6 +31,8 @@ pub(crate) struct NewShell {
     pub(crate) rows: u16,
     /// Set on top of Ochre's environment (a project action's `T3CODE_*` variables).
     pub(crate) env: HashMap<String, String>,
+    /// Runs this command and exits, instead of an interactive shell.
+    pub(crate) command: Option<String>,
 }
 
 struct Entry {
@@ -72,6 +74,7 @@ impl Terminals {
             cols,
             rows,
             env,
+            command,
         } = shell;
         self.start_saver();
         let key = (thread_id.clone(), terminal_id.to_owned());
@@ -93,6 +96,7 @@ impl Terminals {
             shell,
             history: history.clone(),
             env: env.clone(),
+            command: command.clone(),
             ..Default::default()
         };
         let shell = std::env::var(SHELL_ENV)

@@ -14,6 +14,42 @@ use crate::app::{AppState, Incoming};
 use crate::icons;
 use crate::view::glyph;
 
+/// One of T3's switch rows in the action editor; dimmed and off while `enabled` is false.
+fn option_row(
+    kit: &Kit,
+    label: &'static str,
+    on: bool,
+    enabled: bool,
+    toggle: fn(&mut ActionEditor),
+) -> El {
+    let mut r = row()
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_muted)
+        .child(text(label).font(kit.ty.ui).color(kit.c.text_base).grow(1.0))
+        .child(
+            Switch::new(on && enabled)
+                .web()
+                .label(label)
+                .hide_label()
+                .disabled(!enabled)
+                .on_toggle(move |state: &mut AppState| {
+                    if let Some(e) = &mut state.actions.editor {
+                        toggle(e);
+                    }
+                })
+                .build(kit),
+        );
+    if !enabled {
+        r = r.opacity(0.6);
+    }
+    r
+}
+
 /// The Add / Edit Action dialog.
 pub(crate) struct ActionEditor {
     /// The action being edited; `None` adds one.
@@ -23,6 +59,11 @@ pub(crate) struct ActionEditor {
     pub(crate) icon: ScriptIcon,
     pub(crate) keybinding: Option<String>,
     pub(crate) run_on_worktree_create: bool,
+    pub(crate) wait_for_setup: bool,
+    pub(crate) run_on_settle: bool,
+    pub(crate) stop_on_settle: bool,
+    pub(crate) preview_url: TextEdit,
+    pub(crate) auto_open_preview: bool,
     pub(crate) icon_picker: bool,
     pub(crate) confirm_delete: bool,
     pub(crate) saving: bool,
@@ -33,9 +74,11 @@ impl ActionEditor {
     fn new(script: Option<&ProjectScript>) -> ActionEditor {
         let mut name = TextEdit::default();
         let mut command = TextEdit::default();
+        let mut preview_url = TextEdit::default();
         if let Some(s) = script {
             name.replace_text(&s.name);
             command.replace_text(&s.command);
+            preview_url.replace_text(s.preview_url.as_deref().unwrap_or(""));
         }
         ActionEditor {
             editing: script.map(|s| s.id.clone()),
@@ -44,6 +87,11 @@ impl ActionEditor {
             icon: script.map_or(ScriptIcon::Play, |s| s.icon),
             keybinding: script.and_then(|s| s.keybinding.clone()),
             run_on_worktree_create: script.is_some_and(|s| s.run_on_worktree_create),
+            wait_for_setup: script.is_some_and(|s| s.wait_for_setup),
+            run_on_settle: script.is_some_and(|s| s.run_on_settle),
+            stop_on_settle: script.is_some_and(|s| s.stop_on_settle),
+            preview_url,
+            auto_open_preview: script.is_some_and(|s| s.auto_open_preview),
             icon_picker: false,
             confirm_delete: false,
             saving: false,
@@ -174,7 +222,7 @@ impl AppState {
         let Some(project) = self.thread_project() else {
             return Vec::new();
         };
-        let Some(ProjectFile::Valid { scripts }) = self.actions.files.get(&project.id) else {
+        let Some(ProjectFile::Valid { scripts, .. }) = self.actions.files.get(&project.id) else {
             return Vec::new();
         };
         scripts
@@ -230,6 +278,21 @@ impl AppState {
         let terminal_id = self.add_terminal_for_action();
         self.terminal_open = true;
         self.focus_active_terminal(tx);
+        // T3's preview: Ochre has no in-app browser, so the page opens in the default one.
+        if let Some(url) = self.thread_project().and_then(|p| {
+            p.scripts
+                .iter()
+                .find(|s| s.id == script_id && s.auto_open_preview)
+                .and_then(|s| s.preview_url.clone())
+        }) && let Err(e) = tx.open_url(&url)
+        {
+            self.toast(
+                "Could not open preview",
+                Some(e.to_string()),
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
         let (ochre, script) = (self.ochre.clone(), script_id.to_owned());
         self.spawn_message(async move {
             let result = tokio::task::spawn_blocking(move || {
@@ -326,6 +389,8 @@ impl AppState {
             return;
         }
         let setup = editor.run_on_worktree_create;
+        let settle = editor.run_on_settle;
+        let preview = editor.preview_url.text.trim().to_owned();
         let script = ProjectScript {
             id: editor.editing.clone().unwrap_or_default(),
             name,
@@ -333,13 +398,22 @@ impl AppState {
             icon: editor.icon,
             run_on_worktree_create: setup,
             keybinding: editor.keybinding.clone(),
+            wait_for_setup: setup && editor.wait_for_setup,
+            run_on_settle: settle,
+            stop_on_settle: editor.stop_on_settle,
+            auto_open_preview: !preview.is_empty() && editor.auto_open_preview,
+            preview_url: (!preview.is_empty()).then_some(preview),
         };
         let editing = editor.editing.clone();
         let mut scripts = self.project_scripts();
-        // T3's `releaseClaimedRoles`: one setup action.
-        if setup {
-            for s in &mut scripts {
+        // T3's `releaseClaimedRoles`: one setup action and one settle action.
+        for s in &mut scripts {
+            if setup {
                 s.run_on_worktree_create = false;
+                s.wait_for_setup = false;
+            }
+            if settle {
+                s.run_on_settle = false;
             }
         }
         match editing.and_then(|id| scripts.iter().position(|s| s.id == id)) {
@@ -365,9 +439,13 @@ impl AppState {
     pub(crate) fn import_action(&mut self, file: FileScript) {
         self.actions.menu_open = false;
         let mut scripts = self.project_scripts();
-        if file.run_on_worktree_create {
-            for s in &mut scripts {
+        for s in &mut scripts {
+            if file.run_on_worktree_create {
                 s.run_on_worktree_create = false;
+                s.wait_for_setup = false;
+            }
+            if file.run_on_settle {
+                s.run_on_settle = false;
             }
         }
         scripts.push(ProjectScript {
@@ -377,6 +455,11 @@ impl AppState {
             icon: file.icon.unwrap_or_default(),
             run_on_worktree_create: file.run_on_worktree_create,
             keybinding: None,
+            wait_for_setup: file.run_on_worktree_create && file.run_async == Some(false),
+            run_on_settle: file.run_on_settle,
+            stop_on_settle: file.stop_on_settle,
+            auto_open_preview: file.auto_open_preview && file.preview_url.is_some(),
+            preview_url: file.preview_url,
         });
         self.save_scripts(scripts, false);
     }
@@ -809,6 +892,26 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .build(kit)
                 .key("action-command"),
         )
+        .child(field_label("Preview URL (optional)", kit))
+        .child(
+            TextInput::new(&editor.preview_url)
+                .label("Preview URL (optional)")
+                .placeholder("http://localhost:5173")
+                .width(None)
+                .on_edit(|state: &mut AppState| {
+                    &mut state
+                        .actions
+                        .editor
+                        .get_or_insert_with(|| ActionEditor::new(None))
+                        .preview_url
+                })
+                .build(kit)
+                .key("action-preview-url"),
+        )
+        .child(helper(
+            "Open this URL in your browser when this action runs.",
+            kit,
+        ))
         .child(
             row()
                 .w_full()
@@ -837,6 +940,34 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .build(kit),
                 ),
         )
+        .child(option_row(
+            kit,
+            "Wait for it to finish before the agent starts",
+            editor.wait_for_setup,
+            editor.run_on_worktree_create,
+            |e| e.wait_for_setup = !e.wait_for_setup,
+        ))
+        .child(option_row(
+            kit,
+            "Run in the thread's worktree when the thread settles",
+            editor.run_on_settle,
+            true,
+            |e| e.run_on_settle = !e.run_on_settle,
+        ))
+        .child(option_row(
+            kit,
+            "Stop this action when the thread settles",
+            editor.stop_on_settle,
+            true,
+            |e| e.stop_on_settle = !e.stop_on_settle,
+        ))
+        .child(option_row(
+            kit,
+            "Open preview automatically when this action runs",
+            editor.auto_open_preview,
+            !editor.preview_url.text.trim().is_empty(),
+            |e| e.auto_open_preview = !e.auto_open_preview,
+        ))
         .children(editor.error.clone().map(|error| {
             text(error)
                 .key("action-error")
@@ -934,6 +1065,7 @@ mod tests {
             icon: ScriptIcon::Configure,
             run_on_worktree_create: true,
             keybinding: None,
+            ..Default::default()
         };
         assert_eq!(menu_label(&script), "Install (setup)");
     }
