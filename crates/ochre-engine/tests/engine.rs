@@ -39,6 +39,7 @@ async fn env() -> Env {
         home: home.path().to_path_buf(),
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
+        gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
     })
     .await
     .unwrap();
@@ -574,6 +575,7 @@ async fn a_restart_resumes_the_cut_short_turn() {
         home: home.path().to_path_buf(),
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
+        gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
     };
     let repo = tempfile::tempdir().unwrap();
     let thread = {
@@ -881,4 +883,107 @@ async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree()
     );
     e.ochre.close_terminal(&thread, "setup-setup");
     e.ochre.close_terminal(&thread, "term-1");
+}
+
+#[tokio::test]
+async fn commit_push_and_pr_run_as_t3s_stacked_action() {
+    use ochre_engine::source_control::{ActionProgress, Cta, StackedAction, StackedRequest};
+    let e = env().await;
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "-q", "--bare"]);
+    // A GitHub-looking remote that really pushes to the bare repository.
+    let url = "https://github.com/acme/widgets.git";
+    git(&e.repo, &["remote", "add", "origin", url]);
+    let rewrite = format!("url.{}.insteadOf", bare.path().display());
+    git(&e.repo, &["config", &rewrite, url]);
+    git(&e.repo, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    git(&e.repo, &["fetch", "-q", "origin"]);
+    git(&e.repo, &["checkout", "-q", "-b", "feature/x"]);
+    std::fs::write(e.repo.join("readme.txt"), "hi\nthere\n").unwrap();
+
+    let status = e.ochre.vcs_status(e.repo.clone(), true).await;
+    assert!(status.is_repo && status.github && status.local.has_working_tree_changes);
+    assert!(!status.local.is_default_ref && !status.has_upstream);
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let result = e
+        .ochre
+        .run_git_action(
+            e.repo.clone(),
+            None,
+            StackedAction::CommitPushPr,
+            StackedRequest::default(),
+            move |p| sink.lock().unwrap().push(p),
+        )
+        .await
+        .expect("action");
+    assert_eq!(
+        result.commit_subject.as_deref(),
+        Some("Fake commit subject")
+    );
+    assert_eq!(result.pushed_branch.as_deref(), Some("feature/x"));
+    let pr = result.pr.clone().expect("pr");
+    assert_eq!(
+        (pr.number, pr.title.as_str(), pr.base_ref.as_str()),
+        (1, "Fake PR title", "main")
+    );
+    assert_eq!(result.title, "Created PR #1");
+    assert!(matches!(result.cta, Cta::OpenPr { .. }));
+    let labels: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|p| match p {
+            ActionProgress::Phase { label, .. } => Some(label.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Generating commit message...",
+            "Committing...",
+            "Pushing...",
+            "Preparing PR...",
+            "Generating PR content...",
+            "Creating pull request...",
+        ]
+    );
+
+    // The branch now has a pull request: status shows it, and another PR action opens it.
+    let status = e.ochre.vcs_status(e.repo.clone(), true).await;
+    assert_eq!(status.pr.as_ref().map(|p| p.number), Some(1));
+    let again = e
+        .ochre
+        .run_git_action(
+            e.repo.clone(),
+            None,
+            StackedAction::CreatePr,
+            StackedRequest::default(),
+            |_| {},
+        )
+        .await
+        .expect("existing");
+    assert_eq!(again.title, "Opened PR #1");
+
+    // A feature branch from the default branch, named by the writer.
+    git(&e.repo, &["checkout", "-q", "main"]);
+    std::fs::write(e.repo.join("new.txt"), "n\n").unwrap();
+    let r = e
+        .ochre
+        .run_git_action(
+            e.repo.clone(),
+            None,
+            StackedAction::Commit,
+            StackedRequest {
+                feature_branch: true,
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .await
+        .expect("feature branch");
+    assert_eq!(r.created_branch.as_deref(), Some("feature/fake-change"));
+    assert!(matches!(r.cta, Cta::RunAction { .. }));
 }

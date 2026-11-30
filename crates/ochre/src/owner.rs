@@ -169,6 +169,7 @@ mod tests {
             home: std::path::PathBuf::new(),
             claude_binary,
             opencode_binary: None,
+            gh_binary: None,
         };
         assert!(refuse_other_binaries(&endpoint(None), &mine(None)).is_ok());
         assert!(refuse_other_binaries(&endpoint(fake.clone()), &mine(fake.clone())).is_ok());

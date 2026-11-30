@@ -158,11 +158,28 @@ async fn structured(
     prompt: &str,
     schema: &Value,
 ) -> Option<Value> {
+    generate(binary, env, cwd, prompt, schema, MODEL, TIMEOUT)
+        .await
+        .map_err(|e| tracing::debug!(error = %e, "text generation failed"))
+        .ok()
+}
+
+/// One tool-less Claude Code run of `model` that answers `prompt` with JSON matching `schema`,
+/// or why it could not.
+pub async fn generate(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+    prompt: &str,
+    schema: &Value,
+    model: &str,
+    timeout: Duration,
+) -> Result<Value, String> {
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args([
         "-p",
         "--model",
-        MODEL,
+        model,
         "--output-format",
         "json",
         "--json-schema",
@@ -184,25 +201,32 @@ async fn structured(
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let run = async {
-        let mut child = cmd.spawn().ok()?;
-        let mut stdin = child.stdin.take()?;
-        stdin.write_all(prompt.as_bytes()).await.ok()?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start Claude Code: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        stdin
+            .write_all(prompt.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         drop(stdin);
-        child.wait_with_output().await.ok()
+        child.wait_with_output().await.map_err(|e| e.to_string())
     };
-    let out = match tokio::time::timeout(TIMEOUT, run).await {
-        Ok(Some(out)) if out.status.success() => out,
-        other => {
-            tracing::debug!(timed_out = other.is_err(), "text generation failed");
-            return None;
-        }
+    let out = match tokio::time::timeout(timeout, run).await {
+        Ok(Ok(out)) if out.status.success() => out,
+        Ok(Ok(out)) => return Err(format!("Claude Code exited with {}", out.status)),
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err("timed out".into()),
     };
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    v.get("structured_output").cloned().or_else(|| {
-        v["result"]
-            .as_str()
-            .and_then(|r| serde_json::from_str(r).ok())
-    })
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    v.get("structured_output")
+        .cloned()
+        .or_else(|| {
+            v["result"]
+                .as_str()
+                .and_then(|r| serde_json::from_str(r).ok())
+        })
+        .ok_or_else(|| "the reply had no structured output".into())
 }
 
 /// Trims quotes and trailing punctuation the prompt asks against; rejects empty titles.

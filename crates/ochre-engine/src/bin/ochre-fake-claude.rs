@@ -198,7 +198,15 @@ fn main() {
         let mut prompt = String::new();
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt);
         // Branch names: the first message's first three words, so seeded names are readable.
-        let structured = if prompt.contains("git branch names") {
+        let structured = if prompt.contains("You write concise git commit messages.") {
+            json!({ "subject": "Fake commit subject", "body": "", "branch": "fake-change" })
+        } else if prompt.contains("You write source control change request content.") {
+            json!({ "title": "Fake PR title", "body": "## Summary
+- Fake change
+
+## Testing
+- Not run" })
+        } else if prompt.contains("git branch names") {
             let message = prompt
                 .split_once("The first message of the task:")
                 .map_or("", |(_, m)| m);

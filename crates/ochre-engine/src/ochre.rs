@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
+#[path = "source_control.rs"]
+pub mod source_control;
+
 #[derive(Debug, thiserror::Error)]
 pub enum OchreError {
     #[error(transparent)]
@@ -26,6 +29,8 @@ pub struct Config {
     pub claude_binary: Option<PathBuf>,
     /// `opencode` executable; found on PATH when `None`.
     pub opencode_binary: Option<PathBuf>,
+    /// The GitHub CLI; `gh` on PATH when `None` (`OCHRE_GH_BIN`).
+    pub gh_binary: Option<PathBuf>,
 }
 
 /// An `OCHRE_*_BIN` override; set but empty counts as unset.
@@ -41,6 +46,7 @@ impl Config {
             home: crate::paths::home(),
             claude_binary: bin_override("OCHRE_CLAUDE_BIN"),
             opencode_binary: bin_override("OCHRE_OPENCODE_BIN"),
+            gh_binary: bin_override("OCHRE_GH_BIN"),
         }
     }
 }

@@ -2,6 +2,7 @@
 //! that the UI, MCP server and CLI all call (ADR-007).
 
 pub mod checkpoints;
+pub mod github;
 pub mod models;
 mod notify;
 mod ochre;
@@ -9,12 +10,14 @@ pub mod paths;
 pub mod process;
 pub mod project_file;
 pub mod provider;
+pub mod scm_text;
 pub mod settings;
 pub mod store;
 pub mod terminals;
 pub mod textgen;
 pub mod workspace;
 
+pub use ochre::source_control;
 pub use ochre::{
     Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, ProviderStatus,
     RESUME_PROMPT, RefSelection, ShelfAction, ThreadSummary, ThreadView, Update,

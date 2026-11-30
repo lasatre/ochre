@@ -32,6 +32,36 @@ pub struct Settings {
     pub diffs: Diffs,
     /// T3's `confirmTerminalClose`: ask before closing a terminal and stopping its process.
     pub confirm_terminal_close: bool,
+    /// T3's Source control writing settings and its Git fetch interval.
+    pub source_control: SourceControl,
+}
+
+/// T3's `sourceControlWritingStyle`, `sourceControlWriterModelSelection` and
+/// `automaticGitFetchInterval`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceControl {
+    pub writing_style: crate::scm_text::WritingStyle,
+    pub custom_instructions: String,
+    /// Use the repository's pull request template when it has one.
+    pub follow_templates: bool,
+    /// The Claude model for commit messages, pull request text and branch names; the text
+    /// generation model (Haiku) when `None`.
+    pub writer_model: Option<String>,
+    /// How often the remote branch status refreshes in the background; 0 turns it off.
+    pub fetch_interval_secs: u64,
+}
+
+impl Default for SourceControl {
+    fn default() -> Self {
+        Self {
+            writing_style: crate::scm_text::WritingStyle::RepoConventions,
+            custom_instructions: String::new(),
+            follow_templates: true,
+            writer_model: None,
+            fetch_interval_secs: 30,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +201,7 @@ impl Default for Settings {
             follow_up: FollowUp::Steer,
             diffs: Diffs::default(),
             confirm_terminal_close: true,
+            source_control: SourceControl::default(),
         }
     }
 }

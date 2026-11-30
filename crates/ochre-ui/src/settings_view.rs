@@ -1279,6 +1279,7 @@ mod tests {
                 home: home.path().to_path_buf(),
                 claude_binary: None,
                 opencode_binary: None,
+                gh_binary: None,
             }))
             .expect("ochre");
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
