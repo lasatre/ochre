@@ -51,7 +51,14 @@ numbers match wrapped lines and the cards sit in the gaps; the chips move with e
 each comment its new line; they're stripped before saving or copying). A comment exists only as
 its composer chip, whose id is T3's `<context kind="review-comment">` element (terminal chips:
 `kind="terminal"`); `poll` syncs the diff's annotations and the files' gap chips to the composer
-chips each frame. 2.7 (commit / push / PR) is next.
+chips each frame.
+
+**2.7 (commit / push / PR) is done**: `ochre-git` `vcs.rs` (status, T3's staging and push
+rules, hooks via `GIT_TRACE2_EVENT`, PR base and templates), `ochre-engine`
+`source_control.rs` (T3's `runStackedAction`), `scm_text.rs` (T3's prompts and writing styles)
+and `github.rs` (GitHub's REST calls through `gh api`; `OCHRE_GH_BIN`, and
+`ochre-fake-gh` for tests and headless checks), `ochre-ui` `git_actions.rs`. Headless checks
+give the scratch repo an `https://github.com/...` origin rewritten with `url.<bare>.insteadOf`. 2.8 (worktree hygiene) is next.
 
 Rule (2026-11-30): match every T3 behavior; leave a difference only when Ochre's
 way is genuinely better, or matching costs far more than T3's own version (the Phase 5 file
