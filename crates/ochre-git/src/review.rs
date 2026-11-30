@@ -35,6 +35,8 @@ pub struct ReviewDiff {
     pub files: Vec<FileDiff>,
     /// The branch "Changes" compared against; `None` when there was none (then it is HEAD).
     pub base: Option<String>,
+    /// The checked-out branch "Changes" compared from; `None` when HEAD is detached.
+    pub head: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -78,6 +80,7 @@ pub fn review_diff(
             Ok(ReviewDiff {
                 files: diff_trees(cwd, &from, &to, ignore_whitespace)?,
                 base: base.map(|b| b.name),
+                head: current_branch(cwd)?,
             })
         }
         ReviewSource::Uncommitted => {
@@ -89,6 +92,7 @@ pub fn review_diff(
             Ok(ReviewDiff {
                 files: diff_trees(cwd, &from, &to, ignore_whitespace)?,
                 base: None,
+                head: None,
             })
         }
         ReviewSource::Commit { sha } => {
@@ -105,6 +109,7 @@ pub fn review_diff(
             Ok(ReviewDiff {
                 files: diff_trees(cwd, &from, &to, ignore_whitespace)?,
                 base: None,
+                head: None,
             })
         }
     }

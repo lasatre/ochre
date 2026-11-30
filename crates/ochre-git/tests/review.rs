@@ -56,6 +56,7 @@ fn changes_cover_branch_commits_and_the_working_tree() {
 
     let changes = review_diff(&ws, &ReviewSource::Changes { base: None }, false).expect("diff");
     assert_eq!(changes.base.as_deref(), Some("main"));
+    assert_eq!(changes.head.as_deref(), Some("feature"));
     assert_eq!(
         paths(&changes.files),
         ["base.txt", "committed.txt", "untracked.txt"]
