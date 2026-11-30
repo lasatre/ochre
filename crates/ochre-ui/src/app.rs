@@ -186,6 +186,11 @@ pub(crate) struct AppState {
     pub(crate) files: crate::files::Files,
     /// Quick open's latest results: the query and the paths found.
     pub(crate) file_search: Option<(String, Vec<String>)>,
+    /// An open review comment draft (diff or file lines).
+    pub(crate) review_draft: Option<crate::review_ui::ReviewDraft>,
+    /// The assistant message holding a finished text selection, and whether it is too long
+    /// to cite: T3's "Cite" shows over it.
+    pub(crate) cite_source: Option<(String, bool)>,
     /// T3's project content search dialog, while open.
     pub(crate) project_search: Option<crate::search::ProjectSearch>,
     /// The composer's `@` menu: the query searched and what it found.
@@ -341,6 +346,8 @@ impl AppState {
             file_search: None,
             mention_search: None,
             project_search: None,
+            review_draft: None,
+            cite_source: None,
             project_scope: None,
             ochre,
             rt,
@@ -477,7 +484,7 @@ impl AppState {
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
-        let mut changed = false;
+        let mut changed = self.sync_review_annotations();
         if self.undo.as_ref().is_some_and(|u| clock >= u.due) {
             self.undo = None;
             changed = true;

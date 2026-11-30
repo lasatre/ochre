@@ -344,3 +344,14 @@ icon!(
     TABLE,
     r#"<path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/>"#
 );
+
+// lucide message-circle: T3's review comment chip and card.
+icon!(
+    MESSAGE_CIRCLE,
+    r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>"#
+);
+// lucide quote: T3's "Cite" and assistant quote chip.
+icon!(
+    QUOTE,
+    r#"<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>"#
+);

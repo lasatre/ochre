@@ -333,24 +333,32 @@ pub(crate) fn file_link(path: &str) -> String {
     format!("[{label}](./{destination})")
 }
 
-/// The text a composer sends: each chip replaced by what it stands for (its id).
+/// The text a composer sends: each chip replaced by what it stands for (its id), review
+/// comments and assistant quotes in T3's provider form.
 pub(crate) fn serialize(edit: &rune::TextEdit) -> String {
-    let mut out = String::new();
-    let mut at = 0;
-    for (range, id) in edit.pills() {
-        out.push_str(&edit.text[at..range.start]);
-        out.push_str(id);
-        at = range.end;
-    }
-    out.push_str(&edit.text[at..]);
-    out
+    crate::review::to_wire(&edit.text, edit.pills())
 }
 
 /// Puts `text` in the composer with T3's file links and terminal context blocks as chips again,
 /// as a draft, the stash or an edited message held them.
 pub(crate) fn restore(edit: &mut rune::TextEdit, text: &str) {
-    edit.replace_text(text);
-    let mut chips: Vec<(std::ops::Range<usize>, String, String)> = Vec::new();
+    let (text, chips) = chips(text);
+    edit.replace_text(&text);
+    for (range, id, label) in chips.into_iter().rev() {
+        edit.replace_with_pill(range, id, &label);
+    }
+    let end = edit.text.len();
+    edit.set_caret(end);
+}
+
+/// What [`restore`] makes of sent text: the text without T3's trailing context blocks, and the
+/// chips in it (range, id, label), in order.
+pub(crate) fn chips(text: &str) -> (String, Vec<(std::ops::Range<usize>, String, String)>) {
+    let (body, mut chips) = crate::review::parse_wire(text);
+    let text = body.as_str();
+    let taken = |chips: &[(std::ops::Range<usize>, String, String)], at: usize| {
+        chips.iter().any(|(r, _, _)| r.contains(&at))
+    };
     let (open, close) = ("<terminal_context>\n- ", "</terminal_context>");
     let mut at = 0;
     while let Some(found) = text[at..].find(open) {
@@ -360,6 +368,10 @@ pub(crate) fn restore(edit: &mut rune::TextEdit, text: &str) {
         };
         let end = start + len + close.len();
         let block = &text[start..end];
+        if taken(&chips, start) {
+            at = end;
+            continue;
+        }
         let label = block[open.len()..]
             .lines()
             .next()
@@ -379,7 +391,7 @@ pub(crate) fn restore(edit: &mut rune::TextEdit, text: &str) {
             continue;
         };
         let raw = &text[open_at + 1..mid];
-        if raw.contains(['\n', ']']) || chips.iter().any(|(r, _, _)| r.contains(&open_at)) {
+        if raw.contains(['\n', ']']) || taken(&chips, open_at) {
             continue;
         }
         let label = raw
@@ -393,18 +405,19 @@ pub(crate) fn restore(edit: &mut rune::TextEdit, text: &str) {
         ));
         at = close_at + 1;
     }
-    chips.sort_by_key(|(r, _, _)| std::cmp::Reverse(r.start));
-    for (range, id, label) in chips {
-        edit.replace_with_pill(range, id, &label);
-    }
-    let end = edit.text.len();
-    edit.set_caret(end);
+    chips.sort_by_key(|(r, _, _)| r.start);
+    (body, chips)
 }
 
 /// A chip's icon: a terminal for terminal context, else the linked file's.
 pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
     if id.starts_with("<terminal_context>") {
         return Some(&crate::icons::TERMINAL_SQUARE);
+    }
+    match crate::review::chip_kind(id) {
+        Some(crate::review::ChipKind::Review(_)) => return Some(&crate::icons::MESSAGE_CIRCLE),
+        Some(crate::review::ChipKind::Citation) => return Some(&crate::icons::QUOTE),
+        None => {}
     }
     let path = id.rsplit_once("](").map(|(_, p)| p.trim_end_matches(')'))?;
     Some(if path.ends_with('/') {

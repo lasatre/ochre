@@ -1118,7 +1118,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                         .build(kit),
                 ),
             ),
-        FileLoad::Text(_) if view.editor.is_some() => editor(path, view, kit),
+        FileLoad::Text(_) if view.editor.is_some() => editor(state, path, view, kit),
         FileLoad::Text(file) => source(file.clone(), path, view, kit),
     };
     let notice = match &view.load {
@@ -1144,7 +1144,10 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .min_w(0.0)
         .h_full()
         .children(notice)
-        .child(body);
+        .child(body)
+        // T3 puts line comments under their lines; Ochre's editor is one field, so they sit
+        // under the file.
+        .children(crate::review_ui::file_cards(state, path, kit));
     // T3's explorer pane: 256 px to the right of the file.
     let main = row()
         .w_full()
@@ -1169,25 +1172,47 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .child(main)
 }
 
+/// A line's number: pressing it opens a comment on the line (Shift stretches the open one),
+/// as T3's line selection does; lines a draft covers are marked.
+fn line_number(state: &AppState, path: &str, n: usize, current: bool, kit: &Kit) -> El {
+    let marked = crate::review_ui::file_line_marked(state, path, n);
+    let p = path.to_owned();
+    row()
+        .key(format!("line-number-{n}"))
+        .role("button")
+        .label(format!("Comment on line {n}"))
+        .pr(12.0)
+        .pl(4.0)
+        .justify_end()
+        .cursor(rune::Cursor::Pointer)
+        .fill(if marked {
+            kit.c.text_accent.alpha(0.18)
+        } else {
+            Color::TRANSPARENT
+        })
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| state.begin_file_comment(&p, n, tx))
+        .child(
+            text(n.to_string())
+                .font(kit.ty.mono)
+                .color(if current || marked {
+                    kit.c.text_base
+                } else {
+                    kit.c.text_faint
+                }),
+        )
+}
+
 /// The editable file: numbered lines beside a monospace field, highlighted as it is typed.
-fn editor(path: &str, view: &FileView, kit: &Kit) -> El {
+fn editor(state: &AppState, path: &str, view: &FileView, kit: &Kit) -> El {
     let Some(edit) = &view.editor else {
         return el();
     };
     let lines = edit.text.split('\n').count().max(1);
     let mono = kit.ty.mono;
     let digits = lines.to_string().len().max(3) as f32;
-    let mut numbers = col().w(digits * 8.0 + 16.0).pr(12.0).items_end();
+    let mut numbers = col().w(digits * 8.0 + 16.0).items_end();
     for n in 1..=lines {
-        numbers = numbers.child(
-            text(n.to_string())
-                .font(mono)
-                .color(if view.reveal == Some(n) {
-                    kit.c.text_base
-                } else {
-                    kit.c.text_faint
-                }),
-        );
+        numbers = numbers.child(line_number(state, path, n, view.reveal == Some(n), kit));
     }
     let highlights = rune_kit::syntax::highlight(language(path), &edit.text);
     let spans = rune_kit::syntax::SyntaxTheme::from_kit(kit).spans(&highlights, 0);
@@ -1276,13 +1301,10 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
     let theme = rune_kit::syntax::SyntaxTheme::from_kit(kit);
     let digits = lines.len().to_string().len().max(3) as f32;
     let (number_w, wrap, reveal) = (digits * 8.0 + 16.0, view.wrap, view.reveal);
-    let (text_base, muted, mark) = (
-        kit.c.text_base,
-        kit.c.text_faint,
-        kit.c.warning.fg.alpha(0.12),
-    );
+    let (text_base, mark) = (kit.c.text_base, kit.c.warning.fg.alpha(0.12));
     let mono = kit.ty.mono;
     let key_path = path.to_owned();
+    let (number_path, number_kit) = (path.to_owned(), kit.clone());
     let rows = col()
         .key("file-lines")
         .w_full()
@@ -1291,7 +1313,7 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
             lines.len(),
             mono.line_px(),
             move |_: &AppState, i| format!("{key_path}:{}", i + 1).into(),
-            move |_: &AppState, i| {
+            move |state: &AppState, i| {
                 let (start, end) = lines[i];
                 let code = &file.contents[start..end];
                 let spans: Vec<Span> = theme.spans(
@@ -1316,13 +1338,13 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
                     } else {
                         Color::TRANSPARENT
                     })
-                    .child(
-                        row()
-                            .w(number_w)
-                            .pr(12.0)
-                            .justify_end()
-                            .child(text((i + 1).to_string()).font(mono).color(muted)),
-                    )
+                    .child(row().w(number_w).justify_end().child(line_number(
+                        state,
+                        &number_path,
+                        i + 1,
+                        false,
+                        &number_kit,
+                    )))
                     .child(if wrap { line.wrap() } else { line.nowrap() })
             },
         );

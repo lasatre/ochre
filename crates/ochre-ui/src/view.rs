@@ -20,6 +20,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let look = theme::look(&state.settings.appearance, cx.system_dark());
     let kit = look.kit.clone();
     let mut root = row()
+        .key("app-root")
         .w_full()
         .h_full()
         .fill(kit.c.bg_base)
@@ -58,6 +59,14 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::branches::overlay(state, &kit, &mut overlays);
     crate::actions::overlay(state, &kit, &mut overlays);
     crate::search::overlay(state, &kit, &mut overlays);
+    // Read only while "Cite" shows: a drag moves the boxes every frame.
+    if state.cite_source.is_some() {
+        let rects = cx.selection_rects();
+        let window = cx
+            .layout("app-root")
+            .map_or((f32::MAX, f32::MAX), |r| (r[2], r[3]));
+        overlays.extend(crate::review_ui::cite_button(state, &rects, window, &kit));
+    }
     crate::attachments::lightbox(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
     rune_kit::root(root, overlays)
@@ -1051,11 +1060,16 @@ fn assistant_markdown(
     marks: Marks,
     kit: &Kit,
 ) -> El {
+    let message_id = item_id.to_string();
     col()
         .key(item_id.to_string())
         .w_full()
         .px(4.0)
         .py(2.0)
+        // T3's `AssistantSelectionToolbar`: a finished selection offers "Cite".
+        .on_selection_change(move |state: &mut AppState, change, _tx: &mut Tx| {
+            state.assistant_selection(&message_id, change)
+        })
         .child(
             Markdown::new(source)
                 .streaming(streaming)
@@ -2496,23 +2510,30 @@ pub(crate) struct InlineRef {
     pub(crate) file: Option<String>,
 }
 
-/// Replaces composer references (`![image.png](attachment:<file>)`, or an unresolved
-/// `t3-context://` one) with their label, as T3 shows them inline, and says where each landed.
+/// Replaces composer references (`![image.png](attachment:<file>)`, an unresolved
+/// `t3-context://` one, and the chips the composer sends: file links, terminal context, review
+/// comments and assistant quotes) with their label, as T3 shows them inline, and says where
+/// each landed.
 pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
     const SCHEMES: [&str; 2] = ["](attachment:", "](t3-context://"];
-    let mut body = String::new();
-    let mut refs = Vec::new();
-    let mut rest = source;
+    let (text, chips) = crate::commands::chips(source);
+    // Every replacement: its range in `text`, its label and the attachment it opens.
+    let mut swaps: Vec<(std::ops::Range<usize>, String, Option<String>)> = chips
+        .into_iter()
+        .map(|(range, _, label)| (range, label, None))
+        .collect();
+    let mut at = 0;
     loop {
+        let rest = &text[at..];
         let next = SCHEMES
             .iter()
-            .filter_map(|scheme| rest.find(scheme).map(|at| (at, *scheme)))
-            .min_by_key(|(at, _)| *at);
-        let Some((at, scheme)) = next else {
+            .filter_map(|scheme| rest.find(scheme).map(|i| (i, *scheme)))
+            .min_by_key(|(i, _)| *i);
+        let Some((i, scheme)) = next else {
             break;
         };
-        let after = at + scheme.len();
-        let (Some(open), Some(close)) = (rest[..at].rfind('['), rest[after..].find(')')) else {
+        let after = i + scheme.len();
+        let (Some(open), Some(close)) = (rest[..i].rfind('['), rest[after..].find(')')) else {
             break;
         };
         let start = if rest[..open].ends_with('!') {
@@ -2520,18 +2541,35 @@ pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
         } else {
             open
         };
-        body.push_str(&rest[..start]);
-        let label = &rest[open + 1..at];
+        let range = at + start..at + after + close + 1;
+        if !swaps
+            .iter()
+            .any(|(r, _, _)| r.start < range.end && range.start < r.end)
+        {
+            let target = &rest[after..after + close];
+            swaps.push((
+                range.clone(),
+                rest[open + 1..i].to_owned(),
+                (scheme == "](attachment:").then(|| target.to_owned()),
+            ));
+        }
+        at = range.end;
+    }
+    swaps.sort_by_key(|(r, _, _)| r.start);
+    let mut body = String::new();
+    let mut refs = Vec::new();
+    let mut at = 0;
+    for (range, label, file) in swaps {
+        body.push_str(&text[at..range.start]);
         let begin = body.len();
-        body.push_str(label);
-        let target = &rest[after..after + close];
+        body.push_str(&label);
         refs.push(InlineRef {
             range: begin..body.len(),
-            file: (scheme == "](attachment:").then(|| target.to_owned()),
+            file,
         });
-        rest = &rest[after + close + 1..];
+        at = range.end;
     }
-    body.push_str(rest);
+    body.push_str(&text[at..]);
     (body, refs)
 }
 
@@ -2547,6 +2585,21 @@ mod tests {
         assert_eq!(refs[0].file.as_deref(), Some("t-1.png"));
         assert_eq!(&body[refs[1].range.clone()], "notes.md");
         assert_eq!(refs[1].file, None);
+    }
+
+    #[test]
+    fn sent_chips_show_as_their_label() {
+        let comment = crate::review::ReviewComment::for_file("c", "a.rs", 1, 1, "hm", "x\n");
+        let mut edit = rune::TextEdit::default();
+        edit.replace_text("see  and ![i.png](attachment:t-1.png) [b.rs](./src/b.rs)");
+        edit.replace_with_pill(4..4, comment.element(), &comment.label());
+        let wire = crate::commands::serialize(&edit);
+        assert!(wire.contains("<t3_context"));
+        let (body, refs) = super::inline_refs(&wire);
+        assert_eq!(body, "see a.rs L1 and i.png b.rs");
+        let labels: Vec<&str> = refs.iter().map(|r| &body[r.range.clone()]).collect();
+        assert_eq!(labels, ["a.rs L1", "i.png", "b.rs"]);
+        assert_eq!(refs[1].file.as_deref(), Some("t-1.png"));
     }
 
     use super::{format_duration, project_initials};

@@ -462,6 +462,15 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
             )
             .key("ochre-thread-diff")
             .scroll_bar(true)
+            .on_comment(|state: &mut AppState, lines, tx: &mut Tx| {
+                state.begin_diff_comment(lines, tx)
+            })
+            .annotation({
+                let kit = kit.clone();
+                move |state: &AppState, a: &rune_kit::diff::Annotation| {
+                    crate::review_ui::card(state, &a.id, &kit)
+                }
+            })
             .build(state, kit);
             row()
                 .w_full()
