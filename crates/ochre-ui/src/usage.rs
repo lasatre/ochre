@@ -55,6 +55,11 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
     } else {
         actions
     };
+    let git = crate::git_actions::details_rows(state, kit);
+    let branch = match (branch, git) {
+        (Some(b), Some(g)) => Some(col().w_full().child(b).child(g)),
+        (b, g) => b.or(g),
+    };
     let context = thread.context.as_ref().map(|c| context_row(c, kit));
     if branch.is_none() && context.is_none() {
         return None;

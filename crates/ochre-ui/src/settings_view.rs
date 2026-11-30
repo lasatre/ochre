@@ -45,6 +45,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(chat_section(state, kit)),
         "Appearance" => appearance_section(state, kit),
         "Diffs" => diffs_section(state, kit),
+        "Source control" => source_control_section(state, kit, overlays),
+        "Maintenance" => maintenance_section(state, kit),
         "Notifications" => webhook_section(state, kit),
         "Providers" => providers_section(state, kit),
         "Connections" => connect_section(state, kit),
@@ -110,13 +112,15 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 7] = [
+pub(crate) const PAGES: [&str; 9] = [
     "General",
     "Appearance",
     "Diffs",
+    "Source control",
     "Providers",
     "Notifications",
     "Connections",
+    "Maintenance",
     "Import",
 ];
 
@@ -827,6 +831,215 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
                 ),
             ),
         ],
+    )
+}
+
+// ---- Source control (T3's SourceControlWritingSettings) ----
+
+/// T3's "Commits & pull requests": how commit messages and pull request text are written,
+/// whether pull request templates are followed, and the model that writes them.
+fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    use ochre_engine::scm_text::WritingStyle;
+    let sc = &state.settings.source_control;
+    let (current, description) = match sc.writing_style {
+        WritingStyle::RepoConventions => (
+            "repo_conventions",
+            "Commit messages and pull request titles and descriptions match each project's history.",
+        ),
+        WritingStyle::ConventionalCommits => (
+            "conventional_commits",
+            "Conventional Commit prefixes, with short pull request titles and descriptions.",
+        ),
+        WritingStyle::Custom => (
+            "custom",
+            "Your instructions shape commit messages and pull request titles and descriptions.",
+        ),
+    };
+    let mut rows = vec![settings_row(
+        kit,
+        "Commit and pull request writing",
+        Some(description),
+        menu_select(
+            kit,
+            "settings-writing-style",
+            "Commit and pull request writing",
+            &[
+                ("repo_conventions", "Repository conventions"),
+                ("conventional_commits", "Conventional Commits"),
+                ("custom", "Custom instructions"),
+            ],
+            current,
+            |state, id| {
+                state.settings.source_control.writing_style = match id {
+                    "conventional_commits" => WritingStyle::ConventionalCommits,
+                    "custom" => WritingStyle::Custom,
+                    _ => WritingStyle::RepoConventions,
+                };
+                state.save_settings();
+            },
+        ),
+    )];
+    if sc.writing_style == WritingStyle::Custom {
+        rows.push(
+            col().w_full().px(16.0).py(12.0).child(
+                rune_kit::TextArea::new(&state.settings_edits.custom_instructions)
+                    .label("Custom commit and pull request instructions")
+                    .placeholder(
+                        "Describe how commit messages and pull requests should be written.",
+                    )
+                    .width(None)
+                    .auto_grow(3, 10)
+                    .on_edit(|state: &mut AppState| &mut state.settings_edits.custom_instructions)
+                    .on_change(|state: &mut AppState, _| state.save_settings())
+                    .build(kit)
+                    .key("settings-custom-instructions"),
+            ),
+        );
+    }
+    rows.push(settings_row(
+        kit,
+        "Follow pull request templates",
+        Some("Use the repository's pull request template when it has one."),
+        switch_row(
+            "Follow pull request templates",
+            sc.follow_templates,
+            |state: &mut AppState| {
+                state.settings.source_control.follow_templates =
+                    !state.settings.source_control.follow_templates;
+                state.save_settings();
+            },
+        )
+        .build(kit),
+    ));
+    let separate = sc.writer_model.is_some();
+    let mut writer = row().gap(12.0).center_y();
+    if separate {
+        let models = state
+            .ochre
+            .model_names(ochre_core::ProviderKind::ClaudeCode);
+        let labels: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
+        let current = sc
+            .writer_model
+            .as_deref()
+            .and_then(|slug| {
+                models
+                    .iter()
+                    .find(|m| m.slug == slug)
+                    .map(|m| m.name.as_str())
+            })
+            .or(sc.writer_model.as_deref());
+        let picks: Vec<(String, String)> = models
+            .iter()
+            .map(|m| (m.name.clone(), m.slug.clone()))
+            .collect();
+        writer = writer.child(
+            Select::new("settings-writer-model", &labels)
+                .appearance(SelectAppearance::Field)
+                .width(200.0)
+                .label("Source control writer model")
+                .current(current)
+                .open(state.writer_select_open)
+                .on_toggle(|state: &mut AppState| {
+                    state.writer_select_open = !state.writer_select_open;
+                })
+                .on_close(|state: &mut AppState| state.writer_select_open = false)
+                .on_choose(move |state: &mut AppState, option, _| {
+                    if let Some((_, slug)) = picks.iter().find(|(name, _)| name == option) {
+                        state.settings.source_control.writer_model = Some(slug.clone());
+                        state.save_settings();
+                    }
+                })
+                .build(kit, overlays),
+        );
+    }
+    writer = writer.child(
+        switch_row(
+            "Use a separate source control writer model",
+            separate,
+            |state: &mut AppState| {
+                // On, it starts at the text generation model: Claude's Haiku.
+                let haiku = state
+                    .ochre
+                    .model_names(ochre_core::ProviderKind::ClaudeCode)
+                    .iter()
+                    .find(|m| m.slug.contains("haiku"))
+                    .map_or_else(|| "haiku".to_owned(), |m| m.slug.clone());
+                state.settings.source_control.writer_model =
+                    match state.settings.source_control.writer_model {
+                        Some(_) => None,
+                        None => Some(haiku),
+                    };
+                state.save_settings();
+            },
+        )
+        .build(kit),
+    );
+    rows.push(settings_row(
+        kit,
+        "Source control writer model",
+        Some(
+            "Model for commit messages, pull request text, and branch or bookmark names. When \
+             disabled, use the text generation model configured for this environment.",
+        ),
+        writer,
+    ));
+    section(
+        kit,
+        "Commits & pull requests",
+        "How Ochre writes commits and pull requests.",
+        rows,
+    )
+}
+
+// ---- Maintenance (T3's BackgroundActivitySettings) ----
+
+fn maintenance_section(state: &AppState, kit: &Kit) -> El {
+    let seconds = state.settings.source_control.fetch_interval_secs;
+    let step = |label: &'static str, key: &'static str, delta: i64| {
+        el().key(key)
+            .role("button")
+            .label(label)
+            .help(label)
+            .focusable(true)
+            .size(28.0, 28.0)
+            .center()
+            .radius(kit.radius.md)
+            .hover(kit.c.hover)
+            .on_press(move |state: &mut AppState| {
+                let s = &mut state.settings.source_control.fetch_interval_secs;
+                *s = (*s as i64 + delta).max(0) as u64;
+                state.save_settings();
+            })
+            .child(
+                text(if delta < 0 { "\u{2212}" } else { "+" })
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_base),
+            )
+    };
+    section(
+        kit,
+        "Background activity",
+        "Work Ochre does on its own while it runs.",
+        vec![settings_row(
+            kit,
+            "Git fetch interval",
+            Some("Refresh remote branch status in the background."),
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(step(
+                    "Decrease Git fetch interval",
+                    "settings-fetch-less",
+                    -5,
+                ))
+                .child(readout(kit, &seconds.to_string()).label("Git fetch interval in seconds"))
+                .child(step(
+                    "Increase Git fetch interval",
+                    "settings-fetch-more",
+                    5,
+                ))
+                .child(text("seconds").font(kit.ty.small).color(kit.c.text_muted)),
+        )],
     )
 }
 

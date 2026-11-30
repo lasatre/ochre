@@ -68,6 +68,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         overlays.extend(crate::review_ui::cite_button(state, &rects, window, &kit));
     }
     crate::review_ui::cite_editor(state, &kit, &mut overlays);
+    crate::git_actions::overlay(state, &kit, &mut overlays);
     crate::attachments::lightbox(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
     rune_kit::root(root, overlays)

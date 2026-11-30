@@ -59,6 +59,27 @@ pub(crate) enum Incoming {
         path: String,
         result: Result<ochre_engine::workspace::ReadFile, String>,
     },
+    GitStatus {
+        cwd: PathBuf,
+        status: ochre_engine::source_control::VcsStatus,
+    },
+    GitProgress(ochre_engine::source_control::ActionProgress),
+    GitDone {
+        result: Result<
+            ochre_engine::source_control::ActionResult,
+            ochre_engine::source_control::ActionError,
+        >,
+        message: Option<String>,
+    },
+    GitPulled(Result<ochre_engine::git::PullOutcome, String>),
+    GitInit(Result<(), String>),
+    GitPublished(Result<(String, String, Option<String>, String), String>),
+    GitLogin(Option<String>),
+    /// A listed thread's folder and its branch's pull request, for the sidebar.
+    FolderPr {
+        cwd: PathBuf,
+        pr: Option<ochre_engine::github::PullRequest>,
+    },
     /// An open file's autosave delay passed after edit number `edits`.
     SaveDue {
         path: String,
@@ -109,6 +130,8 @@ pub(crate) struct SettingsEdits {
     pub(crate) webhook_token: TextEdit,
     /// Per provider: binary path, extra arguments (space-separated), env (`KEY=VALUE` lines).
     pub(crate) providers: BTreeMap<ProviderKind, [TextEdit; 3]>,
+    /// T3's custom commit and pull request instructions, and the source control writer model.
+    pub(crate) custom_instructions: TextEdit,
 }
 
 fn provider_edits(settings: &Settings) -> BTreeMap<ProviderKind, [TextEdit; 3]> {
@@ -193,6 +216,18 @@ pub(crate) struct AppState {
     pub(crate) cite_source: Option<(String, bool)>,
     /// T3's comment editor for a quote chip, while open.
     pub(crate) cite_editor: Option<crate::review_ui::CiteEditor>,
+    /// T3's git actions control for the open thread's folder.
+    pub(crate) git: crate::git_actions::GitPanel,
+    /// Toasts in the top-right stack, and the last toast id.
+    pub(crate) toasts: Vec<crate::git_actions::ToastItem>,
+    pub(crate) toast_seq: u64,
+    /// Each listed thread folder's pull request, and when it was looked up (the sidebar's PR
+    /// glyph).
+    pub(crate) folder_prs:
+        std::collections::HashMap<PathBuf, (f64, Option<ochre_engine::github::PullRequest>)>,
+    pub(crate) folder_pr_pending: bool,
+    /// The Source control writer model picker, while open.
+    pub(crate) writer_select_open: bool,
     /// A drag down a file's line numbers: the file, where it started and where it is.
     pub(crate) file_line_drag: Option<(String, usize, usize)>,
     /// T3's project content search dialog, while open.
@@ -203,9 +238,9 @@ pub(crate) struct AppState {
     pub(crate) project_scope: Option<ProjectId>,
     pub(crate) ochre: Ochre,
     rt: Handle,
-    sender: Sender<Incoming>,
+    pub(crate) sender: Sender<Incoming>,
     inbox: Option<Receiver<Incoming>>,
-    wake: Waker,
+    pub(crate) wake: Waker,
     pub(crate) projects: Vec<Project>,
     pub(crate) threads: Vec<ThreadSummary>,
     pub(crate) selected: Option<ThreadId>,
@@ -221,7 +256,7 @@ pub(crate) struct AppState {
     /// The sidebar's undo notice after a settle, snooze, unpin or archive.
     pub(crate) undo: Option<crate::shelf::Undo>,
     /// rune's clock at the last poll, in seconds (virtual in headless runs).
-    clock: f64,
+    pub(crate) clock: f64,
     /// The "Custom…" snooze dialog: the thread and the typed time.
     pub(crate) snooze_custom: Option<(ThreadId, TextEdit)>,
     /// A thread being dragged in the sidebar.
@@ -354,6 +389,12 @@ impl AppState {
             cite_source: None,
             cite_editor: None,
             file_line_drag: None,
+            git: Default::default(),
+            toasts: Vec::new(),
+            toast_seq: 0,
+            folder_prs: Default::default(),
+            folder_pr_pending: false,
+            writer_select_open: false,
             project_scope: None,
             ochre,
             rt,
@@ -410,6 +451,10 @@ impl AppState {
                         .as_deref(),
                 ),
                 providers: provider_edits(&settings),
+                custom_instructions: seeded_edit(Some(
+                    settings.source_control.custom_instructions.as_str(),
+                )),
+
                 webhook_url: seeded_edit(settings.webhook.as_ref().map(|hook| hook.url.as_str())),
                 webhook_token: seeded_edit(
                     settings
@@ -491,6 +536,9 @@ impl AppState {
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
         let mut changed = self.sync_review_annotations() | self.sync_file_gaps();
+        if let Some(at) = self.git_tick() {
+            tx.wake_at(at);
+        }
         if self.undo.as_ref().is_some_and(|u| clock >= u.due) {
             self.undo = None;
             changed = true;
@@ -658,6 +706,39 @@ impl AppState {
                     self.file_search = Some((query, entries));
                 }
                 Incoming::SaveDue { path, edits } => self.save_due(path, edits),
+                Incoming::GitStatus { cwd, status } => {
+                    changed = true;
+                    self.git_status_loaded(cwd, status);
+                }
+                Incoming::GitProgress(p) => {
+                    changed = true;
+                    self.git_progress(p);
+                }
+                Incoming::GitDone { result, message } => {
+                    changed = true;
+                    self.git_done(result, message);
+                }
+                Incoming::GitPulled(result) => {
+                    changed = true;
+                    self.git_pulled(result);
+                }
+                Incoming::GitInit(result) => {
+                    changed = true;
+                    self.git_initialized(result);
+                }
+                Incoming::GitPublished(result) => {
+                    changed = true;
+                    self.published(result);
+                }
+                Incoming::FolderPr { cwd, pr } => {
+                    changed = true;
+                    self.folder_pr_pending = false;
+                    self.folder_prs.insert(cwd, (self.clock, pr));
+                }
+                Incoming::GitLogin(login) => {
+                    changed = true;
+                    self.github_login_loaded(login);
+                }
                 Incoming::FileSaved {
                     path,
                     contents,
@@ -2118,6 +2199,13 @@ impl AppState {
         self.settings.worktrees_dir =
             non_empty(self.settings_edits.worktrees.text.trim()).map(std::path::PathBuf::from);
         self.settings.webhook = self.webhook_from_edits();
+        self.settings.source_control.custom_instructions = self
+            .settings_edits
+            .custom_instructions
+            .text
+            .trim()
+            .to_owned();
+
         for (kind, [binary, args, env]) in &self.settings_edits.providers {
             let mut p = self.settings.provider(*kind);
             p.binary = non_empty(binary.text.trim()).map(std::path::PathBuf::from);

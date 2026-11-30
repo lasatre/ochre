@@ -355,3 +355,59 @@ icon!(
     QUOTE,
     r#"<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>"#
 );
+
+// lucide git-commit-horizontal: T3's Commit.
+icon!(
+    GIT_COMMIT,
+    r#"<circle cx="12" cy="12" r="3"/><path d="M3 12h6m6 0h6"/>"#
+);
+// lucide cloud-upload: T3's Push and Publish.
+icon!(
+    CLOUD_UPLOAD,
+    r#"<path d="M12 13v8"/><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.24"/><path d="m8 17 4-4 4 4"/>"#
+);
+// lucide cloud-download: T3's Pull.
+icon!(
+    CLOUD_DOWNLOAD,
+    r#"<path d="M12 13v8l-4-4"/><path d="m12 21 4-4"/><path d="M4.39 15.27A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.44 8.28"/>"#
+);
+// lucide github: GitHub's pull request actions.
+icon!(
+    GITHUB,
+    r#"<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-5-4"/>"#
+);
+// lucide info.
+icon!(
+    INFO,
+    r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4m0-4h.01"/>"#
+);
+// lucide git-pull-request.
+icon!(
+    GIT_PR,
+    r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/>"#
+);
+// lucide git-pull-request-draft.
+icon!(
+    GIT_PR_DRAFT,
+    r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M18 6V5m0 6v-1M6 9v12"/>"#
+);
+// lucide git-pull-request-closed.
+icon!(
+    GIT_PR_CLOSED,
+    r#"<circle cx="6" cy="6" r="3"/><path d="M6 9v12m15-18-6 6m6 0-6-6m3 8v3"/><circle cx="18" cy="18" r="3"/>"#
+);
+// lucide git-merge.
+icon!(
+    GIT_MERGE,
+    r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>"#
+);
+// lucide file-diff: T3's Changes row.
+icon!(
+    FILE_DIFF,
+    r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M9 10h6m-3-3v6m-3 4h6"/>"#
+);
+// lucide git-branch-plus: T3's Initialize Git.
+icon!(
+    GIT_BRANCH_PLUS,
+    r#"<path d="M6 3v12"/><path d="M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M15 6a9 9 0 0 0-9 9m12 0v6m3-3h-6"/>"#
+);

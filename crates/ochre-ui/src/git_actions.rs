@@ -1,0 +1,2311 @@
+//! T3's git actions control in the thread details panel (`GitActionsControl.tsx`,
+//! `GitActionsControl.logic.ts`): the quick action split button and its menu, the Changes row,
+//! the commit dialog, the default-branch confirmation, progress and success, "Initialize Git",
+//! "Publish repository", the branch's pull request row, and the toasts these raise.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use ochre_engine::github::{PrState, PullRequest};
+use ochre_engine::source_control::{
+    ActionError, ActionProgress, ActionResult, Cta, StackedAction, StackedRequest, VcsStatus,
+};
+use rune::{Color, El, Icon, Key, TextEdit, Tx, col, el, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Spinner, TextArea, popover,
+};
+
+use crate::app::{AppState, Incoming};
+use crate::icons;
+use crate::view::glyph;
+
+/// How long a success stays in place of the quick action (T3's `GIT_ACTION_SUCCESS_VISIBLE_MS`).
+const SUCCESS_SECS: f64 = 10.0;
+/// How often local status refreshes while a thread is open.
+const LOCAL_SECS: f64 = 5.0;
+
+// ---- T3's decisions ----------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum QuickKind {
+    Run(StackedAction),
+    Pull,
+    Publish,
+    Hint,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuickAction {
+    pub(crate) label: String,
+    pub(crate) disabled: bool,
+    pub(crate) kind: QuickKind,
+    pub(crate) hint: Option<String>,
+}
+
+fn hint(label: &str, hint: &str) -> QuickAction {
+    QuickAction {
+        label: label.into(),
+        disabled: true,
+        kind: QuickKind::Hint,
+        hint: Some(hint.into()),
+    }
+}
+
+fn run(label: &str, action: StackedAction) -> QuickAction {
+    QuickAction {
+        label: label.into(),
+        disabled: false,
+        kind: QuickKind::Run(action),
+        hint: None,
+    }
+}
+
+/// T3's `resolveQuickAction`.
+pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
+    if busy {
+        return hint("Commit", "Git action in progress.");
+    }
+    let Some(st) = st else {
+        return hint("Commit", "Git status is unavailable.");
+    };
+    let has_primary_remote = st.local.has_primary_remote;
+    let is_default = st.local.is_default_ref;
+    let has_open_pr = st.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
+    let ahead = st.ahead > 0;
+    let behind = st.behind > 0;
+    let default_delta = st.ahead_of_default.unwrap_or(st.ahead) > 0;
+    if st.local.ref_name.is_none() {
+        return hint(
+            "Commit",
+            "Create and checkout a ref before pushing or opening a pull request.",
+        );
+    }
+    if st.local.has_working_tree_changes {
+        if behind || (!st.has_upstream && !has_primary_remote) {
+            return run("Commit", StackedAction::Commit);
+        }
+        if has_open_pr || is_default {
+            return run("Commit & push", StackedAction::CommitPush);
+        }
+        return run("Commit, push & PR", StackedAction::CommitPushPr);
+    }
+    if !st.has_upstream {
+        if !has_primary_remote {
+            return QuickAction {
+                label: "Publish repository".into(),
+                disabled: false,
+                kind: QuickKind::Publish,
+                hint: None,
+            };
+        }
+        if !ahead {
+            if has_open_pr {
+                return hint("Commit", "Branch is up to date. No action needed.");
+            }
+            return hint("Push", "No local commits to push.");
+        }
+        if has_open_pr || is_default {
+            return run("Push", StackedAction::Push);
+        }
+        return run("Push & create PR", StackedAction::CreatePr);
+    }
+    if ahead && behind {
+        return hint(
+            "Sync ref",
+            "Branch has diverged from upstream. Rebase/merge first.",
+        );
+    }
+    if behind {
+        return QuickAction {
+            label: "Pull".into(),
+            disabled: false,
+            kind: QuickKind::Pull,
+            hint: None,
+        };
+    }
+    if ahead {
+        if has_open_pr || is_default {
+            return run("Push", StackedAction::Push);
+        }
+        return run("Push & create PR", StackedAction::CreatePr);
+    }
+    if has_open_pr {
+        return hint("Commit", "Branch is up to date. No action needed.");
+    }
+    if default_delta && !is_default {
+        return run("Create PR", StackedAction::CreatePr);
+    }
+    hint("Commit", "Branch is up to date. No action needed.")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuId {
+    Commit,
+    Push,
+    Pr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MenuItem {
+    pub(crate) id: MenuId,
+    pub(crate) label: &'static str,
+    pub(crate) disabled: bool,
+}
+
+/// T3's `buildMenuItems`.
+pub(crate) fn menu_items(st: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
+    let Some(st) = st else {
+        return Vec::new();
+    };
+    let has_branch = st.local.ref_name.is_some();
+    let has_open_pr = st.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
+    let behind = st.behind > 0;
+    let default_delta = st.ahead_of_default.unwrap_or(st.ahead) > 0;
+    let remote = st.local.has_primary_remote;
+    let can_push_without_upstream = remote && !st.has_upstream;
+    let commit = MenuItem {
+        id: MenuId::Commit,
+        label: "Commit",
+        disabled: busy || !st.local.has_working_tree_changes,
+    };
+    if !remote {
+        return vec![commit];
+    }
+    let push = MenuItem {
+        id: MenuId::Push,
+        label: "Push",
+        disabled: !(!busy
+            && has_branch
+            && !behind
+            && st.ahead > 0
+            && (st.has_upstream || can_push_without_upstream)),
+    };
+    if has_open_pr {
+        return vec![commit, push];
+    }
+    let pr = MenuItem {
+        id: MenuId::Pr,
+        label: "Create PR",
+        disabled: !(!busy
+            && has_branch
+            && default_delta
+            && !behind
+            && (st.has_upstream || can_push_without_upstream)),
+    };
+    vec![commit, push, pr]
+}
+
+/// T3's `getMenuActionDisabledReason`.
+pub(crate) fn menu_disabled_reason(
+    item: &MenuItem,
+    st: Option<&VcsStatus>,
+    busy: bool,
+) -> Option<String> {
+    if !item.disabled {
+        return None;
+    }
+    if busy {
+        return Some("Git action in progress.".into());
+    }
+    let Some(st) = st else {
+        return Some("Git status is unavailable.".into());
+    };
+    let has_branch = st.local.ref_name.is_some();
+    let behind = st.behind > 0;
+    let remote = st.local.has_primary_remote;
+    Some(
+        match item.id {
+            MenuId::Commit if !st.local.has_working_tree_changes => {
+                "Worktree is clean. Make changes before committing."
+            }
+            MenuId::Commit => "Commit is currently unavailable.",
+            MenuId::Push if !has_branch => "Detached HEAD: check out a branch before pushing.",
+            MenuId::Push if behind => "Branch is behind upstream. Pull/rebase before pushing.",
+            MenuId::Push if !st.has_upstream && !remote => {
+                "Add an \"origin\" remote before pushing."
+            }
+            MenuId::Push if st.ahead == 0 => "No local commits to push.",
+            MenuId::Push => "Push is currently unavailable.",
+            MenuId::Pr if !has_branch => {
+                "Detached HEAD: check out a branch before creating a pull request."
+            }
+            MenuId::Pr if !st.has_upstream && !remote => {
+                "Add an \"origin\" remote before creating a pull request."
+            }
+            MenuId::Pr if st.ahead_of_default.unwrap_or(st.ahead) == 0 => {
+                "No local commits to include in a pull request."
+            }
+            MenuId::Pr if behind => {
+                "Branch is behind upstream. Pull/rebase before creating a pull request."
+            }
+            MenuId::Pr => "Create pull request is currently unavailable.",
+        }
+        .into(),
+    )
+}
+
+/// T3's `requiresDefaultBranchConfirmation`.
+fn needs_confirm(action: StackedAction, is_default: bool) -> bool {
+    is_default && action != StackedAction::Commit
+}
+
+/// T3's `resolveDefaultBranchActionDialogCopy`: title, description and continue label.
+pub(crate) fn default_branch_copy(
+    action: StackedAction,
+    branch: &str,
+    commits: bool,
+) -> (String, String, String) {
+    let pushes_only = matches!(action, StackedAction::Push | StackedAction::CommitPush);
+    match (pushes_only, commits) {
+        (true, true) => (
+            "Commit & push to default ref?".into(),
+            format!(
+                "This action will commit and push changes on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+            ),
+            format!("Commit & push to {branch}"),
+        ),
+        (true, false) => (
+            "Push to default ref?".into(),
+            format!(
+                "This action will push local commits on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+            ),
+            format!("Push to {branch}"),
+        ),
+        (false, true) => (
+            "Commit, push & create PR from default ref?".into(),
+            format!(
+                "This action will commit, push, and create a pull request on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+            ),
+            "Commit, push & create PR".into(),
+        ),
+        (false, false) => (
+            "Push & create PR from default ref?".into(),
+            format!(
+                "This action will push local commits and create a pull request on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+            ),
+            "Push & create PR".into(),
+        ),
+    }
+}
+
+/// T3's `resolveFeatureBranchUnavailableReason`.
+pub(crate) fn feature_branch_unavailable(
+    action: StackedAction,
+    branch: &str,
+    has_changes: bool,
+) -> Option<String> {
+    if !has_changes {
+        return Some(format!(
+            "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        ));
+    }
+    if matches!(action, StackedAction::Push | StackedAction::CreatePr) {
+        return Some(format!(
+            "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        ));
+    }
+    None
+}
+
+/// T3's `formatGitActionElapsed`.
+pub(crate) fn elapsed(started: f64, now: f64) -> String {
+    let s = (now - started).max(0.0).floor() as u64;
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {}s", s / 60, s % 60)
+    }
+}
+
+/// T3's `formatDiffCount`: grouped thousands.
+pub(crate) fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// T3's `classifyChangedFile` (`packages/shared/src/changedFileKind.ts`): the breakdown row a
+/// changed file counts under.
+pub(crate) fn classify(path: &str) -> &'static str {
+    let path = path.replace('\\', "/");
+    let mut segments: Vec<&str> = path.split('/').collect();
+    let name = segments.pop().unwrap_or_default();
+    let lower = name.to_lowercase();
+    let dirs: Vec<String> = segments.iter().map(|s| s.to_lowercase()).collect();
+    let in_dir = |set: &[&str]| dirs.iter().any(|d| set.contains(&d.as_str()));
+    const GENERATED_FILES: [&str; 20] = [
+        "bun.lock",
+        "bun.lockb",
+        "cargo.lock",
+        "composer.lock",
+        "deno.lock",
+        "flake.lock",
+        "gemfile.lock",
+        "go.sum",
+        "gradle.lockfile",
+        "mix.lock",
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "packages.lock.json",
+        "pipfile.lock",
+        "pnpm-lock.yaml",
+        "podfile.lock",
+        "poetry.lock",
+        "pubspec.lock",
+        "uv.lock",
+        "yarn.lock",
+    ];
+    let generated_name = lower.contains(".generated.")
+        || lower.contains(".gen.")
+        || lower.ends_with(".g.dart")
+        || lower.ends_with(".pb.go")
+        || lower.ends_with("_pb2.py")
+        || lower.ends_with("_pb2_grpc.py")
+        || lower.ends_with(".pb.cc")
+        || lower.ends_with(".pb.h")
+        || lower.ends_with(".min.js")
+        || lower.ends_with(".min.css")
+        || lower.ends_with(".js.map")
+        || lower.ends_with(".css.map");
+    if GENERATED_FILES.contains(&lower.as_str())
+        || generated_name
+        || in_dir(&["__generated__", "_generated", "generated"])
+    {
+        return "generated";
+    }
+    let ext_mid = |words: &[&str]| {
+        let parts: Vec<&str> = lower.split('.').collect();
+        parts.len() >= 3 && words.contains(&parts[parts.len() - 2])
+    };
+    let mock_prefix = [
+        "Mock", "mock", "Mocks", "mocks", "Fixture", "fixture", "Fixtures", "fixtures", "Stub",
+        "stub", "Stubs", "stubs", "Fake", "fake", "Fakes", "fakes",
+    ]
+    .iter()
+    .any(|p| {
+        name.strip_prefix(p).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.starts_with(['-', '_', '.'])
+                || rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        })
+    });
+    if lower.ends_with(".snap")
+        || ext_mid(&[
+            "mock", "mocks", "fixture", "fixtures", "stub", "stubs", "fake", "fakes",
+        ])
+        || mock_prefix
+        || in_dir(&[
+            "__fixtures__",
+            "__mocks__",
+            "__snapshots__",
+            "fakes",
+            "fixture",
+            "fixtures",
+            "mock",
+            "mocks",
+            "stubs",
+            "testdata",
+        ])
+    {
+        return "mocks";
+    }
+    let stem_suffix = |sfx: &[&str]| {
+        lower
+            .rsplit_once('.')
+            .is_some_and(|(stem, _)| sfx.iter().any(|s| stem.ends_with(s)))
+    };
+    let class_test = [
+        "java", "kt", "kts", "scala", "groovy", "cs", "php", "swift", "m",
+    ]
+    .iter()
+    .any(|ext| {
+        ["Test", "Tests", "Spec"]
+            .iter()
+            .any(|t| name.ends_with(&format!("{t}.{ext}")))
+    });
+    if ext_mid(&["test", "spec", "e2e", "eval", "stories"])
+        || stem_suffix(&["_test", "_tests", "_spec"])
+        || (lower.starts_with("test_") && lower.ends_with(".py"))
+        || lower == "conftest.py"
+        || lower.starts_with("vitest.setup.")
+        || lower.starts_with("jest.setup.")
+        || class_test
+        || in_dir(&[
+            "__tests__",
+            "__test__",
+            "cypress",
+            "e2e",
+            "evals",
+            "spec",
+            "specs",
+            "test",
+            "tests",
+        ])
+    {
+        return "tests";
+    }
+    let docs = [".md", ".mdx", ".markdown", ".rst", ".adoc", ".txt"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let not_docs = lower.ends_with(".txt")
+        && ["requirements", "constraints"]
+            .iter()
+            .any(|p| lower.starts_with(p))
+        || ["cmakelists.txt", "robots.txt", "llms.txt"].contains(&lower.as_str());
+    if docs && !not_docs {
+        return "docs";
+    }
+    "code"
+}
+
+// ---- State ---------------------------------------------------------------------------------
+
+/// An action or pull while it runs.
+pub(crate) struct Running {
+    pub(crate) pull: bool,
+    pub(crate) label: Option<String>,
+    pub(crate) output: Option<String>,
+    pub(crate) started: f64,
+    pub(crate) hook_started: Option<f64>,
+}
+
+pub(crate) struct CommitDialog {
+    pub(crate) message: TextEdit,
+    pub(crate) editing: bool,
+    pub(crate) excluded: BTreeSet<String>,
+}
+
+pub(crate) struct Confirm {
+    pub(crate) action: StackedAction,
+    pub(crate) request: StackedRequest,
+}
+
+pub(crate) struct Publish {
+    pub(crate) step: u8,
+    pub(crate) repo: TextEdit,
+    pub(crate) private: bool,
+    pub(crate) advanced: bool,
+    pub(crate) remote: TextEdit,
+    pub(crate) ssh: bool,
+    pub(crate) running: bool,
+    pub(crate) error: Option<String>,
+    /// Name with owner, page URL, pushed branch.
+    pub(crate) result: Option<(String, String, Option<String>, String)>,
+}
+
+#[derive(Default)]
+pub(crate) struct GitPanel {
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) status: Option<VcsStatus>,
+    pub(crate) remote_at: f64,
+    pub(crate) local_at: f64,
+    pub(crate) loading: bool,
+    pub(crate) running: Option<Running>,
+    pub(crate) success: Option<(String, Option<String>, f64)>,
+    pub(crate) menu: bool,
+    pub(crate) commit: Option<CommitDialog>,
+    pub(crate) confirm: Option<Confirm>,
+    pub(crate) publish: Option<Publish>,
+    pub(crate) initializing: bool,
+}
+
+/// A toast in the top-right stack (T3's sonner toasts).
+pub(crate) struct ToastItem {
+    pub(crate) id: u64,
+    pub(crate) title: String,
+    pub(crate) description: Option<String>,
+    pub(crate) error: bool,
+    pub(crate) cta: Cta,
+    /// When it leaves on its own; error toasts stay until closed.
+    pub(crate) until: Option<f64>,
+}
+
+// ---- Behavior ------------------------------------------------------------------------------
+
+impl AppState {
+    pub(crate) fn toast(
+        &mut self,
+        title: impl Into<String>,
+        description: Option<String>,
+        error: bool,
+        cta: Cta,
+    ) {
+        self.toast_seq += 1;
+        let until = (!error).then_some(self.clock + 6.0);
+        self.toasts.push(ToastItem {
+            id: self.toast_seq,
+            title: title.into(),
+            description,
+            error,
+            cta,
+            until,
+        });
+    }
+
+    fn git_folder(&self) -> Option<PathBuf> {
+        self.thread.as_ref()?;
+        self.workspace_root()
+    }
+
+    /// Loads the status for the open thread's folder (with `remote`, fetching and looking up
+    /// its pull request too).
+    pub(crate) fn refresh_git(&mut self, remote: bool) {
+        let Some(cwd) = self.git_folder() else {
+            return;
+        };
+        self.git.loading = true;
+        self.git.local_at = self.clock;
+        if remote {
+            self.git.remote_at = self.clock;
+        }
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let status = ochre.vcs_status(cwd.clone(), remote).await;
+            Incoming::GitStatus { cwd, status }
+        });
+    }
+
+    pub(crate) fn git_status_loaded(&mut self, cwd: PathBuf, status: VcsStatus) {
+        self.folder_prs
+            .insert(cwd.clone(), (self.clock, status.pr.clone()));
+        if self.git_folder().as_ref() == Some(&cwd) {
+            self.git.loading = false;
+            self.git.status = Some(status);
+        }
+    }
+
+    /// Keeps the status fresh: on a new folder at once, the remote half every Git fetch
+    /// interval, the local half every few seconds. Returns when to look again.
+    pub(crate) fn git_tick(&mut self) -> Option<f64> {
+        self.refresh_one_folder_pr();
+        let cwd = self.git_folder();
+        if cwd != self.git.cwd {
+            self.git = GitPanel {
+                cwd: cwd.clone(),
+                ..Default::default()
+            };
+            if cwd.is_some() {
+                self.refresh_git(true);
+            }
+            return None;
+        }
+        cwd.as_ref()?;
+        if let Some((_, _, until)) = &self.git.success
+            && self.clock >= *until
+        {
+            self.git.success = None;
+        }
+        self.toasts
+            .retain(|t| t.until.is_none_or(|u| self.clock < u));
+        if self.git.loading || self.git.running.is_some() {
+            return Some(self.clock + 1.0);
+        }
+        let interval = self.settings.source_control.fetch_interval_secs as f64;
+        if interval > 0.0 && self.clock - self.git.remote_at >= interval {
+            self.refresh_git(true);
+        } else if self.clock - self.git.local_at >= LOCAL_SECS {
+            self.refresh_git(false);
+        }
+        let next = [
+            Some(self.git.local_at + LOCAL_SECS),
+            self.git.success.as_ref().map(|s| s.2),
+            self.toasts.iter().filter_map(|t| t.until).reduce(f64::min),
+        ];
+        next.into_iter().flatten().reduce(f64::min)
+    }
+
+    /// Looks up the pull request of one listed thread folder that has gone stale (each one
+    /// every Git fetch interval), so the sidebar shows each thread's PR as T3's does.
+    fn refresh_one_folder_pr(&mut self) {
+        let interval = self.settings.source_control.fetch_interval_secs as f64;
+        if interval <= 0.0 || self.folder_pr_pending {
+            return;
+        }
+        let stale = self
+            .threads
+            .iter()
+            .filter(|t| !t.thread.archived)
+            .filter_map(|t| self.ochre.workspace_root(Some(&t.thread.id), None))
+            .find(|cwd| {
+                self.folder_prs
+                    .get(cwd)
+                    .is_none_or(|(at, _)| self.clock - at >= interval)
+            });
+        let Some(cwd) = stale else {
+            return;
+        };
+        self.folder_pr_pending = true;
+        self.folder_prs.insert(
+            cwd.clone(),
+            (
+                self.clock,
+                self.folder_prs.get(&cwd).and_then(|p| p.1.clone()),
+            ),
+        );
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let status = ochre.vcs_status(cwd.clone(), true).await;
+            Incoming::FolderPr { cwd, pr: status.pr }
+        });
+    }
+
+    fn busy(&self) -> bool {
+        self.git.running.is_some()
+    }
+
+    /// The quick action button.
+    pub(crate) fn run_quick(&mut self) {
+        let q = quick_action(self.git.status.as_ref(), self.busy());
+        match q.kind {
+            QuickKind::Run(action) => self.request_git_action(action, StackedRequest::default()),
+            QuickKind::Pull => self.git_pull(),
+            QuickKind::Publish => self.open_publish(),
+            QuickKind::Hint => self.toast(q.label, q.hint, false, Cta::None),
+        }
+    }
+
+    /// An action, after T3's default-branch confirmation where it asks for one.
+    pub(crate) fn request_git_action(&mut self, action: StackedAction, request: StackedRequest) {
+        let is_default = self
+            .git
+            .status
+            .as_ref()
+            .is_some_and(|s| s.local.is_default_ref);
+        if needs_confirm(action, is_default) && !request.feature_branch {
+            self.git.confirm = Some(Confirm { action, request });
+            return;
+        }
+        self.start_git_action(action, request);
+    }
+
+    fn start_git_action(&mut self, action: StackedAction, request: StackedRequest) {
+        let Some(cwd) = self.git_folder() else {
+            return;
+        };
+        self.git.menu = false;
+        self.git.success = None;
+        self.git.running = Some(Running {
+            pull: false,
+            label: None,
+            output: None,
+            started: self.clock,
+            hook_started: None,
+        });
+        let ochre = self.ochre.clone();
+        let thread = self.selected.clone();
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let message = request.commit_message.clone();
+        self.spawn_message(async move {
+            let result = ochre
+                .run_git_action(cwd, thread, action, request, move |p| {
+                    if sender.send(Incoming::GitProgress(p)).is_ok() {
+                        wake();
+                    }
+                })
+                .await;
+            Incoming::GitDone { result, message }
+        });
+    }
+
+    pub(crate) fn git_progress(&mut self, p: ActionProgress) {
+        let clock = self.clock;
+        let Some(run) = &mut self.git.running else {
+            return;
+        };
+        match p {
+            ActionProgress::Phase { label, .. } => {
+                run.label = Some(label);
+                run.started = clock;
+                run.hook_started = None;
+            }
+            ActionProgress::HookStarted { .. } => run.hook_started = Some(clock),
+            ActionProgress::HookOutput { text } => {
+                let t = text.trim();
+                if !t.is_empty() {
+                    run.output = Some(t.chars().take(500).collect());
+                }
+            }
+            ActionProgress::HookFinished { .. } | ActionProgress::Started { .. } => {}
+        }
+    }
+
+    pub(crate) fn git_done(
+        &mut self,
+        result: Result<ActionResult, ActionError>,
+        message: Option<String>,
+    ) {
+        self.git.running = None;
+        match result {
+            Ok(r) => {
+                // T3 shows the result in place of the quick action, a new PR as "Created PR".
+                let (title, description) = if r.pr_status.as_deref() == Some("created") {
+                    ("Created PR".to_owned(), None)
+                } else {
+                    (r.title, r.description)
+                };
+                self.git.success = Some((title, description, self.clock + SUCCESS_SECS));
+            }
+            Err(e) => {
+                // T3 puts a typed message back for the retry.
+                if let Some(m) = message {
+                    let mut edit = TextEdit::default();
+                    edit.replace_text(m);
+                    self.git.commit = Some(CommitDialog {
+                        message: edit,
+                        editing: false,
+                        excluded: BTreeSet::new(),
+                    });
+                }
+                self.toast("Action failed", Some(e.message), true, Cta::None);
+            }
+        }
+        self.refresh_git(true);
+    }
+
+    pub(crate) fn git_pull(&mut self) {
+        let Some(cwd) = self.git_folder() else {
+            return;
+        };
+        self.git.menu = false;
+        self.git.running = Some(Running {
+            pull: true,
+            label: None,
+            output: None,
+            started: self.clock,
+            hook_started: None,
+        });
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let result = ochre.vcs_pull(cwd).await.map_err(|e| e.to_string());
+            Incoming::GitPulled(result)
+        });
+    }
+
+    pub(crate) fn git_pulled(&mut self, result: Result<ochre_engine::git::PullOutcome, String>) {
+        self.git.running = None;
+        match result {
+            Ok(p) => {
+                let (title, description) = if p.pulled {
+                    (
+                        "Pulled",
+                        match &p.upstream {
+                            Some(u) => format!("Updated {} from {u}", p.ref_name),
+                            None => format!("Updated {} from upstream", p.ref_name),
+                        },
+                    )
+                } else {
+                    (
+                        "Already up to date",
+                        format!("{} is already synchronized.", p.ref_name),
+                    )
+                };
+                self.toast(title, Some(description), false, Cta::None);
+            }
+            Err(e) => self.toast("Pull failed", Some(e), true, Cta::None),
+        }
+        self.refresh_git(true);
+    }
+
+    pub(crate) fn git_init(&mut self) {
+        let Some(cwd) = self.git_folder() else {
+            return;
+        };
+        self.git.initializing = true;
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            Incoming::GitInit(ochre.vcs_init(cwd).await.map_err(|e| e.to_string()))
+        });
+    }
+
+    pub(crate) fn git_initialized(&mut self, result: Result<(), String>) {
+        self.git.initializing = false;
+        if let Err(e) = result {
+            self.toast("Git initialization failed", Some(e), true, Cta::None);
+        }
+        self.sync_refs(true);
+        self.refresh_git(true);
+    }
+
+    pub(crate) fn open_commit_dialog(&mut self, tx: &mut Tx) {
+        self.git.menu = false;
+        self.git.commit = Some(CommitDialog {
+            message: TextEdit::default(),
+            editing: false,
+            excluded: BTreeSet::new(),
+        });
+        tx.focus_when_shown("git-commit-message", false);
+    }
+
+    /// The dialog's Commit or "Commit on new branch".
+    pub(crate) fn submit_commit(&mut self, feature_branch: bool) {
+        let Some(dialog) = self.git.commit.take() else {
+            return;
+        };
+        let files = self.git.status.as_ref().map(|s| &s.local.files);
+        let selected: Option<Vec<String>> = (!dialog.excluded.is_empty()).then(|| {
+            files
+                .map(|f| {
+                    f.iter()
+                        .filter(|f| !dialog.excluded.contains(&f.path))
+                        .map(|f| f.path.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        let message = dialog.message.text.trim().to_owned();
+        self.start_git_action(
+            StackedAction::Commit,
+            StackedRequest {
+                commit_message: (!message.is_empty()).then_some(message),
+                feature_branch,
+                files: selected,
+            },
+        );
+    }
+
+    pub(crate) fn confirm_default(&mut self, feature_branch: bool) {
+        let Some(c) = self.git.confirm.take() else {
+            return;
+        };
+        let mut request = c.request;
+        request.feature_branch = feature_branch;
+        self.start_git_action(c.action, request);
+    }
+
+    pub(crate) fn run_cta(&mut self, cta: &Cta, tx: &mut Tx) {
+        match cta {
+            Cta::OpenPr { url, .. } => {
+                let _ = tx.open_url(url);
+            }
+            Cta::RunAction { action, .. } => {
+                self.request_git_action(*action, StackedRequest::default())
+            }
+            Cta::None => {}
+        }
+    }
+
+    pub(crate) fn open_publish(&mut self) {
+        self.git.menu = false;
+        let mut remote = TextEdit::default();
+        remote.replace_text("origin");
+        self.git.publish = Some(Publish {
+            step: 0,
+            repo: TextEdit::default(),
+            private: true,
+            advanced: false,
+            remote,
+            ssh: true,
+            running: false,
+            error: None,
+            result: None,
+        });
+        let Some(cwd) = self.git_folder() else {
+            return;
+        };
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let login = ochre.github_login(cwd).await;
+            Incoming::GitLogin(login)
+        });
+    }
+
+    pub(crate) fn github_login_loaded(&mut self, login: Option<String>) {
+        let folder = self
+            .git_folder()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        if let (Some(p), Some(login)) = (&mut self.git.publish, login)
+            && p.repo.text.is_empty()
+        {
+            p.repo.replace_text(format!("{login}/{folder}"));
+        }
+    }
+
+    pub(crate) fn publish_repository(&mut self) {
+        let Some(cwd) = self.git_folder() else {
+            return;
+        };
+        let Some(p) = &mut self.git.publish else {
+            return;
+        };
+        let Some((owner, name)) = p.repo.text.trim().split_once('/') else {
+            return;
+        };
+        let (owner, name) = (owner.trim().to_owned(), name.trim().to_owned());
+        let remote = Some(p.remote.text.trim().to_owned())
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| "origin".into());
+        let (private, ssh) = (p.private, p.ssh);
+        p.running = true;
+        p.error = None;
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let result = ochre
+                .vcs_publish(cwd, owner, name, private, remote.clone(), ssh)
+                .await
+                .map(|(repo, pushed)| (repo.name_with_owner, repo.url, pushed, remote))
+                .map_err(|e| e.to_string());
+            Incoming::GitPublished(result)
+        });
+    }
+
+    pub(crate) fn published(
+        &mut self,
+        result: Result<(String, String, Option<String>, String), String>,
+    ) {
+        if let Some(p) = &mut self.git.publish {
+            p.running = false;
+            match result {
+                Ok(r) => {
+                    p.result = Some(r);
+                    p.step = 2;
+                }
+                Err(e) => p.error = Some(e),
+            }
+        }
+        self.refresh_git(true);
+    }
+}
+
+// ---- View ----------------------------------------------------------------------------------
+
+fn quick_icon(q: &QuickAction) -> &'static Icon {
+    match &q.kind {
+        QuickKind::Run(StackedAction::Commit) => &icons::GIT_COMMIT,
+        QuickKind::Run(StackedAction::Push | StackedAction::CommitPush) | QuickKind::Publish => {
+            &icons::CLOUD_UPLOAD
+        }
+        QuickKind::Run(StackedAction::CreatePr | StackedAction::CommitPushPr) => &icons::GITHUB,
+        QuickKind::Pull => &icons::CLOUD_DOWNLOAD,
+        QuickKind::Hint => &icons::INFO,
+    }
+}
+
+pub(crate) fn pr_glyph(pr: &PullRequest) -> (&'static Icon, Color) {
+    pr_icon(pr)
+}
+
+/// "PR #n - Open": T3's sidebar status lead.
+pub(crate) fn pr_lead(pr: &PullRequest) -> String {
+    format!("PR #{} - {}", pr.number, state_word(pr))
+}
+
+fn pr_icon(pr: &PullRequest) -> (&'static Icon, Color) {
+    match (pr.state, pr.is_draft) {
+        (PrState::Open, true) => (&icons::GIT_PR_DRAFT, crate::theme::color("#a1a1aa")),
+        (PrState::Open, false) => (&icons::GIT_PR, crate::theme::color("#6ee7b7")),
+        (PrState::Closed, _) => (&icons::GIT_PR_CLOSED, crate::theme::color("#fca5a5")),
+        (PrState::Merged, _) => (&icons::GIT_MERGE, crate::theme::color("#c4b5fd")),
+    }
+}
+
+fn state_word(pr: &PullRequest) -> &'static str {
+    match (pr.state, pr.is_draft) {
+        (PrState::Open, true) => "Draft",
+        (PrState::Open, false) => "Open",
+        (PrState::Closed, _) => "Closed",
+        (PrState::Merged, _) => "Merged",
+    }
+}
+
+/// The sidebar's PR glyph tooltip lead: "PR #n - Open".
+pub(crate) fn pr_tooltip(pr: &PullRequest) -> String {
+    format!("PR #{} - {} | {}", pr.number, state_word(pr), pr.title)
+}
+
+fn panel_row(key: &'static str) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(8.0)
+}
+
+fn row_label(t: String, color: Color, kit: &Kit) -> El {
+    text(t)
+        .font(kit.ty.ui_medium)
+        .color(color)
+        .truncate()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+}
+
+/// The version control rows under the branch: the branch's pull request, the actions control
+/// and the Changes row; "Initialize Git" outside a repository.
+pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
+    state.thread.as_ref()?;
+    let st = state.git.status.as_ref();
+    let hover = kit.c.text_base.alpha(0.08);
+    if st.is_some_and(|s| !s.is_repo) || !state.is_git_folder() {
+        return Some(
+            panel_row("git-init")
+                .role("button")
+                .label("Initialize Git")
+                .focusable(true)
+                .hover(hover)
+                .opacity(if state.git.initializing { 0.64 } else { 1.0 })
+                .on_press(|state: &mut AppState| {
+                    if !state.git.initializing {
+                        state.git_init();
+                    }
+                })
+                .child(glyph(&icons::GIT_BRANCH_PLUS, 16.0, kit.c.text_muted))
+                .child(row_label(
+                    if state.git.initializing {
+                        "Initializing..."
+                    } else {
+                        "Initialize Git"
+                    }
+                    .into(),
+                    kit.c.text_base.alpha(0.8),
+                    kit,
+                )),
+        );
+    }
+    let st = st?;
+    // T3 keeps the control quiet for a thread with no work yet.
+    let quiet = state.thread.as_ref().is_some_and(|t| t.turns.is_empty())
+        && !st.local.has_working_tree_changes;
+    let mut rows = col().key("git-rows").w_full();
+    if let Some(pr) = &st.pr {
+        let (icon, color) = pr_icon(pr);
+        let url = pr.url.clone();
+        rows = rows.child(
+            panel_row("git-pr")
+                .role("link")
+                .label(format!(
+                    "Pull request #{}, {}: {}",
+                    pr.number,
+                    state_word(pr),
+                    pr.title
+                ))
+                .help(format!(
+                    "{}  #{}\n{}\n{} ← {}",
+                    pr.title,
+                    pr.number,
+                    state_word(pr),
+                    pr.base_ref,
+                    pr.head_ref
+                ))
+                .focusable(true)
+                .hover(hover)
+                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                    let _ = tx.open_url(&url);
+                })
+                .child(glyph(icon, 16.0, color))
+                .child(row_label(
+                    format!("#{}: {}", pr.number, pr.title),
+                    kit.c.text_base.alpha(0.8),
+                    kit,
+                )),
+        );
+    }
+    if quiet {
+        return Some(rows);
+    }
+    rows = rows.child(control(state, st, kit));
+    if let Some(changes) = &st.changes {
+        let base = match &changes.base_ref {
+            Some(b) => format!("vs {b}"),
+            None => "Uncommitted".into(),
+        };
+        let mut breakdown = String::new();
+        let mut totals: Vec<(&str, u64, u64)> = ["code", "tests", "mocks", "generated", "docs"]
+            .iter()
+            .map(|k| (*k, 0, 0))
+            .collect();
+        for f in &changes.files {
+            let k = classify(&f.path);
+            if let Some(t) = totals.iter_mut().find(|t| t.0 == k) {
+                t.1 += f.insertions;
+                t.2 += f.deletions;
+            }
+        }
+        for (k, a, d) in &totals {
+            if a + d > 0 {
+                let label = match *k {
+                    "code" => "Code",
+                    "tests" => "Tests",
+                    "mocks" => "Mocks",
+                    "generated" => "Generated",
+                    _ => "Docs",
+                };
+                breakdown.push_str(&format!("{label:<10} +{:<6} -{}\n", count(*a), count(*d)));
+            }
+        }
+        if changes.insertions + changes.deletions > 0 {
+            breakdown.push_str(&format!(
+                "{:<10} +{:<6} -{}",
+                "Total",
+                count(changes.insertions),
+                count(changes.deletions)
+            ));
+        }
+        let colored = |n: u64, c: Color| if n > 0 { c } else { kit.c.text_muted };
+        rows = rows.child(
+            panel_row("git-changes")
+                .role("button")
+                .label(format!("Changes {base}"))
+                .help(if breakdown.is_empty() {
+                    base.clone()
+                } else {
+                    breakdown
+                })
+                .focusable(true)
+                .hover(hover)
+                .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_diff_panel(tx))
+                .child(glyph(&icons::FILE_DIFF, 16.0, kit.c.text_muted))
+                .child(
+                    text("Changes")
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base.alpha(0.8)),
+                )
+                .child(
+                    text(base)
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_muted)
+                        .truncate()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(
+                    text(format!("+{}", count(changes.insertions)))
+                        .font(kit.ty.mono)
+                        .color(colored(changes.insertions, kit.c.success.fg)),
+                )
+                .child(
+                    text(format!("-{}", count(changes.deletions)))
+                        .font(kit.ty.mono)
+                        .color(colored(changes.deletions, kit.c.danger.fg)),
+                ),
+        );
+    }
+    Some(rows)
+}
+
+/// The split button: the quick action (or progress, or the last success) and the menu chevron.
+fn control(state: &AppState, st: &VcsStatus, kit: &Kit) -> El {
+    let hover = kit.c.text_base.alpha(0.08);
+    let busy = state.git.running.is_some();
+    let q = quick_action(Some(st), busy);
+    let primary = if let Some(run) = &state.git.running {
+        let status = run.label.clone().unwrap_or_else(|| {
+            if run.pull {
+                "Pulling latest changes...".into()
+            } else {
+                "Starting source control action...".into()
+            }
+        });
+        let started = if run.pull {
+            run.started
+        } else {
+            run.hook_started.unwrap_or(run.started)
+        };
+        col()
+            .key("git-progress")
+            .role("status")
+            .label(status.clone())
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .px(10.0)
+            .py(6.0)
+            .gap(2.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(Spinner::new().size(14.0).color(kit.c.text_muted).build(kit))
+                    .child(row_label(status, kit.c.text_base.alpha(0.8), kit))
+                    .child(
+                        text(elapsed(started, state.clock))
+                            .font(kit.ty.small)
+                            .color(kit.c.text_muted),
+                    ),
+            )
+            .children(run.output.clone().filter(|_| !run.pull).map(|o| {
+                text(o.clone())
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .help(o)
+                    .truncate()
+                    .w_full()
+                    .pl(26.0)
+            }))
+    } else if let Some((title, description, _)) = &state.git.success {
+        col()
+            .key("git-success")
+            .role("status")
+            .label(title.clone())
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .px(10.0)
+            .py(6.0)
+            .gap(2.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(glyph(&icons::CHECK, 16.0, kit.c.success.fg))
+                    .child(row_label(title.clone(), kit.c.text_base.alpha(0.8), kit)),
+            )
+            .children(description.clone().map(|d| {
+                text(d.clone())
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .help(d)
+                    .truncate()
+                    .w_full()
+                    .pl(26.0)
+            }))
+    } else {
+        let disabled = q.disabled;
+        let reason = q.hint.clone().filter(|_| disabled);
+        row()
+            .key("git-quick")
+            .role("button")
+            .label(q.label.clone())
+            .help(reason.unwrap_or_else(|| q.label.clone()))
+            .focusable(true)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h(32.0)
+            .px(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(8.0)
+            .hover(hover)
+            .on_press(|state: &mut AppState| state.run_quick())
+            .child(glyph(quick_icon(&q), 16.0, kit.c.text_muted))
+            .child(row_label(
+                q.label.clone(),
+                if disabled {
+                    kit.c.text_muted
+                } else {
+                    kit.c.text_base.alpha(0.8)
+                },
+                kit,
+            ))
+    };
+    let menu_items = menu_items(Some(st), busy);
+    let usable = st.local.ref_name.is_some() && st.behind > 0
+        || menu_items.iter().any(|i| !i.disabled)
+        || !st.local.has_primary_remote;
+    let open = state.git.menu;
+    let mut group = row()
+        .key("git-actions")
+        .role("group")
+        .label("Git actions")
+        .w_full()
+        .radius(8.0)
+        .fill(if open || busy {
+            hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(primary);
+    if !busy {
+        group = group.child(
+            el().key("git-menu-trigger")
+                .role("button")
+                .label("Git action options")
+                .help("Git action options")
+                .focusable(usable)
+                .size(32.0, 32.0)
+                .center()
+                .radius(8.0)
+                .fill(if open { hover } else { Color::TRANSPARENT })
+                .hover(hover)
+                .opacity(if usable { 1.0 } else { 0.5 })
+                .on_press(move |state: &mut AppState| {
+                    if usable {
+                        state.git.menu = !state.git.menu;
+                        if state.git.menu {
+                            state.refresh_git(true);
+                        }
+                    }
+                })
+                .child(glyph(&icons::CHEVRON_DOWN, 16.0, kit.c.text_muted)),
+        );
+    }
+    group
+}
+
+fn menu(state: &AppState, kit: &Kit) -> El {
+    let st = state.git.status.as_ref();
+    let busy = state.git.running.is_some();
+    let mut list = col().key("git-menu").w(268.0).padding(4.0).gap(1.0);
+    for item in menu_items(st, busy) {
+        let icon: &'static Icon = match item.id {
+            MenuId::Commit => &icons::GIT_COMMIT,
+            MenuId::Push => &icons::CLOUD_UPLOAD,
+            MenuId::Pr => &icons::GITHUB,
+        };
+        let reason = menu_disabled_reason(&item, st, busy);
+        let id = item.id;
+        list = list.child(
+            row()
+                .key(match id {
+                    MenuId::Commit => "git-menu-commit",
+                    MenuId::Push => "git-menu-push",
+                    MenuId::Pr => "git-menu-pr",
+                })
+                .role("menuitem")
+                .label(item.label)
+                .help(reason.unwrap_or_default())
+                .w_full()
+                .h(32.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.sm)
+                .hover(if item.disabled {
+                    Color::TRANSPARENT
+                } else {
+                    kit.c.text_base.alpha(0.09)
+                })
+                .focusable(!item.disabled)
+                .opacity(if item.disabled { 0.5 } else { 1.0 })
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    if item.disabled {
+                        return;
+                    }
+                    match id {
+                        MenuId::Commit => state.open_commit_dialog(tx),
+                        MenuId::Push => {
+                            state.request_git_action(StackedAction::Push, StackedRequest::default())
+                        }
+                        MenuId::Pr => state
+                            .request_git_action(StackedAction::CreatePr, StackedRequest::default()),
+                    }
+                })
+                .child(glyph(icon, 16.0, kit.c.text_muted))
+                .child(text(item.label).font(kit.ty.ui).color(kit.c.text_base)),
+        );
+    }
+    if st.is_some_and(|s| !s.local.has_primary_remote) {
+        list = list.child(
+            row()
+                .key("git-menu-publish")
+                .role("menuitem")
+                .label("Publish repository...")
+                .w_full()
+                .h(32.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(kit.radius.sm)
+                .hover(kit.c.text_base.alpha(0.09))
+                .focusable(true)
+                .on_press(|state: &mut AppState| state.open_publish())
+                .child(glyph(&icons::CLOUD_UPLOAD, 16.0, kit.c.text_muted))
+                .child(
+                    text("Publish repository...")
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_base),
+                ),
+        );
+    }
+    let notice = |t: &str, c: Color| {
+        text(t.to_owned())
+            .font(kit.ty.small)
+            .color(c)
+            .wrap()
+            .w_full()
+            .px(8.0)
+            .py(6.0)
+    };
+    if let Some(st) = st {
+        if st.local.ref_name.is_none() {
+            list = list.child(notice(
+                "Detached HEAD: create and check out a branch to enable push and pull request actions.",
+                kit.c.warning.fg,
+            ));
+        } else if st.behind > 0 {
+            list = list.child(notice(
+                "Behind upstream. Pull/rebase first.",
+                kit.c.warning.fg,
+            ));
+        }
+    }
+    list
+}
+
+/// The menu, dialogs and toasts, in the overlay layer.
+pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    if state.git.menu {
+        overlays.push(
+            el().key("git-menu-dismiss")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .on_press(|state: &mut AppState| state.git.menu = false)
+                .a11y_hidden(),
+        );
+        overlays.push(popover::anchored(
+            kit,
+            popover::raised(kit, menu(state, kit), kit.radius.lg),
+            "git-actions",
+            Placement::BottomStart,
+            4.0,
+        ));
+    }
+    commit_dialog(state, kit, overlays);
+    confirm_dialog(state, kit, overlays);
+    publish_dialog(state, kit, overlays);
+    toasts(state, kit, overlays);
+}
+
+fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(dialog) = &state.git.commit else {
+        return;
+    };
+    let st = state.git.status.as_ref();
+    let files = st.map(|s| s.local.files.clone()).unwrap_or_default();
+    let selected: Vec<_> = files
+        .iter()
+        .filter(|f| !dialog.excluded.contains(&f.path))
+        .collect();
+    let folder = state
+        .git_folder()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    let branch = st
+        .and_then(|s| s.local.ref_name.clone())
+        .unwrap_or_else(|| "(detached HEAD)".into());
+    let is_default = st.is_some_and(|s| s.local.is_default_ref);
+    let close = |state: &mut AppState| state.git.commit = None;
+    let fact = |label: &str, value: El| {
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(
+                text(label.to_owned())
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .w(64.0),
+            )
+            .child(value)
+    };
+    let mut file_list = col()
+        .key("git-commit-files")
+        .w_full()
+        .max_h(200.0)
+        .scroll(rune::ScrollSpec::default());
+    if files.is_empty() {
+        file_list = file_list.child(text("none").font(kit.ty.small).color(kit.c.text_muted));
+    }
+    for f in &files {
+        let excluded = dialog.excluded.contains(&f.path);
+        let path = f.path.clone();
+        let toggle_path = f.path.clone();
+        let mut r = row()
+            .key(format!("git-commit-file-{}", f.path))
+            .w_full()
+            .h(26.0)
+            .gap(8.0)
+            .center_y()
+            .px(4.0)
+            .radius(6.0);
+        if dialog.editing {
+            r = r.child(
+                el().role("checkbox")
+                    .label(format!("Include {}", f.path))
+                    .checked(!excluded)
+                    .focusable(true)
+                    .size(14.0, 14.0)
+                    .radius(3.0)
+                    .border(1.0, kit.c.border_muted)
+                    .fill(if excluded {
+                        Color::TRANSPARENT
+                    } else {
+                        kit.c.text_accent
+                    })
+                    .on_press(move |state: &mut AppState| {
+                        if let Some(d) = &mut state.git.commit
+                            && !d.excluded.remove(&toggle_path)
+                        {
+                            d.excluded.insert(toggle_path.clone());
+                        }
+                    }),
+            );
+        }
+        r = r
+            .child(
+                text(f.path.clone())
+                    .font(kit.ty.small)
+                    .color(if excluded {
+                        kit.c.text_muted
+                    } else {
+                        kit.c.text_base
+                    })
+                    .truncate()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .children(if excluded {
+                vec![text("Excluded").font(kit.ty.small).color(kit.c.text_muted)]
+            } else {
+                vec![
+                    text(format!("+{}", count(f.insertions)))
+                        .font(kit.ty.mono)
+                        .color(kit.c.success.fg),
+                    text("/").font(kit.ty.mono).color(kit.c.text_muted),
+                    text(format!("-{}", count(f.deletions)))
+                        .font(kit.ty.mono)
+                        .color(kit.c.danger.fg),
+                ]
+            });
+        let _ = path;
+        file_list = file_list.child(r);
+    }
+    let (ins, del) = selected
+        .iter()
+        .fold((0, 0), |(i, d), f| (i + f.insertions, d + f.deletions));
+    let files_title = if selected.len() == files.len() {
+        "Files".to_owned()
+    } else {
+        format!("Files ({} of {})", selected.len(), files.len())
+    };
+    let all = dialog.excluded.is_empty();
+    let none_selected = selected.is_empty();
+    let header = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .children(dialog.editing.then(|| {
+            el().key("git-commit-all")
+                .role("checkbox")
+                .label("Include all files")
+                .checked(all)
+                .focusable(true)
+                .size(14.0, 14.0)
+                .radius(3.0)
+                .border(1.0, kit.c.border_muted)
+                .fill(if all {
+                    kit.c.text_accent
+                } else {
+                    Color::TRANSPARENT
+                })
+                .on_press(|state: &mut AppState| {
+                    let files: Vec<String> = state
+                        .git
+                        .status
+                        .as_ref()
+                        .map(|s| s.local.files.iter().map(|f| f.path.clone()).collect())
+                        .unwrap_or_default();
+                    if let Some(d) = &mut state.git.commit {
+                        if d.excluded.is_empty() {
+                            d.excluded = files.into_iter().collect();
+                        } else {
+                            d.excluded.clear();
+                        }
+                    }
+                })
+        }))
+        .child(
+            text(files_title)
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_base)
+                .grow(1.0),
+        )
+        .child(
+            Button::new(if dialog.editing { "Done" } else { "Edit" })
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(|state: &mut AppState| {
+                    if let Some(d) = &mut state.git.commit {
+                        d.editing = !d.editing;
+                    }
+                })
+                .build(kit)
+                .key("git-commit-edit"),
+        );
+    let card = col()
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_muted)
+        .child(fact(
+            "Folder",
+            text(folder).font(kit.ty.small).color(kit.c.text_base),
+        ))
+        .child(fact(
+            "Branch",
+            row()
+                .gap(6.0)
+                .child(text(branch).font(kit.ty.small).color(kit.c.text_base))
+                .children(is_default.then(|| {
+                    text("Default branch")
+                        .font(kit.ty.small)
+                        .color(kit.c.warning.fg)
+                })),
+        ))
+        .child(header)
+        .child(file_list)
+        .child(
+            row()
+                .gap(6.0)
+                .child(
+                    text(format!("+{}", count(ins)))
+                        .font(kit.ty.mono)
+                        .color(kit.c.success.fg),
+                )
+                .child(
+                    text(format!("-{}", count(del)))
+                        .font(kit.ty.mono)
+                        .color(kit.c.danger.fg),
+                ),
+        );
+    let body = col()
+        .w_full()
+        .px(16.0)
+        .gap(12.0)
+        .child(card)
+        .child(
+            text("Commit message (optional)")
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_base),
+        )
+        .child(
+            TextArea::new(&dialog.message)
+                .label("Commit message (optional)")
+                .placeholder("Leave empty to auto-generate")
+                .width(None)
+                .auto_grow(3, 8)
+                .on_edit(|state: &mut AppState| {
+                    &mut state
+                        .git
+                        .commit
+                        .get_or_insert_with(|| CommitDialog {
+                            message: TextEdit::default(),
+                            editing: false,
+                            excluded: BTreeSet::new(),
+                        })
+                        .message
+                })
+                .on_key(|state: &mut AppState, event, _tx: &mut Tx| {
+                    if event.key == Key::Escape {
+                        state.git.commit = None;
+                        return true;
+                    }
+                    false
+                })
+                .build(kit)
+                .key("git-commit-message"),
+        );
+    let can_feature = st.is_some_and(|s| s.local.ref_name.is_some());
+    let footer = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .center_y()
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .on_press(close)
+                .build(kit),
+        )
+        .child(
+            Button::new("Commit on new branch")
+                .variant(ButtonVariant::Outline)
+                .disabled(!can_feature || none_selected)
+                .on_press(|state: &mut AppState| state.submit_commit(true))
+                .build(kit)
+                .key("git-commit-new-branch"),
+        )
+        .child(
+            Button::new("Commit")
+                .disabled(none_selected)
+                .on_press(|state: &mut AppState| state.submit_commit(false))
+                .build(kit)
+                .key("git-commit-submit"),
+        );
+    Dialog::new("git-commit", "Commit changes")
+        .description(
+            "Review and confirm your commit. Leave the message blank to auto-generate one.",
+        )
+        .width(480.0)
+        .fit()
+        .open(true)
+        .on_close(close)
+        .child(body)
+        .child(footer)
+        .build(kit, overlays);
+}
+
+fn confirm_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(c) = &state.git.confirm else {
+        return;
+    };
+    let st = state.git.status.as_ref();
+    let branch = st
+        .and_then(|s| s.local.ref_name.clone())
+        .unwrap_or_default();
+    let commits =
+        c.action.commits_changes() && st.is_some_and(|s| s.local.has_working_tree_changes);
+    let (title, description, continue_label) = default_branch_copy(c.action, &branch, commits);
+    let unavailable = feature_branch_unavailable(
+        c.action,
+        &branch,
+        st.is_some_and(|s| s.local.has_working_tree_changes),
+    );
+    let close = |state: &mut AppState| state.git.confirm = None;
+    let footer = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .child(
+            Button::new("Abort")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close)
+                .build(kit),
+        )
+        .child(el().grow(1.0))
+        .child(
+            Button::new(continue_label)
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.confirm_default(false))
+                .build(kit)
+                .key("git-confirm-continue"),
+        )
+        .child(
+            Button::new("Check out feature branch & continue")
+                .disabled(unavailable.is_some())
+                .help(unavailable.unwrap_or_default())
+                .on_press(|state: &mut AppState| state.confirm_default(true))
+                .build(kit)
+                .key("git-confirm-feature"),
+        );
+    Dialog::new("git-confirm", title)
+        .description(description)
+        .width(520.0)
+        .fit()
+        .open(true)
+        .on_close(close)
+        .child(footer)
+        .build(kit, overlays);
+}
+
+fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(p) = &state.git.publish else {
+        return;
+    };
+    let close = |state: &mut AppState| state.git.publish = None;
+    let steps = ["Provider", "Repository", "Summary"];
+    let stepper = row()
+        .w_full()
+        .px(16.0)
+        .gap(12.0)
+        .children(steps.iter().enumerate().map(|(i, s)| {
+            text(format!("{}. {s}", i + 1))
+                .font(kit.ty.small_medium)
+                .color(if i as u8 == p.step {
+                    kit.c.text_base
+                } else {
+                    kit.c.text_muted
+                })
+        }));
+    let body = match p.step {
+        0 => col().w_full().px(16.0).gap(8.0).child(
+            row()
+                .key("git-publish-github")
+                .role("radio")
+                .label("GitHub")
+                .checked(true)
+                .w_full()
+                .padding(12.0)
+                .gap(10.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .border(1.0, kit.c.text_accent)
+                .child(glyph(&icons::GITHUB, 18.0, kit.c.text_base))
+                .child(text("GitHub").font(kit.ty.ui_medium).color(kit.c.text_base)),
+        ),
+        1 => {
+            let card = |key: &'static str,
+                        label: &'static str,
+                        desc: &'static str,
+                        on: bool,
+                        private: bool| {
+                col()
+                    .key(key)
+                    .role("radio")
+                    .label(label)
+                    .checked(on)
+                    .focusable(true)
+                    .grow(1.0)
+                    .padding(12.0)
+                    .gap(2.0)
+                    .radius(kit.radius.md)
+                    .border(
+                        1.0,
+                        if on {
+                            kit.c.text_accent
+                        } else {
+                            kit.c.border_muted
+                        },
+                    )
+                    .on_press(move |state: &mut AppState| {
+                        if let Some(p) = &mut state.git.publish {
+                            p.private = private;
+                        }
+                    })
+                    .child(text(label).font(kit.ty.ui_medium).color(kit.c.text_base))
+                    .child(text(desc).font(kit.ty.small).color(kit.c.text_muted))
+            };
+            let mut c = col()
+                .w_full()
+                .px(16.0)
+                .gap(10.0)
+                .child(
+                    text("Repository")
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    rune_kit::TextInput::new(&p.repo)
+                        .label("Repository")
+                        .placeholder("owner/repository")
+                        .width(None)
+                        .on_edit(|state: &mut AppState| {
+                            &mut state.git.publish.as_mut().expect("publish").repo
+                        })
+                        .build(kit)
+                        .key("git-publish-repo"),
+                )
+                .child(
+                    text("github.com")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .child(
+                    text("Visibility")
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(card(
+                            "git-publish-private",
+                            "Private",
+                            "Only invited people",
+                            p.private,
+                            true,
+                        ))
+                        .child(card(
+                            "git-publish-public",
+                            "Public",
+                            "Anyone on the web",
+                            !p.private,
+                            false,
+                        )),
+                )
+                .child(
+                    row()
+                        .key("git-publish-advanced")
+                        .role("button")
+                        .label("Advanced")
+                        .focusable(true)
+                        .gap(6.0)
+                        .center_y()
+                        .on_press(|state: &mut AppState| {
+                            if let Some(p) = &mut state.git.publish {
+                                p.advanced = !p.advanced;
+                            }
+                        })
+                        .child(glyph(
+                            if p.advanced {
+                                &icons::CHEVRON_DOWN
+                            } else {
+                                &icons::CHEVRON_RIGHT
+                            },
+                            14.0,
+                            kit.c.text_muted,
+                        ))
+                        .child(
+                            text("Advanced")
+                                .font(kit.ty.small_medium)
+                                .color(kit.c.text_muted),
+                        ),
+                );
+            if p.advanced {
+                let proto = |label: &'static str, ssh: bool| {
+                    let on = p.ssh == ssh;
+                    row()
+                        .key(if ssh {
+                            "git-publish-ssh"
+                        } else {
+                            "git-publish-https"
+                        })
+                        .role("radio")
+                        .label(label)
+                        .checked(on)
+                        .focusable(true)
+                        .px(10.0)
+                        .h(28.0)
+                        .center_y()
+                        .radius(kit.radius.sm)
+                        .fill(if on {
+                            kit.c.layer_03
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .on_press(move |state: &mut AppState| {
+                            if let Some(p) = &mut state.git.publish {
+                                p.ssh = ssh;
+                            }
+                        })
+                        .child(text(label).font(kit.ty.small).color(kit.c.text_base))
+                };
+                c = c
+                    .child(
+                        text("Remote")
+                            .font(kit.ty.small_medium)
+                            .color(kit.c.text_base),
+                    )
+                    .child(
+                        rune_kit::TextInput::new(&p.remote)
+                            .label("Remote")
+                            .placeholder("origin")
+                            .width(None)
+                            .on_edit(|state: &mut AppState| {
+                                &mut state.git.publish.as_mut().expect("publish").remote
+                            })
+                            .build(kit)
+                            .key("git-publish-remote"),
+                    )
+                    .child(
+                        text("Protocol")
+                            .font(kit.ty.small_medium)
+                            .color(kit.c.text_base),
+                    )
+                    .child(
+                        row()
+                            .gap(4.0)
+                            .child(proto("SSH", true))
+                            .child(proto("HTTPS", false)),
+                    );
+            }
+            if p.running {
+                c = c.child(
+                    text("Publishing repository to GitHub...")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                );
+            }
+            if let Some(e) = &p.error {
+                c = c.child(
+                    col()
+                        .key("git-publish-error")
+                        .role("alert")
+                        .w_full()
+                        .padding(10.0)
+                        .radius(kit.radius.md)
+                        .fill(kit.c.danger.bg)
+                        .child(
+                            text("Publish failed")
+                                .font(kit.ty.small_medium)
+                                .color(kit.c.danger.fg),
+                        )
+                        .child(
+                            text(e.clone())
+                                .font(kit.ty.small)
+                                .color(kit.c.danger.fg)
+                                .wrap(),
+                        ),
+                );
+            }
+            c
+        }
+        _ => match &p.result {
+            Some((name, url, pushed, remote)) => {
+                let url = url.clone();
+                col()
+                    .w_full()
+                    .px(16.0)
+                    .gap(8.0)
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(glyph(&icons::CHECK, 18.0, kit.c.success.fg))
+                            .child(
+                                text(if pushed.is_some() { "Repository published" } else { "Repository created" })
+                                    .font(kit.ty.ui_medium)
+                                    .color(kit.c.text_base),
+                            ),
+                    )
+                    .child(
+                        text(match pushed {
+                            Some(b) => format!("{b} is now live on GitHub."),
+                            None => format!("Remote \"{remote}\" is set up. Make a commit and push it to share your code."),
+                        })
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .wrap(),
+                    )
+                    .child(text(name.clone()).font(kit.ty.mono).color(kit.c.text_base))
+                    .child(
+                        Button::new("Open on GitHub")
+                            .variant(ButtonVariant::Outline)
+                            .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                                let _ = tx.open_url(&url);
+                            })
+                            .build(kit),
+                    )
+            }
+            None => col().px(16.0).child(
+                text("Publish result unavailable.")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            ),
+        },
+    };
+    let valid = p
+        .repo
+        .text
+        .trim()
+        .split_once('/')
+        .is_some_and(|(o, n)| !o.trim().is_empty() && !n.trim().is_empty());
+    let mut footer = row().w_full().padding(16.0).gap(8.0).center_y();
+    match p.step {
+        0 => {
+            footer = footer
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(close)
+                        .build(kit),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    Button::new("Next")
+                        .on_press(|state: &mut AppState| {
+                            if let Some(p) = &mut state.git.publish {
+                                p.step = 1;
+                            }
+                        })
+                        .build(kit)
+                        .key("git-publish-next"),
+                );
+        }
+        1 => {
+            footer = footer
+                .child(
+                    Button::new("Back")
+                        .variant(ButtonVariant::Outline)
+                        .disabled(p.running)
+                        .on_press(|state: &mut AppState| {
+                            if let Some(p) = &mut state.git.publish {
+                                p.step = 0;
+                            }
+                        })
+                        .build(kit),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    Button::new(if p.running {
+                        "Publishing..."
+                    } else {
+                        "Publish"
+                    })
+                    .disabled(!valid || p.running)
+                    .on_press(|state: &mut AppState| state.publish_repository())
+                    .build(kit)
+                    .key("git-publish-submit"),
+                );
+        }
+        _ => {
+            footer = footer.child(el().grow(1.0)).child(
+                Button::new("Done")
+                    .on_press(close)
+                    .build(kit)
+                    .key("git-publish-done"),
+            );
+        }
+    }
+    Dialog::new("git-publish", "Publish repository")
+        .description("Pick where to host it, then point us at a repo to push to.")
+        .width(480.0)
+        .fit()
+        .open(true)
+        .on_close(close)
+        .child(stepper)
+        .child(body)
+        .child(footer)
+        .build(kit, overlays);
+}
+
+fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    if state.toasts.is_empty() {
+        return;
+    }
+    let mut region = col()
+        .key("toast-region")
+        .role("region")
+        .label("Notifications")
+        .pin(None, Some(16.0), Some(16.0), None)
+        .gap(12.0);
+    for t in &state.toasts {
+        let id = t.id;
+        let mut toast = rune_kit::Toast::new(format!("toast-{id}"), t.title.clone())
+            .on_close(move |state: &mut AppState| state.toasts.retain(|x| x.id != id));
+        toast = if t.error {
+            toast.lead(glyph(&icons::ALERT, 16.0, kit.c.danger.fg))
+        } else {
+            toast.lead(glyph(&icons::INFO, 16.0, kit.c.icon_muted))
+        };
+        if let Some(d) = &t.description {
+            toast = toast.description(d.clone());
+        }
+        let cta = t.cta.clone();
+        let label = match &cta {
+            Cta::OpenPr { label, .. } | Cta::RunAction { label, .. } => Some(label.clone()),
+            Cta::None => None,
+        };
+        if let Some(label) = label {
+            toast = toast.action(
+                kit,
+                &label,
+                true,
+                move |state: &mut AppState, tx: &mut Tx| {
+                    state.toasts.retain(|x| x.id != id);
+                    state.run_cta(&cta, tx);
+                },
+            );
+        }
+        region = region.child(toast.build(kit));
+    }
+    overlays.push(region);
+}
+
+trait Commits {
+    fn commits_changes(self) -> bool;
+}
+
+impl Commits for StackedAction {
+    fn commits_changes(self) -> bool {
+        matches!(
+            self,
+            StackedAction::Commit | StackedAction::CommitPush | StackedAction::CommitPushPr
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ochre_engine::git::vcs::LocalStatus;
+
+    fn status(f: impl FnOnce(&mut VcsStatus)) -> VcsStatus {
+        let mut s = VcsStatus {
+            is_repo: true,
+            local: LocalStatus {
+                ref_name: Some("feature".into()),
+                has_primary_remote: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        f(&mut s);
+        s
+    }
+
+    #[test]
+    fn quick_actions_follow_t3() {
+        let changes = status(|s| s.local.has_working_tree_changes = true);
+        assert_eq!(
+            quick_action(Some(&changes), false).label,
+            "Commit, push & PR"
+        );
+        let on_default = status(|s| {
+            s.local.has_working_tree_changes = true;
+            s.local.is_default_ref = true;
+        });
+        assert_eq!(
+            quick_action(Some(&on_default), false).label,
+            "Commit & push"
+        );
+        let ahead = status(|s| s.ahead = 2);
+        assert_eq!(quick_action(Some(&ahead), false).label, "Push & create PR");
+        let behind = status(|s| {
+            s.has_upstream = true;
+            s.behind = 1;
+        });
+        assert_eq!(quick_action(Some(&behind), false).kind, QuickKind::Pull);
+        let no_remote = status(|s| s.local.has_primary_remote = false);
+        assert_eq!(
+            quick_action(Some(&no_remote), false).label,
+            "Publish repository"
+        );
+        let diverged = status(|s| {
+            s.has_upstream = true;
+            s.ahead = 1;
+            s.behind = 1;
+        });
+        assert_eq!(quick_action(Some(&diverged), false).label, "Sync ref");
+        assert_eq!(
+            quick_action(None, true).hint.as_deref(),
+            Some("Git action in progress.")
+        );
+    }
+
+    #[test]
+    fn menus_and_reasons_follow_t3() {
+        let clean = status(|s| s.has_upstream = true);
+        let items = menu_items(Some(&clean), false);
+        assert_eq!(
+            items.iter().map(|i| i.label).collect::<Vec<_>>(),
+            ["Commit", "Push", "Create PR"]
+        );
+        assert_eq!(
+            menu_disabled_reason(&items[0], Some(&clean), false).as_deref(),
+            Some("Worktree is clean. Make changes before committing.")
+        );
+        assert_eq!(
+            menu_disabled_reason(&items[1], Some(&clean), false).as_deref(),
+            Some("No local commits to push.")
+        );
+        let (title, _, cont) = default_branch_copy(StackedAction::CommitPush, "main", true);
+        assert_eq!(
+            (title.as_str(), cont.as_str()),
+            ("Commit & push to default ref?", "Commit & push to main")
+        );
+    }
+
+    #[test]
+    fn files_are_classified_like_t3() {
+        assert_eq!(classify("Cargo.lock"), "generated");
+        assert_eq!(classify("src/__mocks__/x.ts"), "mocks");
+        assert_eq!(classify("src/a.test.ts"), "tests");
+        assert_eq!(classify("FooTest.java"), "tests");
+        assert_eq!(classify("Latest.java"), "code");
+        assert_eq!(classify("README.md"), "docs");
+        assert_eq!(classify("requirements.txt"), "code");
+        assert_eq!(count(1234567), "1,234,567");
+        assert_eq!(elapsed(0.0, 65.0), "1m 5s");
+    }
+}

@@ -1014,27 +1014,55 @@ fn thread_row(
         glyph(icon, 12.0, color).opacity(0.6)
     };
     let diff = thread.meta.then(|| state.latest_diff(&thread_id)).flatten();
-    let meta_line = diff.map(|(added, removed)| {
-        row()
+    // T3's PR badge sits before the diff counts: the state glyph, its lead and title on hover.
+    let pr = thread
+        .meta
+        .then(|| {
+            state
+                .ochre
+                .workspace_root(Some(&thread_id), None)
+                .and_then(|cwd| state.folder_prs.get(&cwd).and_then(|p| p.1.clone()))
+        })
+        .flatten();
+    let meta_line = (diff.is_some() || pr.is_some()).then(|| {
+        let mut line = row()
             .w_full()
             .h(16.0)
             .gap(6.0)
             .center_y()
-            .child(el().grow(1.0))
-            .child(
-                text(format!("+{}", crate::diff_view::compact_count(added)))
+            .child(el().grow(1.0));
+        if let Some(pr) = &pr {
+            let url = pr.url.clone();
+            let (icon, color) = crate::git_actions::pr_glyph(pr);
+            line = line.child(
+                el().key(format!("thread-pr-{thread_id}"))
+                    .role("link")
+                    .label(crate::git_actions::pr_lead(pr))
+                    .help(crate::git_actions::pr_tooltip(pr))
+                    .focusable(true)
+                    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                        let _ = tx.open_url(&url);
+                    })
+                    .child(glyph(icon, 12.0, color)),
+            );
+        }
+        if let Some((added, removed)) = diff {
+            line = line
+                .child(
+                    text(format!("+{}", crate::diff_view::compact_count(added)))
+                        .font(kit.ty.mono)
+                        .color(kit.c.success.fg),
+                )
+                .child(
+                    text(format!(
+                        "\u{2212}{}",
+                        crate::diff_view::compact_count(removed)
+                    ))
                     .font(kit.ty.mono)
-                    .color(kit.c.success.fg),
-            )
-            .child(
-                text(format!(
-                    "\u{2212}{}",
-                    crate::diff_view::compact_count(removed)
-                ))
-                .font(kit.ty.mono)
-                .color(kit.c.danger.fg),
-            )
-            .child(provider())
+                    .color(kit.c.danger.fg),
+                );
+        }
+        line.child(provider())
     });
     let mut surface = if thread.slim {
         let chip = project_chip(project, 16.0);

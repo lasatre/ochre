@@ -13,6 +13,7 @@ mod files;
 mod find;
 mod folders;
 mod fuzzy;
+mod git_actions;
 mod icons;
 mod labels;
 mod model_picker;

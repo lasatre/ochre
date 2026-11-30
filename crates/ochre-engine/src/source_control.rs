@@ -38,6 +38,8 @@ pub struct BranchChanges {
     pub base_ref: Option<String>,
     pub insertions: u64,
     pub deletions: u64,
+    /// Each file's counts, for T3's breakdown by kind.
+    pub files: Vec<vcs::ChangedFile>,
 }
 
 /// T3's `GitStackedAction`.
@@ -282,12 +284,22 @@ fn changes_row(cwd: &Path, local: &LocalStatus) -> Option<BranchChanges> {
             base_ref: Some(base),
             insertions: ins,
             deletions: del,
+            files: diff
+                .files
+                .iter()
+                .map(|f| vcs::ChangedFile {
+                    path: f.path.clone(),
+                    insertions: f.additions,
+                    deletions: f.deletions,
+                })
+                .collect(),
         });
     }
     Some(BranchChanges {
         base_ref: None,
         insertions: local.insertions,
         deletions: local.deletions,
+        files: local.files.clone(),
     })
 }
 
