@@ -13,6 +13,7 @@ use ochre_core::{
 };
 use ochre_engine::settings::{Settings, Webhook};
 use ochre_engine::terminal::{Key, Modifiers, Screen, Terminal, encode_key};
+use ochre_engine::terminals::DEFAULT_TERMINAL_ID;
 use ochre_engine::{LaunchThread, Ochre, ThreadSummary, ThreadView, Update};
 use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
 use tokio::runtime::Handle;
@@ -483,7 +484,7 @@ impl AppState {
                     entry.text.push_str(&text);
                 }
                 Incoming::Update(Update::Catalog) => changed = true,
-                Incoming::Update(Update::Terminal { thread_id }) => {
+                Incoming::Update(Update::Terminal { thread_id, .. }) => {
                     if self.terminal_open && self.selected.as_ref() == Some(&thread_id) {
                         self.terminal_dirty = true;
                     }
@@ -1807,7 +1808,7 @@ impl AppState {
     /// Ends the thread's shell and hides the panel (T3's trash button).
     pub(crate) fn close_terminal(&mut self, tx: &mut Tx) {
         if let Some(thread_id) = &self.selected {
-            self.ochre.close_terminal(thread_id);
+            self.ochre.close_terminal(thread_id, DEFAULT_TERMINAL_ID);
         }
         self.terminal_screen = None;
         self.hide_terminal(tx);
@@ -1839,8 +1840,11 @@ impl AppState {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let _open = self.rt.spawn_blocking(move || {
-            let message = match ochre.open_terminal(&thread_id, 120, 30) {
-                Ok(_) => Incoming::Update(Update::Terminal { thread_id }),
+            let message = match ochre.open_terminal(&thread_id, DEFAULT_TERMINAL_ID, 120, 30) {
+                Ok(_) => Incoming::Update(Update::Terminal {
+                    thread_id,
+                    terminal_id: DEFAULT_TERMINAL_ID.to_owned(),
+                }),
                 Err(error) => Incoming::Failed(error.to_string()),
             };
             if sender.send(message).is_ok() {
@@ -1853,12 +1857,13 @@ impl AppState {
         self.terminal_screen = self
             .selected
             .as_ref()
-            .and_then(|thread_id| self.ochre.terminal(thread_id))
+            .and_then(|thread_id| self.ochre.terminal(thread_id, DEFAULT_TERMINAL_ID))
             .map(|terminal| terminal.snapshot());
     }
 
     fn selected_terminal(&self) -> Option<Arc<Terminal>> {
-        self.ochre.terminal(self.selected.as_ref()?)
+        self.ochre
+            .terminal(self.selected.as_ref()?, DEFAULT_TERMINAL_ID)
     }
 
     pub(crate) fn resize_terminal(&mut self, cols: u16, rows: u16) -> bool {

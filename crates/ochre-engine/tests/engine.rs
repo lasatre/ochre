@@ -774,3 +774,51 @@ async fn picking_a_branch_from_another_worktree_moves_the_thread_there_and_back(
             .is_err()
     );
 }
+
+async fn screen_shows(terminal: &ochre_engine::terminal::Terminal, needle: &str) -> bool {
+    for _ in 0..200 {
+        if terminal.history_text(5_000, 8 << 20).contains(needle) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn terminals_are_per_id_and_keep_their_history_until_closed() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let one = e.ochre.open_terminal(&thread, "term-1", 80, 24).unwrap();
+    let two = e.ochre.open_terminal(&thread, "term-2", 80, 24).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&one, &two));
+    assert_eq!(e.ochre.terminal_ids(&thread), ["term-1", "term-2"]);
+    one.write(b"echo ochre-first-shell\r").unwrap();
+    assert!(screen_shows(&one, "ochre-first-shell").await);
+
+    // A new shell for term-1 (after a restart, here a kill) starts below the saved history.
+    e.ochre.save_terminal_histories();
+    one.kill();
+    for _ in 0..100 {
+        if one.exit_status().is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let again = e.ochre.open_terminal(&thread, "term-1", 80, 24).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&one, &again));
+    assert!(screen_shows(&again, "ochre-first-shell").await);
+
+    // Close ends the shell and forgets its history.
+    e.ochre.close_terminal(&thread, "term-1");
+    assert_eq!(e.ochre.terminal_ids(&thread), ["term-2"]);
+    let fresh = e.ochre.open_terminal(&thread, "term-1", 80, 24).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !fresh
+            .history_text(5_000, 8 << 20)
+            .contains("ochre-first-shell")
+    );
+    e.ochre.close_terminal(&thread, "term-1");
+    e.ochre.close_terminal(&thread, "term-2");
+}

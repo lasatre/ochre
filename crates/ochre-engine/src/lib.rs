@@ -10,6 +10,7 @@ pub mod process;
 pub mod provider;
 pub mod settings;
 pub mod store;
+pub mod terminals;
 pub mod textgen;
 
 pub use ochre::{

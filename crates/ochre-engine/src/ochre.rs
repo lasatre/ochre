@@ -58,8 +58,11 @@ pub enum Update {
         item_id: ItemId,
         text: String,
     },
-    /// The thread's terminal has new output or exited; read it with [`Ochre::terminal`].
-    Terminal { thread_id: ThreadId },
+    /// One of the thread's terminals has new output or exited; read it with [`Ochre::terminal`].
+    Terminal {
+        thread_id: ThreadId,
+        terminal_id: String,
+    },
     /// Claude Code's commands and skills became known; read them with [`Ochre::catalog`].
     Catalog,
 }
@@ -252,7 +255,7 @@ struct Inner {
     store: tokio::sync::Mutex<Store>,
     updates: broadcast::Sender<Update>,
     sessions: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<SessionInput>>>,
-    terminals: Mutex<HashMap<ThreadId, Arc<ochre_terminal::Terminal>>>,
+    terminals: Arc<crate::terminals::Terminals>,
     provider_status: Mutex<HashMap<ProviderKind, ProviderStatus>>,
     outputs: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
     settings: RwLock<crate::settings::Settings>,
@@ -282,6 +285,7 @@ impl Ochre {
         let settings = crate::settings::load(&config.home);
         let recover = ochre_core::recovery(&state, provider::now_ms());
         let (outputs, rx) = mpsc::unbounded_channel();
+        let terminals = crate::terminals::Terminals::new(&config.home);
         let ochre = Self {
             inner: Arc::new(Inner {
                 config,
@@ -290,7 +294,7 @@ impl Ochre {
                 store: tokio::sync::Mutex::new(store),
                 updates: broadcast::channel(4096).0,
                 sessions: Mutex::new(HashMap::new()),
-                terminals: Mutex::new(HashMap::new()),
+                terminals,
                 provider_status: Mutex::new(HashMap::new()),
                 outputs,
                 catalog: Mutex::new(None),
@@ -428,10 +432,13 @@ impl Ochre {
                 if let Some(tx) = sessions.remove(&thread_id) {
                     let _ = tx.send(SessionInput::Stop);
                 }
-                let archived_or_gone =
-                    self.read(|s| s.threads.get(&thread_id).is_none_or(|t| t.archived));
-                if archived_or_gone {
-                    self.close_terminal(&thread_id);
+                let (gone, archived) = self.read(|s| match s.threads.get(&thread_id) {
+                    None => (true, false),
+                    Some(t) => (false, t.archived),
+                });
+                if gone || archived {
+                    // An archived thread keeps its terminals' history for when it comes back.
+                    self.inner.terminals.close_thread(&thread_id, gone);
                 }
             }
             Effect::RemoveWorktree { repo, path } => {
@@ -1494,66 +1501,66 @@ impl Ochre {
         Ok(cwd)
     }
 
-    /// The thread's terminal, opened in its project folder. Reuses a live one; a shell that
-    /// exited is replaced. Output arrives as [`Update::Terminal`].
+    /// One of the thread's terminals (`term-1`, `term-2`, …), opened in the folder the thread
+    /// works in. Reuses a live one; a shell that exited is replaced, and a new shell starts
+    /// below the terminal's saved history. Output arrives as [`Update::Terminal`].
     pub fn open_terminal(
         &self,
         thread_id: &ThreadId,
+        terminal_id: &str,
         cols: u16,
         rows: u16,
     ) -> Result<Arc<ochre_terminal::Terminal>, OchreError> {
-        let mut terminals = self
-            .inner
-            .terminals
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = terminals
-            .get(thread_id)
-            .filter(|t| t.exit_status().is_none())
-        {
-            return Ok(t.clone());
-        }
         let root = self
             .read(|s| s.thread_cwd(thread_id))
             .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        if !std::path::Path::new(&root).is_dir() {
+            return Err(CommandError::Invalid(format!(
+                "Terminal folder does not exist: {root}. Restore the folder at this path before retrying."
+            ))
+            .into());
+        }
         let updates = self.inner.updates.clone();
-        let id = thread_id.clone();
-        let terminal = ochre_terminal::Terminal::spawn(ochre_terminal::SpawnOptions {
-            cwd: root.into(),
-            cols,
-            rows,
-            waker: Box::new(move || {
-                let _ = updates.send(Update::Terminal {
-                    thread_id: id.clone(),
-                });
-            }),
-            ..Default::default()
-        })
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-        let terminal = Arc::new(terminal);
-        terminals.insert(thread_id.clone(), terminal.clone());
-        Ok(terminal)
-    }
-
-    pub fn terminal(&self, thread_id: &ThreadId) -> Option<Arc<ochre_terminal::Terminal>> {
+        let (id, terminal) = (thread_id.clone(), terminal_id.to_owned());
         self.inner
             .terminals
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(thread_id)
-            .cloned()
+            .open(
+                thread_id,
+                terminal_id,
+                root.into(),
+                cols,
+                rows,
+                Box::new(move || {
+                    let _ = updates.send(Update::Terminal {
+                        thread_id: id.clone(),
+                        terminal_id: terminal.clone(),
+                    });
+                }),
+            )
+            .map_err(|e| std::io::Error::other(e.to_string()).into())
     }
 
-    pub fn close_terminal(&self, thread_id: &ThreadId) {
-        if let Some(t) = self
-            .inner
-            .terminals
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(thread_id)
-        {
-            t.kill();
-        }
+    pub fn terminal(
+        &self,
+        thread_id: &ThreadId,
+        terminal_id: &str,
+    ) -> Option<Arc<ochre_terminal::Terminal>> {
+        self.inner.terminals.get(thread_id, terminal_id)
+    }
+
+    /// The thread's running terminals, by id.
+    pub fn terminal_ids(&self, thread_id: &ThreadId) -> Vec<String> {
+        self.inner.terminals.ids(thread_id)
+    }
+
+    /// Ends one terminal's shell and deletes its history (T3's close).
+    pub fn close_terminal(&self, thread_id: &ThreadId, terminal_id: &str) {
+        self.inner.terminals.close(thread_id, terminal_id);
+    }
+
+    /// Writes the terminals' changed histories now (they are also written every half second).
+    pub fn save_terminal_histories(&self) {
+        self.inner.terminals.save_changed();
     }
 
     /// Puts the workspace and the agent's conversation back to how they were right before
