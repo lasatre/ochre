@@ -1408,15 +1408,21 @@ impl Ochre {
         }) else {
             return;
         };
+        // T3's `MAX_OVERDUE_ARM_MS`: a limit that reset over a day ago is not resumed.
+        if provider::now_ms() - reset_at > 24 * 60 * 60 * 1000 {
+            return;
+        }
         let (ochre, thread_id) = (self.clone(), thread_id.clone());
         self.inner.runtime.spawn(async move {
             let wait = u64::try_from(reset_at - provider::now_ms()).unwrap_or(0);
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
             let still_armed = ochre.read(|s| {
                 s.threads.get(&thread_id).is_some_and(|t| {
-                    t.usage_limit
-                        .as_ref()
-                        .is_some_and(|l| l.auto_resume && l.reset_at == Some(reset_at))
+                    !t.archived
+                        && t.shelf.settled_at.is_none()
+                        && t.usage_limit
+                            .as_ref()
+                            .is_some_and(|l| l.auto_resume && l.reset_at == Some(reset_at))
                 }) && s.activity(&thread_id) == ThreadActivity::Idle
             });
             if still_armed {
