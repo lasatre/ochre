@@ -755,31 +755,43 @@ pub fn sanitize_feature_branch_name(raw: &str) -> String {
     }
 }
 
-/// T3's `resolveAutoFeatureBranchName`: `name`, else `name-2`, `name-3`… where a local branch
-/// (case-insensitively, or one under `name/`) already takes it.
+/// T3's `resolveAutoFeatureBranchName`: each path segment gets `-2`, `-3`… until no local branch
+/// (case-insensitively) takes it, and the last also when a branch lives under it.
 pub fn resolve_feature_branch_name(cwd: &Path, name: &str) -> Result<String> {
     let text = run(
         cwd,
         &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
     )?;
-    let taken: Vec<String> = text.lines().map(str::to_lowercase).collect();
-    let free = |candidate: &str| {
-        let c = candidate.to_lowercase();
-        !taken
-            .iter()
-            .any(|t| *t == c || t.starts_with(&format!("{c}/")) || c.starts_with(&format!("{t}/")))
-    };
-    if free(name) {
-        return Ok(name.to_owned());
-    }
-    let mut n = 2;
-    loop {
-        let candidate = format!("{name}-{n}");
-        if free(&candidate) {
-            return Ok(candidate);
+    Ok(resolve_against(
+        &text.lines().map(str::to_lowercase).collect::<Vec<_>>(),
+        name,
+    ))
+}
+
+fn resolve_against(taken: &[String], name: &str) -> String {
+    let parts: Vec<&str> = name.split('/').collect();
+    let mut resolved = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        let base = if resolved.is_empty() {
+            (*part).to_owned()
+        } else {
+            format!("{resolved}/{part}")
+        };
+        let mut candidate = base.clone();
+        let mut suffix = 2;
+        loop {
+            let c = candidate.to_lowercase();
+            let used = taken.contains(&c)
+                || (i == parts.len() - 1 && taken.iter().any(|t| t.starts_with(&format!("{c}/"))));
+            if !used {
+                break;
+            }
+            candidate = format!("{base}-{suffix}");
+            suffix += 1;
         }
-        n += 1;
+        resolved = candidate;
     }
+    resolved
 }
 
 /// The GitHub `owner/name` a remote points at (`https://github.com/o/r.git`,
@@ -975,6 +987,26 @@ pub fn pr_template(cwd: &Path, base: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feature_branch_names_dodge_a_branch_that_is_a_prefix() {
+        let taken = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            resolve_against(&taken(&["feature"]), "feature/add-x"),
+            "feature-2/add-x"
+        );
+        assert_eq!(
+            resolve_against(
+                &taken(&["feature/add-x", "feature/add-x-2"]),
+                "feature/add-x"
+            ),
+            "feature/add-x-3"
+        );
+        assert_eq!(
+            resolve_against(&taken(&["feature/add-x/old"]), "feature/add-x"),
+            "feature/add-x-2"
+        );
+    }
 
     fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("temp");
