@@ -58,7 +58,14 @@ rules, hooks via `GIT_TRACE2_EVENT`, PR base and templates), `ochre-engine`
 `source_control.rs` (T3's `runStackedAction`), `scm_text.rs` (T3's prompts and writing styles)
 and `github.rs` (GitHub's REST calls through `gh api`; `OCHRE_GH_BIN`, and
 `ochre-fake-gh` for tests and headless checks), `ochre-ui` `git_actions.rs`. Headless checks
-give the scratch repo an `https://github.com/...` origin rewritten with `url.<bare>.insteadOf`. 2.8 (worktree hygiene) is next.
+give the scratch repo an `https://github.com/...` origin rewritten with `url.<bare>.insteadOf`.
+
+**2.8 (worktree hygiene) is done**: `ochre-git` `cleanup.rs` (local-change checks, removal,
+recreate) and `ochre-engine` `cleanup.rs` (the sweep, its report in `<home>/worktree-cleanup.json`,
+`sole_worktree` / `remove_worktree` for the delete prompt, `restore_worktree` called from
+`start_session` and terminal open). Core's `DeleteThread` no longer removes worktrees. Headless
+checks copy a home only for screens: the copy's worktrees sit outside its managed folder, so
+run removal against the real throwaway home. 2.9 is next.
 
 Rule (2026-11-30): match every T3 behavior; leave a difference only when Ochre's
 way is genuinely better, or matching costs far more than T3's own version (the Phase 5 file
