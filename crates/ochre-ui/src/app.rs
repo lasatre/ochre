@@ -1192,7 +1192,7 @@ impl AppState {
         self.load_draft();
         self.draft_project = Some(project_id);
         self.draft_base = None;
-        self.draft_start_from_origin = false;
+        self.draft_start_from_origin = self.settings.new_worktrees_start_from_origin;
         self.draft_worktree_path = None;
         self.branch_picker = None;
         self.workspace_menu_open = false;

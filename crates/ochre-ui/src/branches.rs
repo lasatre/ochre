@@ -462,7 +462,7 @@ impl AppState {
         if worktree {
             self.draft_worktree_path = None;
         } else {
-            self.draft_start_from_origin = false;
+            self.draft_start_from_origin = self.settings.new_worktrees_start_from_origin;
         }
         self.sync_refs(false);
     }

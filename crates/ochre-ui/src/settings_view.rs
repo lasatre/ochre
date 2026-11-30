@@ -1249,9 +1249,30 @@ fn worktrees_page(state: &AppState, kit: &Kit) -> El {
                     "Where thread worktrees are created. Empty uses the default inside Ochre's data folder.",
                 ),
                 folder,
-            )],
+            ), start_from_remote_row(state, kit)],
         ))
         .child(cleanup_rules_section(state, kit))
+}
+
+fn start_from_remote_row(state: &AppState, kit: &Kit) -> El {
+    let on = state.settings.new_worktrees_start_from_origin;
+    settings_row(
+        kit,
+        "Start from remote",
+        Some(
+            "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+        ),
+        switch_row(
+            "Start new worktrees from remote by default",
+            on,
+            |state: &mut AppState| {
+                state.settings.new_worktrees_start_from_origin =
+                    !state.settings.new_worktrees_start_from_origin;
+                state.save_settings();
+            },
+        )
+        .build(kit),
+    )
 }
 
 /// The rules being edited: every project's, or the shown project's own (`None` unless it has
@@ -1361,6 +1382,8 @@ fn retention(
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
+    } else {
+        control = control.child(text("Off").font(kit.ty.small).color(kit.c.text_muted));
     }
     control.child(
         switch_row(label, value.is_some(), move |state: &mut AppState| {
@@ -1494,7 +1517,7 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
             kit,
             "Delete inactive worktrees",
             Some("Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."),
-            retention(kit, "settings-cleanup-inactive", "Delete inactive worktrees", rules.after_days, 1, 14, |r| &mut r.after_days),
+            retention(kit, "settings-cleanup-inactive", "Delete inactive worktrees", rules.after_days, 1, 8, |r| &mut r.after_days),
         ));
         rows.push(fold_row(
             kit,
@@ -1510,7 +1533,7 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
                 kit,
                 "Delete settled worktrees",
                 Some("Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept."),
-                retention(kit, "settings-cleanup-settled", "Delete settled worktrees", rules.settled_after_days, 0, 7, |r| &mut r.settled_after_days),
+                retention(kit, "settings-cleanup-settled", "Delete settled worktrees", rules.settled_after_days, 0, 8, |r| &mut r.settled_after_days),
             ));
             rows.push(plain_row(
                 kit,

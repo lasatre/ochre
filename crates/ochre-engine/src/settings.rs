@@ -16,6 +16,9 @@ pub struct Settings {
     pub default_permission_mode: PermissionMode,
     /// Where thread worktrees are created; `<home>/worktrees` when `None`.
     pub worktrees_dir: Option<PathBuf>,
+    /// T3's `newWorktreesStartFromOrigin` (on by default): new worktrees start from the base
+    /// branch's remote.
+    pub new_worktrees_start_from_origin: bool,
     /// Posts a short notice when a thread finishes or needs a response (ADR-012).
     pub webhook: Option<Webhook>,
     /// How each provider's CLI is launched (T3's provider instance settings).
@@ -331,6 +334,7 @@ impl Default for Settings {
             default_model: None,
             default_permission_mode: PermissionMode::Supervised,
             worktrees_dir: None,
+            new_worktrees_start_from_origin: true,
             webhook: None,
             providers: BTreeMap::new(),
             auto_titles: true,
