@@ -321,6 +321,7 @@ mod tests {
             used: 180_000,
             window: Some(200_000),
             at: 0,
+            cache_ttl_ms: None,
         };
         assert_eq!(used_percent(&c), Some(90.0));
     }

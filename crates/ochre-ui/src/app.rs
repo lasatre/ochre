@@ -1707,8 +1707,15 @@ impl AppState {
         let thread = self.thread.as_ref()?;
         let t = &thread.summary.thread;
         let context = t.context.as_ref()?;
-        let idle = now_ms() - context.at >= 70 * 60_000;
+        // The prompt cache's life as Claude reported it; T3's fallback is 70 minutes.
+        let ttl = context
+            .cache_ttl_ms
+            .map_or(70 * 60_000, |ms| ms as ochre_core::Millis);
+        let idle = now_ms() - context.at >= ttl;
+        let off = self.settings.idle_compaction_for(t.provider)
+            == ochre_engine::settings::IdleCompactionMode::Off;
         (t.provider == ProviderKind::ClaudeCode
+            && !off
             && !self.is_running()
             && context.used >= 200_000
             && idle)
@@ -1890,7 +1897,7 @@ impl AppState {
                 // T3's "Compact and send": /compact first, the message queued behind it.
                 self.spawn_unit(async move {
                     ochre
-                        .send(&thread_id, "/compact")
+                        .send_idle_compaction(&thread_id, ochre_core::IdleCompaction::OnReturn)
                         .await
                         .map_err(|e| e.to_string())?;
                     ochre
@@ -3701,6 +3708,7 @@ mod tests {
             continuation: false,
             waiting: false,
             held: false,
+            idle_compaction: None,
         };
         assert_eq!(
             turn_signature(&turn).as_deref(),

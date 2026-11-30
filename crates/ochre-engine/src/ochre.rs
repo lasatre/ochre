@@ -603,8 +603,20 @@ impl Ochre {
                 }
                 SessionOutput::Item(item) => Command::RecordItem { item },
                 SessionOutput::Request(request) => Command::OpenRequest { request },
+                SessionOutput::CacheTtl(ttl_ms) => Command::RecordCacheTtl {
+                    thread_id: thread_id.clone(),
+                    ttl_ms,
+                },
                 SessionOutput::TurnFinished { turn_id, status } => {
-                    Command::FinishTurn { turn_id, status }
+                    let completed = status == TurnStatus::Completed;
+                    let command = Command::FinishTurn { turn_id, status };
+                    if let Err(e) = self.dispatch(command).await {
+                        tracing::debug!(error = %e, "dropped turn finish");
+                    }
+                    if completed {
+                        self.schedule_idle_compaction(&thread_id);
+                    }
+                    continue;
                 }
                 SessionOutput::Checkpoint {
                     turn_id,
@@ -1432,6 +1444,83 @@ impl Ochre {
                 .shelve(thread_id, ShelfAction::Snooze(Some(reset_at)))
                 .await;
         }
+    }
+
+    /// Sends `/compact` as an idle compaction turn (T3's "Compact and send", or the one before
+    /// the cache expires).
+    pub async fn send_idle_compaction(
+        &self,
+        thread_id: &ThreadId,
+        kind: ochre_core::IdleCompaction,
+    ) -> Result<TurnId, OchreError> {
+        let turn_id = self.send(thread_id, "/compact").await?;
+        self.dispatch(Command::MarkIdleCompaction {
+            turn_id: turn_id.clone(),
+            kind,
+        })
+        .await?;
+        Ok(turn_id)
+    }
+
+    /// T3's "Before the cache expires": two minutes before an idle Claude thread over 200,000
+    /// tokens loses its prompt cache, compact it, unless anything changed or it should rest.
+    fn schedule_idle_compaction(&self, thread_id: &ThreadId) {
+        const LEAD_MS: Millis = 2 * 60_000;
+        let now = provider::now_ms();
+        let mode = self
+            .settings()
+            .idle_compaction_for(ProviderKind::ClaudeCode);
+        let Some((expires, at)) = self.read(|s| {
+            let t = s.threads.get(thread_id)?;
+            let c = t.context.as_ref()?;
+            let on = t.provider == ProviderKind::ClaudeCode
+                && mode == crate::settings::IdleCompactionMode::BeforeCacheExpires
+                && c.used >= 200_000;
+            on.then_some((c.at + c.cache_ttl_ms? as Millis, c.at))
+        }) else {
+            return;
+        };
+        if now >= expires {
+            return;
+        }
+        let (ochre, thread_id) = (self.clone(), thread_id.clone());
+        self.inner.runtime.spawn(async move {
+            let wait = u64::try_from(expires - LEAD_MS - provider::now_ms()).unwrap_or(0);
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            let now = provider::now_ms();
+            let due = ochre.read(|s| {
+                let Some(t) = s.threads.get(&thread_id) else {
+                    return false;
+                };
+                let latest = s.turns_of(&thread_id).max_by_key(|x| x.created_at);
+                // Never compact a compaction.
+                let compacted_last = latest.is_some_and(|x| {
+                    x.idle_compaction.is_some()
+                        || s.items_of(&thread_id).any(|i| {
+                            i.turn_id == x.id
+                                && matches!(&i.kind, ItemKind::UserMessage { text, .. } if text.trim() == "/compact")
+                        })
+                });
+                !t.archived
+                    && t.shelf.settled_at.is_none()
+                    && !t.shelf.sleeping(now)
+                    && t.context
+                        .as_ref()
+                        .is_some_and(|c| c.at == at && c.used >= 200_000)
+                    && latest.is_some_and(|x| x.status == TurnStatus::Completed)
+                    && !compacted_last
+                    && s.pending_requests(Some(&thread_id)).next().is_none()
+                    && s.activity(&thread_id) == ThreadActivity::Idle
+                    && now < expires
+            });
+            if due
+                && let Err(e) = ochre
+                    .send_idle_compaction(&thread_id, ochre_core::IdleCompaction::BeforeCacheExpires)
+                    .await
+            {
+                tracing::warn!(error = %e, "idle compaction skipped");
+            }
+        });
     }
 
     /// Sleeps until an armed thread's limit resets, then sends T3's continuation text.

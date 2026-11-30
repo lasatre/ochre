@@ -350,7 +350,8 @@ async fn compaction_and_fresh_sessions_leave_their_rows() {
         ItemKind::Compaction {
             before: Some(968_000),
             after: Some(21_900),
-            running: false
+            running: false,
+            ..
         }
     )));
     assert_eq!(

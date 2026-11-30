@@ -15,6 +15,16 @@ pub enum Command {
         used: u64,
         window: Option<u64>,
     },
+    /// How long the provider keeps the thread's prompt cached.
+    RecordCacheTtl {
+        thread_id: ThreadId,
+        ttl_ms: u64,
+    },
+    /// Marks a turn as an idle compaction.
+    MarkIdleCompaction {
+        turn_id: TurnId,
+        kind: IdleCompaction,
+    },
     RecordUsageLimit {
         thread_id: ThreadId,
         reset_at: Option<Millis>,

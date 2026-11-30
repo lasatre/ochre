@@ -101,6 +101,8 @@ pub enum SessionOutput {
         used: u64,
         window: Option<u64>,
     },
+    /// How long the provider keeps the prompt cached, from the latest request.
+    CacheTtl(u64),
     /// The provider's usage limit stopped the turn.
     UsageLimit {
         reset_at: Option<ochre_core::Millis>,

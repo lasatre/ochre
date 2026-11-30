@@ -426,6 +426,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             continuation: false,
             waiting: false,
             held: false,
+            idle_compaction: None,
         }],
         items: vec![Item {
             id: ItemId::new(),

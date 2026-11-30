@@ -967,20 +967,63 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             before,
             after,
             running,
-        } => crate::commands::divider(
-            item.id.to_string(),
-            &icons::MINIMIZE,
-            match (running, before, after) {
-                (true, _, _) => "Compacting context".to_owned(),
-                (false, Some(b), Some(a)) => format!(
-                    "Context compacted {} → {} tokens",
+            failed,
+            stopped,
+        } => {
+            use ochre_core::IdleCompaction;
+            // T3 names an idle compaction by why it ran.
+            let idle = state.thread.as_ref().and_then(|t| {
+                t.turns
+                    .iter()
+                    .find(|x| x.id == item.turn_id)
+                    .and_then(|x| x.idle_compaction)
+            });
+            let tokens = match (before, after) {
+                (Some(b), Some(a)) => format!(
+                    " {} → {} tokens",
                     crate::commands::compact_tokens(*b),
                     crate::commands::compact_tokens(*a)
                 ),
-                _ => "Context compacted".to_owned(),
-            },
-            kit,
-        ),
+                _ => String::new(),
+            };
+            let label = if *running {
+                match idle {
+                    Some(IdleCompaction::BeforeCacheExpires) => {
+                        "Compacting before the cache expires\u{2026}".to_owned()
+                    }
+                    Some(IdleCompaction::OnReturn) => "Compacting\u{2026}".to_owned(),
+                    None => "Compacting context".to_owned(),
+                }
+            } else if let Some(why) = failed {
+                if why.trim().is_empty() {
+                    "Context compaction failed".to_owned()
+                } else {
+                    format!("Context compaction failed \u{b7} {}", why.trim())
+                }
+            } else if *stopped {
+                "Context compaction stopped".to_owned()
+            } else {
+                match idle {
+                    Some(IdleCompaction::BeforeCacheExpires) => {
+                        format!("Auto-compacted before cache expiry{tokens}")
+                    }
+                    Some(IdleCompaction::OnReturn) => {
+                        format!("Context compacted before sending{tokens}")
+                    }
+                    None => format!("Context compacted{tokens}"),
+                }
+            };
+            crate::commands::divider(
+                item.id.to_string(),
+                if failed.is_some() {
+                    &icons::ALERT
+                } else {
+                    &icons::MINIMIZE
+                },
+                label,
+                kit,
+            )
+        }
         ItemKind::NewSession => crate::commands::divider(
             item.id.to_string(),
             &icons::ERASER,

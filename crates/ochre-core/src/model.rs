@@ -374,6 +374,19 @@ pub struct ContextUsage {
     /// The model's context window, when the provider reported it.
     pub window: Option<u64>,
     pub at: Millis,
+    /// How long the provider keeps the prompt cached (Claude: an hour or five minutes).
+    #[serde(default)]
+    pub cache_ttl_ms: Option<u64>,
+}
+
+/// Why Ochre compacted an idle thread (T3's `idleCompaction` on the message).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdleCompaction {
+    /// "When you return": before the next message.
+    OnReturn,
+    /// "Before the cache expires": on its own, just before the prompt cache lapses.
+    BeforeCacheExpires,
 }
 
 /// A usage limit the provider hit (T3's "Usage limit reached").
@@ -432,6 +445,9 @@ pub struct Turn {
     /// A waiting turn that stays put until the user resumes the queue (after Stop or a failure).
     #[serde(default)]
     pub held: bool,
+    /// The turn is an idle compaction (its message is `/compact`).
+    #[serde(default)]
+    pub idle_compaction: Option<IdleCompaction>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -466,6 +482,11 @@ pub enum ItemKind {
         before: Option<u64>,
         after: Option<u64>,
         running: bool,
+        /// T3's "Context compaction failed" (with the reason) or "stopped".
+        #[serde(default)]
+        failed: Option<String>,
+        #[serde(default)]
+        stopped: bool,
     },
     /// The thread started a fresh provider session here (T3's "New session" divider).
     NewSession,

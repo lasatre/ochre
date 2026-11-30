@@ -13,6 +13,7 @@ use rune_kit::{
 use crate::app::AppState;
 use crate::labels::{permission_label, supported_modes};
 use crate::{icons, theme};
+use ochre_engine::settings::IdleCompactionMode;
 
 const PAGE_WIDTH: f32 = 640.0;
 
@@ -58,7 +59,11 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(maintenance_section(state, kit))
             .child(cleanup_run_section(state, kit)),
         "Notifications" => webhook_section(state, kit),
-        "Providers" => providers_section(state, kit),
+        "Providers" => col()
+            .w_full()
+            .gap(24.0)
+            .child(providers_section(state, kit))
+            .child(advanced_providers_section(state, kit)),
         "Connections" => connect_section(state, kit),
         _ => import_section(state, kit),
     };
@@ -760,6 +765,52 @@ fn import_section(state: &AppState, kit: &Kit) -> El {
 
 // ---- Providers (T3's settings.providers) ----
 
+/// T3's `IdleCompaction` choice from a menu id (`default` inherits).
+fn idle_mode(id: &str) -> Option<IdleCompactionMode> {
+    match id {
+        "onReturn" => Some(IdleCompactionMode::OnReturn),
+        "beforeCacheExpires" => Some(IdleCompactionMode::BeforeCacheExpires),
+        "off" => Some(IdleCompactionMode::Off),
+        _ => None,
+    }
+}
+
+/// T3's Providers > Advanced "Compact idle threads".
+fn advanced_providers_section(state: &AppState, kit: &Kit) -> El {
+    let current = match state.settings.idle_compaction {
+        IdleCompactionMode::OnReturn => "onReturn",
+        IdleCompactionMode::BeforeCacheExpires => "beforeCacheExpires",
+        IdleCompactionMode::Off => "off",
+    };
+    section(
+        kit,
+        "Advanced",
+        "Defaults every provider follows unless it overrides them.",
+        vec![settings_row(
+            kit,
+            "Compact idle threads",
+            Some(
+                "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.",
+            ),
+            menu_select(
+                kit,
+                "settings-idle-compaction",
+                "Compact idle threads",
+                &[
+                    ("onReturn", "When you return"),
+                    ("beforeCacheExpires", "Before the cache expires (beta)"),
+                    ("off", "Never"),
+                ],
+                current,
+                |state, id| {
+                    state.settings.idle_compaction = idle_mode(id).unwrap_or_default();
+                    state.save_settings();
+                },
+            ),
+        )],
+    )
+}
+
 fn providers_section(state: &AppState, kit: &Kit) -> El {
     let mut cards = col().w_full().gap(16.0);
     for kind in ProviderKind::SUPPORTED {
@@ -822,6 +873,40 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                     .on_press(|state: &mut AppState| state.check_providers(true))
                     .build(kit),
             );
+        let mut compaction_row = None;
+        if kind == ProviderKind::ClaudeCode {
+            let current = match settings.idle_compaction {
+                None => "default",
+                Some(IdleCompactionMode::OnReturn) => "onReturn",
+                Some(IdleCompactionMode::BeforeCacheExpires) => "beforeCacheExpires",
+                Some(IdleCompactionMode::Off) => "off",
+            };
+            compaction_row = Some(settings_row(
+                kit,
+                "Compact idle threads",
+                Some(
+                    "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
+                ),
+                menu_select(
+                    kit,
+                    "settings-claude-idle-compaction",
+                    "Compact idle threads",
+                    &[
+                        ("default", "Use default"),
+                        ("onReturn", "When you return"),
+                        ("beforeCacheExpires", "Before the cache expires (beta)"),
+                        ("off", "Never"),
+                    ],
+                    current,
+                    |state, id| {
+                        let mut p = state.settings.provider(ProviderKind::ClaudeCode);
+                        p.idle_compaction = idle_mode(id);
+                        state.settings.providers.insert(ProviderKind::ClaudeCode, p);
+                        state.save_settings();
+                    },
+                ),
+            ));
+        }
         cards = cards.child(section(
             kit,
             kind.label(),
@@ -861,7 +946,10 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                         .on_change(|state: &mut AppState, _| state.save_settings())
                         .build(kit),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(compaction_row)
+            .collect(),
         ));
     }
     cards

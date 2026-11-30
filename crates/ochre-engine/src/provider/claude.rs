@@ -286,9 +286,35 @@ impl Translator {
                         before: None,
                         after: None,
                         running: true,
+                        failed: None,
+                        stopped: false,
                     },
                     now,
                 ));
+            }
+            // T3's "Context compaction failed": the CLI reports why in `compact_error`.
+            "system"
+                if v["subtype"] == "status"
+                    && v["compact_result"].as_str().is_some_and(|r| r != "success") =>
+            {
+                let id = self.compaction.take().unwrap_or_default();
+                let failure = v["compact_result"] == "failed" || v["compact_result"] == "error";
+                out.push(
+                    self.item(
+                        &turn_id,
+                        id,
+                        ItemKind::Compaction {
+                            before: None,
+                            after: None,
+                            running: false,
+                            failed: failure.then(|| {
+                                v["compact_error"].as_str().unwrap_or_default().to_owned()
+                            }),
+                            stopped: !failure,
+                        },
+                        now,
+                    ),
+                );
             }
             "system" if v["subtype"] == "compact_boundary" => {
                 let meta = &v["compact_metadata"];
@@ -301,6 +327,8 @@ impl Translator {
                         before: meta["pre_tokens"].as_u64(),
                         after,
                         running: false,
+                        failed: None,
+                        stopped: false,
                     },
                     now,
                 ));
@@ -318,6 +346,18 @@ impl Translator {
                     "message_start" => {
                         self.usage = Value::Null;
                         let usage = e["message"]["usage"].clone();
+                        // T3 reads the prompt cache's life from what this request cached.
+                        let cached = |k: &str| usage["cache_creation"][k].as_u64().unwrap_or(0);
+                        let ttl = if cached("ephemeral_1h_input_tokens") > 0 {
+                            Some(3_600_000)
+                        } else if cached("ephemeral_5m_input_tokens") > 0 {
+                            Some(300_000)
+                        } else {
+                            None
+                        };
+                        if let Some(ttl_ms) = ttl {
+                            out.push(Action::Out(SessionOutput::CacheTtl(ttl_ms)));
+                        }
                         self.report_usage(&usage, &mut out);
                     }
                     "message_delta" => {
@@ -1234,6 +1274,33 @@ mod tests {
     }
 
     #[test]
+    fn cache_life_and_failed_compactions_follow_t3() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let start = r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":500,"ephemeral_5m_input_tokens":0}}}}}"#;
+        assert!(
+            tr.on_line(start, 1)
+                .iter()
+                .any(|a| matches!(a, Action::Out(SessionOutput::CacheTtl(3_600_000))))
+        );
+        tr.on_line(
+            r#"{"type":"system","subtype":"status","status":"compacting"}"#,
+            2,
+        );
+        let acts = tr.on_line(
+            r#"{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"Not enough messages"}"#,
+            3,
+        );
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::Item(Item {
+                kind: ItemKind::Compaction { running: false, failed: Some(why), .. },
+                ..
+            })) if why == "Not enough messages"
+        )));
+    }
+
+    #[test]
     fn compaction_reports_before_and_after() {
         let mut tr = Translator::new(ThreadId::new());
         tr.begin_turn(TurnId::new());
@@ -1258,7 +1325,8 @@ mod tests {
                 kind: ItemKind::Compaction {
                     before: Some(968000),
                     after: Some(21900),
-                    running: false
+                    running: false,
+                    ..
                 },
                 ..
             }))

@@ -44,6 +44,8 @@ pub struct Settings {
     pub auto_settle_on_merge: bool,
     pub auto_settle_after_days: Option<u32>,
     pub auto_settle_keep_prs: bool,
+    /// T3's "Compact idle threads" for Claude; each provider can override it.
+    pub idle_compaction: IdleCompactionMode,
     /// T3's `autoResumeLimitedThreads`: a thread stopped by a usage limit continues at reset.
     pub auto_resume_limited: bool,
     /// T3's `snoozeLimitedThreads`: a thread stopped by a usage limit snoozes until reset.
@@ -268,6 +270,22 @@ pub struct ProviderSettings {
     pub args: Vec<String>,
     /// Extra environment for the CLI, e.g. `CLAUDE_CONFIG_DIR` for a second Claude account.
     pub env: BTreeMap<String, String>,
+    /// T3's per-instance "Compact idle threads"; `None` uses the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_compaction: Option<IdleCompactionMode>,
+}
+
+/// T3's `idleCompaction`: when an idle Claude thread over 200,000 tokens is compacted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IdleCompactionMode {
+    /// "When you return".
+    #[default]
+    OnReturn,
+    /// "Before the cache expires (beta)".
+    BeforeCacheExpires,
+    /// "Never".
+    Off,
 }
 
 impl Default for ProviderSettings {
@@ -277,6 +295,7 @@ impl Default for ProviderSettings {
             binary: None,
             args: vec![],
             env: BTreeMap::new(),
+            idle_compaction: None,
         }
     }
 }
@@ -284,6 +303,13 @@ impl Default for ProviderSettings {
 impl Settings {
     pub fn provider(&self, kind: ProviderKind) -> ProviderSettings {
         self.providers.get(&kind).cloned().unwrap_or_default()
+    }
+
+    /// T3's `resolveIdleCompaction`: the provider's override, else the default.
+    pub fn idle_compaction_for(&self, kind: ProviderKind) -> IdleCompactionMode {
+        self.provider(kind)
+            .idle_compaction
+            .unwrap_or(self.idle_compaction)
     }
 
     /// The cleanup rules that apply to a project's worktrees (T3's `resolveWorktreeCleanup`).
@@ -375,6 +401,7 @@ impl Default for Settings {
             auto_settle_on_merge: true,
             auto_settle_after_days: Some(7),
             auto_settle_keep_prs: false,
+            idle_compaction: IdleCompactionMode::OnReturn,
             auto_resume_limited: false,
             snooze_limited: false,
             project_overrides: BTreeMap::new(),

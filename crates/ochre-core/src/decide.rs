@@ -338,6 +338,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     continuation: false,
                     waiting,
                     held: waiting && held,
+                    idle_compaction: None,
                 },
             });
             d.events.push(Event::ItemUpserted {
@@ -381,12 +382,32 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             let mut t = thread(state, thread_id)?.clone();
             // A report without a window keeps the one already known.
             let window = window.or_else(|| t.context.as_ref().and_then(|c| c.window));
+            let cache_ttl_ms = t.context.as_ref().and_then(|c| c.cache_ttl_ms);
             t.context = Some(ContextUsage {
                 used: *used,
                 window,
                 at: now,
+                cache_ttl_ms,
             });
             d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::RecordCacheTtl { thread_id, ttl_ms } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if let Some(c) = t.context.as_mut()
+                && c.cache_ttl_ms != Some(*ttl_ms)
+            {
+                c.cache_ttl_ms = Some(*ttl_ms);
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
+        Command::MarkIdleCompaction { turn_id, kind } => {
+            let mut turn = state
+                .turns
+                .get(turn_id)
+                .ok_or_else(|| CommandError::NotFound(format!("turn {turn_id}")))?
+                .clone();
+            turn.idle_compaction = Some(*kind);
+            d.events.push(Event::TurnUpserted { turn });
         }
         Command::RecordUsageLimit {
             thread_id,
@@ -1038,6 +1059,29 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
                 input: input.clone(),
                 output: Some("The turn ended before this tool finished.".into()),
                 is_error: true,
+            };
+            d.events.push(Event::ItemUpserted { item });
+        }
+        // T3: a compaction still running when its turn ends failed, or stopped if interrupted.
+        if let ItemKind::Compaction {
+            before,
+            after,
+            running: true,
+            ..
+        } = &item.kind
+        {
+            let mut item = item.clone();
+            let (failed, stopped) = match &status {
+                TurnStatus::Interrupted => (None, true),
+                TurnStatus::Failed { message } => (Some(message.clone()), false),
+                _ => (Some(String::new()), false),
+            };
+            item.kind = ItemKind::Compaction {
+                before: *before,
+                after: *after,
+                running: false,
+                failed,
+                stopped,
             };
             d.events.push(Event::ItemUpserted { item });
         }

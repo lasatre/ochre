@@ -498,6 +498,7 @@ impl Import<'_> {
                 continuation: false,
                 waiting: false,
                 held: false,
+                idle_compaction: None,
             });
             self.stats().turns_imported += 1;
         }
