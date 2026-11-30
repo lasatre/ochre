@@ -65,7 +65,16 @@ recreate) and `ochre-engine` `cleanup.rs` (the sweep, its report in `<home>/work
 `sole_worktree` / `remove_worktree` for the delete prompt, `restore_worktree` called from
 `start_session` and terminal open). Core's `DeleteThread` no longer removes worktrees. Headless
 checks copy a home only for screens: the copy's worktrees sit outside its managed folder, so
-run removal against the real throwaway home. 2.9 is next.
+run removal against the real throwaway home.
+
+**2.9 (project settings, pin/archive, icons) is done, closing Phase 2**: core `ProjectPatch` /
+`UpdateProject`; engine `settings.rs` `ProjectOverrides` and `Settings::for_project`,
+`favicon.rs` (T3's resolver), `Ochre::settings_for` / `project_of_folder` / `project_favicon`;
+UI `projects.rs` (icons, pickers, Projects page, scope sentence) with the Lucide data in
+`ochre-ui/resources/lucide.tsv` (generated from T3's `lucide-react` import map; ISC licence
+beside it). In the settings view, `scoped_row` marks overridable rows and `settings_row` goes
+inert in project scope; `AppState::edit_scoped` turns scoped edits into overrides. Popup menu
+item ids must not be empty (the menu does not open). Phase 3 is next.
 
 Rule (2026-11-30): match every T3 behavior; leave a difference only when Ochre's
 way is genuinely better, or matching costs far more than T3's own version (the Phase 5 file
