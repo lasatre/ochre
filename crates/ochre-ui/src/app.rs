@@ -264,6 +264,11 @@ pub(crate) struct AppState {
     pub(crate) expanded: BTreeSet<String>,
     /// Answers being composed for agent questions, keyed by `answer_key`.
     pub(crate) question_answers: std::collections::BTreeMap<String, TextEdit>,
+    /// T3's question stepper: the options picked per question (same keys as the answers), the
+    /// question shown per request, and requests whose panel is folded.
+    pub(crate) question_picks: std::collections::BTreeMap<String, Vec<String>>,
+    pub(crate) question_step: std::collections::HashMap<RequestId, usize>,
+    pub(crate) question_folded: std::collections::HashSet<RequestId>,
     pub(crate) draft_project: Option<ProjectId>,
     pub(crate) permission_mode: PermissionMode,
     pub(crate) composer: TextEdit,
@@ -436,6 +441,9 @@ impl AppState {
             streaming: BTreeMap::new(),
             expanded: BTreeSet::from(["sidebar-working".to_owned()]),
             question_answers: std::collections::BTreeMap::new(),
+            question_picks: Default::default(),
+            question_step: Default::default(),
+            question_folded: Default::default(),
             draft_project: None,
             permission_mode,
             composer: TextEdit::default(),
@@ -2029,58 +2037,135 @@ impl AppState {
         format!("{request_id}\u{1f}{question}")
     }
 
+    /// The answer to one question as T3 resolves it: typed text wins over picked options.
     pub(crate) fn answer_text(&self, request_id: &RequestId, question: &str) -> String {
-        self.question_answers
-            .get(&Self::answer_key(request_id, question))
-            .map(|t| t.text.clone())
+        let key = Self::answer_key(request_id, question);
+        let typed = self
+            .question_answers
+            .get(&key)
+            .map(|t| t.text.trim().to_owned())
+            .unwrap_or_default();
+        if !typed.is_empty() {
+            return typed;
+        }
+        self.question_picks
+            .get(&key)
+            .map(|p| p.join(", "))
             .unwrap_or_default()
     }
 
-    /// Picks an option. Multi-select questions toggle the label in a ", "-separated list.
+    /// Picks an option (T3's `togglePendingUserInputOptionSelection`): multi-select toggles it,
+    /// single-select replaces the pick and moves on to the next question. Text typed for the
+    /// question is set aside in the composer.
     pub(crate) fn choose_option(
         &mut self,
         request_id: &RequestId,
         question: &str,
         label: &str,
         multi: bool,
+        last: bool,
     ) {
-        let edit = self
+        let key = Self::answer_key(request_id, question);
+        let typed = self
             .question_answers
-            .entry(Self::answer_key(request_id, question))
-            .or_default();
-        let next = if multi {
-            let mut picked: Vec<String> = edit
-                .text
-                .split(", ")
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-            match picked.iter().position(|p| p == label) {
-                Some(i) => {
-                    picked.remove(i);
-                }
-                None => picked.push(label.to_owned()),
+            .get(&key)
+            .map(|t| t.text.trim().to_owned())
+            .unwrap_or_default();
+        if !typed.is_empty() {
+            let mut draft = self.composer.text.clone();
+            if !draft.trim().is_empty() {
+                draft.push_str("\n\n");
             }
-            picked.join(", ")
+            draft.push_str(&typed);
+            self.composer.replace_text(&draft);
+            self.question_answers.remove(&key);
+            self.toast(
+                "Your typed text was set aside",
+                Some("It will be back in the composer once the question is answered.".into()),
+                false,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
+        let picks = self.question_picks.entry(key).or_default();
+        if multi {
+            match picks.iter().position(|p| p == label) {
+                Some(i) => {
+                    picks.remove(i);
+                }
+                None => picks.push(label.to_owned()),
+            }
         } else {
-            label.to_owned()
+            *picks = vec![label.to_owned()];
+            if !last {
+                *self.question_step.entry(request_id.clone()).or_default() += 1;
+            }
+        }
+    }
+
+    /// T3's Next question / Submit answer: moves on, or sends every answer on the last step.
+    pub(crate) fn advance_question(&mut self, request_id: RequestId, questions: Vec<String>) {
+        let step = self.question_step.get(&request_id).copied().unwrap_or(0);
+        if step + 1 < questions.len() {
+            if questions
+                .get(step)
+                .is_some_and(|q| !self.answer_text(&request_id, q).is_empty())
+            {
+                self.question_step.insert(request_id, step + 1);
+            }
+            return;
+        }
+        if questions
+            .iter()
+            .all(|q| !self.answer_text(&request_id, q).is_empty())
+        {
+            self.submit_answers(request_id, questions);
+        }
+    }
+
+    /// Picks option `index` of the open question panel's current question, if there is one.
+    fn pick_question_option(&mut self, index: usize) -> bool {
+        let Some((request_id, questions)) = self.thread.as_ref().and_then(|t| {
+            t.requests.iter().find_map(|r| match &r.kind {
+                ochre_core::RequestKind::Questions { questions } if r.decision.is_none() => {
+                    Some((r.id.clone(), questions.clone()))
+                }
+                _ => None,
+            })
+        }) else {
+            return false;
         };
-        edit.replace_text(&next);
+        if self.question_folded.contains(&request_id) {
+            return false;
+        }
+        let step = self.question_step.get(&request_id).copied().unwrap_or(0);
+        let Some(q) = questions.get(step) else {
+            return false;
+        };
+        let Some(option) = q.options.get(index) else {
+            return false;
+        };
+        let last = step + 1 == questions.len();
+        let (question, label, multi) = (q.question.clone(), option.label.clone(), q.multi_select);
+        self.choose_option(&request_id, &question, &label, multi, last);
+        true
+    }
+
+    pub(crate) fn previous_question(&mut self, request_id: &RequestId) {
+        if let Some(step) = self.question_step.get_mut(request_id) {
+            *step = step.saturating_sub(1);
+        }
     }
 
     /// Sends every drafted answer of a questions request.
     pub(crate) fn submit_answers(&mut self, request_id: RequestId, questions: Vec<String>) {
         let answers = questions
             .iter()
-            .map(|q| {
-                (
-                    q.clone(),
-                    self.answer_text(&request_id, q).trim().to_owned(),
-                )
-            })
+            .map(|q| (q.clone(), self.answer_text(&request_id, q)))
             .collect();
-        self.question_answers
-            .retain(|k, _| !k.starts_with(&format!("{request_id}\u{1f}")));
+        let prefix = format!("{request_id}\u{1f}");
+        self.question_answers.retain(|k, _| !k.starts_with(&prefix));
+        self.question_picks.retain(|k, _| !k.starts_with(&prefix));
+        self.question_step.remove(&request_id);
         self.respond(request_id, RequestDecision::Answer { answers });
     }
 
@@ -2963,6 +3048,15 @@ impl AppState {
     }
 
     pub(crate) fn handle_global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        // T3's digit keys pick the open question's options while nothing has focus.
+        if tx.focused().is_none()
+            && !(event.mods.ctrl || event.mods.cmd || event.mods.alt)
+            && let RuneKey::Text(text) = &event.key
+            && let Some(n @ 1..=9) = text.chars().next().and_then(|c| c.to_digit(10))
+            && self.pick_question_option(n as usize - 1)
+        {
+            return true;
+        }
         let backtick = matches!(&event.key, RuneKey::Text(text) if text == "`")
             || matches!(&event.key, RuneKey::Command('`'));
         if backtick && (event.mods.ctrl || event.mods.cmd) {

@@ -1323,14 +1323,114 @@ fn render_subagent(item: &Item, kit: &Kit) -> El {
         )
 }
 
-/// The agent's questions (T3's ComposerPendingUserInputPanel): option chips per question plus a
-/// free-text answer, sent together.
+/// The agent's questions, one step at a time (T3's `ComposerPendingUserInputPanel`): the
+/// header with "2/3", the question, its options (radio or checkbox, digit keys 1-9), an answer
+/// of one's own, and Previous / Next question / Submit answer.
 fn render_questions(
     request: &Request,
     questions: &[ochre_core::Question],
     state: &AppState,
     kit: &Kit,
 ) -> El {
+    let count = questions.len();
+    let step = state
+        .question_step
+        .get(&request.id)
+        .copied()
+        .unwrap_or(0)
+        .min(count.saturating_sub(1));
+    let Some(q) = questions.get(step) else {
+        return el();
+    };
+    let folded = state.question_folded.contains(&request.id);
+    let last = step + 1 == count;
+    let texts: Vec<String> = questions.iter().map(|q| q.question.clone()).collect();
+    let fold_id = request.id.clone();
+    let deny_id = request.id.clone();
+    let mut header = row()
+        .key(format!("question-header-{}", request.id))
+        .role("button")
+        .label(if folded {
+            "Show the question and its options"
+        } else {
+            "Hide the question and its options"
+        })
+        .help(if folded {
+            "Show the question and its options"
+        } else {
+            "Hide the question and its options"
+        })
+        .focusable(true)
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .on_press(move |state: &mut AppState| {
+            if !state.question_folded.remove(&fold_id) {
+                state.question_folded.insert(fold_id.clone());
+            }
+        })
+        .child(glyph(&icons::MESSAGE, 15.0, kit.c.info.icon))
+        .child(
+            text(if q.header.is_empty() {
+                "Question".to_owned()
+            } else {
+                q.header.clone()
+            })
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base),
+        );
+    if folded {
+        header = header
+            .child(text("\u{b7}").font(kit.ty.small).color(kit.c.text_faint))
+            .child(
+                text(q.question.clone())
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .truncate()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            );
+    } else {
+        header = header.child(el().grow(1.0));
+    }
+    if count > 1 {
+        header = header.child(
+            text(format!("{}/{count}", step + 1))
+                .font(kit.ty.small)
+                .color(kit.c.text_faint),
+        );
+    }
+    header = header
+        .child(glyph(
+            if folded {
+                &icons::CHEVRON_UP
+            } else {
+                &icons::CHEVRON_DOWN
+            },
+            14.0,
+            kit.c.icon_faint,
+        ))
+        .child(
+            el().key(format!("question-dismiss-{}", request.id))
+                .role("button")
+                .label("Dismiss question without answering")
+                .help("Dismiss question without answering")
+                .focusable(true)
+                .size(24.0, 24.0)
+                .center()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| {
+                    state.respond(
+                        deny_id.clone(),
+                        RequestDecision::Deny {
+                            message: Some("The user skipped the question.".into()),
+                        },
+                    )
+                })
+                .child(glyph(&icons::CLOSE, 13.0, kit.c.icon_faint)),
+        );
     let mut card = col()
         .key(format!("questions-{}", request.id))
         .w_full()
@@ -1340,125 +1440,152 @@ fn render_questions(
         .radius(12.0)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_base)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(glyph(&icons::MESSAGE, 15.0, kit.c.info.icon))
-                .child(
-                    text(if questions.len() == 1 {
-                        "The agent has a question"
-                    } else {
-                        "The agent has questions"
-                    })
-                    .font(kit.ty.ui_medium)
-                    .color(kit.c.text_base),
-                ),
+        .child(header);
+    if folded {
+        return card;
+    }
+    card = card.child(
+        text(q.question.clone())
+            .font(kit.ty.ui)
+            .color(kit.c.text_base)
+            .wrap(),
+    );
+    let key = AppState::answer_key(&request.id, &q.question);
+    let typed = state
+        .question_answers
+        .get(&key)
+        .is_some_and(|t| !t.text.trim().is_empty());
+    let picks = state.question_picks.get(&key);
+    for (index, option) in q.options.iter().enumerate() {
+        // Typed text overrides the options, so none reads as chosen while it is there.
+        let selected = !typed && picks.is_some_and(|p| p.contains(&option.label));
+        let (id, question, label, multi) = (
+            request.id.clone(),
+            q.question.clone(),
+            option.label.clone(),
+            q.multi_select,
         );
-    let mut all_answered = true;
-    for q in questions {
-        let answer = state.answer_text(&request.id, &q.question);
-        all_answered &= !answer.trim().is_empty();
-        let mut block = col().w_full().gap(6.0);
-        if !q.header.is_empty() {
-            block = block.child(
-                text(q.header.clone())
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-            );
-        }
-        block = block.child(
-            text(q.question.clone())
-                .font(kit.ty.ui)
+        let mark = if q.multi_select {
+            el().size(14.0, 14.0)
+                .radius(3.0)
+                .border(1.0, kit.c.border_strong)
+                .fill(if selected {
+                    kit.c.text_base
+                } else {
+                    Color::TRANSPARENT
+                })
+                .center()
+                .children(selected.then(|| glyph(&icons::CHECK, 11.0, kit.c.bg_base)))
+        } else {
+            el().size(14.0, 14.0)
+                .radius(7.0)
+                .border(1.0, kit.c.border_strong)
+                .center()
+                .children(selected.then(|| el().size(6.0, 6.0).radius(3.0).fill(kit.c.text_base)))
+        };
+        let mut words = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
+            text(option.label.clone())
+                .font(kit.ty.ui_medium)
                 .color(kit.c.text_base)
                 .wrap(),
         );
-        if !q.options.is_empty() {
-            let picked: Vec<&str> = answer.split(", ").collect();
-            let mut chips = row().w_full().gap(6.0).wrap();
-            for option in &q.options {
-                let selected = picked.contains(&option.label.as_str());
-                let (id, question, label, multi) = (
-                    request.id.clone(),
-                    q.question.clone(),
-                    option.label.clone(),
-                    q.multi_select,
-                );
-                chips = chips.child(
-                    Button::new(option.label.clone())
-                        .control_size(ControlSize::Small)
-                        .variant(if selected {
-                            ButtonVariant::Submit
-                        } else {
-                            ButtonVariant::Outline
-                        })
-                        .help(option.description.clone())
-                        .on_press(move |state: &mut AppState| {
-                            state.choose_option(&id, &question, &label, multi)
-                        })
-                        .build(kit),
-                );
-            }
-            block = block.child(chips);
+        if !option.description.is_empty() && option.description != option.label {
+            words = words.child(
+                text(option.description.clone())
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .wrap(),
+            );
         }
-        let key = AppState::answer_key(&request.id, &q.question);
-        let edit_key = key.clone();
-        let blank = rune::TextEdit::default();
-        let edit = state.question_answers.get(&key).unwrap_or(&blank);
-        block = block.child(
-            TextInput::new(edit)
-                .label("Answer")
-                .placeholder(if q.options.is_empty() {
-                    "Type your answer"
-                } else {
-                    "Type your own answer, or leave this blank to use the selected option"
-                })
-                .width(None)
-                .on_edit(move |state: &mut AppState| {
-                    state.question_answers.entry(edit_key.clone()).or_default()
-                })
-                .build(kit)
-                .key(format!("answer-{key}")),
-        );
-        card = card.child(block);
-    }
-    let (deny_id, submit_id) = (request.id.clone(), request.id.clone());
-    let texts: Vec<String> = questions.iter().map(|q| q.question.clone()).collect();
-    card.child(
-        row()
+        let mut line = row()
+            .key(format!("question-option-{}-{index}", request.id))
+            .role(if q.multi_select { "checkbox" } else { "radio" })
+            .label(option.label.clone())
+            .focusable(true)
             .w_full()
-            .gap(8.0)
-            .justify_end()
-            .child(
-                Button::new("Skip")
-                    .help("Dismiss question without answering")
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Outline)
-                    .on_press(move |state: &mut AppState| {
-                        state.respond(
-                            deny_id.clone(),
-                            RequestDecision::Deny {
-                                message: Some("The user skipped the question.".into()),
-                            },
-                        )
-                    })
-                    .build(kit),
-            )
-            .child(
-                Button::new(if texts.len() > 1 {
-                    "Submit answers"
-                } else {
-                    "Submit answer"
-                })
+            .px(8.0)
+            .py(6.0)
+            .gap(10.0)
+            .center_y()
+            .radius(kit.radius.md)
+            .hover(kit.c.hover)
+            .on_press(move |state: &mut AppState| {
+                state.choose_option(&id, &question, &label, multi, last)
+            })
+            .child(mark)
+            .child(words);
+        if index < 9 {
+            line = line.child(
+                el().px(5.0)
+                    .py(1.0)
+                    .radius(4.0)
+                    .border(1.0, kit.c.border_muted)
+                    .child(
+                        text((index + 1).to_string())
+                            .font(kit.ty.small)
+                            .color(kit.c.text_faint),
+                    ),
+            );
+        }
+        card = card.child(line);
+    }
+    let edit_key = key.clone();
+    let blank = rune::TextEdit::default();
+    let edit = state.question_answers.get(&key).unwrap_or(&blank);
+    let (submit_id, submit_texts) = (request.id.clone(), texts.clone());
+    card = card.child(
+        TextInput::new(edit)
+            .label("Answer")
+            .placeholder(if q.options.is_empty() {
+                "Type your answer"
+            } else {
+                "Type your own answer, or leave this blank to use the selected option"
+            })
+            .width(None)
+            .on_edit(move |state: &mut AppState| {
+                state.question_answers.entry(edit_key.clone()).or_default()
+            })
+            .on_submit(move |state: &mut AppState, _| {
+                state.advance_question(submit_id.clone(), submit_texts.clone())
+            })
+            .build(kit)
+            .key(format!("answer-{key}")),
+    );
+    let answered = !state.answer_text(&request.id, &q.question).is_empty();
+    let complete = texts
+        .iter()
+        .all(|t| !state.answer_text(&request.id, t).is_empty());
+    let mut buttons = row().w_full().gap(8.0).justify_end();
+    if step > 0 {
+        let back_id = request.id.clone();
+        buttons = buttons.child(
+            Button::new("Previous")
                 .control_size(ControlSize::Small)
-                .variant(ButtonVariant::Submit)
-                .disabled(!all_answered)
-                .on_press(move |state: &mut AppState| {
-                    state.submit_answers(submit_id.clone(), texts.clone())
-                })
-                .build(kit),
-            ),
-    )
+                .variant(ButtonVariant::Outline)
+                .on_press(move |state: &mut AppState| state.previous_question(&back_id))
+                .build(kit)
+                .key("question-previous"),
+        );
+    }
+    let next_id = request.id.clone();
+    buttons = buttons.child(
+        Button::new(if !last {
+            "Next question"
+        } else if step > 0 {
+            "Submit answers"
+        } else {
+            "Submit answer"
+        })
+        .control_size(ControlSize::Small)
+        .variant(ButtonVariant::Submit)
+        .disabled(if last { !complete } else { !answered })
+        .on_press(move |state: &mut AppState| {
+            state.advance_question(next_id.clone(), texts.clone())
+        })
+        .build(kit)
+        .key("question-next"),
+    );
+    card.child(buttons)
 }
 
 fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> El {
@@ -1583,11 +1710,17 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         );
     }
     if let Some(thread) = &state.thread {
-        for request in thread
+        // As T3, one question panel at a time: the first open questions request.
+        let first_questions = thread
             .requests
             .iter()
-            .filter(|request| request.decision.is_none())
-        {
+            .find(|r| r.decision.is_none() && matches!(r.kind, RequestKind::Questions { .. }))
+            .map(|r| r.id.clone());
+        for request in thread.requests.iter().filter(|request| {
+            request.decision.is_none()
+                && (!matches!(request.kind, RequestKind::Questions { .. })
+                    || Some(&request.id) == first_questions.as_ref())
+        }) {
             let key = format!("approval-details-{}", request.id);
             panel = panel.child(match &request.kind {
                 RequestKind::Questions { questions } => {
