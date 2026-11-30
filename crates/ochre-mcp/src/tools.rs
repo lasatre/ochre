@@ -259,6 +259,55 @@ pub fn definitions() -> Vec<Value> {
             &["thread_id"],
         ),
         tool(
+            "git_status",
+            "Source control status of a thread's folder (or a project's): branch, whether it is the default branch, changed files with line counts, upstream, ahead/behind, commits ahead of the default branch, the Changes totals, and the branch's GitHub pull request (number, title, url, state).",
+            true,
+            json!({ "thread_id": thread, "project_id": { "type": "string" } }),
+            &[],
+        ),
+        tool(
+            "git_run_action",
+            "Run T3's git action in a thread's folder (or a project's): `commit`, `push`, `create_pr`, `commit_push` or `commit_push_pr`. Without `commit_message` the message is generated from the staged changes. `files` commits only those paths. `feature_branch` first creates and checks out a branch named from the change (commit actions only). Pull requests go to GitHub through the GitHub CLI; an open one from the branch is returned instead of a new one. Ask the user before pushing or opening a pull request.",
+            false,
+            json!({
+                "thread_id": thread,
+                "project_id": { "type": "string" },
+                "action": { "type": "string", "enum": ["commit", "push", "create_pr", "commit_push", "commit_push_pr"] },
+                "commit_message": { "type": "string" },
+                "files": { "type": "array", "items": { "type": "string" } },
+                "feature_branch": { "type": "boolean", "default": false }
+            }),
+            &["action"],
+        ),
+        tool(
+            "git_pull",
+            "Fast-forward a thread's (or project's) branch from its upstream (`git pull --ff-only`).",
+            false,
+            json!({ "thread_id": thread, "project_id": { "type": "string" } }),
+            &[],
+        ),
+        tool(
+            "git_init",
+            "Make a project's folder a git repository (`git init`, nothing else).",
+            false,
+            json!({ "project_id": { "type": "string" } }),
+            &["project_id"],
+        ),
+        tool(
+            "git_publish",
+            "Create a GitHub repository `owner/name` for a project, add it as a remote and push the current branch. Ask the user first.",
+            false,
+            json!({
+                "project_id": { "type": "string" },
+                "thread_id": thread,
+                "repository": { "type": "string", "description": "owner/name" },
+                "visibility": { "type": "string", "enum": ["private", "public"], "default": "private" },
+                "remote": { "type": "string", "default": "origin" },
+                "protocol": { "type": "string", "enum": ["ssh", "https"], "default": "ssh" }
+            }),
+            &["repository"],
+        ),
+        tool(
             "thread_rollback",
             "Undo a turn and every later one: restores the files and rewinds the agent's conversation. Ask the user first.",
             false,
@@ -308,6 +357,17 @@ pub fn definitions() -> Vec<Value> {
             &["thread_id"],
         ),
     ]
+}
+
+/// The folder a git tool works in: the thread's, else the project's.
+fn folder(ochre: &Ochre, args: &Value) -> Result<std::path::PathBuf, ToolError> {
+    let thread = args["thread_id"].as_str().map(ThreadId::from);
+    let project = args["project_id"]
+        .as_str()
+        .map(ochre_engine::core::ProjectId::from);
+    ochre
+        .workspace_root(thread.as_ref(), project.as_ref())
+        .ok_or_else(|| ToolError("give a `thread_id` or `project_id` that exists".into()))
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
@@ -627,6 +687,58 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 )
                 .await?;
             serde_json::to_value(commits).unwrap_or_default()
+        }
+        "git_status" => {
+            let cwd = folder(ochre, args)?;
+            serde_json::to_value(ochre.vcs_status(cwd, true).await).unwrap_or_default()
+        }
+        "git_run_action" => {
+            let cwd = folder(ochre, args)?;
+            let action: ochre_engine::source_control::StackedAction =
+                serde_json::from_value(args["action"].clone())
+                    .map_err(|_| ToolError("unknown `action`".into()))?;
+            let request = ochre_engine::source_control::StackedRequest {
+                commit_message: args["commit_message"].as_str().map(str::to_owned),
+                feature_branch: args["feature_branch"].as_bool().unwrap_or(false),
+                files: args["files"].as_array().map(|f| {
+                    f.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                }),
+            };
+            let thread = args["thread_id"].as_str().map(ThreadId::from);
+            let result = ochre
+                .run_git_action(cwd, thread, action, request, |_| {})
+                .await
+                .map_err(|e| ToolError(e.message))?;
+            serde_json::to_value(result).unwrap_or_default()
+        }
+        "git_pull" => {
+            let cwd = folder(ochre, args)?;
+            let out = ochre.vcs_pull(cwd).await?;
+            json!({ "status": if out.pulled { "pulled" } else { "skipped_up_to_date" }, "ref": out.ref_name, "upstream": out.upstream })
+        }
+        "git_init" => {
+            let cwd = folder(ochre, args)?;
+            ochre.vcs_init(cwd).await?;
+            json!({ "ok": true })
+        }
+        "git_publish" => {
+            let cwd = folder(ochre, args)?;
+            let (owner, name) = str_arg(args, "repository")?
+                .split_once('/')
+                .ok_or_else(|| ToolError("`repository` must be owner/name".into()))?;
+            let (repo, pushed) = ochre
+                .vcs_publish(
+                    cwd,
+                    owner.to_owned(),
+                    name.to_owned(),
+                    args["visibility"].as_str() != Some("public"),
+                    args["remote"].as_str().unwrap_or("origin").to_owned(),
+                    args["protocol"].as_str() != Some("https"),
+                )
+                .await?;
+            json!({ "repository": repo.name_with_owner, "url": repo.url, "pushed_branch": pushed })
         }
         "thread_rollback" => {
             ochre

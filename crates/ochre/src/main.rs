@@ -78,6 +78,50 @@ enum GitCmd {
         #[arg(long)]
         create: bool,
     },
+    /// Source control status of a thread's folder (or a project's), with its pull request.
+    Status {
+        #[arg(long)]
+        thread: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Commit, push, open a pull request, or several in a row: `commit`, `push`, `create-pr`,
+    /// `commit-push` or `commit-push-pr`. Without --message the message is generated.
+    Action {
+        action: String,
+        #[arg(long)]
+        thread: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long, short)]
+        message: Option<String>,
+        /// Commit only these paths (repeatable).
+        #[arg(long = "file")]
+        files: Vec<String>,
+        /// Create and check out a branch named from the change first.
+        #[arg(long)]
+        feature_branch: bool,
+    },
+    /// Fast-forward the branch from its upstream.
+    Pull {
+        #[arg(long)]
+        thread: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Make a project's folder a git repository.
+    Init { project: String },
+    /// Create a GitHub repository (owner/name) for a project, add it as a remote and push.
+    Publish {
+        project: String,
+        repository: String,
+        #[arg(long)]
+        public: bool,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long)]
+        https: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -497,6 +541,60 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             call(
                 "git_switch_ref",
                 json!({ "project_id": project, "thread_id": thread, "ref": name, "create": create }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Git(GitCmd::Status { thread, project }) => (
+            call("git_status", json!({ "thread_id": thread, "project_id": project })).await?,
+            None,
+        ),
+        Cmd::Git(GitCmd::Action {
+            action,
+            thread,
+            project,
+            message,
+            files,
+            feature_branch,
+        }) => (
+            call(
+                "git_run_action",
+                json!({
+                    "thread_id": thread,
+                    "project_id": project,
+                    "action": action.replace('-', "_"),
+                    "commit_message": message,
+                    "files": (!files.is_empty()).then_some(files),
+                    "feature_branch": feature_branch,
+                }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Git(GitCmd::Pull { thread, project }) => (
+            call("git_pull", json!({ "thread_id": thread, "project_id": project })).await?,
+            None,
+        ),
+        Cmd::Git(GitCmd::Init { project }) => (
+            call("git_init", json!({ "project_id": project })).await?,
+            None,
+        ),
+        Cmd::Git(GitCmd::Publish {
+            project,
+            repository,
+            public,
+            remote,
+            https,
+        }) => (
+            call(
+                "git_publish",
+                json!({
+                    "project_id": project,
+                    "repository": repository,
+                    "visibility": if public { "public" } else { "private" },
+                    "remote": remote,
+                    "protocol": if https { "https" } else { "ssh" },
+                }),
             )
             .await?,
             None,

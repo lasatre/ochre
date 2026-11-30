@@ -763,7 +763,7 @@ impl Ochre {
         thread_id: Option<&ThreadId>,
         policy: &Policy,
         follow_templates: bool,
-        phase: &dyn Fn(&str),
+        phase: &(dyn Fn(&str) + Send + Sync),
     ) -> Result<(PullRequest, &'static str), String> {
         let c = cwd.to_owned();
         let (remote, host, repo) = blocking(move || vcs::pr_remote(&c))
