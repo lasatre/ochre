@@ -128,3 +128,22 @@ Still open (differences left, each a candidate for a decision):
   state text are not T3's; attachments lack the 80 MiB image total cap.
 - Restart continuation does not prepend T3's cancelled-background-work note.
 - `--permission-mode manual` is what Claude's CLI accepts today; T3 sends `default`.
+
+**Follow-up to the 2026-11-30 audit (all built)**: T3's question stepper (one question per step,
+`2/3`, radio and checkbox options, digit keys, Previous / Next question, folding); snooze early
+wake (an approval, a question asked or a failure after the snooze; answering or pinning clears
+it; the "Snoozed, 3h left" / "Woke from snooze" line); usage-limit recovery settings and banner
+buttons on a new Settings > Threads page; engine-side auto-settle (`settle.rs`: merge or close,
+1-90 inactive days, keep threads with a PR, all project-overridable); idle compaction modes with
+a Claude override (`schedule_idle_compaction`, the cache life from Claude's usage); "Revert files
+too" / "Revert and keep changes" with T3's isolated-worktree rule; choosing which tool kinds the
+hiding modes hide; T3's remaining keybindings (the ones waiting on missing features are listed
+under roadmap 4.4); t3.json's `async`, `runOnSettle`, `stopOnSettle`, `previewUrl` and `iconPath`
+(`scripts.rs`; run-once terminals through `SpawnOptions::command`); `--permission-mode default`;
+the restart note on cancelled background work. Deliberate differences: a preview URL opens in
+the default browser (Ochre has no in-app browser); Ctrl+Shift+C copies the PR link, else the
+thread's title and id (T3's hosted thread links do not exist here); the question panel keeps its
+own answer field instead of borrowing the composer. Headless checks of pending requests must be
+driven from inside the UI script (type into `composer`), since stopping a CLI owner fails open
+turns; the thread details card covers the timeline's right edge, so hide it (Ctrl+Shift+B)
+before tapping message actions.

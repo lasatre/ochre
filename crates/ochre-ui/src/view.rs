@@ -952,6 +952,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 )
                 .children(state.can_rollback(&turn_id).then(|| {
                     row()
+                        .key(format!("edit-from-{turn_id}"))
                         .h(28.0)
                         .px(4.0)
                         .center_y()
@@ -1520,7 +1521,7 @@ fn render_questions(
         let mark = if q.multi_select {
             el().size(14.0, 14.0)
                 .radius(3.0)
-                .border(1.0, kit.c.border_strong)
+                .border(1.5, kit.c.text_muted)
                 .fill(if selected {
                     kit.c.text_base
                 } else {
@@ -1531,7 +1532,7 @@ fn render_questions(
         } else {
             el().size(14.0, 14.0)
                 .radius(7.0)
-                .border(1.0, kit.c.border_strong)
+                .border(1.5, kit.c.text_muted)
                 .center()
                 .children(selected.then(|| el().size(6.0, 6.0).radius(3.0).fill(kit.c.text_base)))
         };
@@ -1550,7 +1551,7 @@ fn render_questions(
             );
         }
         let mut line = row()
-            .key(format!("question-option-{}-{index}", request.id))
+            .key(format!("question-option-{index}"))
             .role(if q.multi_select { "checkbox" } else { "radio" })
             .label(option.label.clone())
             .focusable(true)

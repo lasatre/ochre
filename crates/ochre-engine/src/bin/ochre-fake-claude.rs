@@ -3,7 +3,8 @@
 //! It speaks the same stdio protocol the Claude adapter reads; each prompt picks a behavior:
 //!
 //! - `write:<file>`: asks to use Write (can_use_tool); on allow writes `<file>` in the cwd.
-//! - `ask`: asks an AskUserQuestion with options Red / Blue, then replies with the answer.
+//! - `ask`: asks an AskUserQuestion with options Red / Blue, then replies with the answer;
+//!   `ask2` adds a second, multi-select question.
 //! - `fail`: ends the turn with an error result.
 //! - `hang`: waits until it receives an interrupt.
 //! - anything else: replies `echo: <prompt> [resume-at=<id or none>]`.
@@ -117,11 +118,21 @@ impl Fake {
                 self.text("not allowed");
             }
             self.result(None);
-        } else if prompt.trim() == "ask" {
-            let input = json!({ "questions": [{
+        } else if prompt.trim() == "ask" || prompt.trim() == "ask2" {
+            let mut questions = vec![json!({
                 "question": "Which color?", "header": "Color", "multiSelect": false,
                 "options": [{ "label": "Red", "description": "" }, { "label": "Blue", "description": "" }],
-            }] });
+            })];
+            if prompt.trim() == "ask2" {
+                questions.push(json!({
+                    "question": "Which sizes?", "header": "Sizes", "multiSelect": true,
+                    "options": [
+                        { "label": "Small", "description": "For phones" },
+                        { "label": "Large", "description": "For desktops" },
+                    ],
+                }));
+            }
+            let input = json!({ "questions": questions });
             let answer = self.ask_host(json!({ "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input }));
             let picked = answer
                 .as_ref()
