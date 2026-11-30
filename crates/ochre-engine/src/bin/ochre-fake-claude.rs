@@ -264,9 +264,7 @@ fn main() {
 ## Testing
 - Not run" })
         } else if prompt.contains("git branch names") {
-            let message = prompt
-                .split_once("The first message of the task:")
-                .map_or("", |(_, m)| m);
+            let message = prompt.split_once("User message:").map_or("", |(_, m)| m);
             let words: Vec<&str> = message.split_whitespace().take(3).collect();
             json!({ "branch": format!("fake-{}", words.join("-")) })
         } else {
