@@ -230,3 +230,41 @@ fn scroll_and_selection_read_back_scrollback() {
     let live = terminal.snapshot();
     assert_eq!(live.display_offset, 0);
 }
+
+#[test]
+fn saved_history_shows_above_the_new_shell_and_reads_back_as_text() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let gate = WakeGate::new();
+    let mut options = spawn_options(dir.path());
+    options.waker = Box::new(gate.waker());
+    options.cols = 40;
+    options.history =
+        "first old line\nsecond old line that is long enough to wrap twice in forty columns"
+            .to_owned();
+    let terminal = Terminal::spawn(options).expect("spawn");
+    let marker = "ochre-history-marker";
+    terminal
+        .write(format!("echo {marker}\r").as_bytes())
+        .expect("write");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    assert!(wait_until(&terminal, &gate, deadline, |t| {
+        t.history_text(5_000, 8 << 20)
+            .lines()
+            .filter(|l| l.trim() == marker)
+            .count()
+            > 0
+    }));
+    let text = terminal.history_text(5_000, 8 << 20);
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("first old line"));
+    // The wrapped line comes back whole.
+    assert_eq!(
+        lines.next(),
+        Some("second old line that is long enough to wrap twice in forty columns")
+    );
+    // Caps keep the newest lines.
+    let last_two = terminal.history_text(2, 8 << 20);
+    assert_eq!(last_two.lines().count(), 2);
+    assert!(terminal.history_text(5_000, 10).len() <= 10);
+    terminal.kill();
+}

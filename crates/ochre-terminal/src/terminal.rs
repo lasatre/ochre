@@ -66,6 +66,9 @@ pub struct SpawnOptions {
     pub scrollback: usize,
     /// Called after each batch of output is processed; wake a redraw here.
     pub waker: WakerFn,
+    /// Text a previous shell of this terminal left (its saved history), shown above the new
+    /// shell's first prompt, as T3 replays a terminal's log when it starts again.
+    pub history: String,
 }
 
 impl Default for SpawnOptions {
@@ -79,6 +82,7 @@ impl Default for SpawnOptions {
             rows: 30,
             scrollback: 5_000,
             waker: Box::new(no_op_waker),
+            history: String::new(),
         }
     }
 }
@@ -259,11 +263,17 @@ impl Terminal {
         );
 
         let waker = options.waker;
+        let mut parser = Processor::new();
+        let mut term = term;
+        if !options.history.trim().is_empty() {
+            let replay = format!("{}\r\n", options.history.trim_end().replace('\n', "\r\n"));
+            parser.advance(&mut term, replay.as_bytes());
+        }
         let terminal = Terminal {
             inner: Arc::new(Inner {
                 state: Mutex::new(TermState {
                     term,
-                    parser: Processor::new(),
+                    parser,
                     title: default_title.clone(),
                     default_title,
                     proxy_slot,
@@ -398,6 +408,52 @@ impl Terminal {
     pub fn app_cursor(&self) -> bool {
         let state = self.inner.state.lock();
         state.term.mode().contains(TermMode::APP_CURSOR)
+    }
+
+    /// Everything the terminal shows and keeps in scrollback, as plain text: wrapped rows are
+    /// joined, trailing blanks trimmed, and only the last `max_lines` lines and `max_bytes`
+    /// bytes kept (T3 keeps 5,000 lines and 8 MiB of a terminal's history).
+    pub fn history_text(&self, max_lines: usize, max_bytes: usize) -> String {
+        let state = self.inner.state.lock();
+        let grid = state.term.grid();
+        let top = -(grid.history_size() as i32);
+        let rows = grid.screen_lines() as i32;
+        let cols = grid.columns();
+        let mut lines: Vec<String> = Vec::new();
+        let mut current = String::new();
+        for row in top..rows {
+            let line = &grid[Line(row)];
+            for col in 0..cols {
+                let cell = &line[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                current.push(cell.c);
+            }
+            let wrapped = line[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+            if !wrapped {
+                lines.push(current.trim_end().to_owned());
+                current.clear();
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current.trim_end().to_owned());
+        }
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        let start = lines.len().saturating_sub(max_lines);
+        let mut text = lines[start..].join("\n");
+        if text.len() > max_bytes {
+            let mut cut = text.len() - max_bytes;
+            while !text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            // Start at a whole line.
+            let cut = text[cut..].find('\n').map_or(cut, |n| cut + n + 1);
+            text = text[cut..].to_owned();
+        }
+        text
     }
 
     /// Extract the text between two viewport-relative points (rows may be
