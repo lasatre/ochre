@@ -1,0 +1,566 @@
+//! The files of the folder a thread works in, as T3's `WorkspaceEntries` and
+//! `WorkspaceFileSystem` serve them: an index of paths for quick open and `@` mentions, one
+//! folder at a time for the file tree, and capped, read-only file reads that never leave the
+//! workspace.
+//!
+//! T3 indexes with the fff library (a filesystem scan that honours `.gitignore`); Ochre asks git
+//! for the same set (`git ls-files --cached --others --exclude-standard`) and walks the folder
+//! when it is not a repository.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+/// T3's `WORKSPACE_INDEX_MAX_ENTRIES`.
+pub const MAX_ENTRIES: usize = 25_000;
+/// T3's `PROJECT_SEARCH_ENTRIES_MAX_LIMIT`.
+pub const MAX_SEARCH_LIMIT: usize = 200;
+/// T3's `PROJECT_READ_FILE_MAX_BYTES`.
+pub const MAX_READ_BYTES: usize = 1 << 20;
+/// How long an index is trusted before the next search builds it again.
+const STALE_AFTER: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EntryKind {
+    File,
+    Directory,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Entry {
+    /// `/`-separated, relative to the workspace.
+    pub path: String,
+    pub kind: EntryKind,
+    /// Git ignores it (listed by folder only; the index leaves ignored files out).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ignored: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Search {
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ReadFile {
+    pub relative_path: String,
+    pub contents: String,
+    pub byte_length: u64,
+    /// Only the first [`MAX_READ_BYTES`] were read.
+    pub truncated: bool,
+}
+
+/// Why a file cannot be shown, with T3's messages (`filePreviewMode.ts`).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ReadError {
+    #[error("'{0}' does not exist.")]
+    Missing(String),
+    #[error("The path is a directory or special file, not a regular file.")]
+    NotAFile,
+    #[error("The file is binary and cannot be displayed as text.")]
+    Binary,
+    #[error("The requested path is outside the workspace.")]
+    OutsideRoot,
+    #[error("The path resolves to a location outside the workspace.")]
+    ResolvesOutsideRoot,
+    #[error("The file could not be accessed or read. It may be missing or inaccessible.")]
+    Failed,
+}
+
+struct Index {
+    entries: Arc<Vec<Entry>>,
+    truncated: bool,
+    built: Instant,
+}
+
+/// Indexes by workspace folder, rebuilt when stale.
+#[derive(Default)]
+pub(crate) struct Indexes {
+    by_root: Mutex<HashMap<PathBuf, Index>>,
+}
+
+impl Indexes {
+    fn get(&self, root: &Path) -> (Arc<Vec<Entry>>, bool) {
+        {
+            let indexes = self.by_root.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(index) = indexes.get(root)
+                && index.built.elapsed() < STALE_AFTER
+            {
+                return (index.entries.clone(), index.truncated);
+            }
+        }
+        let (entries, truncated) = build(root);
+        let entries = Arc::new(entries);
+        self.by_root
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                root.to_path_buf(),
+                Index {
+                    entries: entries.clone(),
+                    truncated,
+                    built: Instant::now(),
+                },
+            );
+        (entries, truncated)
+    }
+
+    /// Forgets a folder's index (a turn finished, so files may have changed).
+    pub(crate) fn invalidate(&self, root: &Path) {
+        self.by_root
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(root);
+    }
+
+    pub(crate) fn search(
+        &self,
+        root: &Path,
+        query: &str,
+        kind: Option<EntryKind>,
+        limit: usize,
+    ) -> Search {
+        let (entries, truncated) = self.get(root);
+        search(
+            &entries,
+            query,
+            kind,
+            limit.min(MAX_SEARCH_LIMIT),
+            truncated,
+        )
+    }
+}
+
+/// The workspace's files and the folders that hold them, files and folders sorted by path.
+fn build(root: &Path) -> (Vec<Entry>, bool) {
+    let files = git_files(root).unwrap_or_else(|| walk_files(root));
+    let truncated = files.len() > MAX_ENTRIES;
+    let mut dirs = BTreeSet::new();
+    for file in &files {
+        let mut at = file.as_str();
+        while let Some((parent, _)) = at.rsplit_once('/') {
+            if !dirs.insert(parent.to_owned()) {
+                break;
+            }
+            at = parent;
+        }
+    }
+    let mut entries: Vec<Entry> = dirs
+        .into_iter()
+        .map(|path| Entry {
+            path,
+            kind: EntryKind::Directory,
+            ignored: false,
+        })
+        .chain(files.into_iter().map(|path| Entry {
+            path,
+            kind: EntryKind::File,
+            ignored: false,
+        }))
+        .collect();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    entries.truncate(MAX_ENTRIES);
+    (entries, truncated)
+}
+
+fn git_files(root: &Path) -> Option<Vec<String>> {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "core.quotepath=off",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            ".",
+        ])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut files: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        // A deleted tracked file is still listed until it is staged.
+        .filter(|p| root.join(p).is_file())
+        .map(str::to_owned)
+        .collect();
+    files.sort();
+    files.dedup();
+    Some(files)
+}
+
+fn walk_files(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let walker = walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|e| e.file_name() != ".git");
+    for entry in walker.flatten() {
+        if files.len() > MAX_ENTRIES {
+            break;
+        }
+        if entry.file_type().is_file()
+            && let Ok(rel) = entry.path().strip_prefix(root)
+        {
+            files.push(slash_path(rel));
+        }
+    }
+    files.sort();
+    files
+}
+
+fn slash_path(path: &Path) -> String {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// T3's `normalizeSearchQuery` for paths: trimmed, lowercase, leading `@`, `.` and `/` dropped.
+pub fn normalize_query(query: &str) -> String {
+    query
+        .trim()
+        .trim_start_matches(['@', '.', '/'])
+        .to_lowercase()
+}
+
+/// T3's `scoreSubsequenceMatch`: lower is better, `None` when `query` is not a subsequence.
+pub fn subsequence_score(value: &str, query: &str) -> Option<usize> {
+    let query: Vec<char> = query.chars().collect();
+    if query.is_empty() {
+        return Some(0);
+    }
+    let value: Vec<char> = value.chars().collect();
+    let (mut q, mut first, mut prev, mut gaps) = (0, None, None::<usize>, 0);
+    for (i, c) in value.iter().enumerate() {
+        if *c != query[q] {
+            continue;
+        }
+        first.get_or_insert(i);
+        if let Some(p) = prev {
+            gaps += i - p - 1;
+        }
+        prev = Some(i);
+        q += 1;
+        if q == query.len() {
+            let first = first.unwrap_or(i);
+            let span = i - first + 1 - query.len();
+            let length = (value.len() - query.len()).min(64);
+            return Some(first * 2 + gaps * 3 + span + length);
+        }
+    }
+    None
+}
+
+/// Paths matching `query`, best first: a match in the file name beats one spread over the
+/// folders, and a query with `/` matches the whole path.
+pub fn search(
+    entries: &[Entry],
+    query: &str,
+    kind: Option<EntryKind>,
+    limit: usize,
+    truncated: bool,
+) -> Search {
+    let query = normalize_query(query);
+    let wanted = entries.iter().filter(|e| kind.is_none_or(|k| e.kind == k));
+    if query.is_empty() {
+        let found: Vec<Entry> = wanted.cloned().collect();
+        let more = found.len() > limit;
+        return Search {
+            entries: found.into_iter().take(limit).collect(),
+            truncated: truncated || more,
+        };
+    }
+    let whole_path = query.contains('/');
+    let mut scored: Vec<(usize, &Entry)> = wanted
+        .filter_map(|e| {
+            let lower = e.path.to_lowercase();
+            let name = lower.rsplit('/').next().unwrap_or(&lower);
+            let in_name = (!whole_path)
+                .then(|| subsequence_score(name, &query))
+                .flatten();
+            let in_path = subsequence_score(&lower, &query).map(|s| s + 32);
+            in_name.into_iter().chain(in_path).min().map(|s| (s, e))
+        })
+        .collect();
+    scored.sort_by(|(a, x), (b, y)| {
+        a.cmp(b)
+            .then(x.path.len().cmp(&y.path.len()))
+            .then(x.path.cmp(&y.path))
+    });
+    let more = scored.len() > limit;
+    Search {
+        entries: scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, e)| e.clone())
+            .collect(),
+        truncated: more,
+    }
+}
+
+/// Resolves `relative` inside `root`, refusing anything that leaves it.
+fn inside(root: &Path, relative: &str) -> Result<PathBuf, ReadError> {
+    let rel = Path::new(relative.trim_start_matches("./"));
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::Prefix(_) | Component::RootDir
+            )
+        })
+    {
+        return Err(ReadError::OutsideRoot);
+    }
+    let path = root.join(rel);
+    if let (Ok(real), Ok(real_root)) = (path.canonicalize(), root.canonicalize())
+        && !real.starts_with(&real_root)
+    {
+        return Err(ReadError::ResolvesOutsideRoot);
+    }
+    Ok(path)
+}
+
+/// One folder of the workspace for the file tree: `.git` hidden, folders first, git-ignored
+/// entries marked.
+pub fn list_dir(root: &Path, relative: &str) -> Result<Vec<Entry>, ReadError> {
+    let dir = inside(root, relative)?;
+    let read = std::fs::read_dir(&dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ReadError::Missing(relative.to_owned()),
+        _ => ReadError::Failed,
+    })?;
+    let prefix = relative.trim_matches('/').trim_start_matches("./");
+    let mut entries: Vec<Entry> = read
+        .flatten()
+        .filter(|e| e.file_name() != ".git")
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let kind = if e.path().is_dir() {
+                EntryKind::Directory
+            } else if e.path().is_file() {
+                EntryKind::File
+            } else {
+                return None;
+            };
+            let path = if prefix.is_empty() || prefix == "." {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            Some(Entry {
+                path,
+                kind,
+                ignored: false,
+            })
+        })
+        .collect();
+    mark_ignored(root, &mut entries);
+    entries.sort_by(|a, b| {
+        (a.kind == EntryKind::File)
+            .cmp(&(b.kind == EntryKind::File))
+            .then(a.path.to_lowercase().cmp(&b.path.to_lowercase()))
+    });
+    Ok(entries)
+}
+
+/// T3 marks entries git ignores (`git check-ignore --stdin`).
+fn mark_ignored(root: &Path, entries: &mut [Entry]) {
+    use std::io::Write;
+    if entries.is_empty() {
+        return;
+    }
+    let Ok(mut child) = std::process::Command::new("git")
+        .args(["-c", "core.quotepath=off", "check-ignore", "-z", "--stdin"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let input: Vec<u8> = entries
+        .iter()
+        .flat_map(|e| {
+            let mut bytes = e.path.as_bytes().to_vec();
+            bytes.push(0);
+            bytes
+        })
+        .collect();
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&input);
+    }
+    let Ok(out) = child.wait_with_output() else {
+        return;
+    };
+    let ignored: BTreeSet<String> = String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.trim_end_matches('/').to_owned())
+        .collect();
+    for entry in entries {
+        entry.ignored = ignored.contains(&entry.path);
+    }
+}
+
+/// Reads a workspace file as text: at most [`MAX_READ_BYTES`], refused when binary.
+pub fn read_file(root: &Path, relative: &str) -> Result<ReadFile, ReadError> {
+    use std::io::Read;
+    let path = inside(root, relative)?;
+    let meta = std::fs::metadata(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ReadError::Missing(relative.to_owned()),
+        _ => ReadError::Failed,
+    })?;
+    if !meta.is_file() {
+        return Err(ReadError::NotAFile);
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(MAX_READ_BYTES as u64).read_to_end(&mut bytes))
+        .map_err(|_| ReadError::Failed)?;
+    let truncated = meta.len() > bytes.len() as u64;
+    if bytes.contains(&0) {
+        return Err(ReadError::Binary);
+    }
+    let contents = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        // A cut read may end inside a character; drop that tail as T3's streaming decode does.
+        Err(e) if truncated && e.utf8_error().error_len().is_none() => {
+            let valid = e.utf8_error().valid_up_to();
+            let mut bytes = e.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).map_err(|_| ReadError::Binary)?
+        }
+        Err(_) => return Err(ReadError::Binary),
+    };
+    Ok(ReadFile {
+        relative_path: relative.trim_start_matches("./").to_owned(),
+        contents,
+        byte_length: meta.len(),
+        truncated,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str) -> Entry {
+        Entry {
+            path: path.into(),
+            kind: EntryKind::File,
+            ignored: false,
+        }
+    }
+
+    #[test]
+    fn scores_follow_t3() {
+        assert_eq!(subsequence_score("main.rs", ""), Some(0));
+        assert_eq!(subsequence_score("main.rs", "xyz"), None);
+        // An exact prefix beats a scattered match.
+        assert!(subsequence_score("main.rs", "main") < subsequence_score("my_admin.rs", "main"));
+        assert_eq!(normalize_query("  @./Src/App "), "src/app");
+    }
+
+    #[test]
+    fn file_names_rank_before_folders() {
+        let entries = vec![
+            entry("app/models/user.rs"),
+            entry("src/user_view.rs"),
+            entry("user.rs"),
+            entry("docs/readme.md"),
+        ];
+        let found = search(&entries, "user", None, 10, false);
+        let paths: Vec<&str> = found.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["user.rs", "app/models/user.rs", "src/user_view.rs"]);
+        let with_slash = search(&entries, "src/u", None, 10, false);
+        assert_eq!(with_slash.entries[0].path, "src/user_view.rs");
+        let limited = search(&entries, "", None, 2, false);
+        assert_eq!(limited.entries.len(), 2);
+        assert!(limited.truncated);
+    }
+
+    #[test]
+    fn a_repository_indexes_untracked_files_but_not_ignored_ones() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .output()
+                .expect("git");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(
+            root.join(".gitignore"),
+            "target/
+",
+        )
+        .expect("write");
+        std::fs::create_dir_all(root.join("target")).expect("mkdir");
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::write(root.join("target/out.bin"), "x").expect("write");
+        std::fs::write(root.join("src/new.rs"), "fn x() {}").expect("write");
+        let (index, _) = build(root);
+        let paths: Vec<&str> = index.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, [".gitignore", "src", "src/new.rs"]);
+        let listed = list_dir(root, "").expect("list");
+        let target = listed.iter().find(|e| e.path == "target").expect("target");
+        assert!(target.ignored);
+    }
+
+    #[test]
+    fn reads_stay_inside_and_refuse_binaries() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).expect("mkdir");
+        std::fs::write(root.join("src/a.txt"), "hello").expect("write");
+        std::fs::write(root.join("bin.dat"), [1u8, 0, 2]).expect("write");
+        let read = read_file(root, "src/a.txt").expect("read");
+        assert_eq!(read.contents, "hello");
+        assert!(!read.truncated);
+        assert_eq!(
+            read_file(root, "bin.dat").expect_err("must fail"),
+            ReadError::Binary
+        );
+        assert_eq!(
+            read_file(root, "../x").expect_err("must fail"),
+            ReadError::OutsideRoot
+        );
+        assert_eq!(
+            read_file(root, "src").expect_err("must fail"),
+            ReadError::NotAFile
+        );
+        assert_eq!(
+            read_file(root, "nope.txt")
+                .expect_err("must fail")
+                .to_string(),
+            "'nope.txt' does not exist."
+        );
+        let listed = list_dir(root, "").expect("list");
+        let names: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, ["src", "bin.dat"]);
+        let (index, _) = build(root);
+        assert!(index.iter().any(|e| e.path == "src/a.txt"));
+        assert!(
+            index
+                .iter()
+                .any(|e| e.path == "src" && e.kind == EntryKind::Directory)
+        );
+    }
+}

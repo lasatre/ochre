@@ -13,6 +13,7 @@ pub mod settings;
 pub mod store;
 pub mod terminals;
 pub mod textgen;
+pub mod workspace;
 
 pub use ochre::{
     Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, ProviderStatus,

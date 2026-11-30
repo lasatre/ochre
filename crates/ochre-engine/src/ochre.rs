@@ -256,6 +256,8 @@ struct Inner {
     updates: broadcast::Sender<Update>,
     sessions: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<SessionInput>>>,
     terminals: Arc<crate::terminals::Terminals>,
+    /// Workspace file indexes for quick open and `@` mentions.
+    files: crate::workspace::Indexes,
     provider_status: Mutex<HashMap<ProviderKind, ProviderStatus>>,
     outputs: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
     settings: RwLock<crate::settings::Settings>,
@@ -295,6 +297,7 @@ impl Ochre {
                 updates: broadcast::channel(4096).0,
                 sessions: Mutex::new(HashMap::new()),
                 terminals,
+                files: Default::default(),
                 provider_status: Mutex::new(HashMap::new()),
                 outputs,
                 catalog: Mutex::new(None),
@@ -1674,6 +1677,36 @@ impl Ochre {
             .map(|n| format!("term-{n}"))
             .find(|id| !live.contains(id))
             .unwrap_or_default()
+    }
+
+    /// The folder a thread works in (its worktree, else the project), or a project's root.
+    pub fn workspace_root(
+        &self,
+        thread_id: Option<&ThreadId>,
+        project_id: Option<&ProjectId>,
+    ) -> Option<std::path::PathBuf> {
+        self.read(|s| match (thread_id, project_id) {
+            (Some(t), _) => s.thread_cwd(t),
+            (None, Some(p)) => s.projects.get(p).map(|p| p.root.clone()),
+            (None, None) => None,
+        })
+        .map(std::path::PathBuf::from)
+    }
+
+    /// T3's `projects.searchEntries`: workspace files and folders matching `query`, best first.
+    pub fn search_files(
+        &self,
+        root: &std::path::Path,
+        query: &str,
+        kind: Option<crate::workspace::EntryKind>,
+        limit: usize,
+    ) -> crate::workspace::Search {
+        self.inner.files.search(root, query, kind, limit)
+    }
+
+    /// Builds the folder's file index again on the next search.
+    pub fn refresh_files(&self, root: &std::path::Path) {
+        self.inner.files.invalidate(root);
     }
 
     /// The thread's running terminals, by id.

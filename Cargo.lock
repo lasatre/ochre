@@ -2644,6 +2644,7 @@ dependencies = [
  "tracing",
  "ureq",
  "uuid",
+ "walkdir",
  "which",
  "win32job",
 ]
