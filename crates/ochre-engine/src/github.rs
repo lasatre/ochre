@@ -24,6 +24,9 @@ pub struct PullRequest {
     /// The head commit, which a merged pull request must name for worktree cleanup.
     #[serde(default)]
     pub head_sha: String,
+    /// When it merged or closed, for T3's auto-settle.
+    #[serde(default)]
+    pub closed_at: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +128,11 @@ fn parse_pr(v: &Value) -> Option<PullRequest> {
         state,
         is_draft: v["draft"].as_bool().unwrap_or(false),
         head_sha: v["head"]["sha"].as_str().unwrap_or_default().to_owned(),
+        closed_at: v["merged_at"]
+            .as_str()
+            .or_else(|| v["closed_at"].as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.timestamp_millis()),
     })
 }
 

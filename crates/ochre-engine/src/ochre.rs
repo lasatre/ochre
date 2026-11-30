@@ -10,6 +10,8 @@ use tokio::sync::{broadcast, mpsc};
 
 #[path = "cleanup.rs"]
 pub mod cleanup;
+#[path = "settle.rs"]
+mod settle;
 #[path = "source_control.rs"]
 pub mod source_control;
 
@@ -345,6 +347,7 @@ impl Ochre {
         }
         tokio::spawn(crate::notify::run(ochre.clone()));
         ochre.start_cleanup_schedule();
+        ochre.start_settle_schedule();
         Ok(ochre)
     }
 
@@ -2186,6 +2189,7 @@ impl Ochre {
         if sweep {
             self.sweep_soon(vec![]);
         }
+        self.settle_soon();
         Ok(())
     }
 

@@ -10,8 +10,6 @@ use rune::{El, row, text};
 use crate::app::AppState;
 use crate::theme::Look;
 
-/// T3 settles a thread on its own after a week without activity.
-const AUTO_SETTLE_MS: Millis = 7 * 24 * 60 * 60 * 1000;
 /// How long the undo notice stays.
 pub(crate) const UNDO_SECONDS: f64 = 5.0;
 
@@ -165,14 +163,8 @@ pub(crate) fn place(summary: &ThreadSummary, now: Millis) -> Place {
     if summary.activity == ThreadActivity::WaitingOnRequest {
         return Place::Active;
     }
-    let woke = shelf.snooze.is_some();
-    let last_active = thread.updated_at.max(shelf.unsettled_at.unwrap_or(0));
-    if shelf.settled_at.is_some()
-        || (!woke
-            && !shelf.never_auto_settle
-            && !summary.plan_ready
-            && now - last_active > AUTO_SETTLE_MS)
-    {
+    // Auto-settle happens in the engine (T3's settlement sweep), which sets `settled_at`.
+    if shelf.settled_at.is_some() {
         return Place::Settled;
     }
     Place::Active

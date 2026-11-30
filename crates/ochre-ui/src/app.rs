@@ -2408,6 +2408,15 @@ impl AppState {
         if (a.writer_provider, &a.writer_model) != (b.writer_provider, &b.writer_model) {
             o.writer_model = Some(a.writer_model.clone().map(|m| (a.writer_provider, m)));
         }
+        if after.auto_settle_on_merge != before.auto_settle_on_merge {
+            o.auto_settle_on_merge = Some(after.auto_settle_on_merge);
+        }
+        if after.auto_settle_after_days != before.auto_settle_after_days {
+            o.auto_settle_after_days = Some(after.auto_settle_after_days);
+        }
+        if after.auto_settle_keep_prs != before.auto_settle_keep_prs {
+            o.auto_settle_keep_prs = Some(after.auto_settle_keep_prs);
+        }
         if o.is_empty() {
             self.settings.project_overrides.remove(p.as_str());
         }
@@ -2431,6 +2440,9 @@ impl AppState {
                 Scoped::WritingStyle => o.writing_style = None,
                 Scoped::Writer => o.writer_model = None,
                 Scoped::Cleanup => o.worktree_cleanup = None,
+                Scoped::SettleOnMerge => o.auto_settle_on_merge = None,
+                Scoped::SettleAfterDays => o.auto_settle_after_days = None,
+                Scoped::SettleKeepPrs => o.auto_settle_keep_prs = None,
             }
             if o.is_empty() {
                 self.settings.project_overrides.remove(p.as_str());

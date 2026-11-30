@@ -315,6 +315,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             // A new message brings a settled or snoozed thread back.
             t.shelf.settled_at = None;
             t.shelf.snooze = None;
+            // T3: a message clears a hand-made "active" override, so auto-settle applies again.
+            t.shelf.unsettled_at = None;
             d.events.push(Event::ThreadUpserted { thread: t });
             // Behind a running turn or other queued messages, a message waits its turn; it
             // joins a held queue held.

@@ -203,6 +203,9 @@ pub(crate) enum Scoped {
     WritingStyle,
     Writer,
     Cleanup,
+    SettleOnMerge,
+    SettleAfterDays,
+    SettleKeepPrs,
 }
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
@@ -242,6 +245,9 @@ fn overridden(state: &AppState, project: &str, key: Scoped) -> bool {
         Scoped::WritingStyle => o.writing_style.is_some(),
         Scoped::Writer => o.writer_model.is_some(),
         Scoped::Cleanup => o.worktree_cleanup.is_some(),
+        Scoped::SettleOnMerge => o.auto_settle_on_merge.is_some(),
+        Scoped::SettleAfterDays => o.auto_settle_after_days.is_some(),
+        Scoped::SettleKeepPrs => o.auto_settle_keep_prs.is_some(),
     }
 }
 
@@ -1236,7 +1242,117 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
 // ---- Threads (T3's /settings/threads) ----
 
 fn threads_page(state: &AppState, kit: &Kit) -> El {
-    col().w_full().gap(24.0).child(section(
+    let scoped = state.scoped();
+    let mut settle = vec![
+        scoped_row(
+            state,
+            kit,
+            Scoped::SettleOnMerge,
+            "Auto-settle merged threads",
+            Some(
+                "Settle a thread when its pull request merges. Closed pull requests still settle automatically.",
+            ),
+            switch_row(
+                "Auto-settle merged threads",
+                scoped.auto_settle_on_merge,
+                |state: &mut AppState| {
+                    state.edit_scoped(|s| s.auto_settle_on_merge = !s.auto_settle_on_merge)
+                },
+            )
+            .build(kit)
+            .key("settings-settle-merged"),
+        ),
+        scoped_row(
+            state,
+            kit,
+            Scoped::SettleAfterDays,
+            "Auto-settle inactive threads",
+            Some("Sidebar threads with no activity for this long settle automatically."),
+            switch_row(
+                "Auto-settle inactive threads",
+                scoped.auto_settle_after_days.is_some(),
+                |state: &mut AppState| {
+                    state.edit_scoped(|s| {
+                        s.auto_settle_after_days = match s.auto_settle_after_days {
+                            Some(_) => None,
+                            None => Some(7),
+                        }
+                    })
+                },
+            )
+            .build(kit)
+            .key("settings-settle-inactive"),
+        ),
+    ];
+    if let Some(days) = scoped.auto_settle_after_days {
+        let stepper = |minus: bool| {
+            step_button(
+                kit,
+                format!(
+                    "settings-settle-days-{}",
+                    if minus { "less" } else { "more" }
+                ),
+                format!(
+                    "{} days of inactivity before auto-settle",
+                    if minus { "Decrease" } else { "Increase" }
+                ),
+                minus,
+                move |state: &mut AppState| {
+                    state.edit_scoped(|s| {
+                        let d = s.auto_settle_after_days.unwrap_or(7);
+                        s.auto_settle_after_days = Some(if minus {
+                            d.saturating_sub(1).max(1)
+                        } else {
+                            (d + 1).min(90)
+                        });
+                    })
+                },
+            )
+        };
+        settle.push(scoped_row(
+            state,
+            kit,
+            Scoped::SettleAfterDays,
+            "Days of inactivity before auto-settle",
+            Some("Any new activity un-settles a thread automatically."),
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(stepper(true))
+                .child(
+                    readout(kit, &days.to_string()).label("Days of inactivity before auto-settle"),
+                )
+                .child(stepper(false)),
+        ));
+        settle.push(scoped_row(
+            state,
+            kit,
+            Scoped::SettleKeepPrs,
+            "Keep threads with a PR",
+            Some(
+                "Inactivity does not settle threads with a pull request. Merge and close still do.",
+            ),
+            switch_row(
+                "Keep threads with a PR",
+                scoped.auto_settle_keep_prs,
+                |state: &mut AppState| {
+                    state.edit_scoped(|s| s.auto_settle_keep_prs = !s.auto_settle_keep_prs)
+                },
+            )
+            .build(kit)
+            .key("settings-settle-keep-prs"),
+        ));
+    }
+    col()
+        .w_full()
+        .gap(24.0)
+        .child(section(
+            kit,
+            "Auto-settle",
+            "When threads move to Settled on their own.",
+            settle,
+        ))
+        .child(section(
         kit,
         "Usage limits",
         "What happens when a provider's usage limit stops a thread.",

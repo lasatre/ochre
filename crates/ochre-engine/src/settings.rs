@@ -39,6 +39,11 @@ pub struct Settings {
     pub source_control: SourceControl,
     /// T3's worktree cleanup rules.
     pub worktree_cleanup: WorktreeCleanup,
+    /// T3's auto-settle: when a thread's pull request merges, after this many days without
+    /// activity (1-90, `None` off), and whether a thread with a pull request is kept.
+    pub auto_settle_on_merge: bool,
+    pub auto_settle_after_days: Option<u32>,
+    pub auto_settle_keep_prs: bool,
     /// T3's `autoResumeLimitedThreads`: a thread stopped by a usage limit continues at reset.
     pub auto_resume_limited: bool,
     /// T3's `snoozeLimitedThreads`: a thread stopped by a usage limit snoozes until reset.
@@ -68,6 +73,15 @@ pub struct ProjectOverrides {
     pub writer_model: Option<Option<(ProviderKind, String)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_cleanup: Option<ProjectCleanup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_settle_on_merge: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub auto_settle_after_days: Option<Option<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_settle_keep_prs: Option<bool>,
 }
 
 impl ProjectOverrides {
@@ -326,6 +340,15 @@ impl Settings {
                 None => s.source_control.writer_model = None,
             }
         }
+        if let Some(v) = o.auto_settle_on_merge {
+            s.auto_settle_on_merge = v;
+        }
+        if let Some(v) = o.auto_settle_after_days {
+            s.auto_settle_after_days = v;
+        }
+        if let Some(v) = o.auto_settle_keep_prs {
+            s.auto_settle_keep_prs = v;
+        }
         s.worktree_cleanup = self.cleanup_for(project_id);
         s
     }
@@ -349,6 +372,9 @@ impl Default for Settings {
             confirm_terminal_close: true,
             source_control: SourceControl::default(),
             worktree_cleanup: WorktreeCleanup::default(),
+            auto_settle_on_merge: true,
+            auto_settle_after_days: Some(7),
+            auto_settle_keep_prs: false,
             auto_resume_limited: false,
             snooze_limited: false,
             project_overrides: BTreeMap::new(),
