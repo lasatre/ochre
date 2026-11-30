@@ -1,0 +1,310 @@
+//! The Git half of T3's worktree hygiene (`apps/server/src/storageCleanup.ts`,
+//! `apps/server/src/workspace/restoreMissingWorktree.ts`): the local-change checks that keep a
+//! worktree, its removal, and recreating a thread's worktree whose folder is gone.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use crate::process::{git, os_args};
+
+fn run_ok(cwd: &Path, args: &[&str]) -> Option<String> {
+    let out = git(cwd, &os_args(args), &[], None, true).ok()?;
+    (out.code == 0).then(|| out.text())
+}
+
+fn succeeds(cwd: &Path, args: &[&str]) -> bool {
+    git(cwd, &os_args(args), &[], None, true).is_ok_and(|o| o.code == 0)
+}
+
+/// What local files keep a worktree from automatic cleanup (T3's `worktreeKeepWhen`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeepWhen {
+    /// Edits, untracked files and ignored files (except `node_modules`).
+    AnyLocalFiles,
+    /// Edits and untracked files; ignored files such as `.env` are deleted.
+    #[default]
+    UncommittedChanges,
+    /// Edits to tracked files only; untracked and ignored files are deleted.
+    TrackedChanges,
+}
+
+/// Why `cwd`'s local files keep it, in T3's words, or `None` when nothing does.
+pub fn local_changes_reason(cwd: &Path, keep_when: KeepWhen) -> Option<String> {
+    let untracked = if keep_when == KeepWhen::TrackedChanges {
+        "--untracked-files=no"
+    } else {
+        "--untracked-files=all"
+    };
+    let Ok(status) = git(
+        cwd,
+        &os_args(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--ignore-submodules=none",
+            untracked,
+        ]),
+        &[],
+        None,
+        true,
+    ) else {
+        return Some("worktree could not be fully inspected".into());
+    };
+    if status.code != 0 {
+        return Some("worktree could not be fully inspected".into());
+    }
+    let raw = String::from_utf8_lossy(&status.stdout).into_owned();
+    let records: Vec<&str> = raw.split('\0').filter(|r| !r.is_empty()).collect();
+    let mut count = 0;
+    let mut i = 0;
+    while i < records.len() {
+        count += 1;
+        let b = records[i].as_bytes();
+        // A rename or copy record is followed by its source path.
+        if matches!(b.first(), Some(b'R' | b'C')) || matches!(b.get(1), Some(b'R' | b'C')) {
+            i += 1;
+        }
+        i += 1;
+    }
+    if count > 0 {
+        let noun = if count == 1 { "file" } else { "files" };
+        return Some(format!("has uncommitted changes ({count} {noun})"));
+    }
+    if let Some(hidden) = hidden_tracked_change(cwd) {
+        return Some(hidden);
+    }
+    if keep_when != KeepWhen::AnyLocalFiles {
+        return None;
+    }
+    let ignored = run_ok(
+        cwd,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )?;
+    ignored
+        .split('\0')
+        .find(|e| !e.is_empty() && !(*e == "node_modules/" || e.ends_with("/node_modules/")))
+        .map(|file| format!("has ignored files ({file})"))
+}
+
+/// A tracked file marked assume-unchanged or skip-worktree whose content differs from the index:
+/// git status hides it, but removal would lose it.
+fn hidden_tracked_change(cwd: &Path) -> Option<String> {
+    let listing = run_ok(cwd, &["-c", "core.quotePath=false", "ls-files", "-s", "-v"])?;
+    let reason = |file: &str| format!("has uncommitted changes hidden from git status ({file})");
+    let mut flagged = vec![];
+    for line in listing.lines() {
+        let Some((head, file)) = line.split_once('\t') else {
+            continue;
+        };
+        let mut parts = head.split(' ');
+        let (Some(tag), Some(mode), Some(id)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let hidden = tag == "S" || tag.chars().all(|c| c.is_ascii_lowercase());
+        if !hidden || mode == "160000" {
+            continue;
+        }
+        if cwd.join(file).symlink_metadata().is_err() {
+            continue;
+        }
+        flagged.push((id.to_owned(), file.to_owned()));
+    }
+    if flagged.is_empty() {
+        return None;
+    }
+    let paths: String = flagged.iter().map(|(_, f)| format!("{f}\n")).collect();
+    let Ok(out) = git(
+        cwd,
+        &os_args(&["hash-object", "--stdin-paths"]),
+        &[],
+        Some(paths.into_bytes()),
+        true,
+    ) else {
+        return Some(reason(&flagged[0].1));
+    };
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let hashes: Vec<&str> = text.lines().collect();
+    flagged
+        .iter()
+        .enumerate()
+        .find(|(i, (id, _))| hashes.get(*i).is_none_or(|h| h.trim() != id))
+        .map(|(_, (_, file))| reason(file))
+}
+
+/// Whether `head` is already contained in `base` (`git merge-base --is-ancestor`).
+pub fn is_ancestor(cwd: &Path, head: &str, base: &str) -> bool {
+    succeeds(cwd, &["merge-base", "--is-ancestor", head, base])
+}
+
+/// The commit a revision names in `cwd`.
+pub fn resolve_commit(cwd: &Path, revision: &str) -> Option<String> {
+    let probe = format!("{revision}^{{commit}}");
+    run_ok(cwd, &["rev-parse", "--verify", "--quiet", &probe]).filter(|s| !s.is_empty())
+}
+
+/// The project checkout's own branch ref (`refs/heads/<name>`), for repositories with no remote.
+pub fn head_ref(cwd: &Path) -> Option<String> {
+    run_ok(cwd, &["symbolic-ref", "--quiet", "HEAD"]).filter(|s| s.starts_with("refs/heads/"))
+}
+
+/// Refreshes `refs/remotes/<remote>/<branch>` so merge checks read the current default branch.
+pub fn fetch_remote_branch(cwd: &Path, remote: &str, branch: &str) -> bool {
+    let spec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    succeeds(cwd, &["fetch", "--quiet", "--no-tags", "--", remote, &spec])
+}
+
+/// Removes a worktree for cleanup after its checks passed. `clean` first deletes untracked and
+/// ignored files (T3 does this when only tracked edits keep a worktree). The branch is kept.
+pub fn remove_for_cleanup(repo: &Path, path: &Path, clean: bool) -> Result<(), String> {
+    if clean {
+        let out =
+            git(path, &os_args(&["clean", "-ffdx"]), &[], None, true).map_err(|e| e.to_string())?;
+        if out.code != 0 {
+            return Err(format!("git clean failed: {}", out.stderr_text().trim()));
+        }
+    }
+    let mut args = os_args(&[
+        "-c",
+        "status.showUntrackedFiles=normal",
+        "worktree",
+        "remove",
+        "--",
+    ]);
+    args.push(OsString::from(path.as_os_str()));
+    let out = git(repo, &args, &[], None, true).map_err(|e| e.to_string())?;
+    if out.code != 0 {
+        return Err(out.stderr_text().trim().to_owned());
+    }
+    Ok(())
+}
+
+/// The size of everything under `path`, symbolic links counted but not followed.
+pub fn folder_size(path: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+/// Folder names a removed worktree's tools leave behind (T3's `LEFTOVER_WORKTREE_ENTRIES`).
+const LEFTOVERS: [&str; 2] = ["node_modules", ".next"];
+
+/// A folder Git no longer owns that holds only build leftovers: a worktree to recreate.
+pub fn is_leftover_folder(path: &Path) -> bool {
+    if path.join(".git").symlink_metadata().is_ok() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return false;
+    };
+    entries.flatten().all(|e| {
+        LEFTOVERS.contains(&e.file_name().to_string_lossy().as_ref())
+            && e.file_type().is_ok_and(|t| t.is_dir())
+    })
+}
+
+/// Empties a leftover folder; the folder itself stays, as Windows cannot remove a folder that
+/// is still a terminal's or an agent's working directory.
+pub fn clear_leftovers(path: &Path) {
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for e in entries.flatten() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Why a thread's worktree could not be recreated, in T3's words.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RecreateError {
+    #[error("Could not recreate the worktree for branch '{branch}' at {path}.")]
+    Failed { branch: String, path: String },
+    #[error(
+        "Could not recreate branch '{branch}' at {path}: the project workspace has no commit to start it from."
+    )]
+    NoBase { branch: String, path: String },
+}
+
+/// Recreates the worktree of `branch` at `path` (T3's `recreateMissingWorktree`): from the local
+/// branch, else the pushed remote-tracking branch, else a new branch from the project's current
+/// branch, the remote's `HEAD`, or `HEAD`.
+pub fn recreate_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), RecreateError> {
+    let failed = || RecreateError::Failed {
+        branch: branch.to_owned(),
+        path: path.display().to_string(),
+    };
+    if branch.starts_with('-') {
+        return Err(failed());
+    }
+    let _ = git(repo, &os_args(&["worktree", "prune"]), &[], None, true);
+    let add = |extra: &[&str]| {
+        let mut args = os_args(&["worktree", "add"]);
+        args.extend(os_args(extra));
+        args.push(OsString::from("--"));
+        args.push(OsString::from(path.as_os_str()));
+        args
+    };
+    let run = |mut args: Vec<OsString>, start: &str| {
+        args.push(OsString::from(start));
+        match git(repo, &args, &[], None, true) {
+            Ok(o) if o.code == 0 => Ok(()),
+            _ => Err(failed()),
+        }
+    };
+    if succeeds(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    ) {
+        return run(add(&[]), branch);
+    }
+    let remote = crate::vcs::primary_remote(repo).ok().flatten();
+    if let Some(remote) = &remote {
+        let pushed = format!("refs/remotes/{remote}/{branch}");
+        if resolve_commit(repo, &pushed).is_some() {
+            return run(add(&["-b", branch]), &pushed);
+        }
+    }
+    let start = if let Some(current) = crate::vcs::current_branch(repo).ok().flatten() {
+        format!("refs/heads/{current}")
+    } else if let Some(sha) = remote
+        .as_ref()
+        .and_then(|r| resolve_commit(repo, &format!("refs/remotes/{r}/HEAD")))
+    {
+        // The commit, so the thread's branch does not track the default branch.
+        sha
+    } else if resolve_commit(repo, "HEAD").is_some() {
+        "HEAD".into()
+    } else {
+        return Err(RecreateError::NoBase {
+            branch: branch.to_owned(),
+            path: path.display().to_string(),
+        });
+    };
+    run(add(&["-b", branch]), &start)
+}

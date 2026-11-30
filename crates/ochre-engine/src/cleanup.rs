@@ -1,0 +1,665 @@
+//! T3's worktree hygiene (`apps/server/src/storageCleanup.ts`): an hourly sweep that removes
+//! thread worktrees by the cleanup rules, keeping any with a reason, and its last-run report;
+//! and recreating a thread's worktree whose folder is gone
+//! (`apps/server/src/workspace/restoreMissingWorktree.ts`).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ochre_core::{Millis, Project, ProjectId, Thread, ThreadId, WorktreeRef};
+use ochre_git::cleanup::{self as git, KeepWhen};
+use serde::{Deserialize, Serialize};
+
+use super::{Ochre, Update, is_inside};
+use crate::settings::WorktreeCleanup;
+
+const DAY_MS: Millis = 86_400_000;
+/// Folders nothing uses are reported only once they are an hour old.
+const ORPHAN_GRACE_MS: Millis = 3_600_000;
+const REPORT_ENTRY_LIMIT: usize = 200;
+const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CleanupOutcome {
+    Removed,
+    Kept,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CleanupTrigger {
+    Automatic,
+    Manual,
+}
+
+/// One worktree the sweep looked at (T3's `StorageCleanupReportEntry`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupEntry {
+    pub outcome: CleanupOutcome,
+    pub reason: String,
+    pub path: String,
+    pub project_path: Option<String>,
+    /// The thread it belongs to; `None` for a folder no thread uses.
+    pub thread_title: Option<String>,
+    pub bytes: Option<u64>,
+}
+
+/// What one sweep did (T3's `StorageCleanupReport`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupReport {
+    pub trigger: CleanupTrigger,
+    pub finished_at: Millis,
+    pub entries: Vec<CleanupEntry>,
+    /// Entries past the report's limit.
+    pub omitted: usize,
+    pub removed: usize,
+    pub kept: usize,
+    pub failed: usize,
+    pub bytes_freed: u64,
+}
+
+/// A thread deleted just now, whose worktree the on-delete rule may remove.
+#[derive(Clone, Debug)]
+pub(crate) struct DeletedThread {
+    pub thread: Thread,
+    pub worktree: WorktreeRef,
+}
+
+/// One worktree and what the sweep needs to know about the threads using it.
+struct Candidate {
+    path: String,
+    thread: Thread,
+    branch: String,
+    members: usize,
+    deleted: bool,
+    idle: bool,
+    activity: Millis,
+    project: Option<Project>,
+    thread_ids: Vec<ThreadId>,
+}
+
+fn sentence(text: &str) -> String {
+    let mut c = text.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+fn path_key(p: &str) -> String {
+    p.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+pub(crate) fn report_path(home: &Path) -> PathBuf {
+    home.join("worktree-cleanup.json")
+}
+
+pub(crate) fn load_report(home: &Path) -> Option<CleanupReport> {
+    serde_json::from_slice(&std::fs::read(report_path(home)).ok()?).ok()
+}
+
+impl Ochre {
+    /// The folders Ochre creates worktrees in: the configured one and the default.
+    fn managed_worktree_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.inner.config.home.join("worktrees")];
+        if let Some(d) = self.settings().worktrees_dir {
+            dirs.insert(0, d);
+        }
+        dirs
+    }
+
+    fn is_managed_worktree(&self, path: &Path) -> bool {
+        self.managed_worktree_dirs()
+            .iter()
+            .any(|dir| is_inside(path, dir))
+    }
+
+    /// The last sweep's report.
+    pub fn cleanup_report(&self) -> Option<CleanupReport> {
+        self.inner
+            .cleanup_report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Runs the cleanup sweep now (T3's "Delete now"), applying each project's rules.
+    pub async fn run_cleanup(&self) -> CleanupReport {
+        self.sweep(CleanupTrigger::Manual, vec![]).await
+    }
+
+    /// Starts the hourly sweep; it runs only while a cleanup rule is on.
+    pub(crate) fn start_cleanup_schedule(&self) {
+        let ochre = self.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(SWEEP_EVERY);
+            every.tick().await;
+            loop {
+                every.tick().await;
+                if ochre.settings().any_cleanup() {
+                    ochre.sweep(CleanupTrigger::Automatic, vec![]).await;
+                }
+            }
+        });
+    }
+
+    /// A sweep after a settings change or a deleted thread, in the background.
+    pub(crate) fn sweep_soon(&self, deleted: Vec<DeletedThread>) {
+        let ochre = self.clone();
+        // Settings change on the UI thread, outside the runtime.
+        self.inner.runtime.spawn(async move {
+            ochre.sweep(CleanupTrigger::Automatic, deleted).await;
+        });
+    }
+
+    pub(crate) async fn sweep(
+        &self,
+        trigger: CleanupTrigger,
+        deleted: Vec<DeletedThread>,
+    ) -> CleanupReport {
+        let _running = self.inner.cleanup_running.lock().await;
+        let ochre = self.clone();
+        let entries = tokio::task::spawn_blocking(move || ochre.sweep_blocking(trigger, deleted))
+            .await
+            .unwrap_or_default();
+        let mut report = CleanupReport {
+            trigger,
+            finished_at: crate::provider::now_ms(),
+            omitted: entries.len().saturating_sub(REPORT_ENTRY_LIMIT),
+            removed: 0,
+            kept: 0,
+            failed: 0,
+            bytes_freed: 0,
+            entries: vec![],
+        };
+        for e in &entries {
+            match e.outcome {
+                CleanupOutcome::Removed => {
+                    report.removed += 1;
+                    report.bytes_freed += e.bytes.unwrap_or(0);
+                }
+                CleanupOutcome::Kept => report.kept += 1,
+                CleanupOutcome::Failed => report.failed += 1,
+            }
+        }
+        report.entries = entries.into_iter().take(REPORT_ENTRY_LIMIT).collect();
+        if let Ok(bytes) = serde_json::to_vec_pretty(&report) {
+            let _ = std::fs::write(report_path(&self.inner.config.home), bytes);
+        }
+        *self
+            .inner
+            .cleanup_report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+        let _ = self.inner.updates.send(Update::Cleanup);
+        report
+    }
+
+    fn candidates(&self, deleted: Vec<DeletedThread>) -> Vec<Candidate> {
+        self.read(|s| {
+            let facts = |t: &Thread| {
+                let turns: Vec<_> = s.turns_of(&t.id).collect();
+                let idle = !turns.iter().any(|x| x.status.is_open())
+                    && s.pending_requests(Some(&t.id)).next().is_none()
+                    && !t.usage_limit.as_ref().is_some_and(|l| l.auto_resume);
+                let activity = turns
+                    .iter()
+                    .flat_map(|x| [Some(x.created_at), x.started_at, x.ended_at])
+                    .flatten()
+                    .chain([t.created_at])
+                    .max()
+                    .unwrap_or(t.created_at);
+                (idle, activity)
+            };
+            let mut groups: HashMap<String, Vec<&Thread>> = HashMap::new();
+            for t in s.threads.values() {
+                if let Some(w) = &t.worktree {
+                    groups.entry(path_key(&w.path)).or_default().push(t);
+                }
+            }
+            let mut out = vec![];
+            let mut seen = HashSet::new();
+            for d in &deleted {
+                let key = path_key(&d.worktree.path);
+                seen.insert(key.clone());
+                let group = groups.get(&key).cloned().unwrap_or_default();
+                let (_, activity) = facts(&d.thread);
+                out.push(Candidate {
+                    path: d.worktree.path.clone(),
+                    thread: d.thread.clone(),
+                    branch: d.worktree.branch.clone(),
+                    members: 1 + group.len(),
+                    deleted: true,
+                    idle: group.iter().all(|t| facts(t).0),
+                    activity,
+                    project: s.projects.get(&d.thread.project_id).cloned(),
+                    thread_ids: group.iter().map(|t| t.id.clone()).collect(),
+                });
+            }
+            let mut keys: Vec<_> = groups.keys().cloned().collect();
+            keys.sort();
+            for key in keys {
+                if seen.contains(&key) {
+                    continue;
+                }
+                let mut group = groups[&key].clone();
+                group.sort_by_key(|t| t.created_at);
+                let thread = group[0];
+                let Some(w) = thread.worktree.clone() else {
+                    continue;
+                };
+                out.push(Candidate {
+                    path: w.path,
+                    thread: thread.clone(),
+                    branch: w.branch,
+                    members: group.len(),
+                    deleted: false,
+                    idle: group.iter().all(|t| facts(t).0),
+                    activity: group.iter().map(|t| facts(t).1).max().unwrap_or(0),
+                    project: s.projects.get(&thread.project_id).cloned(),
+                    thread_ids: group.iter().map(|t| t.id.clone()).collect(),
+                });
+            }
+            out
+        })
+    }
+
+    fn sweep_blocking(
+        &self,
+        trigger: CleanupTrigger,
+        deleted: Vec<DeletedThread>,
+    ) -> Vec<CleanupEntry> {
+        let now = crate::provider::now_ms();
+        let candidates = self.candidates(deleted);
+        let mut entries = vec![];
+        let mut referenced: HashSet<String> = HashSet::new();
+        for c in &candidates {
+            referenced.insert(path_key(&c.path));
+            let rules = self.settings().cleanup_for(c.thread.project_id.as_str());
+            if let Some(entry) = self.inspect(c, &rules, now) {
+                entries.push(entry);
+            }
+        }
+        entries.extend(self.orphans(&referenced, now, trigger == CleanupTrigger::Manual));
+        entries
+    }
+
+    fn has_terminal(&self, ids: &[ThreadId]) -> bool {
+        ids.iter()
+            .any(|id| !self.inner.terminals.ids(id).is_empty())
+    }
+
+    /// One worktree's outcome, or `None` when its folder is already gone.
+    fn inspect(&self, c: &Candidate, rules: &WorktreeCleanup, now: Millis) -> Option<CleanupEntry> {
+        let path = Path::new(&c.path);
+        if !path.exists() {
+            return None;
+        }
+        let entry = |outcome, reason: &str, bytes| CleanupEntry {
+            outcome,
+            reason: sentence(reason),
+            path: c.path.clone(),
+            project_path: c.project.as_ref().map(|p| p.root.clone()),
+            thread_title: Some(c.thread.title.clone()),
+            bytes,
+        };
+        let keep = |reason: &str| Some(entry(CleanupOutcome::Kept, reason, None));
+        if c.deleted && !rules.on_delete {
+            return keep("no rules apply");
+        }
+        if c.members > 1 {
+            return keep(&format!("shared by {} threads", c.members));
+        }
+        let Some(project) = &c.project else {
+            return keep("project is unavailable");
+        };
+        if !c.idle {
+            return keep("thread is running or has pending work");
+        }
+        if c.branch.is_empty() {
+            return keep("thread has no branch");
+        }
+        if self.has_terminal(&c.thread_ids) {
+            return keep("open terminal");
+        }
+        let activity = c.activity;
+        let old = !c.deleted
+            && rules
+                .after_days
+                .is_some_and(|d| activity < now - d as Millis * DAY_MS);
+        let settled_at = c.thread.shelf.settled_at;
+        let settled_for = settled_at.map(|at| now - at.max(activity));
+        let settled_days = settled_for.map(|f| f / DAY_MS);
+        let settled = settled_for
+            .zip(rules.settled_after_days)
+            .is_some_and(|(f, d)| f >= d as Millis * DAY_MS);
+        // A worktree is unchanged before its first commit, so only finished threads qualify.
+        let unchanged_applies = rules.unchanged && (settled_at.is_some() || c.thread.archived);
+        let mut eligible = c.deleted || old || settled;
+        let mut removal = if c.deleted {
+            "thread was deleted".to_owned()
+        } else if old {
+            format!("inactive for {} days", (now - activity) / DAY_MS)
+        } else {
+            format!("settled for {} days", settled_days.unwrap_or(0))
+        };
+        let not_due = if let (false, Some(d)) = (c.deleted, rules.after_days) {
+            format!("inactive for {} of {d} days", (now - activity) / DAY_MS)
+        } else if let Some(d) = rules.settled_after_days {
+            match settled_days {
+                None => "not settled".into(),
+                Some(days) => format!("settled for {days} of {d} days"),
+            }
+        } else if rules.on_merge {
+            "not merged".into()
+        } else if unchanged_applies {
+            "has commits beyond the default branch".into()
+        } else if rules.unchanged {
+            "not settled".into()
+        } else {
+            "no rules apply".into()
+        };
+        // Only the Git rules can make a worktree that is not yet due eligible.
+        if !eligible && !unchanged_applies && !rules.on_merge {
+            return keep(&not_due);
+        }
+        let repo = Path::new(&project.root);
+        if let Some(reason) = self.path_reason(repo, path) {
+            return keep(reason);
+        }
+        if self.contains_project(path) {
+            return keep("contains a project checkout");
+        }
+        if ochre_git::vcs::current_branch(path)
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some(c.branch.as_str())
+        {
+            return keep("repository or branch changed");
+        }
+        let Some(head) = git::resolve_commit(path, "HEAD") else {
+            return Some(entry(
+                CleanupOutcome::Failed,
+                "the worktree has no commit",
+                None,
+            ));
+        };
+        if !eligible {
+            let remote = ochre_git::vcs::primary_remote(repo).ok().flatten();
+            let (default_branch, default_ref) = match &remote {
+                None => {
+                    if !unchanged_applies {
+                        return keep(if rules.unchanged {
+                            &not_due
+                        } else {
+                            "no remote is configured for merged-worktree cleanup"
+                        });
+                    }
+                    let Some(r) = git::head_ref(repo) else {
+                        return keep("project branch is unavailable");
+                    };
+                    (r["refs/heads/".len()..].to_owned(), r)
+                }
+                Some(remote) => {
+                    let Some(branch) = ochre_git::vcs::default_branch(repo).ok().flatten() else {
+                        return keep("default branch is unavailable");
+                    };
+                    git::fetch_remote_branch(repo, remote, &branch);
+                    let r = format!("refs/remotes/{remote}/{branch}");
+                    (branch, r)
+                }
+            };
+            let integrated = git::resolve_commit(path, &default_ref)
+                .is_some_and(|base| git::is_ancestor(path, &head, &base));
+            eligible = integrated && unchanged_applies;
+            if eligible {
+                removal = if remote.is_none() {
+                    "no commits beyond the project branch".into()
+                } else {
+                    "no commits beyond the default branch".into()
+                };
+            }
+            if !eligible && remote.is_some() && rules.on_merge {
+                let pr = super::source_control::lookup_pr(
+                    &self.inner.config.gh_binary,
+                    path,
+                    &c.branch,
+                    false,
+                )
+                .ok()
+                .flatten();
+                eligible = pr.is_some_and(|pr| {
+                    pr.state == crate::github::PrState::Merged
+                        && (integrated
+                            || (pr.head_ref == c.branch
+                                && pr.base_ref == default_branch
+                                && pr.head_sha == head))
+                });
+                if eligible {
+                    removal = "pull request was merged".into();
+                }
+            }
+            if !eligible && remote.is_none() {
+                return keep(if integrated {
+                    &not_due
+                } else {
+                    "has commits beyond the project branch"
+                });
+            }
+        }
+        if !eligible {
+            return keep(&not_due);
+        }
+        // A full status walks the whole checkout, so only a removable worktree pays for it.
+        if let Some(changes) = git::local_changes_reason(path, rules.keep_when) {
+            return keep(&changes);
+        }
+        let bytes = git::folder_size(path);
+        // New activity since the checks above cancels the removal.
+        if self.has_terminal(&c.thread_ids) {
+            return keep("open terminal");
+        }
+        if !c.deleted && !self.still_idle(&c.thread_ids) {
+            return keep("thread is running or has pending work");
+        }
+        if ochre_git::vcs::current_branch(path)
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some(c.branch.as_str())
+        {
+            return keep("repository or branch changed since check");
+        }
+        if git::resolve_commit(path, "HEAD").as_deref() != Some(head.as_str()) {
+            return keep("commit changed since check");
+        }
+        if let Some(changes) = git::local_changes_reason(path, rules.keep_when) {
+            return keep(&changes);
+        }
+        if &self.settings().cleanup_for(c.thread.project_id.as_str()) != rules {
+            return keep("settings changed since check");
+        }
+        match git::remove_for_cleanup(repo, path, rules.keep_when == KeepWhen::TrackedChanges) {
+            Ok(()) => {
+                tracing::info!(path = %c.path, "worktree cleanup removed a worktree");
+                Some(entry(CleanupOutcome::Removed, &removal, Some(bytes)))
+            }
+            Err(e) => Some(entry(CleanupOutcome::Failed, &e, None)),
+        }
+    }
+
+    fn still_idle(&self, ids: &[ThreadId]) -> bool {
+        self.read(|s| {
+            ids.iter().all(|id| {
+                !s.turns_of(id).any(|t| t.status.is_open())
+                    && s.pending_requests(Some(id)).next().is_none()
+            })
+        })
+    }
+
+    /// Why a worktree's folder itself must stay: T3's `worktreePathReason`.
+    fn path_reason(&self, repo: &Path, path: &Path) -> Option<&'static str> {
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Some("worktree is a symbolic link");
+        }
+        if !self.is_managed_worktree(path) {
+            return Some("outside the managed worktree folder");
+        }
+        if !ochre_git::is_linked_worktree_of(repo, path).unwrap_or(false) {
+            return Some("not a linked worktree");
+        }
+        None
+    }
+
+    fn contains_project(&self, path: &Path) -> bool {
+        let key = path_key(&path.to_string_lossy());
+        self.read(|s| {
+            s.projects
+                .values()
+                .any(|p| path_key(&p.root) == key || is_inside(Path::new(&p.root), path))
+        })
+    }
+
+    /// Folders in the worktrees folder that no thread uses: reported, never removed.
+    fn orphans(
+        &self,
+        referenced: &HashSet<String>,
+        now: Millis,
+        measure: bool,
+    ) -> Vec<CleanupEntry> {
+        let roots: Vec<String> =
+            self.read(|s| s.projects.values().map(|p| p.root.clone()).collect());
+        let mut out = vec![];
+        let mut reported = HashSet::new();
+        for dir in self.managed_worktree_dirs() {
+            let Ok(repos) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for repo in repos
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            {
+                let Ok(folders) = std::fs::read_dir(repo.path()) else {
+                    continue;
+                };
+                for folder in folders
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                {
+                    let path = folder.path();
+                    let text = path.to_string_lossy().into_owned();
+                    let key = path_key(&text);
+                    if referenced.contains(&key)
+                        || referenced.iter().any(|r| r.starts_with(&format!("{key}/")))
+                        || !reported.insert(key.clone())
+                        || roots
+                            .iter()
+                            .any(|r| path_key(r) == key || is_inside(Path::new(r), &path))
+                    {
+                        continue;
+                    }
+                    let modified = folder
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as Millis);
+                    if modified.is_some_and(|m| m > now - ORPHAN_GRACE_MS) {
+                        continue;
+                    }
+                    let linked = path.join(".git").is_file();
+                    out.push(CleanupEntry {
+                        outcome: CleanupOutcome::Kept,
+                        reason: if linked {
+                            "No thread uses this worktree"
+                        } else {
+                            "No thread uses this folder, and it isn't a git worktree"
+                        }
+                        .into(),
+                        path: text,
+                        project_path: None,
+                        thread_title: None,
+                        bytes: measure.then(|| git::folder_size(&path)),
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// The thread's worktree, when no other thread uses it and it is still there: what T3's
+    /// delete asks about ("Delete the worktree too?").
+    pub fn sole_worktree(&self, thread_id: &ThreadId) -> Option<String> {
+        let path = self.read(|s| {
+            let w = s.threads.get(thread_id)?.worktree.clone()?;
+            let shared = s.threads.values().any(|o| {
+                &o.id != thread_id
+                    && o.worktree
+                        .as_ref()
+                        .is_some_and(|x| path_key(&x.path) == path_key(&w.path))
+            });
+            (!shared).then_some(w.path)
+        })?;
+        Path::new(&path).is_dir().then_some(path)
+    }
+
+    /// Removes a worktree of a project's repository, uncommitted work and all (the answer to
+    /// "Delete the worktree too?"). The branch is kept.
+    pub async fn remove_worktree(
+        &self,
+        project_id: &ProjectId,
+        path: String,
+    ) -> Result<(), String> {
+        let repo = self
+            .read(|s| s.projects.get(project_id).map(|p| p.root.clone()))
+            .ok_or_else(|| "The project is gone.".to_owned())?;
+        tokio::task::spawn_blocking(move || {
+            ochre_git::remove_worktree(Path::new(&repo), Path::new(&path), false, true)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Recreates the thread's worktree when its folder is gone or holds only build leftovers
+    /// (T3's lazy restore before a turn or a terminal), then runs the project's setup script.
+    /// Does nothing for a thread whose folder is there or lies outside the worktrees folder.
+    pub(crate) fn restore_worktree(&self, thread_id: &ThreadId) -> Result<(), String> {
+        let Some((w, project)) = self.read(|s| {
+            let t = s.threads.get(thread_id)?;
+            Some((t.worktree.clone()?, s.projects.get(&t.project_id)?.clone()))
+        }) else {
+            return Ok(());
+        };
+        let path = Path::new(&w.path);
+        let leftover = path.exists() && git::is_leftover_folder(path);
+        if (path.exists() && !leftover) || !self.is_managed_worktree(path) || w.branch.is_empty() {
+            return Ok(());
+        }
+        tracing::warn!(%thread_id, path = %w.path, branch = %w.branch, "recreating missing worktree");
+        if leftover {
+            git::clear_leftovers(path);
+        }
+        git::recreate_worktree(Path::new(&project.root), path, &w.branch)
+            .map_err(|e| e.to_string())?;
+        let setup = project
+            .scripts
+            .iter()
+            .find(|x| x.run_on_worktree_create)
+            .map(|x| x.id.clone());
+        if let Some(setup) = setup
+            && let Err(error) =
+                self.run_project_script(thread_id, &setup, &format!("setup-{setup}"))
+        {
+            tracing::warn!(%error, "Couldn't set up restored workspace");
+        }
+        Ok(())
+    }
+}

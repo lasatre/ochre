@@ -1023,3 +1023,177 @@ async fn an_opencode_writer_model_writes_over_acp_without_tools() {
         .expect("commit");
     assert_eq!(r.commit_subject.as_deref(), Some("OpenCode commit subject"));
 }
+
+async fn worktree_thread(e: &Env) -> (ThreadId, String) {
+    let (thread, _) = e
+        .ochre
+        .launch_thread_in(
+            LaunchThread {
+                project_id: e.project.clone(),
+                title: String::new(),
+                provider: ProviderKind::ClaudeCode,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: None,
+            },
+            Some(ochre_engine::NewWorktree::default()),
+        )
+        .await
+        .unwrap();
+    let w = e
+        .ochre
+        .read_thread(&thread)
+        .unwrap()
+        .summary
+        .thread
+        .worktree
+        .unwrap();
+    (thread, w.path)
+}
+
+/// Waits for the next cleanup sweep to finish and returns its report.
+async fn next_cleanup(
+    e: &Env,
+    rx: &mut tokio::sync::broadcast::Receiver<ochre_engine::Update>,
+) -> ochre_engine::cleanup::CleanupReport {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Ok(ochre_engine::Update::Cleanup)) => return e.ochre.cleanup_report().unwrap(),
+            Ok(_) => {}
+            Err(_) => panic!("no cleanup report"),
+        }
+    }
+}
+
+fn branch_exists(repo: &Path, branch: &str) -> bool {
+    std::process::Command::new("git")
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(repo)
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[tokio::test]
+async fn a_deleted_threads_worktree_stays_unless_cleanup_removes_it() {
+    use ochre_engine::cleanup::CleanupOutcome;
+    let e = env().await;
+    let (kept, kept_path) = worktree_thread(&e).await;
+    assert_eq!(
+        e.ochre.sole_worktree(&kept).as_deref(),
+        Some(kept_path.as_str())
+    );
+    e.send(&kept, "hello").await;
+    e.ochre.delete_thread(&kept).await.unwrap();
+    assert!(
+        Path::new(&kept_path).is_dir(),
+        "without a rule the worktree stays"
+    );
+
+    let mut rx = e.ochre.subscribe();
+    let mut settings = e.ochre.settings();
+    settings.worktree_cleanup.on_delete = true;
+    e.ochre.update_settings(settings).unwrap();
+    next_cleanup(&e, &mut rx).await;
+
+    let (dirty, dirty_path) = worktree_thread(&e).await;
+    e.send(&dirty, "hello").await;
+    std::fs::write(
+        Path::new(&dirty_path).join("notes.txt"),
+        "mine
+",
+    )
+    .unwrap();
+    e.ochre.delete_thread(&dirty).await.unwrap();
+    let report = next_cleanup(&e, &mut rx).await;
+    let entry = report
+        .entries
+        .iter()
+        .find(|x| x.path == dirty_path)
+        .unwrap();
+    assert_eq!(entry.outcome, CleanupOutcome::Kept);
+    assert_eq!(entry.reason, "Has uncommitted changes (1 file)");
+    assert!(Path::new(&dirty_path).is_dir());
+
+    let (clean, clean_path) = worktree_thread(&e).await;
+    let branch = e
+        .ochre
+        .read_thread(&clean)
+        .unwrap()
+        .summary
+        .thread
+        .worktree
+        .unwrap()
+        .branch;
+    e.send(&clean, "hello").await;
+    e.ochre.delete_thread(&clean).await.unwrap();
+    let report = next_cleanup(&e, &mut rx).await;
+    let entry = report
+        .entries
+        .iter()
+        .find(|x| x.path == clean_path)
+        .unwrap();
+    assert_eq!(
+        (entry.outcome, entry.reason.as_str()),
+        (CleanupOutcome::Removed, "Thread was deleted")
+    );
+    assert!(!Path::new(&clean_path).exists());
+    assert!(branch_exists(&e.repo, &branch), "cleanup keeps the branch");
+}
+
+#[tokio::test]
+async fn delete_now_removes_an_unchanged_worktree_and_a_send_recreates_it() {
+    use ochre_engine::cleanup::CleanupOutcome;
+    let e = env().await;
+    let mut rx = e.ochre.subscribe();
+    let mut settings = e.ochre.settings();
+    settings.worktree_cleanup.unchanged = true;
+    e.ochre.update_settings(settings).unwrap();
+    next_cleanup(&e, &mut rx).await;
+
+    let (thread, path) = worktree_thread(&e).await;
+    let branch = e
+        .ochre
+        .read_thread(&thread)
+        .unwrap()
+        .summary
+        .thread
+        .worktree
+        .unwrap()
+        .branch;
+    let report = e.ochre.run_cleanup().await;
+    let entry = report.entries.iter().find(|x| x.path == path).unwrap();
+    assert_eq!(
+        (entry.outcome, entry.reason.as_str()),
+        (CleanupOutcome::Kept, "Not settled")
+    );
+
+    e.ochre.set_archived(&thread, true).await.unwrap();
+    let report = e.ochre.run_cleanup().await;
+    let entry = report.entries.iter().find(|x| x.path == path).unwrap();
+    assert_eq!(
+        (entry.outcome, entry.reason.as_str()),
+        (
+            CleanupOutcome::Removed,
+            "No commits beyond the project branch"
+        )
+    );
+    assert!(!Path::new(&path).exists());
+
+    e.ochre.set_archived(&thread, false).await.unwrap();
+    e.send(&thread, "hello again").await;
+    assert!(Path::new(&path).is_dir(), "the send recreated the worktree");
+    let head = std::process::Command::new("git")
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), branch);
+}

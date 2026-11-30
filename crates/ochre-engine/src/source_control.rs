@@ -165,7 +165,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 /// The open pull request from the checkout's branch, or the newest one in any state.
-fn lookup_pr(
+pub(crate) fn lookup_pr(
     gh: &Option<PathBuf>,
     cwd: &Path,
     branch: &str,

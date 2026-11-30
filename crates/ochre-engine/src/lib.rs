@@ -17,6 +17,7 @@ pub mod terminals;
 pub mod textgen;
 pub mod workspace;
 
+pub use ochre::cleanup;
 pub use ochre::source_control;
 pub use ochre::{
     Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, ProviderStatus,

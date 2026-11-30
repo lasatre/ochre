@@ -246,9 +246,6 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     thread_id: thread_id.clone(),
                     root: p.root.clone(),
                 });
-                if let Some(effect) = worktree_removal(state, t, &p.root) {
-                    d.effects.push(effect);
-                }
             }
             d.events.push(Event::ThreadDeleted {
                 thread_id: thread_id.clone(),
@@ -985,19 +982,6 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
     turn.status = status;
     turn.ended_at = Some(now);
     d.events.push(Event::TurnUpserted { turn });
-}
-
-/// A thread's worktree goes away with its last thread (forks share their source's worktree).
-fn worktree_removal(state: &State, t: &Thread, repo: &str) -> Option<Effect> {
-    let w = t.worktree.as_ref()?;
-    let shared = state
-        .threads
-        .values()
-        .any(|o| o.id != t.id && o.worktree.as_ref().is_some_and(|x| x.path == w.path));
-    (!shared).then(|| Effect::RemoveWorktree {
-        repo: repo.to_owned(),
-        path: w.path.clone(),
-    })
 }
 
 fn project<'a>(state: &'a State, id: &ProjectId) -> Result<&'a Project, CommandError> {

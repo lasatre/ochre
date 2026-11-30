@@ -32,6 +32,7 @@
 //! ```
 
 mod capture;
+pub mod cleanup;
 mod diff;
 mod error;
 mod process;

@@ -661,7 +661,12 @@ pub(crate) fn relative_time(committed_at: &str, now: Millis) -> String {
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(committed_at) else {
         return String::new();
     };
-    let seconds = (now - at.timestamp_millis()).max(0) / 1000;
+    relative_ms(at.timestamp_millis(), now)
+}
+
+/// [`relative_time`] for a time in milliseconds.
+pub(crate) fn relative_ms(at: Millis, now: Millis) -> String {
+    let seconds = (now - at).max(0) / 1000;
     if seconds < 60 {
         return "just now".to_owned();
     }

@@ -34,6 +34,46 @@ pub struct Settings {
     pub confirm_terminal_close: bool,
     /// T3's Source control writing settings and its Git fetch interval.
     pub source_control: SourceControl,
+    /// T3's worktree cleanup rules, and each project's override of them (by project id; a
+    /// missing entry inherits).
+    pub worktree_cleanup: WorktreeCleanup,
+    pub project_cleanup: BTreeMap<String, ProjectCleanup>,
+}
+
+/// T3's `WorktreeCleanupRules`. Every rule is off by default; branches and thread history are
+/// always kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorktreeCleanup {
+    /// Remove a deleted thread's worktree.
+    pub on_delete: bool,
+    /// Remove a worktree whose pull request is merged.
+    pub on_merge: bool,
+    /// Remove a worktree after its threads are inactive this many days (1-3650).
+    pub after_days: Option<u32>,
+    /// Remove a worktree this many days after its thread settles (0-3650; 0 is the next sweep).
+    pub settled_after_days: Option<u32>,
+    /// Remove a settled or archived thread's worktree with no commits beyond the default branch.
+    pub unchanged: bool,
+    pub keep_when: ochre_git::cleanup::KeepWhen,
+}
+
+impl WorktreeCleanup {
+    pub fn any(&self) -> bool {
+        self.on_delete
+            || self.on_merge
+            || self.after_days.is_some()
+            || self.settled_after_days.is_some()
+            || self.unchanged
+    }
+}
+
+/// T3's per-project `worktreeCleanup`: off, or the project's own rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum ProjectCleanup {
+    Off,
+    Custom { rules: WorktreeCleanup },
 }
 
 /// T3's `sourceControlWritingStyle`, `sourceControlWriterModelSelection` and
@@ -186,6 +226,27 @@ impl Settings {
     pub fn provider(&self, kind: ProviderKind) -> ProviderSettings {
         self.providers.get(&kind).cloned().unwrap_or_default()
     }
+
+    /// The cleanup rules that apply to a project's worktrees (T3's `resolveWorktreeCleanup`).
+    pub fn cleanup_for(&self, project_id: &str) -> WorktreeCleanup {
+        match self.project_cleanup.get(project_id) {
+            None => self.worktree_cleanup.clone(),
+            Some(ProjectCleanup::Off) => WorktreeCleanup {
+                keep_when: self.worktree_cleanup.keep_when,
+                ..WorktreeCleanup::default()
+            },
+            Some(ProjectCleanup::Custom { rules }) => rules.clone(),
+        }
+    }
+
+    /// Whether any project's worktrees have a cleanup rule on.
+    pub fn any_cleanup(&self) -> bool {
+        self.worktree_cleanup.any()
+            || self.project_cleanup.values().any(|p| match p {
+                ProjectCleanup::Off => false,
+                ProjectCleanup::Custom { rules } => rules.any(),
+            })
+    }
 }
 
 impl Default for Settings {
@@ -204,6 +265,8 @@ impl Default for Settings {
             diffs: Diffs::default(),
             confirm_terminal_close: true,
             source_control: SourceControl::default(),
+            worktree_cleanup: WorktreeCleanup::default(),
+            project_cleanup: BTreeMap::new(),
         }
     }
 }

@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
+#[path = "cleanup.rs"]
+pub mod cleanup;
 #[path = "source_control.rs"]
 pub mod source_control;
 
@@ -71,6 +73,8 @@ pub enum Update {
     },
     /// Claude Code's commands and skills became known; read them with [`Ochre::catalog`].
     Catalog,
+    /// A worktree cleanup sweep finished; read it with [`Ochre::cleanup_report`].
+    Cleanup,
 }
 
 struct LaunchSpec {
@@ -275,6 +279,9 @@ struct Inner {
     model_names_probing: std::sync::atomic::AtomicBool,
     /// The runtime the engine was opened on, for work started from a UI thread.
     runtime: tokio::runtime::Handle,
+    /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
+    cleanup_report: Mutex<Option<cleanup::CleanupReport>>,
+    cleanup_running: tokio::sync::Mutex<()>,
 }
 
 impl Ochre {
@@ -294,6 +301,7 @@ impl Ochre {
         let recover = ochre_core::recovery(&state, provider::now_ms());
         let (outputs, rx) = mpsc::unbounded_channel();
         let terminals = crate::terminals::Terminals::new(&config.home);
+        let config_home = config.home.clone();
         let ochre = Self {
             inner: Arc::new(Inner {
                 config,
@@ -311,6 +319,8 @@ impl Ochre {
                 model_names: Mutex::new(None),
                 model_names_probing: std::sync::atomic::AtomicBool::new(false),
                 runtime: tokio::runtime::Handle::current(),
+                cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
+                cleanup_running: tokio::sync::Mutex::new(()),
             }),
         };
         for cmd in recover {
@@ -328,6 +338,7 @@ impl Ochre {
             ochre.schedule_resume(&thread_id);
         }
         tokio::spawn(crate::notify::run(ochre.clone()));
+        ochre.start_cleanup_schedule();
         Ok(ochre)
     }
 
@@ -494,6 +505,10 @@ impl Ochre {
                 Some((t, root))
             })
             .ok_or_else(|| format!("thread {thread_id} is gone"))?;
+        // T3 recreates a worktree whose folder is gone before the turn starts.
+        if !std::path::Path::new(&root).is_dir() {
+            self.restore_worktree(thread_id)?;
+        }
         let caps = provider::capabilities(thread.provider);
         let permission_mode = if caps.permission_modes.contains(&thread.permission_mode) {
             thread.permission_mode
@@ -1424,11 +1439,45 @@ impl Ochre {
         .await
     }
 
+    /// Deletes the thread. Its worktree stays unless the project's cleanup removes worktrees of
+    /// deleted threads (T3's `worktreeOnDelete`); see [`Ochre::sole_worktree`].
     pub async fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+        let deleted = self.read(|s| {
+            let t = s.threads.get(thread_id)?;
+            Some(cleanup::DeletedThread {
+                worktree: t.worktree.clone()?,
+                thread: t.clone(),
+            })
+        });
+        let session = self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .cloned();
         self.dispatch(Command::DeleteThread {
             thread_id: thread_id.clone(),
         })
-        .await
+        .await?;
+        if let Some(d) = deleted
+            && self
+                .settings()
+                .cleanup_for(d.thread.project_id.as_str())
+                .on_delete
+        {
+            let ochre = self.clone();
+            tokio::spawn(async move {
+                // Windows cannot remove a folder the agent still works in.
+                if let Some(tx) = session {
+                    let _ = tokio::time::timeout(Duration::from_secs(10), tx.closed()).await;
+                }
+                ochre
+                    .sweep(cleanup::CleanupTrigger::Automatic, vec![d])
+                    .await;
+            });
+        }
+        Ok(())
     }
 
     /// What changed in the workspace during one turn, or across the whole thread when `turn_id`
@@ -1552,6 +1601,11 @@ impl Ochre {
         let root = self
             .read(|s| s.thread_cwd(thread_id))
             .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        if !std::path::Path::new(&root).is_dir()
+            && let Err(error) = self.restore_worktree(thread_id)
+        {
+            tracing::warn!(%error, "failed to recreate missing worktree");
+        }
         if !std::path::Path::new(&root).is_dir() {
             return Err(CommandError::Invalid(format!(
                 "Terminal folder does not exist: {root}. Restore the folder at this path before retrying."
@@ -2017,11 +2071,19 @@ impl Ochre {
     /// Saves and applies settings. UI only; not reachable over MCP (see `settings` module).
     pub fn update_settings(&self, settings: crate::settings::Settings) -> Result<(), OchreError> {
         crate::settings::save(&self.inner.config.home, &settings)?;
+        let before = self.settings();
+        // As T3, changed cleanup rules sweep at once.
+        let sweep = settings.any_cleanup()
+            && (before.worktree_cleanup != settings.worktree_cleanup
+                || before.project_cleanup != settings.project_cleanup);
         *self
             .inner
             .settings
             .write()
             .unwrap_or_else(|e| e.into_inner()) = settings;
+        if sweep {
+            self.sweep_soon(vec![]);
+        }
         Ok(())
     }
 

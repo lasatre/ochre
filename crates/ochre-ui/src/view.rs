@@ -53,6 +53,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     rollback_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
+    delete_worktree_dialog(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
@@ -2476,16 +2477,60 @@ fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             Button::new("Delete thread")
                 .variant(ButtonVariant::Danger)
                 .on_press(|state: &mut AppState| state.delete_thread())
-                .build(kit),
+                .build(kit)
+                .key("delete-thread-confirm"),
         );
     Dialog::new("delete-thread", "Delete thread?")
         .description(format!(
-            "\u{201c}{title}\u{201d} and its history will be removed from Ochre. Project files are not touched, and a worktree with uncommitted work is kept."
+            "\u{201c}{title}\u{201d} and its history will be removed from Ochre. Project files are not touched."
         ))
         .width(440.0)
         .fit()
         .open(true)
         .on_close(|state: &mut AppState| state.cancel_delete())
+        .child(actions)
+        .build(kit, overlays);
+}
+
+/// T3's confirm after deleting the only thread in a worktree. Dismissing it keeps the worktree;
+/// the thread is deleted either way.
+fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some((_, _, path)) = &state.delete_worktree else {
+        return;
+    };
+    // T3's `formatWorktreePathForDisplay`: the folder's name.
+    let path = path
+        .trim()
+        .rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(path);
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("Keep worktree")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.finish_delete(false))
+                .build(kit)
+                .key("delete-worktree-keep"),
+        )
+        .child(
+            Button::new("Delete worktree")
+                .variant(ButtonVariant::Danger)
+                .on_press(|state: &mut AppState| state.finish_delete(true))
+                .build(kit)
+                .key("delete-worktree-confirm"),
+        );
+    Dialog::new("delete-worktree", "Delete worktree?")
+        .description(format!(
+            "This thread is the only one linked to this worktree:\n{path}\n\nDelete the worktree too?"
+        ))
+        .width(440.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.finish_delete(false))
         .child(actions)
         .build(kit, overlays);
 }

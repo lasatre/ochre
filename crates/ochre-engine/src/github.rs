@@ -21,6 +21,9 @@ pub struct PullRequest {
     pub head_ref: String,
     pub state: PrState,
     pub is_draft: bool,
+    /// The head commit, which a merged pull request must name for worktree cleanup.
+    #[serde(default)]
+    pub head_sha: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +124,7 @@ fn parse_pr(v: &Value) -> Option<PullRequest> {
         head_ref: v["head"]["ref"].as_str().unwrap_or_default().to_owned(),
         state,
         is_draft: v["draft"].as_bool().unwrap_or(false),
+        head_sha: v["head"]["sha"].as_str().unwrap_or_default().to_owned(),
     })
 }
 

@@ -46,7 +46,12 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "Appearance" => appearance_section(state, kit),
         "Diffs" => diffs_section(state, kit),
         "Source control" => source_control_section(state, kit, overlays),
-        "Maintenance" => maintenance_section(state, kit),
+        "Worktrees" => worktrees_page(state, kit),
+        "Maintenance" => col()
+            .w_full()
+            .gap(24.0)
+            .child(maintenance_section(state, kit))
+            .child(cleanup_run_section(state, kit)),
         "Notifications" => webhook_section(state, kit),
         "Providers" => providers_section(state, kit),
         "Connections" => connect_section(state, kit),
@@ -112,11 +117,12 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 9] = [
+pub(crate) const PAGES: [&str; 10] = [
     "General",
     "Appearance",
     "Diffs",
     "Source control",
+    "Worktrees",
     "Providers",
     "Notifications",
     "Connections",
@@ -295,14 +301,6 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         })
         .build(kit, overlays);
 
-    let worktrees = TextInput::new(&state.settings_edits.worktrees)
-        .label("Worktrees folder")
-        .placeholder(r"C:\src\ochre-worktrees")
-        .width(Some(240.0))
-        .on_edit(|state: &mut AppState| &mut state.settings_edits.worktrees)
-        .on_change(|state: &mut AppState, _| state.save_settings())
-        .build(kit);
-
     section(
         kit,
         "New threads",
@@ -325,14 +323,6 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 "Default permission mode",
                 Some("Only modes the provider enforces natively are offered."),
                 permission,
-            ),
-            settings_row(
-                kit,
-                "Worktrees folder",
-                Some(
-                    "Where thread worktrees are created. Empty uses the default inside Ochre's data folder.",
-                ),
-                worktrees,
             ),
             settings_row(
                 kit,
@@ -727,10 +717,22 @@ fn menu_select(
         .iter()
         .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
         .collect();
-    let shown = options
+    owned_select(kit, key, label, items, current.to_owned(), pick)
+}
+
+/// [`menu_select`] over options known only at run time.
+fn owned_select(
+    kit: &Kit,
+    key: &'static str,
+    label: &'static str,
+    items: Vec<(String, String)>,
+    current: String,
+    pick: impl Fn(&mut AppState, &str) + 'static,
+) -> El {
+    let shown = items
         .iter()
         .find(|(id, _)| *id == current)
-        .map_or(current, |(_, name)| name);
+        .map_or(current.clone(), |(_, name)| name.clone());
     let pick = std::rc::Rc::new(pick);
     row()
         .key(key)
@@ -749,7 +751,7 @@ fn menu_select(
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             let pick = pick.clone();
             tx.popup_menu(
-                rune::PopupMenu::picker(items.clone(), current),
+                rune::PopupMenu::picker(items.clone(), &current),
                 key,
                 move |state: &mut AppState, picked, _| {
                     if let Some(id) = picked {
@@ -758,7 +760,13 @@ fn menu_select(
                 },
             );
         })
-        .child(text(shown).font(kit.ty.ui).color(kit.c.text_base).grow(1.0))
+        .child(
+            text(shown)
+                .font(kit.ty.ui)
+                .color(kit.c.text_base)
+                .grow(1.0)
+                .truncate(),
+        )
         .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint))
 }
 
@@ -1058,6 +1066,559 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
                 .child(text("seconds").font(kit.ty.small).color(kit.c.text_muted)),
         )],
     )
+}
+
+// ---- Worktrees (T3's WorktreesSettings and its cleanup rules) ----
+
+fn worktrees_page(state: &AppState, kit: &Kit) -> El {
+    let folder = TextInput::new(&state.settings_edits.worktrees)
+        .label("Worktrees folder")
+        .placeholder(r"C:\src\ochre-worktrees")
+        .width(Some(240.0))
+        .on_edit(|state: &mut AppState| &mut state.settings_edits.worktrees)
+        .on_change(|state: &mut AppState, _| state.save_settings())
+        .build(kit);
+    col()
+        .w_full()
+        .gap(24.0)
+        .child(section(
+            kit,
+            "Creation",
+            "How Ochre creates thread worktrees.",
+            vec![settings_row(
+                kit,
+                "Worktrees folder",
+                Some(
+                    "Where thread worktrees are created. Empty uses the default inside Ochre's data folder.",
+                ),
+                folder,
+            )],
+        ))
+        .child(cleanup_rules_section(state, kit))
+}
+
+/// The rules being edited: every project's, or the shown project's own (`None` unless it has
+/// custom rules).
+fn shown_rules(state: &AppState) -> Option<&ochre_engine::settings::WorktreeCleanup> {
+    use ochre_engine::settings::ProjectCleanup;
+    match &state.cleanup_scope {
+        None => Some(&state.settings.worktree_cleanup),
+        Some(p) => match state.settings.project_cleanup.get(p.as_str()) {
+            Some(ProjectCleanup::Custom { rules }) => Some(rules),
+            _ => None,
+        },
+    }
+}
+
+fn edit_rules(state: &mut AppState, f: impl FnOnce(&mut ochre_engine::settings::WorktreeCleanup)) {
+    use ochre_engine::settings::ProjectCleanup;
+    let rules = match state.cleanup_scope.clone() {
+        None => Some(&mut state.settings.worktree_cleanup),
+        Some(p) => match state.settings.project_cleanup.get_mut(p.as_str()) {
+            Some(ProjectCleanup::Custom { rules }) => Some(rules),
+            _ => None,
+        },
+    };
+    if let Some(rules) = rules {
+        f(rules);
+        state.save_settings();
+    }
+}
+
+fn step_button(
+    kit: &Kit,
+    key: String,
+    label: String,
+    minus: bool,
+    on: impl Fn(&mut AppState) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(kit.radius.md)
+        .hover(kit.c.hover)
+        .on_press(on)
+        .child(
+            text(if minus { "\u{2212}" } else { "+" })
+                .font(kit.ty.ui)
+                .color(kit.c.text_base),
+        )
+}
+
+type DaysField = fn(&mut ochre_engine::settings::WorktreeCleanup) -> &mut Option<u32>;
+
+/// T3's `RetentionControl`: a switch, and while on, the age in days with steppers.
+fn retention(
+    kit: &Kit,
+    key: &'static str,
+    label: &'static str,
+    value: Option<u32>,
+    minimum: u32,
+    first: u32,
+    field: DaysField,
+) -> El {
+    let mut control = row().gap(6.0).center_y();
+    if let Some(days) = value {
+        control = control
+            .child(step_button(
+                kit,
+                format!("{key}-less"),
+                format!("Decrease {label}"),
+                true,
+                move |state| {
+                    edit_rules(state, |r| {
+                        let v = field(r);
+                        *v = Some(v.unwrap_or(first).saturating_sub(1).max(minimum));
+                    })
+                },
+            ))
+            .child(readout(kit, &days.to_string()).label(format!("{label} in days")))
+            .child(step_button(
+                kit,
+                format!("{key}-more"),
+                format!("Increase {label}"),
+                false,
+                move |state| {
+                    edit_rules(state, |r| {
+                        let v = field(r);
+                        *v = Some((v.unwrap_or(first) + 1).min(3650));
+                    })
+                },
+            ))
+            .child(
+                text(if days == 1 { "day" } else { "days" })
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            );
+    }
+    control.child(
+        switch_row(label, value.is_some(), move |state: &mut AppState| {
+            edit_rules(state, |r| {
+                let v = field(r);
+                *v = if v.is_some() { None } else { Some(first) };
+            })
+        })
+        .build(kit),
+    )
+}
+
+/// A row that folds the rows after it (T3's `AdvancedSettings` and `FoldedSettingsSection`).
+fn fold_row(
+    kit: &Kit,
+    key: &'static str,
+    title: &str,
+    summary: &str,
+    open: bool,
+    toggle: fn(&mut AppState),
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(8.0)
+        .center_y()
+        .hover(kit.c.hover)
+        .on_press(toggle)
+        .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
+        .child(
+            text(summary)
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            rune::icon(
+                if open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                12.0,
+            )
+            .color(kit.c.icon_faint),
+        )
+}
+
+/// T3's worktree "Cleanup" section: the rules for every project, or one project's override.
+fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
+    use ochre_engine::settings::ProjectCleanup;
+    let mut rows = vec![];
+    if !state.projects.is_empty() {
+        let mut items = vec![("".to_owned(), "All projects".to_owned())];
+        items.extend(
+            state
+                .projects
+                .iter()
+                .map(|p| (p.id.as_str().to_owned(), p.name.clone())),
+        );
+        let current = state
+            .cleanup_scope
+            .as_ref()
+            .map(|p| p.as_str().to_owned())
+            .unwrap_or_default();
+        rows.push(settings_row(
+            kit,
+            "Rules for",
+            Some("Set the rules for every project, or override them for one."),
+            owned_select(
+                kit,
+                "settings-cleanup-scope",
+                "Rules for",
+                items,
+                current,
+                |state, id| {
+                    state.cleanup_scope = state
+                        .projects
+                        .iter()
+                        .find(|p| p.id.as_str() == id)
+                        .map(|p| p.id.clone());
+                },
+            ),
+        ));
+    }
+    if let Some(project) = &state.cleanup_scope {
+        let (mode, description) = match state.settings.project_cleanup.get(project.as_str()) {
+            None => ("inherit", "Use each machine's worktree cleanup settings."),
+            Some(ProjectCleanup::Off) => (
+                "off",
+                "Keep this project's worktrees until you delete them manually.",
+            ),
+            Some(ProjectCleanup::Custom { .. }) => ("custom", "Use these rules for this project."),
+        };
+        rows.push(settings_row(
+            kit,
+            "Automatic worktree cleanup",
+            Some(description),
+            menu_select(
+                kit,
+                "settings-cleanup-mode",
+                "Automatic worktree cleanup",
+                &[("inherit", "Inherit"), ("off", "Off"), ("custom", "Custom")],
+                mode,
+                |state, id| {
+                    let Some(project) = state.cleanup_scope.clone() else {
+                        return;
+                    };
+                    let key = project.as_str().to_owned();
+                    match id {
+                        "off" => {
+                            state
+                                .settings
+                                .project_cleanup
+                                .insert(key, ProjectCleanup::Off);
+                        }
+                        "custom" => {
+                            state.settings.project_cleanup.insert(
+                                key,
+                                ProjectCleanup::Custom {
+                                    rules: Default::default(),
+                                },
+                            );
+                        }
+                        _ => {
+                            state.settings.project_cleanup.remove(&key);
+                        }
+                    }
+                    state.save_settings();
+                },
+            ),
+        ));
+    }
+    if let Some(rules) = shown_rules(state) {
+        rows.push(settings_row(
+            kit,
+            "Delete worktrees with deleted threads",
+            Some("Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept."),
+            switch_row("Delete worktrees with deleted threads", rules.on_delete, |state: &mut AppState| {
+                edit_rules(state, |r| r.on_delete = !r.on_delete)
+            })
+            .build(kit),
+        ));
+        rows.push(settings_row(
+            kit,
+            "Delete merged worktrees",
+            Some("Remove worktrees whose pull request is merged and whose commits are included in the default branch."),
+            switch_row("Delete merged worktrees", rules.on_merge, |state: &mut AppState| {
+                edit_rules(state, |r| r.on_merge = !r.on_merge)
+            })
+            .build(kit),
+        ));
+        rows.push(settings_row(
+            kit,
+            "Delete inactive worktrees",
+            Some("Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."),
+            retention(kit, "settings-cleanup-inactive", "Delete inactive worktrees", rules.after_days, 1, 14, |r| &mut r.after_days),
+        ));
+        rows.push(fold_row(
+            kit,
+            "settings-cleanup-advanced",
+            "Advanced",
+            "",
+            state.cleanup_advanced_open,
+            |state| state.cleanup_advanced_open = !state.cleanup_advanced_open,
+        ));
+        if state.cleanup_advanced_open {
+            use ochre_git::cleanup::KeepWhen;
+            rows.push(settings_row(
+                kit,
+                "Delete settled worktrees",
+                Some("Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept."),
+                retention(kit, "settings-cleanup-settled", "Delete settled worktrees", rules.settled_after_days, 0, 7, |r| &mut r.settled_after_days),
+            ));
+            rows.push(settings_row(
+                kit,
+                "Delete unchanged worktrees",
+                Some("Remove worktrees with no commits beyond the default branch."),
+                switch_row(
+                    "Delete unchanged worktrees",
+                    rules.unchanged,
+                    |state: &mut AppState| edit_rules(state, |r| r.unchanged = !r.unchanged),
+                )
+                .build(kit),
+            ));
+            let (current, description) = match rules.keep_when {
+                KeepWhen::AnyLocalFiles => (
+                    "any-local-files",
+                    "Includes ignored files, except node_modules.",
+                ),
+                KeepWhen::UncommittedChanges => (
+                    "uncommitted-changes",
+                    "Keeps edits and untracked files. Deletes ignored files, including .env.",
+                ),
+                KeepWhen::TrackedChanges => (
+                    "tracked-changes",
+                    "Deletes untracked and ignored files, including .env.",
+                ),
+            };
+            rows.push(settings_row(
+                kit,
+                "Keep worktrees with local changes",
+                Some(description),
+                menu_select(
+                    kit,
+                    "settings-cleanup-keep",
+                    "Keep worktrees with local changes",
+                    &[
+                        ("any-local-files", "Any local files"),
+                        ("uncommitted-changes", "Uncommitted changes"),
+                        ("tracked-changes", "Edited tracked files"),
+                    ],
+                    current,
+                    |state, id| {
+                        let keep = match id {
+                            "any-local-files" => KeepWhen::AnyLocalFiles,
+                            "tracked-changes" => KeepWhen::TrackedChanges,
+                            _ => KeepWhen::UncommittedChanges,
+                        };
+                        edit_rules(state, |r| r.keep_when = keep);
+                    },
+                ),
+            ));
+        }
+    }
+    section(
+        kit,
+        "Cleanup",
+        "When Ochre deletes thread worktrees on its own. Branches and thread history are kept.",
+        rows,
+    )
+}
+
+/// T3's `formatBytes`.
+pub(crate) fn format_bytes(value: u64) -> String {
+    if value < 1024 {
+        return format!("{value} B");
+    }
+    let scaled = |v: f64| {
+        let two = format!("{v:.2}");
+        if two.parse::<f64>().unwrap_or(0.0) < 10.0 {
+            return two;
+        }
+        let one = format!("{v:.1}");
+        if one.parse::<f64>().unwrap_or(0.0) < 100.0 {
+            return one;
+        }
+        format!("{v:.0}")
+    };
+    let units = ["KB", "MB", "GB", "TB"];
+    let mut next = value as f64 / 1024.0;
+    let mut unit = 0;
+    while scaled(next).parse::<f64>().unwrap_or(0.0) >= 1024.0 && unit < units.len() - 1 {
+        next /= 1024.0;
+        unit += 1;
+    }
+    format!("{} {}", scaled(next), units[unit])
+}
+
+/// T3's Maintenance "Cleanup": "Delete now" and the last run's results.
+fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
+    use ochre_engine::cleanup::CleanupOutcome;
+    let has_rules = state.settings.any_cleanup();
+    let report = state.ochre.cleanup_report();
+    let now = chrono::Utc::now().timestamp_millis();
+    let description = if !has_rules {
+        "Turn on a cleanup rule to use this.".to_owned()
+    } else {
+        match &report {
+            None => "Cleanup hasn't run yet.".to_owned(),
+            Some(r) => {
+                let when = crate::diff_sources::relative_ms(r.finished_at, now);
+                let bytes = format_bytes(r.bytes_freed);
+                match r.failed {
+                    0 => format!("Last run {when}. {bytes} recovered."),
+                    1 => format!("Last run {when}. {bytes} recovered. 1 item couldn't be removed."),
+                    n => format!(
+                        "Last run {when}. {bytes} recovered. {n} items couldn't be removed."
+                    ),
+                }
+            }
+        }
+    };
+    let button = Button::new(if state.cleanup_pending {
+        "Deleting\u{2026}"
+    } else {
+        "Delete now"
+    })
+    .variant(ButtonVariant::Outline)
+    .control_size(ControlSize::Small)
+    .disabled(state.cleanup_pending || !has_rules)
+    .on_press(|state: &mut AppState| state.run_cleanup())
+    .build(kit)
+    .key("settings-cleanup-run");
+    let mut page = col().w_full().gap(8.0).child(section(
+        kit,
+        "Cleanup",
+        "Worktrees the cleanup rules removed or kept.",
+        vec![settings_row(kit, "Delete now", Some(&description), button)],
+    ));
+    if let Some(r) = report {
+        let counts = if r.failed > 0 {
+            format!(
+                "{} removed, {} kept, {} failed",
+                r.removed, r.kept, r.failed
+            )
+        } else {
+            format!("{} removed, {} kept", r.removed, r.kept)
+        };
+        let mut rows = vec![fold_row(
+            kit,
+            "settings-cleanup-last-run",
+            "Last run",
+            &counts,
+            state.cleanup_last_run_open,
+            |state| state.cleanup_last_run_open = !state.cleanup_last_run_open,
+        )];
+        if state.cleanup_last_run_open {
+            let note = |s: String| {
+                el().w_full()
+                    .px(16.0)
+                    .py(10.0)
+                    .child(text(s).font(kit.ty.small).color(kit.c.text_muted).wrap())
+            };
+            if r.entries.is_empty() && r.omitted == 0 {
+                rows.push(note("Nothing needed cleanup.".into()));
+            }
+            for (i, e) in r.entries.iter().enumerate() {
+                let name = if e.thread_title.is_some() {
+                    e.path
+                        .rsplit(['/', '\\'])
+                        .find(|s| !s.is_empty())
+                        .unwrap_or(&e.path)
+                        .to_owned()
+                } else {
+                    e.path.clone()
+                };
+                let fact = |label: &str, value: &str, mono: bool| {
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .child(
+                            text(label)
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted)
+                                .w(56.0),
+                        )
+                        .child(
+                            text(value)
+                                .font(if mono { kit.ty.mono } else { kit.ty.small })
+                                .color(kit.c.text_base)
+                                .wrap()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                };
+                let mut facts = col()
+                    .w_full()
+                    .gap(4.0)
+                    .pl(12.0)
+                    .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted);
+                if let Some(p) = &e.project_path {
+                    facts = facts.child(fact("Project", p, true));
+                }
+                facts = facts.child(fact("Folder", &e.path, true));
+                if let Some(t) = &e.thread_title {
+                    facts = facts.child(fact("Thread", t, false));
+                }
+                let size = (e.outcome == CleanupOutcome::Removed
+                    || (e.outcome == CleanupOutcome::Kept && e.bytes.is_some()))
+                .then(|| e.bytes.map(format_bytes))
+                .flatten();
+                rows.push(
+                    row()
+                        .key(format!("settings-cleanup-entry-{i}"))
+                        .w_full()
+                        .px(16.0)
+                        .py(12.0)
+                        .gap(24.0)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .gap(6.0)
+                                .keeps_text_selection()
+                                .child(
+                                    text(name)
+                                        .font(kit.ty.ui_medium)
+                                        .color(kit.c.text_base)
+                                        .wrap(),
+                                )
+                                .child(
+                                    text(e.reason.as_str())
+                                        .font(kit.ty.small)
+                                        .color(if e.outcome == CleanupOutcome::Failed {
+                                            kit.c.danger.fg
+                                        } else {
+                                            kit.c.text_muted
+                                        })
+                                        .wrap(),
+                                )
+                                .child(facts),
+                        )
+                        .children(size.map(|s| text(s).font(kit.ty.small).color(kit.c.text_muted))),
+                );
+            }
+            if r.omitted > 0 {
+                rows.push(note(if r.omitted == 1 {
+                    "1 more result.".into()
+                } else {
+                    format!("{} more results.", r.omitted)
+                }));
+            }
+        }
+        page = page.child(section_card(kit, rows));
+    }
+    page
 }
 
 // ---- Appearance (T3's AppearanceSettingsPanel) ----

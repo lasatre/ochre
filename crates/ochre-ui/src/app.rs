@@ -30,6 +30,10 @@ pub(crate) enum Incoming {
     Attached(Result<Vec<crate::attachments::Pending>, String>),
     Update(Update),
     ImportFinished(String),
+    /// A "Delete now" sweep finished.
+    CleanupDone(ochre_engine::cleanup::CleanupReport),
+    /// A thread was deleted; the worktree removal asked for with it failed (path, why).
+    ThreadDeleted(Option<(String, String)>),
     ProviderStatus(ochre_engine::ProviderStatus),
     Resync,
     ProjectCreated(Result<ProjectId, String>),
@@ -345,6 +349,14 @@ pub(crate) struct AppState {
     pub(crate) rename: Option<ThreadId>,
     pub(crate) rename_edit: TextEdit,
     pub(crate) delete_confirm: Option<ThreadId>,
+    /// T3's second question on delete: the thread, its project, and the worktree only it uses.
+    pub(crate) delete_worktree: Option<(ThreadId, ProjectId, String)>,
+    /// Worktree cleanup settings: a "Delete now" sweep running, the project whose rules are
+    /// shown (`None`: every project), and the Advanced and Last run folds.
+    pub(crate) cleanup_pending: bool,
+    pub(crate) cleanup_scope: Option<ProjectId>,
+    pub(crate) cleanup_advanced_open: bool,
+    pub(crate) cleanup_last_run_open: bool,
     pub(crate) palette_open: bool,
     pub(crate) palette_query: TextEdit,
     pub(crate) palette_active: usize,
@@ -496,6 +508,11 @@ impl AppState {
             rename: None,
             rename_edit: TextEdit::default(),
             delete_confirm: None,
+            delete_worktree: None,
+            cleanup_pending: false,
+            cleanup_scope: None,
+            cleanup_advanced_open: false,
+            cleanup_last_run_open: false,
             palette_open: false,
             palette_query: TextEdit::default(),
             palette_active: 0,
@@ -600,7 +617,34 @@ impl AppState {
                         });
                     entry.text.push_str(&text);
                 }
-                Incoming::Update(Update::Catalog) => changed = true,
+                Incoming::Update(Update::Catalog | Update::Cleanup) => changed = true,
+                Incoming::CleanupDone(report) => {
+                    changed = true;
+                    self.cleanup_pending = false;
+                    if let Some(failure) = report
+                        .entries
+                        .iter()
+                        .find(|e| e.outcome == ochre_engine::cleanup::CleanupOutcome::Failed)
+                    {
+                        self.toast(
+                            "Cleanup failed",
+                            Some(failure.reason.clone()),
+                            true,
+                            ochre_engine::source_control::Cta::None,
+                        );
+                    }
+                }
+                Incoming::ThreadDeleted(failed) => {
+                    if let Some((path, message)) = failed {
+                        changed = true;
+                        self.toast(
+                            "Failed to delete worktree",
+                            Some(format!("Could not remove {path}. {message}")),
+                            true,
+                            ochre_engine::source_control::Cta::None,
+                        );
+                    }
+                }
                 Incoming::Update(Update::Terminal {
                     thread_id,
                     terminal_id,
@@ -2553,17 +2597,57 @@ impl AppState {
         self.delete_confirm = None;
     }
 
+    /// Deletes the confirmed thread. As T3, when it is the only thread in a worktree and cleanup
+    /// does not remove deleted threads' worktrees, first asks whether to delete the worktree too.
     pub(crate) fn delete_thread(&mut self) {
         let Some(thread_id) = self.delete_confirm.take() else {
             return;
         };
-        let ochre = self.ochre.clone();
-        self.spawn_unit(async move {
-            ochre
-                .delete_thread(&thread_id)
-                .await
-                .map_err(|error| error.to_string())
+        let ask = self.ochre.sole_worktree(&thread_id).and_then(|path| {
+            let project = self
+                .ochre
+                .read(|s| s.threads.get(&thread_id).map(|t| t.project_id.clone()))?;
+            let on_delete = self.settings.cleanup_for(project.as_str()).on_delete;
+            (!on_delete).then_some((project, path))
         });
+        match ask {
+            Some((project, path)) => self.delete_worktree = Some((thread_id, project, path)),
+            None => self.delete_thread_now(thread_id, None),
+        }
+    }
+
+    /// The answer to "Delete the worktree too?"; the thread is deleted either way.
+    pub(crate) fn finish_delete(&mut self, remove_worktree: bool) {
+        let Some((thread_id, project, path)) = self.delete_worktree.take() else {
+            return;
+        };
+        self.delete_thread_now(thread_id, remove_worktree.then_some((project, path)));
+    }
+
+    fn delete_thread_now(&mut self, thread_id: ThreadId, worktree: Option<(ProjectId, String)>) {
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            if let Err(error) = ochre.delete_thread(&thread_id).await {
+                return Incoming::Failed(error.to_string());
+            }
+            let Some((project, path)) = worktree else {
+                return Incoming::ThreadDeleted(None);
+            };
+            match ochre.remove_worktree(&project, path.clone()).await {
+                Ok(()) => Incoming::ThreadDeleted(None),
+                Err(message) => Incoming::ThreadDeleted(Some((path, message))),
+            }
+        });
+    }
+
+    /// T3's "Delete now": one cleanup sweep with the current rules.
+    pub(crate) fn run_cleanup(&mut self) {
+        if self.cleanup_pending {
+            return;
+        }
+        self.cleanup_pending = true;
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move { Incoming::CleanupDone(ochre.run_cleanup().await) });
     }
 
     // ---- Command palette. ----
