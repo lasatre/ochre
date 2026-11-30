@@ -88,6 +88,8 @@ pub(crate) struct Ignored {
 pub(crate) struct Files {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
+    /// Closed tabs, newest last (T3's view.reopenClosed).
+    pub(crate) closed: Vec<Tab>,
     pub(crate) views: HashMap<String, FileView>,
     /// The workspace tree; a node's data says git ignores it (a folder git ignores is one row).
     pub(crate) tree: Option<TreeModel<FileNode<Ignored>>>,
@@ -313,6 +315,7 @@ impl AppState {
             return;
         }
         let tab = self.files.tabs.remove(index);
+        self.files.closed.push(tab.clone());
         match &tab {
             Tab::Diff => self.diff_panel = None,
             Tab::File(path) => {
@@ -531,6 +534,16 @@ impl AppState {
     }
 
     /// T3's Files surface: the workspace's tree.
+    /// T3's view.reopenClosed: brings back the last closed panel tab.
+    pub(crate) fn reopen_closed_tab(&mut self, tx: &mut Tx) {
+        match self.files.closed.pop() {
+            Some(Tab::File(path)) => self.open_file(&path, None),
+            Some(Tab::Files) => self.open_files_tab(),
+            Some(Tab::Diff) => self.toggle_diff_panel(tx),
+            None => {}
+        }
+    }
+
     pub(crate) fn open_files_tab(&mut self) {
         self.show_tab(Tab::Files);
         if self.files.tree.is_none() {

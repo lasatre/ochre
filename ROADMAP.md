@@ -82,7 +82,21 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 | 4.1 | More ACP agents (Kiro, Grok, Copilot, Cursor): a spawn command each; ACP Registry with verified installs (L) | S each | `provider/acp/*`, `AcpRegistrySessions.ts` |
 | 4.2 | Usage page (tokens, cost, cache from local logs) + subscription limit windows | L | `server/usage/*` |
 | 4.3 | Appearance: theme picker, manual light/dark, Mermaid and math in Markdown | M | appearance.md |
-| 4.4 | Keybindings editor + JSON file with `when` contexts; F6 area cycling, Ctrl+1..9, F2 rename | M | `keybindings.ts` |
+| 4.4 | Keybindings editor + JSON file with `when` contexts; F2 rename (F6 area cycling and Ctrl+1..9 thread jumps were built 2026-11-30) | M | `keybindings.ts` |
+
+T3 default keybindings that wait for a feature Ochre does not have yet (all others are built):
+
+| Keys | T3 command | Waits for |
+|---|---|---|
+| Ctrl+Shift+H | `composer.host` (pick the machine a thread runs on) | remote environments (Phase 6) |
+| Ctrl+Alt+N | `chat.newWithoutProject` | scratch threads (4.7) |
+| Ctrl+U; C / T / L and Ctrl+Shift+1..4 on the page | `usage.open`, `usage.cost` / `tokens` / `limits`, `usage.period.*` | the Usage page (4.2) |
+| Ctrl+Shift+D outside the terminal | `composer.dictation` | dictation (not planned yet) |
+| Ctrl+Shift+J; Ctrl+R, Ctrl+L, Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+F in a preview | `preview.toggle`, `preview.refresh` / `focusUrl` / `zoomIn` / `zoomOut` / `resetZoom` / `find` | the in-app browser preview (Phase 6) |
+| Ctrl+Alt+Shift+T | `themeEditor.toggle` | a theme editor (4.3) |
+| Ctrl+Alt+E | `rightPanel.toggleMaximized` | a maximized right panel |
+| Ctrl+O | `editor.openFavorite` (open the folder in your editor) | editor integration |
+| Ctrl+Shift+Up / Down in the model picker | `modelPicker.previousProvider` / `nextProvider` | more than two providers in the picker (4.1) |
 | 4.5 | Welcome/onboarding: detect agents, sign in, offer the T3 import | M | `routes/welcome.tsx` |
 | 4.6 | Diagnostics (child processes, logs), keep-awake while agents run, `ochre doctor` | M | `server/diagnostics`, `background/KeepAwake.ts` |
 | 4.7 | Side chats (`/side`), multi-model send, scratch threads, triage | M | thread-sidebar.md, triage.md |

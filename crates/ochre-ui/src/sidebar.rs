@@ -136,6 +136,57 @@ const WIDTH: f32 = 256.0;
 const INSET: f32 = 8.0;
 const ROW_INSET: f32 = 10.0;
 
+/// The threads as the sidebar lists them, top to bottom: pinned, active and working, then the
+/// Snoozed and Settled sections when open (T3's thread.previous / next and Ctrl+1..9).
+pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
+    use crate::shelf::Place;
+    let now = now_millis();
+    let scope = state.project_scope.as_ref().filter(|id| {
+        state
+            .projects
+            .iter()
+            .any(|p| &p.id == *id && p.archived_at.is_none())
+    });
+    let mut shelves: [Vec<&ThreadSummary>; 5] = Default::default();
+    for summary in state.threads.iter().filter(|s| {
+        scope.is_none_or(|scope| &s.thread.project_id == scope)
+            && state.projects.iter().any(|p| p.id == s.thread.project_id)
+    }) {
+        let index = match crate::shelf::place(summary, now) {
+            Place::Pinned => 0,
+            Place::Active => 1,
+            Place::Working => 2,
+            Place::Snoozed => 3,
+            Place::Settled => 4,
+        };
+        shelves[index].push(summary);
+    }
+    let places = [
+        Place::Pinned,
+        Place::Active,
+        Place::Working,
+        Place::Snoozed,
+        Place::Settled,
+    ];
+    let mut out = Vec::new();
+    for (index, (place, mut list)) in places.into_iter().zip(shelves).enumerate() {
+        if index >= 2 {
+            let kind = match place {
+                Place::Working => SectionKind::Working,
+                Place::Snoozed => SectionKind::Snoozed,
+                _ => SectionKind::Settled,
+            };
+            let key = SidebarRow::Section { kind, count: 0 }.key();
+            if !state.expanded.contains(&key) {
+                continue;
+            }
+        }
+        crate::shelf::sort(place, &mut list, |s| s);
+        out.extend(list.into_iter().map(|s| s.thread.id.clone()));
+    }
+    out
+}
+
 pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let kit = &look.kit;
     let side = &look.side;
@@ -454,7 +505,8 @@ fn search_row(state: &AppState, look: &Look) -> El {
                             .auto_grow(1, 1)
                             .on_edit(|state: &mut AppState| &mut state.search)
                             .on_key(|_: &mut AppState, event, _| matches!(event.key, Key::Enter))
-                            .build(kit),
+                            .build(kit)
+                            .key("sidebar-search"),
                     ),
                 ),
         )

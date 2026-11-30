@@ -220,6 +220,8 @@ pub(crate) struct AppState {
     pub(crate) sidebar_hidden: bool,
     /// The right panel shows T3's "Open a surface" launcher (when no diff fills it).
     pub(crate) surfaces_open: bool,
+    /// The next launched thread stays in the background (T3's composer.sendBackground).
+    pub(crate) launch_in_background: bool,
     /// The right panel's tabs: Diff, Files and open files (T3's right panel).
     pub(crate) files: crate::files::Files,
     /// Quick open's latest results: the query and the paths found.
@@ -416,6 +418,7 @@ impl AppState {
             forward: Vec::new(),
             sidebar_hidden: false,
             surfaces_open: false,
+            launch_in_background: false,
             files: crate::files::Files::default(),
             file_search: None,
             mention_search: None,
@@ -739,6 +742,13 @@ impl AppState {
                     changed = true;
                     self.launching = false;
                     match result {
+                        Ok(thread_id) if self.launch_in_background => {
+                            // T3's composer.sendBackground: the draft stays open.
+                            self.launch_in_background = false;
+                            let _ = thread_id;
+                            self.error = None;
+                            refresh = true;
+                        }
                         Ok(thread_id) => {
                             self.selected = Some(thread_id);
                             self.draft_project = None;
@@ -3185,6 +3195,43 @@ impl AppState {
                 undo.fresh = false;
             }
         }
+        // T3's F6 / Shift+F6 (and the Ctrl variants) move focus between the workspace's regions.
+        if matches!(event.key, RuneKey::Function(6)) {
+            self.cycle_focus(event.mods.shift, tx);
+            return true;
+        }
+        if (event.mods.ctrl || event.mods.cmd) && event.mods.alt {
+            let character = match &event.key {
+                RuneKey::Text(text) => text.chars().next(),
+                RuneKey::Command(character) => Some(*character),
+                _ => None,
+            };
+            let handled = match (character.map(|c| c.to_ascii_lowercase()), event.mods.shift) {
+                // T3's rightPanel.toggle.
+                (Some('b'), false) => {
+                    self.toggle_right_panel();
+                    true
+                }
+                // T3's theme.select: the palette's theme list.
+                (Some('a'), false) if !terminal_focus => {
+                    self.palette_open = true;
+                    self.palette_view.clear();
+                    self.palette_query.replace_text("Change theme");
+                    self.palette_active = 0;
+                    tx.focus_when_shown("palette-input", true);
+                    true
+                }
+                // T3's appearance.cycle.
+                (Some('a'), true) if !terminal_focus => {
+                    self.cycle_appearance();
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                return true;
+            }
+        }
         if event.mods.ctrl || event.mods.cmd {
             let character = match &event.key {
                 RuneKey::Text(text) => text.chars().next(),
@@ -3217,6 +3264,62 @@ impl AppState {
                 }
                 (Some('s'), false) if !terminal_focus => {
                     self.stash_key();
+                    true
+                }
+                // T3's thread.copyReference and pullRequest.copyNumber.
+                (Some('c'), true) if !terminal_focus => {
+                    self.copy_thread_reference(tx);
+                    true
+                }
+                (Some('k'), true) if !terminal_focus => self.copy_pr_number(tx),
+                // T3's thread.previous / thread.next.
+                (Some('['), true) | (Some('{'), _) => {
+                    self.step_thread(-1, tx);
+                    true
+                }
+                (Some(']'), true) | (Some('}'), _) => {
+                    self.step_thread(1, tx);
+                    true
+                }
+                // T3's chat.newLocal: a new thread in the project folder, not a worktree.
+                (Some('n'), true) if !terminal_focus => {
+                    self.start_new_thread(tx);
+                    self.draft_worktree = false;
+                    true
+                }
+                // T3's threadPanel.toggle: the thread details card.
+                (Some('b'), true) if !terminal_focus => {
+                    self.set_appearance(true, |a| a.thread_details = !a.thread_details);
+                    true
+                }
+                // T3's rightPanel.close: the active panel tab.
+                (Some('w'), false) if !terminal_focus && self.right_panel_open() => {
+                    let active = self.files.active;
+                    self.close_tab(active);
+                    true
+                }
+                // T3's view.reopenClosed and rightPanel.new.
+                (Some('t'), true) => {
+                    self.reopen_closed_tab(tx);
+                    true
+                }
+                (Some('t'), false) if !terminal_focus && self.right_panel_open() => {
+                    self.surfaces_open = true;
+                    true
+                }
+                // T3's composer.effort: the model picker holds the effort options.
+                (Some('e'), true) if !terminal_focus => {
+                    if self.selected.is_some() || self.draft_project.is_some() {
+                        self.picker_open = true;
+                    }
+                    true
+                }
+                (Some(c @ '1'..='9'), false) if !self.picker_open => {
+                    // T3's thread jump: Ctrl+1..9 opens the sidebar's nth thread.
+                    let n = c as usize - '1' as usize;
+                    if let Some(id) = self.sidebar_thread_order().get(n).cloned() {
+                        self.select_thread(id, tx);
+                    }
                     true
                 }
                 (Some('k'), _) if !terminal_focus => {
@@ -3423,6 +3526,122 @@ impl AppState {
         );
         self.remove_queued(turn_id);
         tx.focus("composer", false);
+    }
+
+    /// T3's thread.steerQueuedMessage: the next queued message joins the running turn.
+    pub(crate) fn steer_next_queued(&mut self) {
+        if let Some((turn_id, _, _)) = self.queued().first().cloned() {
+            self.send_queued_now(turn_id);
+        }
+    }
+
+    /// T3's Ctrl+Alt+Enter: in a thread, send and start a new thread; in a draft, send and keep
+    /// the draft open (composer.sendBackground).
+    pub(crate) fn send_and_new_thread(&mut self, tx: &mut Tx) {
+        if !self.can_send() {
+            return;
+        }
+        if self.selected.is_some() {
+            self.send_composer_as(false);
+            self.start_new_thread(tx);
+        } else {
+            self.launch_in_background = true;
+            self.send_composer_as(false);
+        }
+    }
+
+    /// The threads in sidebar order (T3's thread.previous / thread.next and Ctrl+1..9).
+    pub(crate) fn sidebar_thread_order(&self) -> Vec<ThreadId> {
+        crate::sidebar::thread_order(self)
+    }
+
+    /// Opens the thread `offset` places from the open one in sidebar order.
+    pub(crate) fn step_thread(&mut self, offset: isize, tx: &mut Tx) {
+        let order = self.sidebar_thread_order();
+        if order.is_empty() {
+            return;
+        }
+        let at = self
+            .selected
+            .as_ref()
+            .and_then(|s| order.iter().position(|t| t == s));
+        let next = match at {
+            Some(i) => (i as isize + offset).clamp(0, order.len() as isize - 1) as usize,
+            None if offset < 0 => order.len() - 1,
+            None => 0,
+        };
+        let id = order[next].clone();
+        self.select_thread(id, tx);
+    }
+
+    /// T3's thread.copyReference: the thread's pull request link, else the thread itself.
+    pub(crate) fn copy_thread_reference(&mut self, tx: &mut Tx) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let pr = self.git.status.as_ref().and_then(|s| s.pr.clone());
+        match pr {
+            Some(pr) => {
+                tx.copy(pr.url.clone());
+                self.toast(
+                    "PR link copied",
+                    None,
+                    false,
+                    ochre_engine::source_control::Cta::None,
+                );
+            }
+            None => {
+                let title = thread.summary.thread.title.clone();
+                tx.copy(format!("{title} (thread {})", thread.summary.thread.id));
+                self.toast(
+                    "Thread copied",
+                    None,
+                    false,
+                    ochre_engine::source_control::Cta::None,
+                );
+            }
+        }
+    }
+
+    /// T3's pullRequest.copyNumber.
+    pub(crate) fn copy_pr_number(&mut self, tx: &mut Tx) -> bool {
+        let Some(pr) = self.git.status.as_ref().and_then(|s| s.pr.clone()) else {
+            return false;
+        };
+        tx.copy(format!("#{}", pr.number));
+        true
+    }
+
+    /// T3's appearance.cycle: System, Light, Dark.
+    pub(crate) fn cycle_appearance(&mut self) {
+        use ochre_engine::settings::ColorScheme;
+        self.set_appearance(true, |a| {
+            a.color_scheme = match a.color_scheme {
+                ColorScheme::System => ColorScheme::Light,
+                ColorScheme::Light => ColorScheme::Dark,
+                ColorScheme::Dark => ColorScheme::System,
+            }
+        });
+    }
+
+    /// T3's workspace.focusNext / focusPrevious (F6): sidebar, composer, terminal.
+    pub(crate) fn cycle_focus(&mut self, back: bool, tx: &mut Tx) {
+        let mut regions = vec!["sidebar-search".to_owned(), "composer".to_owned()];
+        if let Some(id) = self.active_terminal_id() {
+            regions.push(crate::terminals::input_key(&id));
+        }
+        let current = tx.focused().map(str::to_owned);
+        let at = current
+            .as_deref()
+            .and_then(|f| regions.iter().position(|r| f.ends_with(r.as_str())));
+        let n = regions.len();
+        let next = match at {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None if back => n - 1,
+            None => 0,
+        };
+        tx.focus(regions[next].clone(), false);
     }
 
     pub(crate) fn can_send(&self) -> bool {
