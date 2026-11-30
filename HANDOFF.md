@@ -40,7 +40,14 @@ history saved per terminal and replayed after a restart, close confirmation, and
 **2.5 (file search and viewer) is done**: `ochre-engine` `workspace.rs`, `ochre-ui` `files.rs`
 (right panel tabs, Files tree, viewer), quick open in `palette.rs`, `@` mentions in
 `commands.rs`; then editing with autosave, content search (`search.rs`), tab menu and drag, the
-explorer pane, ignored files, CSV tables and composer chips (`commands::serialize` / `restore`). 2.6 (review comments) is next.
+explorer pane, ignored files, CSV tables and composer chips (`commands::serialize` / `restore`).
+
+**2.6 (review comments and citations) is done**: `ochre-ui` `review.rs` (T3's records and
+wire text: `to_wire` on send, `parse_wire` to read sent text back into chips) and `review_ui.rs`
+(diff and file comment cards, draft, "Cite"). A comment exists only as its composer chip, whose
+id is T3's `<context kind="review-comment">` element; `poll` syncs the diff's annotations to the
+chips each frame. 2.7 (commit / push / PR) is next.
+Headless scripts can't hold Shift on a tap, so Shift-click stretching was not run headlessly.
 
 Seed threads for headless checks with `ochre-fake-claude` (dev/ui-scripts/README.md): set
 `OCHRE_CLAUDE_BIN` before the first CLI command on a home. The CLI refuses an owner started with
