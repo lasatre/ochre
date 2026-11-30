@@ -60,7 +60,7 @@ pub(crate) enum Incoming {
         result: Result<ochre_engine::workspace::ReadFile, String>,
     },
     TreeLoaded {
-        files: Vec<String>,
+        files: Vec<(String, crate::files::Ignored)>,
     },
     FilesFound {
         query: String,

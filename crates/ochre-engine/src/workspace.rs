@@ -318,6 +318,48 @@ pub fn search(
     }
 }
 
+/// What git ignores in the workspace, for the tree to show dimmed: files, and folders whole
+/// (`--directory`), 5,000 at most. Empty outside git.
+pub fn ignored_entries(root: &Path) -> Vec<Entry> {
+    let Ok(out) = std::process::Command::new("git")
+        .args([
+            "-c",
+            "core.quotepath=off",
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+            "--",
+            ".",
+        ])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .take(5_000)
+        .map(|p| Entry {
+            path: p.trim_end_matches('/').to_owned(),
+            kind: if p.ends_with('/') {
+                EntryKind::Directory
+            } else {
+                EntryKind::File
+            },
+            ignored: true,
+        })
+        .collect()
+}
+
 /// Resolves `relative` inside `root`, refusing anything that leaves it.
 fn inside(root: &Path, relative: &str) -> Result<PathBuf, ReadError> {
     let rel = Path::new(relative.trim_start_matches("./"));
@@ -527,6 +569,10 @@ mod tests {
         let listed = list_dir(root, "").expect("list");
         let target = listed.iter().find(|e| e.path == "target").expect("target");
         assert!(target.ignored);
+        let ignored = ignored_entries(root);
+        assert_eq!(ignored.len(), 1);
+        assert_eq!(ignored[0].path, "target");
+        assert_eq!(ignored[0].kind, EntryKind::Directory);
     }
 
     #[test]

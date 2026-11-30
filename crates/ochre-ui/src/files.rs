@@ -56,16 +56,26 @@ pub(crate) struct FileView {
     pub(crate) reveal: Option<usize>,
 }
 
+/// A tree row git ignores: shown dimmed; `folder` for a whole ignored folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ignored {
+    pub(crate) ignored: bool,
+    pub(crate) folder: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Files {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: usize,
     pub(crate) views: HashMap<String, FileView>,
-    pub(crate) tree: Option<TreeModel<FileNode<()>>>,
+    /// The workspace tree; a node's data says git ignores it (a folder git ignores is one row).
+    pub(crate) tree: Option<TreeModel<FileNode<Ignored>>>,
     pub(crate) tree_query: TextEdit,
     pub(crate) add_menu: bool,
     pub(crate) hover: Option<String>,
     pub(crate) copied: Option<String>,
+    /// T3's "Show file explorer": the tree beside an open file.
+    pub(crate) explorer: bool,
 }
 
 /// About one tab's width: how far a drag moves a tab one place.
@@ -361,11 +371,27 @@ impl AppState {
             let files = tokio::task::spawn_blocking(move || {
                 ochre.refresh_files(&root);
                 let (entries, _) = ochre.workspace_entries(&root);
-                entries
+                let mut files: Vec<(String, Ignored)> = entries
                     .iter()
                     .filter(|e| e.kind == EntryKind::File)
-                    .map(|e| e.path.clone())
-                    .collect::<Vec<_>>()
+                    .map(|e| (e.path.clone(), Ignored::default()))
+                    .collect();
+                // T3 lists what git ignores too, dimmed.
+                files.extend(
+                    ochre_engine::workspace::ignored_entries(&root)
+                        .into_iter()
+                        .map(|e| {
+                            let folder = e.kind == EntryKind::Directory;
+                            (
+                                e.path,
+                                Ignored {
+                                    ignored: true,
+                                    folder,
+                                },
+                            )
+                        }),
+                );
+                files
             })
             .await
             .unwrap_or_default();
@@ -373,8 +399,8 @@ impl AppState {
         });
     }
 
-    pub(crate) fn tree_loaded(&mut self, files: Vec<String>) {
-        let tree = FileTree::new().build(files.into_iter().map(|p| (p, ())));
+    pub(crate) fn tree_loaded(&mut self, files: Vec<(String, Ignored)>) {
+        let tree = FileTree::new().build(files);
         self.files.tree = Some(tree);
         self.filter_tree();
     }
@@ -672,16 +698,43 @@ fn files_surface(state: &AppState, kit: &Kit) -> El {
                 .key("files-search")
                 .grow(1.0),
         );
-    let body = match &state.files.tree {
+    col()
+        .key("files-surface")
+        .w_full()
+        .h_full()
+        .child(header)
+        .child(tree_view(state, kit))
+}
+
+/// The workspace tree: opening a file opens it beside the chat.
+fn tree_view(state: &AppState, kit: &Kit) -> El {
+    let faint = kit.c.text_faint;
+    match &state.files.tree {
         None => centered("Loading files…".into(), kit),
         Some(tree) if tree.is_empty() => centered("No matching files.".into(), kit),
         Some(_) => Tree::new(
             |state: &AppState| state.files.tree.as_ref().expect("loaded tree"),
             |state: &mut AppState| state.files.tree.as_mut().expect("loaded tree"),
-            |n: &FileNode<()>| n.name.as_str(),
+            |n: &FileNode<Ignored>| n.name.as_str(),
         )
         .name("Files")
-        .row(TreeItem::file)
+        .row(move |n, r| {
+            let item = TreeItem::file(n, r);
+            match n.data {
+                Some(Ignored {
+                    ignored: true,
+                    folder,
+                }) => {
+                    let item = item.label_color(faint).icon_color(faint);
+                    if folder {
+                        item.icon(&icons::FOLDER)
+                    } else {
+                        item
+                    }
+                }
+                _ => item,
+            }
+        })
         .scroll_bar(true)
         .on_open(|state: &mut AppState, id: &str, _tx: &mut Tx| {
             let is_file = state
@@ -689,7 +742,7 @@ fn files_surface(state: &AppState, kit: &Kit) -> El {
                 .tree
                 .as_ref()
                 .and_then(|t| t.get(id))
-                .is_some_and(|n| !n.dir);
+                .is_some_and(|n| !n.dir && !n.data.is_some_and(|d| d.folder));
             if is_file {
                 state.open_file(id, None);
             }
@@ -697,13 +750,7 @@ fn files_surface(state: &AppState, kit: &Kit) -> El {
         .build(state, kit)
         .grow(1.0)
         .min_h(0.0),
-    };
-    col()
-        .key("files-surface")
-        .w_full()
-        .h_full()
-        .child(header)
-        .child(body)
+    }
 }
 
 /// T3's file preview: the path, the view toggles, then the file.
@@ -798,6 +845,22 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         let contents = file.contents.clone();
         let copied = state.files.copied.as_deref() == Some(path);
         header = header.child(action(
+            "file-explorer-toggle".into(),
+            &icons::FOLDER_TREE,
+            if state.files.explorer {
+                "Hide file explorer".into()
+            } else {
+                "Show file explorer".into()
+            },
+            kit,
+            |state, _| {
+                state.files.explorer = !state.files.explorer;
+                if state.files.explorer && state.files.tree.is_none() {
+                    state.load_tree();
+                }
+            },
+        ));
+        header = header.child(action(
             "file-copy".into(),
             if copied { &icons::CHECK } else { &icons::COPY },
             if copied {
@@ -859,13 +922,35 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         ),
         _ => None,
     };
+    let content = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .children(notice)
+        .child(body);
+    // T3's explorer pane: 256 px to the right of the file.
+    let main = row()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .child(content)
+        .children(state.files.explorer.then(|| {
+            col()
+                .key("file-explorer")
+                .w(256.0)
+                .h_full()
+                .shrink()
+                .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
+                .child(tree_view(state, kit))
+        }));
     col()
         .key(format!("file-surface-{path}"))
         .w_full()
         .h_full()
         .child(header)
-        .children(notice)
-        .child(body)
+        .child(main)
 }
 
 /// The file's lines with numbers and highlighting, windowed so a long file stays cheap.
