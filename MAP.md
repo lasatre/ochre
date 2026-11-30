@@ -45,7 +45,7 @@ State: `open`, `claimed by <session> <date>`, `done`.
 - W2.1b roll back a turn (files + Claude conversation via `--resume-session-at` at the previous turn's last assistant message) - done 2026-11-29 (`thread_rollback` on facade/MCP/CLI; "Edit from here" in the UI)
 - W2.2 diff view in UI - done 2026-11-29 (changed-files card + rune DiffView panel; T3's diff sources and toolbar since Phase 2.2, see ROADMAP)
 - W2.3 worktrees per thread - done 2026-11-29 (`ochre-git` worktrees, `launch_thread_in` + `thread_launch worktree:true` / `--worktree`; sessions, terminals, checkpoints, diffs, rollback use the worktree; delete keeps dirty worktrees; UI: T3's branch toolbar since Phase 2.1, see ROADMAP)
-- W2.4 terminal pane (alacritty_terminal + portable-pty) - done 2026-11-29 (crate `ochre-terminal`, `Ochre::open_terminal`, Ctrl+` drawer)
+- W2.4 terminal pane (alacritty_terminal + portable-pty) - done 2026-11-29 (crate `ochre-terminal`, `Ochre::open_terminal`, Ctrl+` drawer; several terminals with saved history since Phase 2.3, see ROADMAP)
 
 ### Wave 3: breadth
 - W3.1 Codex adapter (`codex app-server`) - deferred (user has no Codex subscription, 2026-11-29)
