@@ -98,6 +98,15 @@ enum ProjectCmd {
         #[arg(long, default_value = "")]
         name: String,
     },
+    /// The project's actions and what its t3.json offers.
+    Scripts {
+        project: String,
+    },
+    /// Replace the project's actions with a JSON array of {name, command, icon?, ...}.
+    SetScripts {
+        project: String,
+        scripts: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -216,6 +225,13 @@ enum ThreadCmd {
         #[arg(long)]
         patch: bool,
     },
+    /// Run one of the project's actions in a terminal of the thread.
+    RunScript {
+        thread: String,
+        script: String,
+        #[arg(long)]
+        terminal: Option<String>,
+    },
     /// The commits on the thread's branch since it left its base branch.
     Commits {
         thread: String,
@@ -308,6 +324,22 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::Project(ProjectCmd::List) => (call("project_list", json!({})).await?, None),
+        Cmd::Project(ProjectCmd::Scripts { project }) => (
+            call("project_scripts", json!({ "project_id": project })).await?,
+            None,
+        ),
+        Cmd::Project(ProjectCmd::SetScripts { project, scripts }) => {
+            let scripts: serde_json::Value =
+                serde_json::from_str(&scripts).context("scripts must be a JSON array")?;
+            (
+                call(
+                    "project_set_scripts",
+                    json!({ "project_id": project, "scripts": scripts }),
+                )
+                .await?,
+                None,
+            )
+        }
         Cmd::Project(ProjectCmd::Create { root, name }) => {
             let root = std::path::absolute(&root).with_context(|| root.clone())?;
             (
@@ -424,6 +456,18 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 "thread_diff",
                 json!({ "thread_id": thread, "turn_id": turn, "source": source, "base": base,
                         "sha": sha, "ignore_whitespace": ignore_whitespace, "patch": patch }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Thread(ThreadCmd::RunScript {
+            thread,
+            script,
+            terminal,
+        }) => (
+            call(
+                "thread_run_script",
+                json!({ "thread_id": thread, "script_id": script, "terminal_id": terminal }),
             )
             .await?,
             None,

@@ -7,6 +7,7 @@ mod notify;
 mod ochre;
 pub mod paths;
 pub mod process;
+pub mod project_file;
 pub mod provider;
 pub mod settings;
 pub mod store;

@@ -48,6 +48,34 @@ pub fn definitions() -> Vec<Value> {
             &["root"],
         ),
         tool(
+            "project_scripts",
+            "A project's actions (T3's project scripts: name, command, icon, whether it runs when a new thread's worktree is created, shortcut) and what its t3.json offers to import (`missing`, `invalid`, or its scripts).",
+            true,
+            json!({ "project_id": { "type": "string" } }),
+            &["project_id"],
+        ),
+        tool(
+            "project_set_scripts",
+            "Replace a project's actions. Each is {name, command, icon?: play|test|lint|configure|build|debug, run_on_worktree_create?, keybinding?, id?}; ids come from names when missing. Returns the saved list.",
+            false,
+            json!({
+                "project_id": { "type": "string" },
+                "scripts": { "type": "array", "items": { "type": "object" } }
+            }),
+            &["project_id", "scripts"],
+        ),
+        tool(
+            "thread_run_script",
+            "Run one of the project's actions in a terminal of the thread (its worktree, else the project folder), as the Run button does. Opens `terminal_id`, or a new terminal. Returns the terminal id.",
+            false,
+            json!({
+                "thread_id": thread,
+                "script_id": { "type": "string" },
+                "terminal_id": { "type": "string" }
+            }),
+            &["thread_id", "script_id"],
+        ),
+        tool(
             "project_new",
             "Start a new Git repository from a name (in Ochre's projects folder) and add it as a project.",
             false,
@@ -298,6 +326,44 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "project_id": id })
         }
         "project_new" => json!({ "project_id": ochre.new_project(str_arg(args, "name")?).await? }),
+        "project_scripts" => {
+            let project_id: ProjectId = str_arg(args, "project_id")?.into();
+            let scripts = ochre
+                .read(|s| s.projects.get(&project_id).map(|p| p.scripts.clone()))
+                .ok_or_else(|| ToolError(format!("project {project_id} not found")))?;
+            json!({ "scripts": scripts, "t3_json": ochre.project_file(&project_id)? })
+        }
+        "project_set_scripts" => {
+            let project_id: ProjectId = str_arg(args, "project_id")?.into();
+            let mut scripts: Vec<ProjectScript> = Vec::new();
+            for raw in args["scripts"].as_array().cloned().unwrap_or_default() {
+                let mut raw = raw;
+                if raw.get("id").is_none() {
+                    raw["id"] = json!("");
+                }
+                scripts.push(
+                    serde_json::from_value(raw)
+                        .map_err(|e| ToolError(format!("bad script: {e}")))?,
+                );
+            }
+            ochre.set_project_scripts(&project_id, scripts).await?;
+            let saved = ochre.read(|s| {
+                s.projects
+                    .get(&project_id)
+                    .map(|p| p.scripts.clone())
+                    .unwrap_or_default()
+            });
+            json!({ "scripts": saved })
+        }
+        "thread_run_script" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let terminal = args["terminal_id"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| ochre.next_terminal_id(&thread));
+            ochre.run_project_script(&thread, str_arg(args, "script_id")?, &terminal)?;
+            json!({ "terminal_id": terminal })
+        }
         "project_clone" => json!({
             "project_id": ochre
                 .clone_project(str_arg(args, "url")?, str_arg(args, "parent")?)

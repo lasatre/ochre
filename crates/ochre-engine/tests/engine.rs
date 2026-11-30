@@ -822,3 +822,66 @@ async fn terminals_are_per_id_and_keep_their_history_until_closed() {
     e.ochre.close_terminal(&thread, "term-1");
     e.ochre.close_terminal(&thread, "term-2");
 }
+
+#[tokio::test]
+async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree() {
+    use ochre_core::{ProjectScript, ScriptIcon};
+    let e = env().await;
+    let script = |id: &str, command: &str, setup: bool| ProjectScript {
+        id: id.into(),
+        name: id.into(),
+        command: command.into(),
+        icon: ScriptIcon::Play,
+        run_on_worktree_create: setup,
+        keybinding: None,
+    };
+    e.ochre
+        .set_project_scripts(
+            &e.project,
+            vec![
+                script("setup", "echo ochre-setup-ran", true),
+                script("root", "echo ochre-root=$env:T3CODE_PROJECT_ROOT", false),
+            ],
+        )
+        .await
+        .unwrap();
+    let (thread, _) = e
+        .ochre
+        .launch_thread_in(
+            LaunchThread {
+                project_id: e.project.clone(),
+                title: "t".into(),
+                provider: ProviderKind::ClaudeCode,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: None,
+            },
+            Some(ochre_engine::NewWorktree::default()),
+        )
+        .await
+        .unwrap();
+    let setup = e
+        .ochre
+        .terminal(&thread, "setup-setup")
+        .expect("the setup action's terminal");
+    assert!(screen_shows(&setup, "ochre-setup-ran").await);
+
+    e.ochre
+        .run_project_script(&thread, "root", "term-1")
+        .unwrap();
+    let term = e.ochre.terminal(&thread, "term-1").unwrap();
+    let repo = e.repo.to_string_lossy().into_owned();
+    assert!(screen_shows(&term, "ochre-root=").await);
+    assert!(
+        term.history_text(5_000, 8 << 20)
+            .contains(&format!("ochre-root={repo}"))
+    );
+    assert!(
+        e.ochre
+            .run_project_script(&thread, "missing", "term-2")
+            .is_err()
+    );
+    e.ochre.close_terminal(&thread, "setup-setup");
+    e.ochre.close_terminal(&thread, "term-1");
+}

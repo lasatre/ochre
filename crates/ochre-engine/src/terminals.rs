@@ -24,6 +24,15 @@ pub const SHELL_ENV: &str = "OCHRE_TERMINAL_SHELL";
 
 type Key = (ThreadId, String);
 
+/// Where and how a new shell starts.
+pub(crate) struct NewShell {
+    pub(crate) cwd: PathBuf,
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    /// Set on top of Ochre's environment (a project action's `T3CODE_*` variables).
+    pub(crate) env: HashMap<String, String>,
+}
+
 struct Entry {
     terminal: Arc<Terminal>,
     /// Output arrived since the history was last written.
@@ -49,17 +58,21 @@ impl Terminals {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The live terminal, or a new shell in `cwd` that starts below the saved history. A shell
-    /// that exited is replaced.
+    /// The live terminal, or a new shell that starts below the saved history. A shell that
+    /// exited is replaced.
     pub(crate) fn open(
         self: &Arc<Self>,
         thread_id: &ThreadId,
         terminal_id: &str,
-        cwd: PathBuf,
-        cols: u16,
-        rows: u16,
+        shell: NewShell,
         waker: Box<dyn Fn() + Send + Sync>,
     ) -> Result<Arc<Terminal>, TerminalError> {
+        let NewShell {
+            cwd,
+            cols,
+            rows,
+            env,
+        } = shell;
         self.start_saver();
         let key = (thread_id.clone(), terminal_id.to_owned());
         let mut live = self.live();
@@ -79,6 +92,7 @@ impl Terminals {
             rows,
             shell,
             history: history.clone(),
+            env: env.clone(),
             ..Default::default()
         };
         let shell = std::env::var(SHELL_ENV)

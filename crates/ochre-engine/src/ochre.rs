@@ -764,6 +764,8 @@ impl Ochre {
             );
             tokio::spawn(async move { ochre.name_worktree_branch(&id, &path, &prompt).await });
         }
+        let new_worktree = worktree.is_some() && !reused;
+        let project_id = args.project_id.clone();
         self.dispatch(Command::CreateThread {
             thread_id: thread_id.clone(),
             project_id: args.project_id,
@@ -775,6 +777,22 @@ impl Ochre {
             model_options: args.model_options,
         })
         .await?;
+        // T3's setup script: the action marked "Run automatically on worktree creation" runs in
+        // terminal `setup-<id>` while the agent starts.
+        if new_worktree
+            && let Some(setup) = self.read(|s| {
+                s.projects.get(&project_id).and_then(|p| {
+                    p.scripts
+                        .iter()
+                        .find(|x| x.run_on_worktree_create)
+                        .map(|x| x.id.clone())
+                })
+            })
+            && let Err(error) =
+                self.run_project_script(&thread_id, &setup, &format!("setup-{setup}"))
+        {
+            tracing::warn!(%error, "setup script did not start");
+        }
         let turn = match args.prompt {
             Some(p) => Some(self.send(&thread_id, &p).await?),
             None => None,
@@ -1511,6 +1529,17 @@ impl Ochre {
         cols: u16,
         rows: u16,
     ) -> Result<Arc<ochre_terminal::Terminal>, OchreError> {
+        self.open_terminal_with(thread_id, terminal_id, cols, rows, HashMap::new())
+    }
+
+    fn open_terminal_with(
+        &self,
+        thread_id: &ThreadId,
+        terminal_id: &str,
+        cols: u16,
+        rows: u16,
+        env: HashMap<String, String>,
+    ) -> Result<Arc<ochre_terminal::Terminal>, OchreError> {
         let root = self
             .read(|s| s.thread_cwd(thread_id))
             .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
@@ -1527,9 +1556,12 @@ impl Ochre {
             .open(
                 thread_id,
                 terminal_id,
-                root.into(),
-                cols,
-                rows,
+                crate::terminals::NewShell {
+                    cwd: root.into(),
+                    cols,
+                    rows,
+                    env,
+                },
                 Box::new(move || {
                     let _ = updates.send(Update::Terminal {
                         thread_id: id.clone(),
@@ -1546,6 +1578,102 @@ impl Ochre {
         terminal_id: &str,
     ) -> Option<Arc<ochre_terminal::Terminal>> {
         self.inner.terminals.get(thread_id, terminal_id)
+    }
+
+    /// Replaces a project's actions (T3's project scripts).
+    pub async fn set_project_scripts(
+        &self,
+        project_id: &ProjectId,
+        scripts: Vec<ProjectScript>,
+    ) -> Result<(), OchreError> {
+        self.dispatch(Command::SetProjectScripts {
+            project_id: project_id.clone(),
+            scripts,
+        })
+        .await
+    }
+
+    /// The project's `t3.json`: missing, invalid, or the scripts it offers for import.
+    pub fn project_file(
+        &self,
+        project_id: &ProjectId,
+    ) -> Result<crate::project_file::ProjectFile, OchreError> {
+        let root = self.read(|s| s.projects.get(project_id).map(|p| p.root.clone()));
+        let root = root.ok_or_else(|| CommandError::NotFound(format!("project {project_id}")))?;
+        Ok(crate::project_file::read(std::path::Path::new(&root)))
+    }
+
+    /// Runs one of the project's actions in the thread's terminal `terminal_id` (opened in the
+    /// thread's worktree, else the project root), as T3's `runProjectScript` does: with
+    /// `T3CODE_PROJECT_ROOT` and `T3CODE_WORKTREE_PATH` set, typing the command once the shell
+    /// is ready, behind a space so it stays out of the shell's history.
+    pub fn run_project_script(
+        &self,
+        thread_id: &ThreadId,
+        script_id: &str,
+        terminal_id: &str,
+    ) -> Result<(), OchreError> {
+        let (script, root, worktree) = self.read(|s| {
+            let thread = s
+                .threads
+                .get(thread_id)
+                .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+            let project = s
+                .projects
+                .get(&thread.project_id)
+                .ok_or_else(|| CommandError::NotFound(format!("project {}", thread.project_id)))?;
+            let script = project
+                .scripts
+                .iter()
+                .find(|x| x.id == script_id)
+                .cloned()
+                .ok_or_else(|| CommandError::NotFound(format!("action {script_id}")))?;
+            Ok::<_, CommandError>((
+                script,
+                project.root.clone(),
+                thread.worktree.as_ref().map(|w| w.path.clone()),
+            ))
+        })?;
+        let mut env = HashMap::from([("T3CODE_PROJECT_ROOT".to_owned(), root)]);
+        if let Some(path) = worktree {
+            env.insert("T3CODE_WORKTREE_PATH".to_owned(), path);
+        }
+        let fresh = self
+            .terminal(thread_id, terminal_id)
+            .is_none_or(|t| t.exit_status().is_some());
+        let terminal = self.open_terminal_with(thread_id, terminal_id, 120, 30, env)?;
+        let input = format!(" {}\r", script.command);
+        if !fresh {
+            terminal
+                .write(input.as_bytes())
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            return Ok(());
+        }
+        // A new shell drops keys typed before its prompt; wait for its first output.
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(10) {
+                if terminal.exit_status().is_some() {
+                    return;
+                }
+                if !terminal.snapshot().text().trim().is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = terminal.write(input.as_bytes());
+        });
+        Ok(())
+    }
+
+    /// T3's `nextTerminalId` among the thread's running terminals: the lowest unused `term-N`.
+    pub fn next_terminal_id(&self, thread_id: &ThreadId) -> String {
+        let live = self.terminal_ids(thread_id);
+        (1..)
+            .map(|n| format!("term-{n}"))
+            .find(|id| !live.contains(id))
+            .unwrap_or_default()
     }
 
     /// The thread's running terminals, by id.
