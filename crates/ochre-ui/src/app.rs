@@ -62,6 +62,10 @@ pub(crate) enum Incoming {
     TreeLoaded {
         files: Vec<String>,
     },
+    FilesFound {
+        query: String,
+        entries: Vec<String>,
+    },
     Failed(String),
     RefsLoaded {
         scope: crate::branches::RefScope,
@@ -162,6 +166,8 @@ pub(crate) struct AppState {
     pub(crate) surfaces_open: bool,
     /// The right panel's tabs: Diff, Files and open files (T3's right panel).
     pub(crate) files: crate::files::Files,
+    /// Quick open's latest results: the query and the paths found.
+    pub(crate) file_search: Option<(String, Vec<String>)>,
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
     pub(crate) project_scope: Option<ProjectId>,
     pub(crate) ochre: Ochre,
@@ -310,6 +316,7 @@ impl AppState {
             sidebar_hidden: false,
             surfaces_open: false,
             files: crate::files::Files::default(),
+            file_search: None,
             project_scope: None,
             ochre,
             rt,
@@ -595,6 +602,10 @@ impl AppState {
                 Incoming::FileRead { path, result } => {
                     changed = true;
                     self.file_read(path, result);
+                }
+                Incoming::FilesFound { query, entries } => {
+                    changed = true;
+                    self.file_search = Some((query, entries));
                 }
                 Incoming::TreeLoaded { files } => {
                     changed = true;
@@ -1022,6 +1033,8 @@ impl AppState {
         self.palette_error = None;
         self.palette_query.replace_text("");
         self.palette_active = 0;
+        self.file_search = None;
+        self.search_palette_files();
         tx.focus_when_shown("palette-input", true);
     }
 
@@ -2465,6 +2478,13 @@ impl AppState {
                 self.palette_view.push(view);
                 self.palette_query.replace_text("");
                 self.palette_active = 0;
+                self.file_search = None;
+                self.search_palette_files();
+            }
+            Target::File(path) => {
+                self.palette_open = false;
+                self.palette_view.clear();
+                self.open_file(&path, None);
             }
             Target::LocalFolder => self.open_browser(None),
             Target::CloneUrl(url) => self.open_browser(Some(url)),
@@ -2622,6 +2642,17 @@ impl AppState {
                 }
                 (Some('j'), false) => {
                     self.toggle_terminal(tx);
+                    true
+                }
+                // T3's `filePicker.toggle`, outside the terminal.
+                (Some('p'), false) if !terminal_focus => {
+                    if self.palette_open
+                        && self.palette_view.last() == Some(&crate::palette::View::Files)
+                    {
+                        self.palette_open = false;
+                    } else if self.workspace_root().is_some() {
+                        self.open_palette_view(crate::palette::View::Files, tx);
+                    }
                     true
                 }
                 (Some('d'), false) => {

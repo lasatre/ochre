@@ -18,6 +18,8 @@ pub(crate) enum View {
     NewThreadIn,
     NewProject,
     GitUrl,
+    /// T3's "Go to file" (`filePicker.toggle`).
+    Files,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +45,8 @@ pub(crate) enum Target {
     Theme(String),
     CreateNamed(String),
     CloneUrl(String),
+    /// A workspace file to open beside the chat.
+    File(String),
 }
 
 #[derive(Clone)]
@@ -115,6 +119,17 @@ fn actions(state: &AppState) -> Vec<Row> {
             )
             .keywords("new thread chat create draft")
             .shortcut("Ctrl+N"),
+        );
+    }
+    if state.thread.is_some() || state.draft_project.is_some() {
+        list.push(
+            row_of(
+                "Go to file",
+                Glyph::Icon(&icons::FILE_SEARCH),
+                Target::Open(View::Files),
+            )
+            .keywords("go to file open file file picker find file quick open")
+            .shortcut("Ctrl+P"),
         );
     }
     if !state.projects.is_empty() {
@@ -352,6 +367,28 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
                 );
             }
         }
+        Some(View::Files) => {
+            let rows = state
+                .file_search
+                .as_ref()
+                .filter(|(q, _)| *q == query)
+                .map(|(_, entries)| {
+                    entries
+                        .iter()
+                        .map(|path| {
+                            let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+                            row_of(
+                                name,
+                                Glyph::Icon(rune_kit::file_icon(path)),
+                                Target::File(path.clone()),
+                            )
+                            .detail(path.clone())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            push(&mut groups, "Files", rows);
+        }
         Some(View::GitUrl) => {
             if let Some(name) = ochre_git::repo_name_from_url(&query) {
                 push(
@@ -382,12 +419,26 @@ fn placeholder(view: Option<&View>) -> &'static str {
         None => "Search commands, projects, and threads...",
         Some(View::NewProject) => "Name the new project",
         Some(View::GitUrl) => "https://github.com/owner/repo.git",
+        Some(View::Files) => "Search files…",
         Some(_) => "Search...",
     }
 }
 
-fn empty_message(view: Option<&View>) -> &'static str {
+fn empty_message(state: &AppState, view: Option<&View>) -> &'static str {
+    let query = state.palette_query.text.trim();
     match view {
+        Some(View::Files) if state.workspace_root().is_none() => {
+            "Open a project to search its files."
+        }
+        Some(View::Files) if state.file_search.as_ref().is_none_or(|(q, _)| q != query) => {
+            if query.is_empty() {
+                "Indexing workspace files…"
+            } else {
+                "Searching workspace files…"
+            }
+        }
+        Some(View::Files) if query.is_empty() => "No files found.",
+        Some(View::Files) => "No matching files.",
         Some(View::NewProject) => "Type a name for the new repository.",
         Some(View::GitUrl) => "Paste the URL of a Git repository.",
         _ => "No matching commands, projects, or threads.",
@@ -482,7 +533,10 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
         .width(None)
         .auto_grow(1, 1)
         .on_edit(|state: &mut AppState| &mut state.palette_query)
-        .on_change(|state: &mut AppState, _| state.palette_active = 0)
+        .on_change(|state: &mut AppState, _| {
+            state.palette_active = 0;
+            state.search_palette_files();
+        })
         .on_key(|state: &mut AppState, event: &KeyEvent, tx: &mut Tx| state.palette_key(event, tx))
         .build(kit)
         .key("palette-input");
@@ -516,7 +570,7 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
     }
     if index == 0 {
         list = list.child(
-            text(empty_message(view))
+            text(empty_message(state, view))
                 .font(kit.ty.ui)
                 .color(kit.c.text_muted)
                 .px(10.0)

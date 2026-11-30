@@ -173,9 +173,39 @@ impl AppState {
         self.files.tabs.get(self.files.active)
     }
 
-    fn workspace(&self) -> Option<PathBuf> {
+    pub(crate) fn workspace_root(&self) -> Option<PathBuf> {
         self.ochre
             .workspace_root(self.selected.as_ref(), self.draft_project.as_ref())
+    }
+
+    fn workspace(&self) -> Option<PathBuf> {
+        self.workspace_root()
+    }
+
+    /// Quick open's search, off the UI thread; results for an older query are dropped.
+    pub(crate) fn search_palette_files(&mut self) {
+        if self.palette_view.last() != Some(&crate::palette::View::Files) {
+            return;
+        }
+        let Some(root) = self.workspace_root() else {
+            return;
+        };
+        let query = self.palette_query.text.trim().to_owned();
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let q = query.clone();
+            let entries = tokio::task::spawn_blocking(move || {
+                ochre
+                    .search_files(&root, &q, Some(EntryKind::File), 200)
+                    .entries
+                    .into_iter()
+                    .map(|e| e.path)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            Incoming::FilesFound { query, entries }
+        });
     }
 
     /// T3's `openFile`: a tab for the file, at `line` when given.
