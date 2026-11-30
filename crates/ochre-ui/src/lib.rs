@@ -29,6 +29,7 @@ mod sidebar;
 mod terminal_view;
 mod terminals;
 mod theme;
+mod tools_ui;
 mod usage;
 mod view;
 mod work_log;

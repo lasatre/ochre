@@ -61,6 +61,8 @@ pub struct SessionConfig {
     pub attachments: PathBuf,
     /// Skills the provider knows, for `$skill` in messages (Claude Code).
     pub skills: Vec<String>,
+    /// The MCP servers and disabled skills the session gets (T3's agent tools).
+    pub tools: crate::tools::AgentTools,
 }
 
 /// A provider's slash commands and skills (Claude Code's `init`).

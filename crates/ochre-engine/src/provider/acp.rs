@@ -80,6 +80,8 @@ struct PermissionOptions {
 pub struct Translator {
     thread_id: ThreadId,
     cwd: String,
+    /// The user's MCP servers, given to every session (T3's agent tools).
+    servers: Vec<(String, crate::tools::McpTransport)>,
     /// The provider conversation id to `session/load`, when the agent advertises it.
     resume: Option<String>,
     /// Set by the agent's `initialize` response.
@@ -101,6 +103,7 @@ impl Translator {
         Self {
             thread_id: config.thread_id.clone(),
             cwd: config.cwd.display().to_string(),
+            servers: config.tools.servers.clone(),
             resume: config.resume.clone(),
             load_session: false,
             session_id: None,
@@ -493,16 +496,21 @@ impl Translator {
                 self.load_session = v["result"]["agentCapabilities"]["loadSession"]
                     .as_bool()
                     .unwrap_or(false);
+                // http servers only for an agent that says it takes them.
+                let http = v["result"]["agentCapabilities"]["mcpCapabilities"]["http"]
+                    .as_bool()
+                    .unwrap_or(false);
+                let mcp = crate::tools::acp_mcp_servers(&self.servers, http);
                 let request_id = self.register(Pending::NewSession);
                 let (method, params) = if self.load_session
                     && let Some(session) = self.resume.clone()
                 {
                     (
                         "session/load",
-                        json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": [] }),
+                        json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": mcp }),
                     )
                 } else {
-                    ("session/new", json!({ "cwd": self.cwd, "mcpServers": [] }))
+                    ("session/new", json!({ "cwd": self.cwd, "mcpServers": mcp }))
                 };
                 out.push(Action::Write(json!({
                     "jsonrpc": "2.0",
@@ -893,6 +901,7 @@ mod tests {
             binary: "opencode".into(),
             attachments: std::env::temp_dir(),
             skills: Vec::new(),
+            tools: Default::default(),
         }
     }
 
@@ -1148,6 +1157,57 @@ mod tests {
             panic!("no session/new");
         };
         assert_eq!(session_new["method"], "session/new");
+    }
+
+    #[test]
+    fn sessions_get_the_users_mcp_servers() {
+        use crate::tools::McpTransport;
+        let mut c = config(None);
+        c.tools.servers = vec![
+            (
+                "docs".into(),
+                McpTransport::Stdio {
+                    command: "definitely-not-on-path".into(),
+                    args: vec!["--x".into()],
+                    env: vec![crate::tools::McpVar {
+                        name: "K".into(),
+                        value: "v".into(),
+                        sensitive: true,
+                    }],
+                },
+            ),
+            (
+                "web".into(),
+                McpTransport::Http {
+                    url: "https://example.com/mcp".into(),
+                    headers: vec![],
+                },
+            ),
+        ];
+        // An agent without http MCP gets only the stdio server.
+        let mut tr = Translator::new(&c);
+        tr.begin();
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "agentCapabilities": {} }
+        });
+        let [Action::Write(new)] = &tr.on_line(&init.to_string(), 1)[..] else {
+            panic!("no session/new");
+        };
+        assert_eq!(
+            new["params"]["mcpServers"],
+            json!([{ "name": "docs", "command": "definitely-not-on-path", "args": ["--x"], "env": [{ "name": "K", "value": "v" }] }])
+        );
+        let mut tr = Translator::new(&c);
+        tr.begin();
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "agentCapabilities": { "mcpCapabilities": { "http": true } } }
+        });
+        let [Action::Write(new)] = &tr.on_line(&init.to_string(), 1)[..] else {
+            panic!("no session/new");
+        };
+        assert_eq!(new["params"]["mcpServers"][1]["type"], "http");
     }
 
     #[test]

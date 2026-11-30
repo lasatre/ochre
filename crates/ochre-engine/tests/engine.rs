@@ -1385,3 +1385,55 @@ async fn a_waited_setup_that_fails_stops_the_start_and_settling_runs_the_settle_
     }
     assert!(file.exists(), "the settle action ran in the worktree");
 }
+
+#[tokio::test]
+async fn mcp_servers_and_tool_switches_follow_settings_project_and_thread() {
+    let e = env().await;
+    e.ochre
+        .mcp_server_update(
+            None,
+            "docs",
+            Some(&serde_json::json!({ "command": "docs-mcp", "args": ["--stdio"], "env": { "TOKEN": "secret" } })),
+        )
+        .unwrap();
+    assert!(
+        e.ochre
+            .mcp_server_update(
+                None,
+                "ochre",
+                Some(&serde_json::json!({ "url": "https://x" }))
+            )
+            .is_err(),
+        "ochre is reserved"
+    );
+    let read = e.ochre.mcp_servers_read(None);
+    assert_eq!(read["servers"]["docs"]["command"], "docs-mcp");
+    assert_eq!(
+        read["servers"]["docs"]["env"]["TOKEN"],
+        serde_json::json!({ "stored": true })
+    );
+
+    // The project switches the inherited server off.
+    e.ochre
+        .mcp_server_update(
+            Some(&e.project),
+            "docs",
+            Some(&serde_json::json!({ "enabled": false })),
+        )
+        .unwrap();
+    let listed = e.ochre.tools_list(None, Some(&e.project));
+    assert!(!listed.mcp_servers[0].enabled);
+
+    // A thread switches it back on for itself; its turns still run.
+    let (thread, _) = e.launch("hello").await;
+    let mut overrides = ToolOverrides::default();
+    overrides.mcp_servers.insert("docs".into(), true);
+    e.ochre
+        .set_thread_tool_overrides(&thread, overrides)
+        .await
+        .unwrap();
+    let listed = e.ochre.tools_list(Some(&thread), None);
+    assert!(listed.mcp_servers[0].enabled && !listed.mcp_servers[0].settings_enabled);
+    e.send(&thread, "again").await;
+    assert!(e.last_text(&thread).starts_with("echo: again"));
+}

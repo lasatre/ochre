@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
+#[path = "agent_tools.rs"]
+pub mod agent_tools;
 #[path = "cleanup.rs"]
 pub mod cleanup;
 #[path = "scripts.rs"]
@@ -559,6 +561,12 @@ impl Ochre {
                 binary: launch.binary,
                 attachments: self.attachments_dir(),
                 skills: self.catalog().map(|c| c.skills).unwrap_or_default(),
+                tools: crate::tools::resolve(
+                    &self.settings(),
+                    thread.project_id.as_str(),
+                    &thread.tool_overrides,
+                    &|name| std::env::var(name).ok(),
+                ),
             },
             self.inner.outputs.clone(),
         )

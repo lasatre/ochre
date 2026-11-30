@@ -75,6 +75,39 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     a
 }
 
+/// The user's extra arguments with T3's agent tools added: `--mcp-config` for the servers, and
+/// the disabled skills as `skillOverrides` merged into the user's own `--settings`.
+pub fn tool_args(config: &SessionConfig) -> Vec<String> {
+    let tools = &config.tools;
+    let mut out = Vec::new();
+    let mut user_settings = None;
+    let mut args = config.extra_args.iter();
+    while let Some(a) = args.next() {
+        if a == "--settings" && !tools.disabled_skills.is_empty() {
+            user_settings = args.next().cloned();
+        } else if let Some(v) = a
+            .strip_prefix("--settings=")
+            .filter(|_| !tools.disabled_skills.is_empty())
+        {
+            user_settings = Some(v.to_owned());
+        } else {
+            out.push(a.clone());
+        }
+    }
+    if let Some(settings) =
+        crate::tools::claude_skill_settings(user_settings.as_deref(), &tools.disabled_skills)
+    {
+        out.extend(["--settings".into(), settings]);
+    }
+    if !tools.servers.is_empty() {
+        out.extend([
+            "--mcp-config".into(),
+            crate::tools::claude_mcp_config(&tools.servers).to_string(),
+        ]);
+    }
+    out
+}
+
 /// Pure translation of Claude's stdout lines. Separate from the process so fixtures can drive it.
 pub struct Translator {
     thread_id: ThreadId,
@@ -803,7 +836,7 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
     }
     let mut cmd = Command::new(&config.binary);
     cmd.args(args(config))
-        .args(&config.extra_args)
+        .args(tool_args(config))
         .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(&config.cwd)
         .stdin(Stdio::piped())
@@ -1347,6 +1380,48 @@ mod tests {
     }
 
     #[test]
+    fn tools_reach_claude_as_mcp_config_and_skill_settings() {
+        use crate::tools::{AgentTools, McpTransport};
+        let c = SessionConfig {
+            thread_id: ThreadId::new(),
+            cwd: ".".into(),
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            resume: None,
+            resume_at: None,
+            fork: false,
+            env: vec![],
+            extra_args: vec![
+                "--settings".into(),
+                r#"{"theme":"dark"}"#.into(),
+                "--verbose".into(),
+            ],
+            binary: "claude".into(),
+            attachments: std::env::temp_dir(),
+            skills: Vec::new(),
+            tools: AgentTools {
+                servers: vec![(
+                    "docs".into(),
+                    McpTransport::Http {
+                        url: "https://example.com/mcp".into(),
+                        headers: vec![],
+                    },
+                )],
+                disabled_skills: vec!["deploy".into()],
+            },
+        };
+        let a = tool_args(&c);
+        assert_eq!(a[0], "--verbose");
+        let settings: Value = serde_json::from_str(&a[2]).unwrap();
+        assert_eq!(settings["theme"], "dark");
+        assert_eq!(settings["skillOverrides"]["deploy"], "off");
+        assert_eq!(a[3], "--mcp-config");
+        let mcp: Value = serde_json::from_str(&a[4]).unwrap();
+        assert_eq!(mcp["mcpServers"]["docs"]["type"], "http");
+    }
+
+    #[test]
     fn args_map_modes() {
         let mut c = SessionConfig {
             thread_id: ThreadId::new(),
@@ -1362,6 +1437,7 @@ mod tests {
             binary: "claude".into(),
             attachments: std::env::temp_dir(),
             skills: Vec::new(),
+            tools: Default::default(),
         };
         let a = args(&c).join(" ");
         assert!(

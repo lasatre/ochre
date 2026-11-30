@@ -215,6 +215,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     context: None,
                     usage_limit: None,
                     shelf: Default::default(),
+                    tool_overrides: Default::default(),
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -282,6 +283,26 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 t.shelf = shelf.clone();
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
+        }
+        Command::SetThreadToolOverrides {
+            thread_id,
+            overrides,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if &t.tool_overrides == overrides {
+                return Ok(d);
+            }
+            if state.open_turn(thread_id).is_some() {
+                return Err(CommandError::Conflict(
+                    "Tools can change once the thread's current work finishes.".into(),
+                ));
+            }
+            t.tool_overrides = overrides.clone();
+            // T3 detaches the provider session ("Tools changed."): the next turn starts fresh.
+            d.effects.push(Effect::StopSession {
+                thread_id: thread_id.clone(),
+            });
+            d.events.push(Event::ThreadUpserted { thread: t });
         }
         Command::SetThreadArchived {
             thread_id,
@@ -858,6 +879,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     context: None,
                     usage_limit: None,
                     shelf: Default::default(),
+                    tool_overrides: src.tool_overrides.clone(),
                     archived: false,
                     created_at: now,
                     updated_at: now,

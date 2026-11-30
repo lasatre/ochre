@@ -53,6 +53,9 @@ pub struct Settings {
     pub auto_resume_limited: bool,
     /// T3's `snoozeLimitedThreads`: a thread stopped by a usage limit snoozes until reset.
     pub snooze_limited: bool,
+    /// T3's `mcpServers` and `disabledSkills`: what every agent session gets.
+    pub mcp_servers: BTreeMap<String, crate::tools::McpServer>,
+    pub disabled_skills: Vec<String>,
     /// T3's `projectSettingsOverrides`: per project id, the settings it sets for itself.
     pub project_overrides: BTreeMap<String, ProjectOverrides>,
 }
@@ -90,6 +93,13 @@ pub struct ProjectOverrides {
     /// T3's `newWorktreesStartFromOrigin`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_from_origin: Option<bool>,
+    /// T3's per-name `mcpServers`: a server of the project's own, or a switch on an inherited
+    /// one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_servers: BTreeMap<String, crate::tools::ProjectMcpServer>,
+    /// T3's per-name `disabledSkills`: `true` turns a skill off, `false` back on.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub disabled_skills: BTreeMap<String, bool>,
 }
 
 impl ProjectOverrides {
@@ -439,6 +449,8 @@ impl Default for Settings {
             auto_resume_limited: false,
             snooze_limited: false,
             project_overrides: BTreeMap::new(),
+            mcp_servers: BTreeMap::new(),
+            disabled_skills: Vec::new(),
         }
     }
 }

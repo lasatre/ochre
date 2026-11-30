@@ -57,6 +57,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::projects::icon_picker_dialog(state, &kit, &mut overlays);
     crate::projects::favicon_picker_dialog(state, &kit, &mut overlays);
     crate::projects::remove_project_dialog(state, &kit, &mut overlays);
+    crate::tools_ui::server_dialog(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);

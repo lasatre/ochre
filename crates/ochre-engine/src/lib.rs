@@ -16,6 +16,7 @@ pub mod settings;
 pub mod store;
 pub mod terminals;
 pub mod textgen;
+pub mod tools;
 pub mod workspace;
 
 pub use ochre::cleanup;

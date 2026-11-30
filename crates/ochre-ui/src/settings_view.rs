@@ -52,6 +52,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "Diffs" => diffs_section(state, kit),
         "Source control" => source_control_section(state, kit, overlays),
         "Worktrees" => worktrees_page(state, kit),
+        "Tools" => crate::tools_ui::tools_page(state, kit, section, plain_row),
         "Projects" => crate::projects::projects_page(state, kit, section, settings_row),
         "Maintenance" => col()
             .w_full()
@@ -130,7 +131,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 12] = [
+pub(crate) const PAGES: [&str; 13] = [
     "General",
     "Threads",
     "Projects",
@@ -138,6 +139,7 @@ pub(crate) const PAGES: [&str; 12] = [
     "Diffs",
     "Source control",
     "Worktrees",
+    "Tools",
     "Providers",
     "Notifications",
     "Connections",
@@ -216,12 +218,13 @@ pub(crate) enum Scoped {
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
 /// this device only.
-const SCOPED_PAGES: [&str; 5] = [
+const SCOPED_PAGES: [&str; 6] = [
     "General",
     "Threads",
     "Projects",
     "Source control",
     "Worktrees",
+    "Tools",
 ];
 
 thread_local! {

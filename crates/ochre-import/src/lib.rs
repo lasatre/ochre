@@ -333,6 +333,15 @@ impl Import<'_> {
                 context: None,
                 usage_limit: None,
                 shelf: t3_shelf(&payload),
+                // T3's `toolOverrides` has the same shape, in camelCase.
+                tool_overrides: payload
+                    .get("toolOverrides")
+                    .map(|v| ochre_core::ToolOverrides {
+                        mcp_servers: serde_json::from_value(v["mcpServers"].clone())
+                            .unwrap_or_default(),
+                        skills: serde_json::from_value(v["skills"].clone()).unwrap_or_default(),
+                    })
+                    .unwrap_or_default(),
                 archived: archived_at.is_some(),
                 created_at: parse_millis(&created_at).unwrap_or_default(),
                 updated_at: parse_millis(&updated_at).unwrap_or_default(),

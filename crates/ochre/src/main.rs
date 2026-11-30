@@ -151,6 +151,19 @@ enum ProjectCmd {
         project: String,
         scripts: String,
     },
+    /// The MCP servers Ochre gives agents (with --project, that project's own entries).
+    McpServers {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Add or replace an MCP server from JSON ({"command":..,"args":[..],"env":{..}} or
+    /// {"url":..,"headers":{..}}); `null` removes it.
+    SetMcpServer {
+        name: String,
+        server: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Rename, pin, archive or change the icon of a project.
     Update {
         project: String,
@@ -401,6 +414,26 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 call(
                     "project_set_scripts",
                     json!({ "project_id": project, "scripts": scripts }),
+                )
+                .await?,
+                None,
+            )
+        }
+        Cmd::Project(ProjectCmd::McpServers { project }) => (
+            call("mcp_servers_read", json!({ "project_id": project })).await?,
+            None,
+        ),
+        Cmd::Project(ProjectCmd::SetMcpServer {
+            name,
+            server,
+            project,
+        }) => {
+            let server: serde_json::Value =
+                serde_json::from_str(&server).context("server must be JSON or null")?;
+            (
+                call(
+                    "mcp_server_update",
+                    json!({ "project_id": project, "name": name, "server": server }),
                 )
                 .await?,
                 None,

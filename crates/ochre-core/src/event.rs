@@ -118,6 +118,11 @@ pub enum Command {
         thread_id: ThreadId,
         archived: bool,
     },
+    /// Replaces the thread's MCP server and skill switches; the next turn starts a fresh session.
+    SetThreadToolOverrides {
+        thread_id: ThreadId,
+        overrides: crate::model::ToolOverrides,
+    },
     DeleteThread {
         thread_id: ThreadId,
     },
@@ -203,6 +208,10 @@ pub enum Command {
 /// A persisted fact.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "events are short-lived and serialized as they are written"
+)]
 pub enum Event {
     ProjectCreated {
         project: Project,

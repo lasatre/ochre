@@ -147,3 +147,9 @@ own answer field instead of borrowing the composer. Headless checks of pending r
 driven from inside the UI script (type into `composer`), since stopping a CLI owner fails open
 turns; the thread details card covers the timeline's right edge, so hide it (Ctrl+Shift+B)
 before tapping message actions.
+
+**3.1 (MCP servers and skills) is done**: `ochre-engine` `tools.rs` (model, resolution, `${VAR}`,
+Claude and ACP shapes) and `agent_tools.rs` (`tools_list`, thread switches, T3's two agent tools);
+core `ToolOverrides` with `SetThreadToolOverrides`; UI `tools_ui.rs` (Settings > Tools). Values
+marked sensitive still sit in `settings.json`; 3.2's secret store should move them out and show
+them redacted, as T3 does. 3.2 is next.

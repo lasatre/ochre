@@ -286,9 +286,28 @@ pub struct Thread {
     /// Where the thread sits in the sidebar: pinned, settled or snoozed.
     #[serde(default)]
     pub shelf: Shelf,
+    /// The thread's own MCP server and skill switches over the settings (T3's
+    /// `toolOverrides`).
+    #[serde(default, skip_serializing_if = "ToolOverrides::is_empty")]
+    pub tool_overrides: ToolOverrides,
     pub archived: bool,
     pub created_at: Millis,
     pub updated_at: Millis,
+}
+
+/// T3's `ThreadToolOverrides`: `true` forces a server or skill on, `false` off; a name left out
+/// follows the settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolOverrides {
+    pub mcp_servers: std::collections::BTreeMap<String, bool>,
+    pub skills: std::collections::BTreeMap<String, bool>,
+}
+
+impl ToolOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.mcp_servers.is_empty() && self.skills.is_empty()
+    }
 }
 
 /// T3's sidebar placement. Pinned threads sit on top in `pin` order; a settled thread is done

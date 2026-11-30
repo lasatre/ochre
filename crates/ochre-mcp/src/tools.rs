@@ -79,6 +79,24 @@ pub fn definitions() -> Vec<Value> {
             &["project_id"],
         ),
         tool(
+            "mcp_servers_read",
+            "List the MCP servers Ochre gives agents, or with `project_id` that project's own entries. A secret shows as `{ stored }`.",
+            true,
+            json!({ "project_id": { "type": "string" } }),
+            &[],
+        ),
+        tool(
+            "mcp_server_update",
+            "Add, replace or remove (`server: null`) an MCP server Ochre gives agents. `command` (+ `args`, `env`) or `url` (+ `headers`). Values are saved as written, so a secret is `${ENV_VAR}`, or `{ stored: true }` to keep one. With `project_id`, that project only; there `{ enabled }` alone switches the server the settings define. Agents get the change when their next session starts.",
+            false,
+            json!({
+                "project_id": { "type": "string" },
+                "name": { "type": "string", "description": "Lowercase letters, digits, - and _" },
+                "server": { "type": ["object", "null"] }
+            }),
+            &["name", "server"],
+        ),
+        tool(
             "thread_run_script",
             "Run one of the project's actions in a terminal of the thread (its worktree, else the project folder), as the Run button does. Opens `terminal_id`, or a new terminal. Returns the terminal id.",
             false,
@@ -430,6 +448,19 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             }
             ochre.update_project(&project_id, patch).await?;
             json!({ "project": ochre.read(|s| s.projects.get(&project_id).cloned()) })
+        }
+        "mcp_servers_read" => {
+            let project = args["project_id"].as_str().map(ProjectId::from);
+            ochre.mcp_servers_read(project.as_ref())
+        }
+        "mcp_server_update" => {
+            let project = args["project_id"].as_str().map(ProjectId::from);
+            ochre.mcp_server_update(
+                project.as_ref(),
+                str_arg(args, "name")?,
+                args.get("server"),
+            )?;
+            json!({ "servers": ochre.mcp_servers_read(project.as_ref())["servers"] })
         }
         "project_set_scripts" => {
             let project_id: ProjectId = str_arg(args, "project_id")?.into();

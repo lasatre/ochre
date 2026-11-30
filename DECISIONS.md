@@ -139,6 +139,8 @@ Status: accepted (2026-11-29). An explicit exclusion under ADR-007.
 Decision: `settings.json` (default provider/model/permission mode, worktrees folder, webhook) is
 changed only from the UI. MCP and the CLI read the defaults but cannot change them, so a connected
 agent cannot raise its own permission defaults or redirect notifications.
+Amended 2026-11-30 (roadmap 3.1): as T3's `t3_mcp_servers_read` / `t3_mcp_server_update`, agents
+may read and edit the MCP servers Ochre gives agents; every other setting stays UI-only.
 
 ## ADR-018: Ochre is its own repository
 Status: accepted (2026-11-29). Supersedes ADR-009.
