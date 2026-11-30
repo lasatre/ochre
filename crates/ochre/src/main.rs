@@ -311,6 +311,15 @@ enum ThreadCmd {
         #[arg(long)]
         terminal: Option<String>,
     },
+    /// The MCP servers and skills the thread gets; `--server name=on|off|settings` and
+    /// `--skill name=on|off|settings` change them for this thread only.
+    Tools {
+        thread: String,
+        #[arg(long = "server")]
+        servers: Vec<String>,
+        #[arg(long = "skill")]
+        skills: Vec<String>,
+    },
     /// The commits on the thread's branch since it left its base branch.
     Commits {
         thread: String,
@@ -601,6 +610,44 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
+        Cmd::Thread(ThreadCmd::Tools {
+            thread,
+            servers,
+            skills,
+        }) => {
+            if servers.is_empty() && skills.is_empty() {
+                (call("thread_tools", json!({ "thread_id": thread })).await?, None)
+            } else {
+                let switches = |items: &[String]| -> anyhow::Result<serde_json::Value> {
+                    let mut map = serde_json::Map::new();
+                    for item in items {
+                        let (name, value) = item
+                            .split_once('=')
+                            .context("use name=on, name=off or name=settings")?;
+                        let v = match value {
+                            "on" => json!(true),
+                            "off" => json!(false),
+                            "settings" => serde_json::Value::Null,
+                            _ => anyhow::bail!("use name=on, name=off or name=settings"),
+                        };
+                        map.insert(name.to_owned(), v);
+                    }
+                    Ok(serde_json::Value::Object(map))
+                };
+                (
+                    call(
+                        "thread_set_tools",
+                        json!({
+                            "thread_id": thread,
+                            "mcp_servers": switches(&servers)?,
+                            "skills": switches(&skills)?,
+                        }),
+                    )
+                    .await?,
+                    None,
+                )
+            }
+        }
         Cmd::Thread(ThreadCmd::Commits { thread, base }) => (
             call("git_commits", json!({ "thread_id": thread, "base": base })).await?,
             None,

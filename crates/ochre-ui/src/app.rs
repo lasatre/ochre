@@ -377,6 +377,8 @@ pub(crate) struct AppState {
     pub(crate) favicon_picker: Option<crate::projects::FaviconPicker>,
     pub(crate) remove_project_confirm: Option<ProjectId>,
     pub(crate) server_editor: Option<crate::tools_ui::ServerEditor>,
+    /// The thread whose "Tools" dialog is open.
+    pub(crate) thread_tools: Option<ThreadId>,
     pub(crate) cleanup_advanced_open: bool,
     pub(crate) cleanup_last_run_open: bool,
     pub(crate) palette_open: bool,
@@ -543,6 +545,7 @@ impl AppState {
             favicon_picker: None,
             remove_project_confirm: None,
             server_editor: None,
+            thread_tools: None,
             cleanup_advanced_open: false,
             cleanup_last_run_open: false,
             palette_open: false,
@@ -3772,6 +3775,7 @@ impl AppState {
             Some("archive") => self.archive_thread(thread_id),
             Some("unarchive") => self.unarchive_thread(thread_id),
             Some("fork") => self.fork_thread(thread_id),
+            Some("tools") => self.thread_tools = Some(thread_id),
             Some("retitle") => {
                 let ochre = self.ochre.clone();
                 self.spawn_unit(async move {

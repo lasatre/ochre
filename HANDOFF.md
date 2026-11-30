@@ -150,6 +150,6 @@ before tapping message actions.
 
 **3.1 (MCP servers and skills) is done**: `ochre-engine` `tools.rs` (model, resolution, `${VAR}`,
 Claude and ACP shapes) and `agent_tools.rs` (`tools_list`, thread switches, T3's two agent tools);
-core `ToolOverrides` with `SetThreadToolOverrides`; UI `tools_ui.rs` (Settings > Tools). Values
+core `ToolOverrides` with `SetThreadToolOverrides`; UI `tools_ui.rs` (Settings > Tools, and the thread menu's "Tools…" dialog, which T3 lacks; copy T3's if it ships one). Values
 marked sensitive still sit in `settings.json`; 3.2's secret store should move them out and show
 them redacted, as T3 does. 3.2 is next.

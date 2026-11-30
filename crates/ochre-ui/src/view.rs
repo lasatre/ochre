@@ -58,6 +58,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::projects::favicon_picker_dialog(state, &kit, &mut overlays);
     crate::projects::remove_project_dialog(state, &kit, &mut overlays);
     crate::tools_ui::server_dialog(state, &kit, &mut overlays);
+    crate::tools_ui::thread_tools_dialog(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
@@ -2569,7 +2570,8 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     menu = menu
         .item(PopupItem::new("rename", "Rename thread"))
         .item(PopupItem::new("retitle", "Regenerate title"))
-        .item(PopupItem::new("fork", "Fork from latest turn").enabled(can_fork));
+        .item(PopupItem::new("fork", "Fork from latest turn").enabled(can_fork))
+        .item(PopupItem::new("tools", "Tools\u{2026}"));
     let project = state
         .projects
         .iter()

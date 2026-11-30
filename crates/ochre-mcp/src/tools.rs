@@ -79,6 +79,24 @@ pub fn definitions() -> Vec<Value> {
             &["project_id"],
         ),
         tool(
+            "thread_tools",
+            "The MCP servers and skills a thread gets: for each, whether the settings turn it on and whether this thread uses it.",
+            true,
+            json!({ "thread_id": thread }),
+            &["thread_id"],
+        ),
+        tool(
+            "thread_set_tools",
+            "Turn MCP servers and skills on or off for one thread: `true` or `false` per name, `null` to follow the settings again. Names left out keep their current switch. Refused while the thread works; its next turn starts a fresh agent session.",
+            false,
+            json!({
+                "thread_id": thread,
+                "mcp_servers": { "type": "object" },
+                "skills": { "type": "object" }
+            }),
+            &["thread_id"],
+        ),
+        tool(
             "mcp_servers_read",
             "List the MCP servers Ochre gives agents, or with `project_id` that project's own entries. A secret shows as `{ stored }`.",
             true,
@@ -448,6 +466,35 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             }
             ochre.update_project(&project_id, patch).await?;
             json!({ "project": ochre.read(|s| s.projects.get(&project_id).cloned()) })
+        }
+        "thread_tools" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            serde_json::to_value(ochre.tools_list(Some(&thread), None))
+                .map_err(|e| ToolError(e.to_string()))?
+        }
+        "thread_set_tools" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let mut overrides = ochre
+                .read(|s| s.threads.get(&thread).map(|t| t.tool_overrides.clone()))
+                .ok_or_else(|| ToolError(format!("no thread {thread}")))?;
+            for (field, map) in [
+                ("mcp_servers", &mut overrides.mcp_servers),
+                ("skills", &mut overrides.skills),
+            ] {
+                for (name, v) in args[field].as_object().into_iter().flatten() {
+                    match v.as_bool() {
+                        Some(on) => {
+                            map.insert(name.clone(), on);
+                        }
+                        None => {
+                            map.remove(name);
+                        }
+                    }
+                }
+            }
+            ochre.set_thread_tool_overrides(&thread, overrides).await?;
+            serde_json::to_value(ochre.tools_list(Some(&thread), None))
+                .map_err(|e| ToolError(e.to_string()))?
         }
         "mcp_servers_read" => {
             let project = args["project_id"].as_str().map(ProjectId::from);

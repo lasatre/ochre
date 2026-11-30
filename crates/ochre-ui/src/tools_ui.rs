@@ -8,7 +8,8 @@ use rune_kit::{
 };
 use serde_json::{Value, json};
 
-use crate::app::AppState;
+use crate::app::{AppState, Incoming};
+use ochre_core::ThreadId;
 
 /// The Add / Edit MCP server dialog.
 pub(crate) struct ServerEditor {
@@ -469,5 +470,203 @@ impl AppState {
             }
         }
         self.save_settings();
+    }
+}
+
+// ---- A thread's own tools (T3's `toolOverrides`; T3 has no screen for them yet) ----
+
+/// The thread's "Tools" dialog: each MCP server and skill on or off for this thread, against
+/// what the settings give it.
+pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(thread_id) = &state.thread_tools else {
+        return;
+    };
+    let list = state.ochre.tools_list(Some(thread_id), None);
+    let busy = state.ochre.read(|s| s.open_turn(thread_id).is_some());
+    let overrides = state
+        .ochre
+        .read(|s| s.threads.get(thread_id).map(|t| t.tool_overrides.clone()))
+        .unwrap_or_default();
+    let tool_row = |key: String, name: String, on: bool, settings_on: bool, skill: bool| {
+        let differs = on != settings_on;
+        let detail = if differs {
+            format!(
+                "{} for this thread; the settings turn it {}",
+                if on { "On" } else { "Off" },
+                if settings_on { "on" } else { "off" }
+            )
+        } else {
+            "Follows the settings".to_owned()
+        };
+        let (n1, n2) = (name.clone(), name.clone());
+        let mut controls = row().gap(8.0).center_y();
+        if differs {
+            controls = controls.child(
+                Button::new("Follow settings")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |state: &mut AppState| state.set_thread_tool(&n1, skill, None))
+                    .build(kit),
+            );
+        }
+        controls = controls.child(
+            Switch::new(on)
+                .web()
+                .label(format!("Use {name}"))
+                .hide_label()
+                .on_toggle(move |state: &mut AppState| {
+                    // Back to the settings' value drops the switch, as T3's
+                    // `withThreadToolOverride` does.
+                    let value = (!on != settings_on).then_some(!on);
+                    state.set_thread_tool(&n2, skill, value)
+                })
+                .build(kit)
+                .key(format!("{key}-switch")),
+        );
+        let r = row()
+            .key(key)
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(12.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(name).font(kit.ty.ui_medium).color(kit.c.text_base))
+                    .child(text(detail).font(kit.ty.small).color(kit.c.text_muted)),
+            )
+            .child(controls);
+        if busy { r.inert().opacity(0.5) } else { r }
+    };
+    let heading = |t: &str| {
+        el().w_full().px(16.0).pt(10.0).child(
+            text(t.to_owned())
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_muted),
+        )
+    };
+    let mut body = col().w_full().gap(2.0);
+    if busy {
+        body = body.child(
+            el().w_full().px(16.0).pb(6.0).child(
+                text("Tools can change once the thread's current work finishes.")
+                    .font(kit.ty.small)
+                    .color(kit.c.warning.fg)
+                    .wrap(),
+            ),
+        );
+    }
+    body = body.child(heading("MCP servers"));
+    if list.mcp_servers.is_empty() {
+        body = body.child(
+            el().w_full().px(16.0).py(6.0).child(
+                text("No MCP servers in Settings > Tools.")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            ),
+        );
+    }
+    for s in &list.mcp_servers {
+        body = body.child(tool_row(
+            format!("thread-tool-server-{}", s.name),
+            s.name.clone(),
+            s.enabled,
+            s.settings_enabled,
+            false,
+        ));
+    }
+    body = body.child(heading("Skills"));
+    if list.skills.is_empty() {
+        body = body.child(
+            el().w_full().px(16.0).py(6.0).child(
+                text("Skills appear once Claude Code has started a session.")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            ),
+        );
+    }
+    for s in &list.skills {
+        body = body.child(tool_row(
+            format!("thread-tool-skill-{}", s.name),
+            s.name.clone(),
+            s.enabled,
+            s.settings_enabled,
+            true,
+        ));
+    }
+    let mut footer = row().w_full().padding(16.0).gap(8.0).center_y();
+    if !overrides.is_empty() && !busy {
+        footer = footer.child(
+            Button::new("Follow settings for all")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.reset_thread_tools())
+                .build(kit)
+                .key("thread-tools-reset"),
+        );
+    }
+    footer = footer.child(el().grow(1.0)).child(
+        Button::new("Done")
+            .on_press(|state: &mut AppState| state.thread_tools = None)
+            .build(kit)
+            .key("thread-tools-done"),
+    );
+    Dialog::new("thread-tools", "Thread tools")
+        .description("Turn MCP servers and skills on or off for this thread only. The next turn starts a fresh agent session with them.")
+        .width(480.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.thread_tools = None)
+        .child(col().w_full().max_h(420.0).scroll(rune::ScrollSpec::default()).child(body))
+        .child(footer)
+        .build(kit, overlays);
+}
+
+impl AppState {
+    /// Sets one of the open dialog's thread switches; `None` follows the settings again.
+    pub(crate) fn set_thread_tool(&mut self, name: &str, skill: bool, value: Option<bool>) {
+        let Some(thread_id) = self.thread_tools.clone() else {
+            return;
+        };
+        let mut overrides = self
+            .ochre
+            .read(|s| s.threads.get(&thread_id).map(|t| t.tool_overrides.clone()))
+            .unwrap_or_default();
+        let map = if skill {
+            &mut overrides.skills
+        } else {
+            &mut overrides.mcp_servers
+        };
+        match value {
+            Some(v) => {
+                map.insert(name.to_owned(), v);
+            }
+            None => {
+                map.remove(name);
+            }
+        }
+        self.apply_thread_tools(thread_id, overrides);
+    }
+
+    pub(crate) fn reset_thread_tools(&mut self) {
+        if let Some(thread_id) = self.thread_tools.clone() {
+            self.apply_thread_tools(thread_id, Default::default());
+        }
+    }
+
+    fn apply_thread_tools(&mut self, thread_id: ThreadId, overrides: ochre_core::ToolOverrides) {
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            match ochre.set_thread_tool_overrides(&thread_id, overrides).await {
+                Ok(()) => Incoming::Done,
+                Err(e) => Incoming::Toast {
+                    title: "Could not change the thread's tools".into(),
+                    description: Some(e.to_string()),
+                },
+            }
+        });
     }
 }
