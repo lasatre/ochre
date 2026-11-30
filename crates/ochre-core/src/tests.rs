@@ -507,6 +507,25 @@ fn recovery_requeues_unstarted_turns_and_continues_running_ones_with_a_loop_guar
 }
 
 #[test]
+fn recovery_does_not_continue_a_settled_or_snoozed_thread() {
+    let (mut s, t) = setup();
+    run(
+        &mut s,
+        Command::RecordProviderSession {
+            thread_id: t.clone(),
+            session_id: "sess".into(),
+        },
+    );
+    let (turn, _) = send(&mut s, &t);
+    run(&mut s, Command::MarkTurnStarted { turn_id: turn });
+    let shelf = s.threads[&t].shelf.clone();
+    s.threads.get_mut(&t).expect("thread").shelf = shelf.snoozed(None);
+    assert!(matches!(&recovery(&s, 1)[..], [Command::FinishTurn { .. }]));
+    s.threads.get_mut(&t).expect("thread").shelf = shelf.snoozed(Some(0)).woken();
+    assert_eq!(recovery(&s, 1).len(), 2, "a woken thread continues");
+}
+
+#[test]
 fn recovery_does_not_continue_a_conversation_that_never_started() {
     let (mut s, t) = setup();
     let (turn, _) = send(&mut s, &t);

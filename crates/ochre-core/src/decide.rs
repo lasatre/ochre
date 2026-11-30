@@ -924,7 +924,13 @@ pub fn recovery(state: &State, now: Millis) -> Vec<Command> {
             .take_while(|x| x.continuation && now - x.created_at < CONTINUATION_WINDOW_MS)
             .count()
             + usize::from(t.continuation);
-        if !thread.archived && thread.provider_session_id.is_some() && chain < MAX_CONTINUATIONS {
+        // T3's `restartContinuationBlocked`: not a settled or snoozed thread.
+        let parked = thread.shelf.settled_at.is_some() || thread.shelf.sleeping(now);
+        if !thread.archived
+            && !parked
+            && thread.provider_session_id.is_some()
+            && chain < MAX_CONTINUATIONS
+        {
             commands.push(Command::ContinueAfterRestart {
                 thread_id: t.thread_id.clone(),
                 turn_id: TurnId::new(),
