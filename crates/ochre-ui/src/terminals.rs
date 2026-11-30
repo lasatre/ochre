@@ -207,6 +207,9 @@ impl Layouts {
 pub(crate) struct Panes {
     pub(crate) screens: HashMap<String, Screen>,
     pub(crate) cells: HashMap<String, (u16, u16)>,
+    pub(crate) selections: HashMap<String, Selection>,
+    /// Where the current drag started, until it moves.
+    pub(crate) drag_anchor: Option<(i32, usize)>,
 }
 
 pub(crate) fn input_key(terminal_id: &str) -> String {
@@ -514,5 +517,230 @@ mod tests {
         assert_eq!(label("term-1"), "Terminal 1");
         assert_eq!(label("term-12-0f3a"), "Terminal 12");
         assert_eq!(label("custom"), "custom");
+    }
+}
+
+/// A terminal selection in grid lines (negative into scrollback; scrolling does not move it)
+/// and columns, from where the drag started to where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Selection {
+    pub(crate) anchor: (i32, usize),
+    pub(crate) head: (i32, usize),
+}
+
+impl Selection {
+    pub(crate) fn ordered(&self) -> ((i32, usize), (i32, usize)) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    /// The selected columns of grid line `line` (end exclusive), in a grid `cols` wide.
+    pub(crate) fn columns(&self, line: i32, cols: usize) -> Option<(usize, usize)> {
+        let ((l0, c0), (l1, c1)) = self.ordered();
+        if line < l0 || line > l1 {
+            return None;
+        }
+        let start = if line == l0 { c0 } else { 0 };
+        let end = if line == l1 { (c1 + 1).min(cols) } else { cols };
+        (start < end).then_some((start, end))
+    }
+}
+
+/// T3's terminal context label: "Terminal 1 line 3", "Terminal 1 lines 3-5".
+pub(crate) fn context_label(terminal: &str, line_start: usize, line_end: usize) -> String {
+    if line_start == line_end {
+        format!("{terminal} line {line_start}")
+    } else {
+        format!("{terminal} lines {line_start}-{line_end}")
+    }
+}
+
+/// T3's terminal context block for a prompt (`<terminal_context>`, its legacy wire form; T3's
+/// composer shows it as a chip, which Ochre's composer gets with roadmap item 2.6).
+pub(crate) fn context_block(label: &str, text: &str) -> String {
+    let body = text
+        .replace("\r\n", "\n")
+        .trim_matches('\n')
+        .lines()
+        .map(|line| format!("  {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("<terminal_context>\n- {label}:\n{body}\n</terminal_context>")
+}
+
+impl AppState {
+    /// Drag to select in a pane (`x`, `y` in the grid's own points).
+    pub(crate) fn drag_select(
+        &mut self,
+        terminal_id: &str,
+        drag: &rune::Drag,
+        cell: (f32, f32),
+        tx: &mut Tx,
+    ) {
+        let Some(screen) = self.terminal_panes.screens.get(terminal_id) else {
+            return;
+        };
+        let col = ((drag.x / cell.0).floor().max(0.0) as usize).min(screen.cols.saturating_sub(1));
+        let row = ((drag.y / cell.1).floor().max(0.0) as usize).min(screen.rows.saturating_sub(1));
+        let point = (row as i32 - screen.display_offset as i32, col);
+        match drag.phase {
+            rune::Phase::Down => {
+                self.terminal_panes.selections.remove(terminal_id);
+                self.terminal_panes.drag_anchor = Some(point);
+                if self.active_terminal_id().as_deref() != Some(terminal_id) {
+                    self.activate_terminal(terminal_id, tx);
+                }
+            }
+            rune::Phase::Move => {
+                if let Some(anchor) = self.terminal_panes.drag_anchor
+                    && anchor != point
+                {
+                    self.terminal_panes.selections.insert(
+                        terminal_id.to_owned(),
+                        Selection {
+                            anchor,
+                            head: point,
+                        },
+                    );
+                }
+            }
+            rune::Phase::Up => self.terminal_panes.drag_anchor = None,
+        }
+    }
+
+    /// The selection's text and T3's 1-based buffer line range.
+    fn selected(&self, terminal_id: &str) -> Option<(String, usize, usize)> {
+        let selection = self.terminal_panes.selections.get(terminal_id)?;
+        let terminal = self.pane_terminal(terminal_id)?;
+        let offset = terminal.snapshot().display_offset as i32;
+        let ((l0, c0), (l1, c1)) = selection.ordered();
+        let text = terminal.selection_text(
+            ochre_engine::terminal::CellPoint {
+                row: l0 + offset,
+                col: c0,
+            },
+            ochre_engine::terminal::CellPoint {
+                row: l1 + offset,
+                col: c1,
+            },
+        );
+        let history = terminal.history_lines() as i32;
+        let line = |l: i32| (l + history + 1).max(1) as usize;
+        Some((text, line(l0), line(l1)))
+    }
+
+    /// T3's "Select all": the whole buffer, scrollback included.
+    fn select_all_terminal(&mut self, terminal_id: &str) {
+        let Some(terminal) = self.pane_terminal(terminal_id) else {
+            return;
+        };
+        let screen = terminal.snapshot();
+        let top = -(terminal.history_lines() as i32);
+        self.terminal_panes.selections.insert(
+            terminal_id.to_owned(),
+            Selection {
+                anchor: (top, 0),
+                head: (screen.rows as i32 - 1, screen.cols.saturating_sub(1)),
+            },
+        );
+    }
+
+    /// T3's terminal context menu: Add to chat, Copy, Paste, Select all, Jump to latest.
+    pub(crate) fn terminal_menu(
+        &mut self,
+        terminal_id: &str,
+        press: rune::PointerPress,
+        tx: &mut Tx,
+    ) {
+        let has_selection = self.terminal_panes.selections.contains_key(terminal_id);
+        let menu = rune::PopupMenu::new()
+            .item(rune::PopupItem::new("add-to-chat", "Add to chat").enabled(has_selection))
+            .item(rune::PopupItem::new("copy", "Copy").enabled(has_selection))
+            .item(rune::PopupItem::new("paste", "Paste"))
+            .item(rune::PopupItem::new("select-all", "Select all"))
+            .item(rune::PopupItem::new("scroll-to-bottom", "Jump to latest"));
+        let id = terminal_id.to_owned();
+        tx.popup_menu(
+            menu,
+            press,
+            move |state: &mut AppState, picked, tx: &mut Tx| match picked {
+                Some("add-to-chat") => state.add_terminal_selection_to_chat(&id, tx),
+                Some("copy") => {
+                    if let Some((text, _, _)) = state.selected(&id) {
+                        tx.copy(text);
+                    }
+                    tx.focus(input_key(&id), false);
+                }
+                Some("paste") => {
+                    tx.focus(input_key(&id), false);
+                    tx.request_paste();
+                }
+                Some("select-all") => {
+                    state.select_all_terminal(&id);
+                    tx.focus(input_key(&id), false);
+                }
+                Some("scroll-to-bottom") => {
+                    if let Some(terminal) = state.pane_terminal(&id) {
+                        terminal.scroll_to_bottom();
+                        state
+                            .terminal_panes
+                            .screens
+                            .insert(id.clone(), terminal.snapshot());
+                    }
+                    tx.focus(input_key(&id), false);
+                }
+                _ => {}
+            },
+        );
+    }
+
+    /// "Add to chat": the selection goes into the composer as T3's terminal context.
+    fn add_terminal_selection_to_chat(&mut self, terminal_id: &str, tx: &mut Tx) {
+        let Some((text, start, end)) = self.selected(terminal_id) else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let block = context_block(&context_label(&label(terminal_id), start, end), &text);
+        let current = self.composer.text.trim_end().to_owned();
+        let next = if current.is_empty() {
+            format!("{block}\n")
+        } else {
+            format!("{current}\n\n{block}\n")
+        };
+        self.composer.replace_text(next);
+        self.terminal_panes.selections.remove(terminal_id);
+        tx.focus("composer", false);
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn selections_cover_whole_middle_lines() {
+        let s = Selection {
+            anchor: (2, 5),
+            head: (0, 3),
+        };
+        assert_eq!(s.columns(0, 80), Some((3, 80)));
+        assert_eq!(s.columns(1, 80), Some((0, 80)));
+        assert_eq!(s.columns(2, 80), Some((0, 6)));
+        assert_eq!(s.columns(3, 80), None);
+    }
+
+    #[test]
+    fn context_follows_t3() {
+        assert_eq!(context_label("Terminal 1", 3, 3), "Terminal 1 line 3");
+        assert_eq!(context_label("Terminal 1", 3, 5), "Terminal 1 lines 3-5");
+        assert_eq!(
+            context_block("Terminal 1 lines 3-4", "\nls\r\nfile.txt\n"),
+            "<terminal_context>\n- Terminal 1 lines 3-4:\n  ls\n  file.txt\n</terminal_context>"
+        );
     }
 }

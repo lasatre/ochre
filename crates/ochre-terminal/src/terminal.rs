@@ -403,6 +403,17 @@ impl Terminal {
         state.term.scroll_display(Scroll::Delta(delta_lines));
     }
 
+    /// Back to the newest output (T3's "Jump to latest").
+    pub fn scroll_to_bottom(&self) {
+        let mut state = self.inner.state.lock();
+        state.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// How many lines scrollback holds above the screen.
+    pub fn history_lines(&self) -> usize {
+        self.inner.state.lock().term.grid().history_size()
+    }
+
     /// Whether the terminal is in application cursor keys mode (DECCKM), to
     /// feed back into [`encode_key`](crate::encode_key).
     pub fn app_cursor(&self) -> bool {

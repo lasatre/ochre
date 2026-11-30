@@ -1835,6 +1835,7 @@ impl AppState {
         let Some(terminal) = self.pane_terminal(terminal_id) else {
             return false;
         };
+        self.terminal_panes.selections.remove(terminal_id);
         if event.is_command('v') || (event.mods.shift && matches!(event.key, RuneKey::Insert)) {
             tx.request_paste();
             return true;

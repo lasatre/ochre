@@ -467,11 +467,18 @@ fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) -> El {
     };
     let cell_w = rune::text::measure("M", &[], kit.ty.mono, None).0.max(1.0);
     let cell_h = kit.ty.mono.line_px().max(1.0);
+    let selection = state.terminal_panes.selections.get(terminal_id).copied();
     let rows = screen
         .rows_cells
         .iter()
-        .map(|row| Rc::new(terminal_row(row, kit)))
+        .enumerate()
+        .map(|(index, row)| {
+            let line = index as i32 - screen.display_offset as i32;
+            let selected = selection.and_then(|s| s.columns(line, screen.cols));
+            Rc::new(terminal_row(row, selected, kit))
+        })
         .collect::<Vec<_>>();
+    let (drag_id, menu_id) = (terminal_id.to_owned(), terminal_id.to_owned());
     let (key_id, wheel_id, layout_id) = (
         terminal_id.to_owned(),
         terminal_id.to_owned(),
@@ -490,6 +497,12 @@ fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) -> El {
     .focusable(true)
     .focus_ring(1.0, 0.0, kit.c.border_focus)
     .on_key(move |state: &mut AppState, event, tx| state.terminal_key(&key_id, event, tx))
+    .on_drag(move |state: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
+        state.drag_select(&drag_id, drag, (cell_w, cell_h), tx)
+    })
+    .on_secondary_press(move |state: &mut AppState, press, tx: &mut Tx| {
+        state.terminal_menu(&menu_id, press, tx)
+    })
     .on_wheel(move |state: &mut AppState, event, tx| {
         let handled = state.scroll_pane(&wheel_id, event.dy);
         if event.dy == 0.0 {
@@ -522,7 +535,7 @@ fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) -> El {
     col().w_full().h_full().px(8.0).py(4.0).child(surface)
 }
 
-fn terminal_row(row: &ScreenRow, kit: &Kit) -> GridRow {
+fn terminal_row(row: &ScreenRow, selected: Option<(usize, usize)>, kit: &Kit) -> GridRow {
     let mut source = String::new();
     let mut spans = Vec::new();
     let mut fills = Vec::new();
@@ -564,6 +577,9 @@ fn terminal_row(row: &ScreenRow, kit: &Kit) -> GridRow {
     for (start, end, color) in fills {
         result = result.fill(start as u16, end as u16, color);
     }
+    if let Some((start, end)) = selected {
+        result = result.fill(start as u16, end as u16, selection_color(kit));
+    }
     for (column, cell) in row.cells.iter().enumerate() {
         let width = terminal_char_width(cell.ch);
         if width > 1 {
@@ -580,6 +596,18 @@ fn terminal_row(row: &ScreenRow, kit: &Kit) -> GridRow {
         }
     }
     result
+}
+
+/// T3's `--terminal-selection-background`: rgba(180, 203, 255, 0.25) dark, rgba(37, 63, 99, 0.2)
+/// light.
+fn selection_color(kit: &Kit) -> Color {
+    let dark = kit.c.text_base.r > 0.5;
+    let rgb_of = |r: u8, g: u8, b: u8| rgb(Rgb { r, g, b });
+    if dark {
+        rgb_of(180, 203, 255).alpha(0.25)
+    } else {
+        rgb_of(37, 63, 99).alpha(0.2)
+    }
 }
 
 fn same_style(left: &ScreenCell, right: &ScreenCell) -> bool {
