@@ -68,6 +68,9 @@ pub(crate) struct Files {
     pub(crate) copied: Option<String>,
 }
 
+/// About one tab's width: how far a drag moves a tab one place.
+const TAB_STEP: f32 = 110.0;
+
 const IMAGE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tiff"];
 
 fn extension(path: &str) -> String {
@@ -131,6 +134,66 @@ impl AppState {
         };
         self.files.tabs.insert(at, tab);
         self.files.active = at;
+    }
+
+    /// Moves a tab to `to` (clamped) and keeps it active.
+    pub(crate) fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.files.tabs.len() {
+            return;
+        }
+        let to = to.min(self.files.tabs.len() - 1);
+        let tab = self.files.tabs.remove(from);
+        self.files.tabs.insert(to, tab);
+        self.files.active = to;
+    }
+
+    /// Closes every tab whose index `keep` rejects, highest first.
+    fn close_tabs_where(&mut self, keep: impl Fn(usize) -> bool) {
+        for index in (0..self.files.tabs.len()).rev() {
+            if !keep(index) {
+                self.close_tab(index);
+            }
+        }
+    }
+
+    /// T3's tab menu: Copy path (files), Close, Close others, Close to the right, Close all.
+    pub(crate) fn tab_menu(&mut self, index: usize, press: rune::PointerPress, tx: &mut Tx) {
+        let Some(tab) = self.files.tabs.get(index).cloned() else {
+            return;
+        };
+        let count = self.files.tabs.len();
+        let mut menu = rune::PopupMenu::new();
+        if let Tab::File(_) = &tab {
+            menu = menu
+                .item(rune::PopupItem::new("copy-path", "Copy path"))
+                .separator();
+        }
+        menu = menu
+            .item(rune::PopupItem::new("close", "Close"))
+            .item(rune::PopupItem::new("close-others", "Close others").enabled(count > 1))
+            .item(
+                rune::PopupItem::new("close-right", "Close to the right")
+                    .enabled(index + 1 < count),
+            )
+            .item(rune::PopupItem::new("close-all", "Close all"));
+        tx.popup_menu(
+            menu,
+            press,
+            move |state: &mut AppState, picked, tx: &mut Tx| match picked {
+                Some("copy-path") => {
+                    if let Tab::File(path) = &tab {
+                        tx.copy(path.clone());
+                    }
+                }
+                Some("close") => state.close_tab(index),
+                Some("close-others") => {
+                    state.close_tabs_where(|i| i == index);
+                }
+                Some("close-right") => state.close_tabs_where(|i| i <= index),
+                Some("close-all") => state.close_right_panel(),
+                _ => {}
+            },
+        );
     }
 
     pub(crate) fn close_tab(&mut self, index: usize) {
@@ -381,6 +444,20 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                     state.files.active = index;
                     state.files.add_menu = false;
                 })
+                .on_secondary_press(move |state: &mut AppState, press, tx: &mut Tx| {
+                    state.tab_menu(index, press, tx)
+                })
+                // Drag a tab sideways to move it; T3's tabs reorder by drag.
+                .on_drag(
+                    move |state: &mut AppState, drag: &mut rune::Drag, _tx: &mut Tx| {
+                        if drag.phase == rune::Phase::Up && !drag.cancelled() {
+                            let steps = (drag.dx / TAB_STEP).round() as isize;
+                            if steps != 0 {
+                                state.move_tab(index, (index as isize + steps).max(0) as usize);
+                            }
+                        }
+                    },
+                )
                 .child(
                     el().key(format!("right-tab-close-{id}"))
                         .role("button")
