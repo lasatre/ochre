@@ -1023,6 +1023,68 @@ fn owned_select(
         .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint))
 }
 
+/// Which kinds of tool call the hiding modes hide; shown while one of them is on.
+fn hidden_tool_rows(state: &AppState, kit: &Kit) -> Vec<El> {
+    use ochre_engine::settings::{HiddenTools, ToolCalls};
+    if !matches!(
+        state.settings.tool_calls,
+        ToolCalls::HideSuccessful | ToolCalls::HideAll
+    ) {
+        return vec![];
+    }
+    let h = state.settings.hidden_tools;
+    type Field = fn(&mut HiddenTools) -> &mut bool;
+    let kinds: [(&'static str, &'static str, bool, Field); 5] = [
+        (
+            "Commands",
+            "Shell commands such as Bash.",
+            h.commands,
+            |t| &mut t.commands,
+        ),
+        (
+            "File edits",
+            "Edit, Write and other file changes.",
+            h.file_edits,
+            |t| &mut t.file_edits,
+        ),
+        (
+            "File reads and searches",
+            "Read, Grep, Glob and LS.",
+            h.reads,
+            |t| &mut t.reads,
+        ),
+        (
+            "Web searches and fetches",
+            "WebSearch and WebFetch.",
+            h.web,
+            |t| &mut t.web,
+        ),
+        (
+            "Other tools",
+            "MCP tools, to-do lists and every other tool.",
+            h.other,
+            |t| &mut t.other,
+        ),
+    ];
+    kinds
+        .into_iter()
+        .map(|(title, description, on, field)| {
+            settings_row(
+                kit,
+                title,
+                Some(description),
+                switch_row(title, on, move |state: &mut AppState| {
+                    let f = field(&mut state.settings.hidden_tools);
+                    *f = !*f;
+                    state.save_settings();
+                })
+                .build(kit),
+            )
+            .pl(32.0)
+        })
+        .collect()
+}
+
 fn chat_section(state: &AppState, kit: &Kit) -> El {
     use ochre_engine::settings::ToolCalls;
     let current = match state.settings.tool_calls {
@@ -1091,7 +1153,10 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
                     },
                 ),
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(hidden_tool_rows(state, kit))
+        .collect(),
     )
 }
 

@@ -772,7 +772,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                     {
                         continue;
                     }
-                    if crate::work_log::hidden(&item, mode) {
+                    if crate::work_log::hidden(&item, mode, &state.settings.hidden_tools) {
                         continue;
                     }
                     inner.push(TimelineEntry::Item(item));

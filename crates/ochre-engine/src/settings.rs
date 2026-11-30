@@ -29,6 +29,9 @@ pub struct Settings {
     pub appearance: Appearance,
     /// T3's "Tool calls in chat".
     pub tool_calls: ToolCalls,
+    /// Which kinds of tool call "Hide successful" and "Hide all" hide; by default every kind
+    /// T3 hides.
+    pub hidden_tools: HiddenTools,
     /// What sending does while a turn runs (T3's follow-up behavior; Ctrl+Enter does the other).
     pub follow_up: FollowUp,
     /// T3's Diffs settings.
@@ -201,6 +204,30 @@ pub enum FollowUp {
     Steer,
     /// Wait for it to finish.
     Queue,
+}
+
+/// The kinds of tool call the hiding modes hide (T3 hides commands, file changes, web
+/// searches and its "dynamic" tools: reads, searches, MCP and the rest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HiddenTools {
+    pub commands: bool,
+    pub file_edits: bool,
+    pub reads: bool,
+    pub web: bool,
+    pub other: bool,
+}
+
+impl Default for HiddenTools {
+    fn default() -> Self {
+        Self {
+            commands: true,
+            file_edits: true,
+            reads: true,
+            web: true,
+            other: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,6 +420,7 @@ impl Default for Settings {
             auto_titles: true,
             appearance: Appearance::default(),
             tool_calls: ToolCalls::ShowAll,
+            hidden_tools: HiddenTools::default(),
             follow_up: FollowUp::Steer,
             diffs: Diffs::default(),
             confirm_terminal_close: true,

@@ -3,7 +3,7 @@
 //! calls a visibility setting hides.
 
 use ochre_core::{Item, ItemKind};
-use ochre_engine::settings::ToolCalls;
+use ochre_engine::settings::{HiddenTools, ToolCalls};
 use serde_json::Value;
 
 use crate::icons;
@@ -258,14 +258,33 @@ pub(crate) fn group_icon(items: &[Item]) -> &'static rune::Icon {
 
 /// Whether a visibility setting hides this call. Reasoning, approvals, questions and errors
 /// always show (T3 hides only tool calls).
-pub(crate) fn hidden(item: &Item, mode: ToolCalls) -> bool {
-    if !matches!(item.kind, ItemKind::ToolCall { .. }) {
+pub(crate) fn hidden(item: &Item, mode: ToolCalls, kinds: &HiddenTools) -> bool {
+    let ItemKind::ToolCall { name, .. } = &item.kind else {
+        return false;
+    };
+    if mode == ToolCalls::Zen {
+        return true;
+    }
+    if !hides_kind(name, kinds) {
         return false;
     }
     match mode {
         ToolCalls::ShowAll => false,
         ToolCalls::HideSuccessful => finished(item) && !failed(item),
         ToolCalls::HideAll | ToolCalls::Zen => true,
+    }
+}
+
+/// Which of the chosen kinds a tool belongs to (T3's item types for Claude's tools).
+fn hides_kind(name: &str, kinds: &HiddenTools) -> bool {
+    match name.to_ascii_lowercase().as_str() {
+        "bash" | "shell" | "terminal" => kinds.commands,
+        "edit" | "multiedit" | "write" | "notebookedit" | "patch" => kinds.file_edits,
+        "read" | "grep" | "glob" | "ls" | "list" => kinds.reads,
+        "webfetch" | "websearch" => kinds.web,
+        // Subagents are cards of their own, which T3 hides only in Zen.
+        "agent" | "task" | "delegate_task" | "spawn_agent" => false,
+        _ => kinds.other,
     }
 }
 
@@ -348,10 +367,34 @@ mod tests {
         let ok = tool("Bash", json!({}), Some("fine"), false);
         let bad = tool("Bash", json!({}), Some("boom"), true);
         let running = tool("Bash", json!({}), None, false);
-        assert!(hidden(&ok, ToolCalls::HideSuccessful));
-        assert!(!hidden(&bad, ToolCalls::HideSuccessful));
-        assert!(!hidden(&running, ToolCalls::HideSuccessful));
-        assert!(hidden(&bad, ToolCalls::HideAll));
-        assert!(!hidden(&ok, ToolCalls::ShowAll));
+        assert!(hidden(
+            &ok,
+            ToolCalls::HideSuccessful,
+            &HiddenTools::default()
+        ));
+        assert!(!hidden(
+            &bad,
+            ToolCalls::HideSuccessful,
+            &HiddenTools::default()
+        ));
+        assert!(!hidden(
+            &running,
+            ToolCalls::HideSuccessful,
+            &HiddenTools::default()
+        ));
+        assert!(hidden(&bad, ToolCalls::HideAll, &HiddenTools::default()));
+        assert!(!hidden(&ok, ToolCalls::ShowAll, &HiddenTools::default()));
+        let only_edits = HiddenTools {
+            commands: false,
+            ..Default::default()
+        };
+        let mut bash = ok.clone();
+        if let ItemKind::ToolCall { name, .. } = &mut bash.kind {
+            *name = "Bash".into();
+        }
+        assert!(
+            !hidden(&bash, ToolCalls::HideAll, &only_edits),
+            "commands chosen to show"
+        );
     }
 }
