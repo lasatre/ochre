@@ -865,7 +865,8 @@ impl AppState {
                         format!("{} is already synchronized.", p.ref_name),
                     )
                 };
-                self.toast(title, Some(description), false, Cta::None);
+                self.git.success =
+                    Some((title.into(), Some(description), self.clock + SUCCESS_SECS));
             }
             Err(e) => self.toast("Pull failed", Some(e), true, Cta::None),
         }
