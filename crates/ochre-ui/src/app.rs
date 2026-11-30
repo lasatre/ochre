@@ -703,7 +703,16 @@ impl AppState {
                 Incoming::Attached(result) => {
                     changed = true;
                     match result {
-                        Ok(mut files) => self.pending.append(&mut files),
+                        Ok(mut files) => {
+                            // T3's PROVIDER_SEND_TURN_MAX_ATTACHMENTS.
+                            let room = 100usize.saturating_sub(self.pending.len());
+                            if files.len() > room {
+                                files.truncate(room);
+                                self.error =
+                                    Some("You can attach up to 100 files per message.".into());
+                            }
+                            self.pending.append(&mut files)
+                        }
                         Err(error) => self.error = Some(error),
                     }
                 }
@@ -3010,7 +3019,7 @@ impl AppState {
             };
             let handled = match (character.map(|c| c.to_ascii_lowercase()), event.mods.shift) {
                 // T3's thread.pin and thread.settle.
-                (Some('p'), true) => {
+                (Some('p'), true) if !terminal_focus => {
                     if let Some(summary) = self.thread.as_ref().map(|t| &t.summary) {
                         let action = if summary.thread.shelf.pin.is_some() {
                             ochre_engine::ShelfAction::Unpin
@@ -3036,7 +3045,7 @@ impl AppState {
                     self.stash_key();
                     true
                 }
-                (Some('k'), _) => {
+                (Some('k'), _) if !terminal_focus => {
                     self.toggle_palette(tx);
                     true
                 }
@@ -3098,7 +3107,7 @@ impl AppState {
                     self.use_previous_worktree();
                     true
                 }
-                (Some('m'), true) | (Some('a'), true) => {
+                (Some('m'), true) | (Some('a'), true) if !terminal_focus => {
                     if self.selected.is_some() || self.draft_project.is_some() {
                         self.picker_open = true;
                     }

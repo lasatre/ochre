@@ -103,12 +103,14 @@ pub(crate) fn wake_label(until: Option<Millis>, now: Millis) -> String {
     let Some(until) = until else {
         return "∞".into();
     };
-    let minutes = (until - now).max(0) / 60_000;
+    if until <= now {
+        return "now".into();
+    }
+    let minutes = (until.div_euclid(60_000) - now.div_euclid(60_000)).max(1);
     match minutes {
-        0 => "now".into(),
         m if m < 60 => format!("{m}m"),
         m if m < 24 * 60 => format!("{}h", (m + 59) / 60),
-        m => format!("{}d", m / (24 * 60)),
+        m => format!("{}d", (m + 24 * 60 - 1) / (24 * 60)),
     }
 }
 
@@ -303,10 +305,12 @@ mod tests {
     fn wake_labels_and_custom_times() {
         let now = at(2026, 11, 25, 10, 0);
         assert_eq!(wake_label(None, now), "∞");
-        assert_eq!(wake_label(Some(now + 30_000), now), "now");
+        assert_eq!(wake_label(Some(now), now), "now");
+        assert_eq!(wake_label(Some(now + 30_000), now), "1m");
+        assert_eq!(wake_label(Some(now + 25 * 3_600_000), now), "2d");
         assert_eq!(wake_label(Some(now + 45 * 60_000), now), "45m");
         assert_eq!(wake_label(Some(now + 61 * 60_000), now), "2h");
-        assert_eq!(wake_label(Some(now + 50 * 3_600_000), now), "2d");
+        assert_eq!(wake_label(Some(now + 50 * 3_600_000), now), "3d");
         assert_eq!(parse_custom("09:30", now), Some(at(2026, 11, 26, 9, 30)));
         assert_eq!(
             parse_custom("2026-12-01 08:00", now),

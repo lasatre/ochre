@@ -1411,7 +1411,7 @@ fn render_questions(
                 .placeholder(if q.options.is_empty() {
                     "Type your answer"
                 } else {
-                    "Or type your own answer"
+                    "Type your own answer, or leave this blank to use the selected option"
                 })
                 .width(None)
                 .on_edit(move |state: &mut AppState| {
@@ -1431,6 +1431,7 @@ fn render_questions(
             .justify_end()
             .child(
                 Button::new("Skip")
+                    .help("Dismiss question without answering")
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Outline)
                     .on_press(move |state: &mut AppState| {
@@ -1444,14 +1445,18 @@ fn render_questions(
                     .build(kit),
             )
             .child(
-                Button::new("Send answers")
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Submit)
-                    .disabled(!all_answered)
-                    .on_press(move |state: &mut AppState| {
-                        state.submit_answers(submit_id.clone(), texts.clone())
-                    })
-                    .build(kit),
+                Button::new(if texts.len() > 1 {
+                    "Submit answers"
+                } else {
+                    "Submit answer"
+                })
+                .control_size(ControlSize::Small)
+                .variant(ButtonVariant::Submit)
+                .disabled(!all_answered)
+                .on_press(move |state: &mut AppState| {
+                    state.submit_answers(submit_id.clone(), texts.clone())
+                })
+                .build(kit),
             ),
     )
 }
@@ -2268,13 +2273,25 @@ pub(crate) fn compact_elapsed(millis: Millis) -> String {
 }
 
 fn format_duration(millis: Millis) -> String {
-    let seconds = (millis.max(0) / 1000) as u64;
-    if seconds < 60 {
-        format!("{seconds}s")
-    } else if seconds < 3600 {
-        format!("{}m {:02}s", seconds / 60, seconds % 60)
-    } else {
-        format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60)
+    // T3's `formatDuration`.
+    let millis = millis.max(0);
+    if millis < 1_000 {
+        return format!("{}ms", millis.max(1));
+    }
+    if millis < 10_000 {
+        let tenths = (millis as f64 / 100.0).round() / 10.0;
+        return format!("{tenths}s");
+    }
+    let total = (millis as f64 / 1_000.0).round() as u64;
+    if total < 60 {
+        return format!("{total}s");
+    }
+    let (hours, minutes, seconds) = (total / 3_600, total % 3_600 / 60, total % 60);
+    match (hours, minutes, seconds) {
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, m, s) if m > 0 => format!("{h}h {m}m {s}s"),
+        (h, _, s) if s > 0 => format!("{h}h {s}s"),
+        (h, _, _) => format!("{h}h"),
     }
 }
 
@@ -2442,10 +2459,8 @@ fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .build(kit)
                 .key("delete-thread-confirm"),
         );
-    Dialog::new("delete-thread", "Delete thread?")
-        .description(format!(
-            "\u{201c}{title}\u{201d} and its history will be removed from Ochre. Project files are not touched."
-        ))
+    Dialog::new("delete-thread", format!("Delete thread \"{title}\"?"))
+        .description("This permanently clears conversation history for this thread.")
         .width(440.0)
         .fit()
         .open(true)
@@ -2623,6 +2638,9 @@ mod tests {
     fn durations_match_agent_elapsed_shape() {
         assert_eq!(format_duration(9_000), "9s");
         assert_eq!(format_duration(130_000), "2m 10s");
-        assert_eq!(format_duration(3_900_000), "1h 05m");
+        assert_eq!(format_duration(3_900_000), "1h 5m 0s");
+        assert_eq!(format_duration(3_600_000), "1h");
+        assert_eq!(format_duration(850), "850ms");
+        assert_eq!(format_duration(1_500), "1.5s");
     }
 }
