@@ -89,7 +89,7 @@ fn describe(command: &str) -> &'static str {
         "security-review" => "Review pending changes for security issues",
         "todos" => "List the current todo items",
         "autocompact" => "Set when the conversation compacts itself",
-        _ => "",
+        _ => "Run provider command",
     }
 }
 
@@ -106,7 +106,11 @@ pub(crate) fn entries(
     let (kind, query) = token.split_at(1);
     let skill = |(name, description): &(String, String)| Entry {
         name: name.clone(),
-        description: description.clone(),
+        description: if description.is_empty() {
+            "Run provider skill".into()
+        } else {
+            description.clone()
+        },
         badge: Some("Skill"),
         pick: Pick::Insert(format!("${name} ")),
         icon: None,
