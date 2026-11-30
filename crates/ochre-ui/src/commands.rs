@@ -378,7 +378,12 @@ pub(crate) fn chips(text: &str) -> (String, Vec<(std::ops::Range<usize>, String,
             .unwrap_or_default()
             .trim_end_matches(':')
             .to_owned();
-        chips.push((start..end, block.to_owned(), label));
+        // Old drafts held the legacy block: it comes back as T3's terminal chip.
+        let id = format!("legacy-{start}");
+        match crate::review::TerminalContext::from_legacy(&id, block) {
+            Some(t) => chips.push((start..end, t.element(), t.label())),
+            None => chips.push((start..end, block.to_owned(), label)),
+        }
         at = end;
     }
     let mut at = 0;
@@ -417,6 +422,9 @@ pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
     match crate::review::chip_kind(id) {
         Some(crate::review::ChipKind::Review(_)) => return Some(&crate::icons::MESSAGE_CIRCLE),
         Some(crate::review::ChipKind::Citation) => return Some(&crate::icons::QUOTE),
+        Some(crate::review::ChipKind::Terminal(_)) => {
+            return Some(&crate::icons::TERMINAL_SQUARE);
+        }
         None => {}
     }
     let path = id.rsplit_once("](").map(|(_, p)| p.trim_end_matches(')'))?;
@@ -544,7 +552,16 @@ mod tests {
             "see main.rs and
 Terminal 1 line 2 now"
         );
-        assert_eq!(super::serialize(&edit), sent);
+        // An old draft's block comes back as T3's terminal chip and sends T3's form.
+        let wire = super::serialize(&edit);
+        assert!(wire.starts_with(
+            "see [main.rs](./src/main.rs) and\n[Terminal: Terminal 1 line 2; ref=terminal_"
+        ));
+        assert!(wire.ends_with("terminal: Terminal 1\n2 | ok\n</context>\n</t3_context>"));
+        let mut again = rune::TextEdit::default();
+        super::restore(&mut again, &wire);
+        assert_eq!(again.text, edit.text);
+        assert_eq!(super::serialize(&again), wire);
     }
 
     #[test]

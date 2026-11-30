@@ -19,6 +19,10 @@ const CITATIONS_OPEN: &str = "<assistant_citations>";
 const CITATIONS_CLOSE: &str = "</assistant_citations>";
 const CITATION_PREFIX: &str = "t3-citation://v1/";
 const REVIEW_ELEMENT: &str = "<context kind=\"review-comment\" id=\"";
+const TERMINAL_ELEMENT: &str = "<context kind=\"terminal\" id=\"";
+/// T3's `COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS` and `clampContextText` marker.
+const TERMINAL_MAX_CHARS: usize = 64_000;
+const TRUNCATION_MARKER: &str = "\n… truncated …";
 /// T3's `ASSISTANT_CITATION_CONTEXT_LENGTH` and `ASSISTANT_CITATION_MAX_TEXT_LENGTH`.
 const CONTEXT_LENGTH: usize = 32;
 pub(crate) const MAX_CITATION_LENGTH: usize = 8_000;
@@ -590,15 +594,154 @@ fn decode(value: &str, form: bool) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// T3's `TerminalContextRecord`: lines a terminal selection covers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TerminalContext {
+    /// `terminal_<id>`.
+    pub(crate) context_id: String,
+    pub(crate) terminal_label: String,
+    pub(crate) line_start: usize,
+    pub(crate) line_end: usize,
+    pub(crate) text: String,
+}
+
+impl TerminalContext {
+    /// T3's `terminalContextRecord`: the text without CRLF and outer blank lines, clamped.
+    pub(crate) fn new(
+        id: &str,
+        terminal_label: &str,
+        line_start: usize,
+        line_end: usize,
+        text: &str,
+    ) -> Self {
+        let text = text.replace("\r\n", "\n");
+        let text = text.trim_matches('\n');
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let text = if units.len() <= TERMINAL_MAX_CHARS {
+            text.to_owned()
+        } else {
+            let mut end = TERMINAL_MAX_CHARS - TRUNCATION_MARKER.encode_utf16().count();
+            if (0xd800..=0xdbff).contains(&units[end - 1]) {
+                end -= 1;
+            }
+            format!(
+                "{}{TRUNCATION_MARKER}",
+                String::from_utf16_lossy(&units[..end])
+            )
+        };
+        TerminalContext {
+            context_id: format!("terminal_{id}"),
+            terminal_label: terminal_label.to_owned(),
+            line_start,
+            line_end: line_end.max(line_start),
+            text,
+        }
+    }
+
+    /// T3's `formatTerminalContextLabel`: `Terminal 1 lines 3-5`.
+    pub(crate) fn label(&self) -> String {
+        if self.line_start == self.line_end {
+            format!("{} line {}", self.terminal_label, self.line_start)
+        } else {
+            format!(
+                "{} lines {}-{}",
+                self.terminal_label, self.line_start, self.line_end
+            )
+        }
+    }
+
+    /// T3's payload (`formatComposerContextProviderPayload`, `terminal`).
+    fn payload(&self) -> String {
+        let count = self.line_end + 1 - self.line_start;
+        let mut lines = vec![format!("terminal: {}", self.terminal_label)];
+        for (i, line) in self.text.split('\n').take(count).enumerate() {
+            lines.push(format!("{} | {line}", self.line_start + i));
+        }
+        lines.join("\n")
+    }
+
+    pub(crate) fn element(&self) -> String {
+        format!(
+            "{TERMINAL_ELEMENT}{}\">\n{}\n</context>",
+            escape_attribute(&self.context_id),
+            escape_payload(&self.payload())
+        )
+    }
+
+    pub(crate) fn parse(element: &str) -> Option<Self> {
+        let rest = element.strip_prefix(TERMINAL_ELEMENT)?;
+        let (id, rest) = rest.split_once("\">\n")?;
+        let body = unescape_payload(rest.strip_suffix("\n</context>")?);
+        let mut lines = body.split('\n');
+        let terminal_label = lines.next()?.strip_prefix("terminal: ")?.to_owned();
+        let mut numbers = Vec::new();
+        let mut text = Vec::new();
+        for line in lines {
+            let (n, rest) = line.split_once(" | ").unwrap_or((line, ""));
+            numbers.push(n.parse::<usize>().ok()?);
+            text.push(rest);
+        }
+        let line_start = *numbers.first()?;
+        Some(TerminalContext {
+            context_id: unescape_attribute(id),
+            terminal_label,
+            line_start,
+            line_end: *numbers.last()?,
+            text: text.join("\n"),
+        })
+    }
+
+    /// An old Ochre draft's `<terminal_context>` block ("- Terminal 1 lines 3-5:" and its lines
+    /// indented), as T3's record.
+    pub(crate) fn from_legacy(id: &str, block: &str) -> Option<Self> {
+        let inner = block
+            .strip_prefix("<terminal_context>\n- ")?
+            .strip_suffix("</terminal_context>")?;
+        let (head, body) = inner
+            .split_once(":\n")
+            .unwrap_or((inner.trim_end_matches(":\n"), ""));
+        let (terminal_label, range) = head
+            .rsplit_once(" lines ")
+            .or_else(|| head.rsplit_once(" line "))?;
+        let (a, b) = range.split_once('-').unwrap_or((range, range));
+        let text: Vec<&str> = body
+            .trim_end_matches('\n')
+            .split('\n')
+            .map(|l| l.strip_prefix("  ").unwrap_or(l))
+            .collect();
+        Some(TerminalContext::new(
+            id,
+            terminal_label,
+            a.parse().ok()?,
+            b.parse().ok()?,
+            &text.join("\n"),
+        ))
+    }
+}
+
 /// A chip's id: what it stands for.
 pub(crate) enum ChipKind {
     Review(ReviewComment),
+    Terminal(TerminalContext),
     Citation,
+}
+
+impl ChipKind {
+    /// T3's marker kind and the context id, for chips that send an envelope entry.
+    fn context(&self) -> Option<(&'static str, &str)> {
+        match self {
+            ChipKind::Review(c) => Some(("Review comment", &c.context_id)),
+            ChipKind::Terminal(t) => Some(("Terminal", &t.context_id)),
+            ChipKind::Citation => None,
+        }
+    }
 }
 
 pub(crate) fn chip_kind(id: &str) -> Option<ChipKind> {
     if id.starts_with(REVIEW_ELEMENT) {
         ReviewComment::parse(id).map(ChipKind::Review)
+    } else if id.starts_with(TERMINAL_ELEMENT) {
+        TerminalContext::parse(id).map(ChipKind::Terminal)
     } else if id.starts_with("[Assistant quote](") {
         Citation::parse(id).map(|_| ChipKind::Citation)
     } else {
@@ -617,8 +760,8 @@ pub(crate) fn to_wire<'a>(
     let mut at = 0;
     for (range, id) in chips {
         body.push_str(&text[at..range.start]);
-        match chip_kind(id) {
-            Some(ChipKind::Review(comment)) => {
+        match chip_kind(id).as_ref().and_then(ChipKind::context) {
+            Some((kind, context_id)) => {
                 let label: String = text[range.clone()]
                     .chars()
                     .map(|c| {
@@ -631,12 +774,11 @@ pub(crate) fn to_wire<'a>(
                     .collect();
                 let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
                 body.push_str(&format!(
-                    "[Review comment: {}; ref={}]",
-                    escape_payload(&label),
-                    comment.context_id
+                    "[{kind}: {}; ref={context_id}]",
+                    escape_payload(&label)
                 ));
-                if !elements.iter().any(|(id, _)| id == &comment.context_id) {
-                    elements.push((comment.context_id.clone(), id.to_owned()));
+                if !elements.iter().any(|(e, _)| e == context_id) {
+                    elements.push((context_id.to_owned(), id.to_owned()));
                 }
             }
             _ => body.push_str(id),
@@ -733,7 +875,7 @@ fn expand_citations(prompt: &str) -> String {
 /// stand for found in what remains (range, id, label), in order.
 pub(crate) fn parse_wire(text: &str) -> (String, Vec<(Range<usize>, String, String)>) {
     let mut body = text.to_owned();
-    let mut elements: Vec<ReviewComment> = Vec::new();
+    let mut elements: Vec<(String, String)> = Vec::new();
     let mut citations: Vec<CitationEntry> = Vec::new();
     loop {
         let trimmed = body.trim_end();
@@ -743,12 +885,17 @@ pub(crate) fn parse_wire(text: &str) -> (String, Vec<(Range<usize>, String, Stri
             let inner =
                 &trimmed[open + ENVELOPE_OPEN.len() + 3..trimmed.len() - ENVELOPE_CLOSE.len()];
             let mut rest = inner;
-            while let Some(start) = rest.find(REVIEW_ELEMENT) {
+            while let Some(start) = rest.find("<context kind=\"") {
                 let Some(len) = rest[start..].find("\n</context>") else {
                     break;
                 };
                 let end = start + len + "\n</context>".len();
-                elements.extend(ReviewComment::parse(&rest[start..end]));
+                let element = &rest[start..end];
+                if let Some(kind) = chip_kind(element)
+                    && let Some((_, id)) = kind.context()
+                {
+                    elements.push((id.to_owned(), element.to_owned()));
+                }
                 rest = &rest[end..];
             }
             body.truncate(open);
@@ -775,11 +922,13 @@ pub(crate) fn parse_wire(text: &str) -> (String, Vec<(Range<usize>, String, Stri
         let end = start + len + 1;
         let inner = &body[start + 1..end - 1];
         at = start + 1;
-        if let Some(marker) = inner.strip_prefix("Review comment: ")
+        if let Some(marker) = inner
+            .strip_prefix("Review comment: ")
+            .or_else(|| inner.strip_prefix("Terminal: "))
             && let Some((label, id)) = marker.rsplit_once("; ref=")
-            && let Some(comment) = elements.iter().find(|c| c.context_id == id)
+            && let Some((_, element)) = elements.iter().find(|(e, _)| e == id)
         {
-            chips.push((start..end, comment.element(), label.to_owned()));
+            chips.push((start..end, element.clone(), label.to_owned()));
             at = end;
         } else if let Some(entry) = citations.iter().find(|e| e.id == inner) {
             chips.push((start..end, entry.citation.link(), entry.citation.label()));
@@ -907,6 +1056,31 @@ mod tests {
         assert_eq!(body, "see [assistant-quote-1] ok");
         assert_eq!(chips[0].1, link);
         assert_eq!(chips[0].2, "world");
+    }
+
+    #[test]
+    fn terminal_context_follows_t3() {
+        let t = TerminalContext::new("x1", "Terminal 1", 3, 4, "\r\nls\r\nfile.txt\n");
+        assert_eq!(t.label(), "Terminal 1 lines 3-4");
+        assert_eq!(
+            t.element(),
+            "<context kind=\"terminal\" id=\"terminal_x1\">\nterminal: Terminal 1\n3 | ls\n4 | file.txt\n</context>"
+        );
+        assert_eq!(TerminalContext::parse(&t.element()), Some(t.clone()));
+        let label = t.label();
+        let id = t.element();
+        let wire = to_wire(&label, [(0..label.len(), id.as_str())]);
+        assert_eq!(
+            wire,
+            format!(
+                "[Terminal: Terminal 1 lines 3-4; ref=terminal_x1]\n\n<t3_context version=\"1\">\n{id}\n</t3_context>"
+            )
+        );
+        let (_, chips) = parse_wire(&wire);
+        assert_eq!(chips[0].1, id);
+        let legacy =
+            "<terminal_context>\n- Terminal 1 lines 3-4:\n  ls\n  file.txt\n</terminal_context>";
+        assert_eq!(TerminalContext::from_legacy("x1", legacy), Some(t));
     }
 
     #[test]

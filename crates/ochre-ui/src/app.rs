@@ -191,6 +191,10 @@ pub(crate) struct AppState {
     /// The assistant message holding a finished text selection, and whether it is too long
     /// to cite: T3's "Cite" shows over it.
     pub(crate) cite_source: Option<(String, bool)>,
+    /// T3's comment editor for a quote chip, while open.
+    pub(crate) cite_editor: Option<crate::review_ui::CiteEditor>,
+    /// A drag down a file's line numbers: the file, where it started and where it is.
+    pub(crate) file_line_drag: Option<(String, usize, usize)>,
     /// T3's project content search dialog, while open.
     pub(crate) project_search: Option<crate::search::ProjectSearch>,
     /// The composer's `@` menu: the query searched and what it found.
@@ -348,6 +352,8 @@ impl AppState {
             project_search: None,
             review_draft: None,
             cite_source: None,
+            cite_editor: None,
+            file_line_drag: None,
             project_scope: None,
             ochre,
             rt,
@@ -484,7 +490,7 @@ impl AppState {
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
-        let mut changed = self.sync_review_annotations();
+        let mut changed = self.sync_review_annotations() | self.sync_file_parts();
         if self.undo.as_ref().is_some_and(|u| clock >= u.due) {
             self.undo = None;
             changed = true;

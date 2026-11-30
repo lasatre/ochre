@@ -60,6 +60,8 @@ pub(crate) struct FileView {
     pub(crate) saved: String,
     pub(crate) edits: u64,
     pub(crate) save_error: Option<String>,
+    /// The editor split at its commented lines, while it has comments.
+    pub(crate) parts: Option<crate::file_comments::Parts>,
 }
 
 /// Files larger than this open read-only (T3 edits up to its 1 MB read limit; Ochre's editor
@@ -194,7 +196,7 @@ fn table_view(source: &str, separator: char, kit: &Kit) -> El {
 }
 
 /// The highlighter's language for a file name.
-fn language(path: &str) -> Option<&'static str> {
+pub(crate) fn language(path: &str) -> Option<&'static str> {
     Some(match extension(path).as_str() {
         "rs" => "rust",
         "ts" | "mts" | "cts" => "typescript",
@@ -433,6 +435,7 @@ impl AppState {
                 saved: String::new(),
                 edits: 0,
                 save_error: None,
+                parts: None,
             },
         );
         if image {
@@ -469,7 +472,7 @@ impl AppState {
     }
 
     /// An edit: save once typing rests (T3's autosave).
-    fn file_edited(&mut self, path: &str) {
+    pub(crate) fn file_edited(&mut self, path: &str) {
         let Some(view) = self.files.views.get_mut(path) else {
             return;
         };
@@ -1144,10 +1147,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .min_w(0.0)
         .h_full()
         .children(notice)
-        .child(body)
-        // T3 puts line comments under their lines; Ochre's editor is one field, so they sit
-        // under the file.
-        .children(crate::review_ui::file_cards(state, path, kit));
+        .child(body);
     // T3's explorer pane: 256 px to the right of the file.
     let main = row()
         .w_full()
@@ -1175,8 +1175,10 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
 /// A line's number: pressing it opens a comment on the line (Shift stretches the open one),
 /// as T3's line selection does; lines a draft covers are marked.
 fn line_number(state: &AppState, path: &str, n: usize, current: bool, kit: &Kit) -> El {
-    let marked = crate::review_ui::file_line_marked(state, path, n);
-    let p = path.to_owned();
+    let marked =
+        crate::file_comments::marked_lines(state, path).is_some_and(|(a, b)| (a..=b).contains(&n));
+    let (p, drag_path) = (path.to_owned(), path.to_owned());
+    let line_h = kit.ty.mono.line_px();
     row()
         .key(format!("line-number-{n}"))
         .role("button")
@@ -1191,6 +1193,11 @@ fn line_number(state: &AppState, path: &str, n: usize, current: bool, kit: &Kit)
             Color::TRANSPARENT
         })
         .on_press_tx(move |state: &mut AppState, tx: &mut Tx| state.begin_file_comment(&p, n, tx))
+        .on_drag(
+            move |state: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
+                state.line_drag(&drag_path, n, drag, line_h, tx)
+            },
+        )
         .child(
             text(n.to_string())
                 .font(kit.ty.mono)
@@ -1207,6 +1214,19 @@ fn editor(state: &AppState, path: &str, view: &FileView, kit: &Kit) -> El {
     let Some(edit) = &view.editor else {
         return el();
     };
+    if let Some(parts) = &view.parts {
+        return col().w_full().grow(1.0).shrink().min_h(0.0).child(
+            crate::file_comments::parts_view(
+                state,
+                path,
+                parts,
+                view.wrap,
+                view.reveal,
+                kit,
+                |n, current| line_number(state, path, n, current, kit),
+            ),
+        );
+    }
     let lines = edit.text.split('\n').count().max(1);
     let mono = kit.ty.mono;
     let digits = lines.to_string().len().max(3) as f32;
@@ -1223,6 +1243,9 @@ fn editor(state: &AppState, path: &str, view: &FileView, kit: &Kit) -> El {
         .focusable(true)
         .color(kit.c.text_base)
         .spans(spans)
+        .line_fills(crate::file_comments::mark_fills(
+            state, path, &edit.text, 1, kit,
+        ))
         .grow(1.0)
         .min_w(0.0)
         .on_edit(move |state: &mut AppState| {
@@ -1331,7 +1354,7 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0);
-                row()
+                let row = row()
                     .w_full()
                     .fill(if reveal == Some(i + 1) {
                         mark
@@ -1345,7 +1368,14 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
                         false,
                         &number_kit,
                     )))
-                    .child(if wrap { line.wrap() } else { line.nowrap() })
+                    .child(if wrap { line.wrap() } else { line.nowrap() });
+                let cards =
+                    crate::review_ui::file_line_cards(state, &number_path, i + 1, &number_kit);
+                if cards.is_empty() {
+                    row
+                } else {
+                    col().w_full().child(row).children(cards)
+                }
             },
         );
     let viewport = col()

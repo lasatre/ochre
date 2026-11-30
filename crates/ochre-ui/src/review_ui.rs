@@ -33,10 +33,10 @@ pub(crate) struct ReviewDraft {
 
 /// The annotation id of the open draft.
 const DRAFT: &str = "draft";
-const INPUT: &str = "review-draft-input";
+pub(crate) const INPUT: &str = "review-draft-input";
 
 /// T3's comment ids: `file-comment-<ms>-<n>`.
-fn next_id(kind: &str) -> String {
+pub(crate) fn next_id(kind: &str) -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{kind}-comment-{}-{n}", crate::view::now_millis())
@@ -80,30 +80,13 @@ impl AppState {
         tx.focus_when_shown(INPUT, false);
     }
 
-    /// A press on a file line's number: a draft for that line, or with Shift the open draft
-    /// stretched to it (T3 opens the draft as the selection ends).
+    /// A press on a file line's number: a draft on that line (T3 opens it as the selection
+    /// ends). Off while the file has a draft open, as T3's line selection is.
     pub(crate) fn begin_file_comment(&mut self, path: &str, line: usize, tx: &mut Tx) {
-        let shift = tx.mods().shift;
-        let text = match &mut self.review_draft {
-            Some(ReviewDraft {
-                target: DraftTarget::File { path: p, focus, .. },
-                ..
-            }) if shift && p == path => {
-                *focus = line;
-                return;
-            }
-            Some(d) => std::mem::take(&mut d.edit),
-            None => TextEdit::default(),
-        };
-        self.review_draft = Some(ReviewDraft {
-            target: DraftTarget::File {
-                path: path.to_owned(),
-                anchor: line,
-                focus: line,
-            },
-            edit: text,
-        });
-        tx.focus_when_shown(INPUT, false);
+        if self.file_draft_open(path) {
+            return;
+        }
+        self.open_file_draft(path, line, line, tx);
     }
 
     pub(crate) fn cancel_review_draft(&mut self) {
@@ -233,7 +216,7 @@ impl AppState {
     }
 
     /// "Cite": the selected text goes into the composer as T3's assistant quote.
-    fn cite_selection(&mut self, tx: &mut Tx) {
+    fn cite_selection(&mut self, at: (f32, f32), tx: &mut Tx) {
         let (Some((message_id, false)), Some(thread)) = (self.cite_source.take(), &self.thread)
         else {
             return;
@@ -242,14 +225,132 @@ impl AppState {
         let Some(selection) = tx.text_selection() else {
             return;
         };
-        let (shown, raw) = shown_selection(selection);
+        let source = thread.items.iter().find_map(|i| match &i.kind {
+            ochre_core::ItemKind::AssistantText { text } if i.id.to_string() == message_id => {
+                Some(text.clone())
+            }
+            _ => None,
+        });
+        let (shown, raw) = source
+            .and_then(|source| in_message(&source, selection))
+            .unwrap_or_else(|| shown_selection(selection));
         let Some(citation) = Citation::new(&thread_id, &message_id, &shown, raw) else {
             return;
         };
         tx.clear_text_selection();
         let label = citation.label();
-        self.add_chip(citation.link(), &label, true, tx);
+        let link = citation.link();
+        self.add_chip(link.clone(), &label, true, tx);
+        // T3 opens the comment editor under the cited text.
+        self.open_cite_editor(link, at, true, tx);
     }
+
+    fn open_cite_editor(&mut self, link: String, at: (f32, f32), below: bool, tx: &mut Tx) {
+        let comment = Citation::parse(&link)
+            .and_then(|c| c.comment)
+            .unwrap_or_default();
+        let mut edit = TextEdit::default();
+        edit.replace_text(&comment);
+        let end = edit.text.len();
+        edit.set_caret(end);
+        self.cite_editor = Some(CiteEditor {
+            link,
+            edit,
+            at,
+            below,
+        });
+        tx.focus_when_shown(CITE_INPUT, false);
+    }
+
+    /// A press on a composer chip: a quote shows where it came from and opens T3's comment
+    /// editor over the chip (T3's chip links to the source and has a pencil for the editor).
+    pub(crate) fn press_chip(&mut self, id: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        let Some(citation) = Citation::parse(id) else {
+            return false;
+        };
+        if self
+            .thread
+            .as_ref()
+            .is_some_and(|t| t.summary.thread.id.to_string() == citation.thread_id)
+        {
+            tx.scroll_into_view(citation.message_id.clone());
+        }
+        self.open_cite_editor(id.to_owned(), (press.x, press.y - 8.0), false, tx);
+        true
+    }
+
+    /// Save: the chip carries the comment (an empty one removes it), as T3's
+    /// `withAssistantCitationComment`.
+    pub(crate) fn save_cite_comment(&mut self, send: bool, tx: &mut Tx) {
+        let Some(editor) = &self.cite_editor else {
+            return;
+        };
+        let comment = editor.edit.text.trim().to_owned();
+        if comment.encode_utf16().count() > MAX_CITATION_LENGTH {
+            return;
+        }
+        let link = editor.link.clone();
+        self.cite_editor = None;
+        let range = self
+            .composer
+            .pills()
+            .find_map(|(r, id)| (id == link).then_some(r));
+        if let (Some(range), Some(mut citation)) = (range, Citation::parse(&link)) {
+            citation.comment = (!comment.is_empty()).then_some(comment);
+            let caret = self.composer.focus;
+            self.composer
+                .replace_with_pill(range, citation.link(), &citation.label());
+            let end = self.composer.text.len();
+            self.composer.set_caret(caret.min(end));
+            self.composer_changed();
+        }
+        if send {
+            self.send_composer();
+        } else {
+            tx.focus("composer", false);
+        }
+    }
+
+    /// A press outside the editor: T3 keeps a changed comment, unless it is too long.
+    fn dismiss_cite_editor(&mut self, tx: &mut Tx) {
+        let Some(editor) = &self.cite_editor else {
+            return;
+        };
+        let saved = Citation::parse(&editor.link)
+            .and_then(|c| c.comment)
+            .unwrap_or_default();
+        let draft = editor.edit.text.clone();
+        if draft.trim() == saved.trim() {
+            self.cite_editor = None;
+        } else if draft.encode_utf16().count() <= MAX_CITATION_LENGTH {
+            self.save_cite_comment(false, tx);
+        }
+    }
+}
+
+/// The message's shown text (its rendered blocks, as T3 reads the message's DOM text) and
+/// where the selection sits in it, so the quote's offsets and context are the message's.
+fn in_message(
+    source: &str,
+    selection: &rune::TextSelection,
+) -> Option<(String, std::ops::Range<usize>)> {
+    let rendered = rune_kit::markdown::Rendered::new(source);
+    let blocks: Vec<&str> = rendered.texts().collect();
+    let shown = blocks.join("\n");
+    let quote = selection.text();
+    let first = selection.texts().iter().find(|t| t.is_selected())?;
+    let mut offset = 0;
+    let mut start = None;
+    for block in &blocks {
+        if block.len() == first.len() && block.get(first.range()) == Some(first.text()) {
+            start = Some(offset + first.range().start);
+            break;
+        }
+        offset += block.len() + 1;
+    }
+    let start = start.or_else(|| shown.find(quote))?;
+    let end = start + quote.len();
+    (shown.get(start..end) == Some(quote)).then_some((shown, start..end))
 }
 
 /// The selection's texts joined as copying joins them, and the selected byte range in that.
@@ -419,55 +520,16 @@ fn draft_card(state: &AppState, kit: &Kit) -> El {
         )
 }
 
-/// A file's open draft and saved comments, under its lines.
-pub(crate) fn file_cards(state: &AppState, path: &str, kit: &Kit) -> Option<El> {
-    let draft = matches!(
-        &state.review_draft,
-        Some(ReviewDraft { target: DraftTarget::File { path: p, .. }, .. }) if p == path
-    );
-    let saved: Vec<ReviewComment> = state
+/// The cards under file line `line`: its saved comments, then the open draft ending there.
+pub(crate) fn file_line_cards(state: &AppState, path: &str, line: usize, kit: &Kit) -> Vec<El> {
+    let mut cards: Vec<El> = state
         .composer_reviews()
         .into_iter()
-        .filter(|c| c.section_title == "File comment" && c.file_path == path)
+        .filter(|c| {
+            c.section_title == "File comment" && c.file_path == path && c.file_lines().1 == line
+        })
+        .map(|c| card(state, &c.context_id, kit))
         .collect();
-    if !draft && saved.is_empty() {
-        return None;
-    }
-    let mut list = col()
-        .key("file-comments")
-        .w_full()
-        .max_h(320.0)
-        .shrink()
-        .scroll(rune::ScrollSpec::default())
-        .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted);
-    for comment in &saved {
-        let (a, b) = comment.file_lines();
-        let lines = if a == b {
-            format!("L{a}")
-        } else {
-            format!("L{a} to L{b}")
-        };
-        list = list.child(
-            col()
-                .w_full()
-                .child(
-                    text(lines)
-                        .font(kit.ty.small)
-                        .color(kit.c.text_faint)
-                        .px(12.0)
-                        .pt(6.0),
-                )
-                .child(card(state, &comment.context_id, kit)),
-        );
-    }
-    if draft {
-        list = list.child(draft_card(state, kit));
-    }
-    Some(list)
-}
-
-/// Whether file line `n` is in the open draft's lines or a saved comment's.
-pub(crate) fn file_line_marked(state: &AppState, path: &str, n: usize) -> bool {
     if let Some(ReviewDraft {
         target:
             DraftTarget::File {
@@ -478,11 +540,14 @@ pub(crate) fn file_line_marked(state: &AppState, path: &str, n: usize) -> bool {
         ..
     }) = &state.review_draft
         && p == path
-        && ((*anchor).min(*focus)..=(*anchor).max(*focus)).contains(&n)
+        && (*anchor).max(*focus) == line
     {
-        return true;
+        cards.push(draft_card(state, kit));
     }
-    false
+    if cards.is_empty() {
+        return cards;
+    }
+    vec![col().w_full().py(4.0).children(cards)]
 }
 
 /// T3's "Cite" over a finished selection in an assistant message, by the selection's end.
@@ -494,6 +559,7 @@ pub(crate) fn cite_button(
 ) -> Option<El> {
     let (_, too_long) = state.cite_source.as_ref()?;
     let last = rects.last()?;
+    let end_at = (last[0] + last[2], last[1] + last[3]);
     let (w, h) = (if *too_long { 140.0 } else { 64.0 }, 28.0);
     let x = (last[0] + last[2] - w / 2.0).clamp(8.0, (window.0 - w - 8.0).max(8.0));
     let y = (last[1] + last[3] + 6.0).clamp(8.0, (window.1 - h - 8.0).max(8.0));
@@ -514,9 +580,143 @@ pub(crate) fn cite_button(
                     .variant(ButtonVariant::Outline)
                     .help(help)
                     .disabled(*too_long)
-                    .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.cite_selection(tx))
+                    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.cite_selection(end_at, tx)
+                    })
                     .build(kit)
                     .key("cite-selection"),
             ),
     )
+}
+
+const CITE_INPUT: &str = "cite-comment-input";
+
+/// T3's citation comment editor, open over a quote chip or under the cited text.
+pub(crate) struct CiteEditor {
+    /// The chip's id as it stands.
+    pub(crate) link: String,
+    pub(crate) edit: TextEdit,
+    /// The window point it hangs from, and whether it opens below that point.
+    pub(crate) at: (f32, f32),
+    pub(crate) below: bool,
+}
+
+/// `AssistantCitationCommentEditor.tsx`: "Add an optional comment...", Enter saves,
+/// Ctrl+Enter saves and sends, Shift+Enter breaks the line, Escape cancels.
+pub(crate) fn cite_editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(editor) = &state.cite_editor else {
+        return;
+    };
+    let too_long = editor.edit.text.encode_utf16().count() > MAX_CITATION_LENGTH;
+    let editing = Citation::parse(&editor.link).is_some_and(|c| c.comment.is_some());
+    let body = col()
+        .key("cite-editor")
+        .role("dialog")
+        .label(if editing {
+            "Edit citation comment"
+        } else {
+            "Add comment to citation"
+        })
+        .w(320.0)
+        .padding(8.0)
+        .gap(8.0)
+        .child(
+            TextArea::new(&editor.edit)
+                .label("Comment on selected text")
+                .description(
+                    "Enter to save the citation comment; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",
+                )
+                .placeholder("Add an optional comment...")
+                .plain()
+                .width(None)
+                .auto_grow(2, 8)
+                .invalid(too_long)
+                .on_edit(|state: &mut AppState| {
+                    &mut state
+                        .cite_editor
+                        .get_or_insert_with(|| CiteEditor {
+                            link: String::new(),
+                            edit: TextEdit::default(),
+                            at: (0.0, 0.0),
+                            below: false,
+                        })
+                        .edit
+                })
+                .on_key(|state: &mut AppState, event, tx: &mut Tx| match event.key {
+                    Key::Escape => {
+                        state.cite_editor = None;
+                        tx.focus("composer", false);
+                        true
+                    }
+                    Key::Enter if !event.mods.shift => {
+                        state.save_cite_comment(event.mods.ctrl || event.mods.cmd, tx);
+                        true
+                    }
+                    _ => false,
+                })
+                .build(kit)
+                .key(CITE_INPUT),
+        )
+        .children(too_long.then(|| {
+            text(format!(
+                "Comments can contain up to {} characters.",
+                "8,000"
+            ))
+            .key("cite-comment-error")
+            .role("status")
+            .font(kit.ty.small)
+            .color(kit.c.danger.fg)
+        }))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                            state.cite_editor = None;
+                            tx.focus("composer", false);
+                        })
+                        .build(kit)
+                        .key("cite-comment-cancel"),
+                )
+                .child(
+                    Button::new(if too_long { "Shorten comment" } else { "Save" })
+                        .control_size(ControlSize::Regular)
+                        .disabled(too_long)
+                        .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                            state.save_cite_comment(false, tx)
+                        })
+                        .build(kit)
+                        .key("cite-comment-save"),
+                ),
+        );
+    overlays.push(
+        el().key("cite-editor-dismiss")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.dismiss_cite_editor(tx))
+            .a11y_hidden(),
+    );
+    overlays.push(
+        el().key("cite-editor-anchor")
+            .absolute(editor.at.0, editor.at.1)
+            .size(1.0, 1.0)
+            .a11y_hidden(),
+    );
+    overlays.push(rune_kit::popover::anchored(
+        kit,
+        rune_kit::popover::raised(kit, body, kit.radius.lg),
+        "cite-editor-anchor",
+        if editor.below {
+            rune_kit::Placement::BottomEnd
+        } else {
+            rune_kit::Placement::TopEnd
+        },
+        6.0,
+    ));
 }

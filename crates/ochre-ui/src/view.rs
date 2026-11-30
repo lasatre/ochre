@@ -67,6 +67,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .map_or((f32::MAX, f32::MAX), |r| (r[2], r[3]));
         overlays.extend(crate::review_ui::cite_button(state, &rects, window, &kit));
     }
+    crate::review_ui::cite_editor(state, &kit, &mut overlays);
     crate::attachments::lightbox(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
     rune_kit::root(root, overlays)
@@ -1883,6 +1884,9 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .disabled(state.launching)
         .on_edit(|state: &mut AppState| &mut state.composer)
         .pill_icon(crate::commands::chip_icon)
+        .on_pill_press(|state: &mut AppState, id, press, tx: &mut Tx| {
+            state.press_chip(id, press, tx)
+        })
         .on_change(|state: &mut AppState, _| state.composer_changed())
         .on_input_paste(|state: &mut AppState, content, _| state.composer_paste(content))
         .on_key(|state: &mut AppState, event, tx| {

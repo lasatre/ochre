@@ -613,28 +613,6 @@ impl Selection {
     }
 }
 
-/// T3's terminal context label: "Terminal 1 line 3", "Terminal 1 lines 3-5".
-pub(crate) fn context_label(terminal: &str, line_start: usize, line_end: usize) -> String {
-    if line_start == line_end {
-        format!("{terminal} line {line_start}")
-    } else {
-        format!("{terminal} lines {line_start}-{line_end}")
-    }
-}
-
-/// T3's terminal context block for a prompt (`<terminal_context>`, its legacy wire form; T3's
-/// composer shows it as a chip, which Ochre's composer gets with roadmap item 2.6).
-pub(crate) fn context_block(label: &str, text: &str) -> String {
-    let body = text
-        .replace("\r\n", "\n")
-        .trim_matches('\n')
-        .lines()
-        .map(|line| format!("  {line}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("<terminal_context>\n- {label}:\n{body}\n</terminal_context>")
-}
-
 impl AppState {
     /// Drag to select in a pane (`x`, `y` in the grid's own points).
     pub(crate) fn drag_select(
@@ -769,19 +747,17 @@ impl AppState {
         if text.trim().is_empty() {
             return;
         }
-        // T3's terminal context chip ("Terminal 1 lines 3-5"), sent as its context block.
-        let chip = context_label(&label(terminal_id), start, end);
-        let block = context_block(&chip, &text);
-        let end_at = self.composer.text.len();
-        self.composer.set_caret(end_at);
-        if !self.composer.text.is_empty() && !self.composer.text.ends_with([' ', '\n']) {
-            self.composer.insert(" ");
-        }
-        self.composer.insert_pill(block, &chip);
-        self.composer.insert(" ");
-        self.composer_changed();
+        // T3's terminal context chip ("Terminal 1 lines 3-5"), sent as a `terminal` entry of
+        // its context envelope.
+        let context = crate::review::TerminalContext::new(
+            &uuid::Uuid::new_v4().to_string(),
+            &label(terminal_id),
+            start,
+            end,
+            &text,
+        );
         self.terminal_panes.selections.remove(terminal_id);
-        tx.focus("composer", false);
+        self.add_chip(context.element(), &context.label(), false, tx);
     }
 }
 
@@ -799,15 +775,5 @@ mod selection_tests {
         assert_eq!(s.columns(1, 80), Some((0, 80)));
         assert_eq!(s.columns(2, 80), Some((0, 6)));
         assert_eq!(s.columns(3, 80), None);
-    }
-
-    #[test]
-    fn context_follows_t3() {
-        assert_eq!(context_label("Terminal 1", 3, 3), "Terminal 1 line 3");
-        assert_eq!(context_label("Terminal 1", 3, 5), "Terminal 1 lines 3-5");
-        assert_eq!(
-            context_block("Terminal 1 lines 3-4", "\nls\r\nfile.txt\n"),
-            "<terminal_context>\n- Terminal 1 lines 3-4:\n  ls\n  file.txt\n</terminal_context>"
-        );
     }
 }
