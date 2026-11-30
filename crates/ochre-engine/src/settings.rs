@@ -45,9 +45,10 @@ pub struct SourceControl {
     pub custom_instructions: String,
     /// Use the repository's pull request template when it has one.
     pub follow_templates: bool,
-    /// The Claude model for commit messages, pull request text and branch names; the text
-    /// generation model (Haiku) when `None`.
+    /// The model for commit messages, pull request text and branch names, and the agent that
+    /// runs it; the text generation model (Claude's Haiku) when `None`.
     pub writer_model: Option<String>,
+    pub writer_provider: ProviderKind,
     /// How often the remote branch status refreshes in the background; 0 turns it off.
     pub fetch_interval_secs: u64,
 }
@@ -59,6 +60,7 @@ impl Default for SourceControl {
             custom_instructions: String::new(),
             follow_templates: true,
             writer_model: None,
+            writer_provider: ProviderKind::ClaudeCode,
             fetch_interval_secs: 30,
         }
     }

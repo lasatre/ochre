@@ -222,6 +222,106 @@ impl Gh {
     }
 }
 
+/// One check on a pull request's head (T3's `PullRequestCheck.status`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckStatus {
+    Success,
+    Failure,
+    Cancelled,
+    Pending,
+    ActionRequired,
+    Skipped,
+    Neutral,
+}
+
+/// What T3's pull request hover card shows beyond the row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrDetail {
+    pub additions: u64,
+    pub deletions: u64,
+    pub changed_files: u64,
+    pub conflicting: bool,
+    /// Each file's counts, for the breakdown by kind.
+    pub files: Vec<(String, u64, u64)>,
+    pub checks: Vec<CheckStatus>,
+}
+
+fn check_run_status(v: &Value) -> CheckStatus {
+    if v["status"].as_str() != Some("completed") {
+        return CheckStatus::Pending;
+    }
+    match v["conclusion"].as_str() {
+        Some("success") => CheckStatus::Success,
+        Some("failure" | "timed_out" | "startup_failure") => CheckStatus::Failure,
+        Some("cancelled") => CheckStatus::Cancelled,
+        Some("action_required") => CheckStatus::ActionRequired,
+        Some("skipped") => CheckStatus::Skipped,
+        _ => CheckStatus::Neutral,
+    }
+}
+
+impl Gh {
+    /// The pull request's counts, files, conflict state and checks (T3's pull request detail
+    /// and change breakdown).
+    pub fn pr_detail(&self, host: &str, repo: &str, number: u64) -> Result<PrDetail, String> {
+        let pr = self.api(host, &[&format!("repos/{repo}/pulls/{number}")])?;
+        let mut detail = PrDetail {
+            additions: pr["additions"].as_u64().unwrap_or(0),
+            deletions: pr["deletions"].as_u64().unwrap_or(0),
+            changed_files: pr["changed_files"].as_u64().unwrap_or(0),
+            conflicting: pr["mergeable_state"].as_str() == Some("dirty"),
+            ..Default::default()
+        };
+        for page in 1..=30 {
+            let path = format!("repos/{repo}/pulls/{number}/files?per_page=100&page={page}");
+            let files = self.api(host, &[&path])?;
+            let Some(list) = files.as_array() else { break };
+            for f in list {
+                detail.files.push((
+                    f["filename"].as_str().unwrap_or_default().to_owned(),
+                    f["additions"].as_u64().unwrap_or(0),
+                    f["deletions"].as_u64().unwrap_or(0),
+                ));
+            }
+            if list.len() < 100 {
+                break;
+            }
+        }
+        if let Some(sha) = pr["head"]["sha"].as_str() {
+            let runs = self.api(
+                host,
+                &[&format!(
+                    "repos/{repo}/commits/{sha}/check-runs?per_page=100"
+                )],
+            );
+            if let Ok(runs) = runs {
+                detail.checks.extend(
+                    runs["check_runs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(check_run_status),
+                );
+            }
+            if let Ok(status) = self.api(host, &[&format!("repos/{repo}/commits/{sha}/status")]) {
+                detail
+                    .checks
+                    .extend(
+                        status["statuses"].as_array().into_iter().flatten().map(
+                            |s| match s["state"].as_str() {
+                                Some("success") => CheckStatus::Success,
+                                Some("failure" | "error") => CheckStatus::Failure,
+                                _ => CheckStatus::Pending,
+                            },
+                        ),
+                    );
+            }
+        }
+        Ok(detail)
+    }
+}
+
 /// A repository T3's publish flow created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewRepository {

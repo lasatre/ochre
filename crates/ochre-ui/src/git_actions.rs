@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use ochre_engine::github::{PrState, PullRequest};
+use ochre_engine::github::{CheckStatus, PrDetail, PrState, PullRequest};
 use ochre_engine::source_control::{
     ActionError, ActionProgress, ActionResult, Cta, StackedAction, StackedRequest, VcsStatus,
 };
@@ -513,6 +513,16 @@ pub(crate) struct GitPanel {
     pub(crate) confirm: Option<Confirm>,
     pub(crate) publish: Option<Publish>,
     pub(crate) initializing: bool,
+    /// The row whose card shows while the pointer is over it (T3's tooltips).
+    pub(crate) hover: Option<HoverOn>,
+    /// The pull request detail the PR card shows, by number.
+    pub(crate) pr_detail: Option<(u64, Option<PrDetail>)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HoverOn {
+    Pr,
+    Changes,
 }
 
 /// A toast in the top-right stack (T3's sonner toasts).
@@ -653,6 +663,56 @@ impl AppState {
             let status = ochre.vcs_status(cwd.clone(), true).await;
             Incoming::FolderPr { cwd, pr: status.pr }
         });
+    }
+
+    /// The pointer entered or left the PR or Changes row: its card shows while it is over it,
+    /// and the PR card loads the pull request's detail once (T3 reads it on hover).
+    pub(crate) fn git_hover(&mut self, on: HoverOn, over: bool) {
+        if !over {
+            if self.git.hover == Some(on) {
+                self.git.hover = None;
+            }
+            return;
+        }
+        self.git.hover = Some(on);
+        if on != HoverOn::Pr {
+            return;
+        }
+        let (Some(cwd), Some(number)) = (
+            self.git_folder(),
+            self.git
+                .status
+                .as_ref()
+                .and_then(|s| s.pr.as_ref())
+                .map(|p| p.number),
+        ) else {
+            return;
+        };
+        if self
+            .git
+            .pr_detail
+            .as_ref()
+            .is_some_and(|(n, _)| *n == number)
+        {
+            return;
+        }
+        self.git.pr_detail = Some((number, None));
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let detail = ochre.pr_detail(cwd, number).await.ok();
+            Incoming::PrDetail { number, detail }
+        });
+    }
+
+    pub(crate) fn pr_detail_loaded(&mut self, number: u64, detail: Option<PrDetail>) {
+        if self
+            .git
+            .pr_detail
+            .as_ref()
+            .is_some_and(|(n, _)| *n == number)
+        {
+            self.git.pr_detail = Some((number, detail));
+        }
     }
 
     fn busy(&self) -> bool {
@@ -1089,16 +1149,11 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
                     state_word(pr),
                     pr.title
                 ))
-                .help(format!(
-                    "{}  #{}\n{}\n{} ← {}",
-                    pr.title,
-                    pr.number,
-                    state_word(pr),
-                    pr.base_ref,
-                    pr.head_ref
-                ))
                 .focusable(true)
                 .hover(hover)
+                .on_hover_change(|state: &mut AppState, over, _tx: &mut Tx| {
+                    state.git_hover(HoverOn::Pr, over)
+                })
                 .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 })
@@ -1119,50 +1174,16 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
             Some(b) => format!("vs {b}"),
             None => "Uncommitted".into(),
         };
-        let mut breakdown = String::new();
-        let mut totals: Vec<(&str, u64, u64)> = ["code", "tests", "mocks", "generated", "docs"]
-            .iter()
-            .map(|k| (*k, 0, 0))
-            .collect();
-        for f in &changes.files {
-            let k = classify(&f.path);
-            if let Some(t) = totals.iter_mut().find(|t| t.0 == k) {
-                t.1 += f.insertions;
-                t.2 += f.deletions;
-            }
-        }
-        for (k, a, d) in &totals {
-            if a + d > 0 {
-                let label = match *k {
-                    "code" => "Code",
-                    "tests" => "Tests",
-                    "mocks" => "Mocks",
-                    "generated" => "Generated",
-                    _ => "Docs",
-                };
-                breakdown.push_str(&format!("{label:<10} +{:<6} -{}\n", count(*a), count(*d)));
-            }
-        }
-        if changes.insertions + changes.deletions > 0 {
-            breakdown.push_str(&format!(
-                "{:<10} +{:<6} -{}",
-                "Total",
-                count(changes.insertions),
-                count(changes.deletions)
-            ));
-        }
         let colored = |n: u64, c: Color| if n > 0 { c } else { kit.c.text_muted };
         rows = rows.child(
             panel_row("git-changes")
                 .role("button")
                 .label(format!("Changes {base}"))
-                .help(if breakdown.is_empty() {
-                    base.clone()
-                } else {
-                    breakdown
-                })
                 .focusable(true)
                 .hover(hover)
+                .on_hover_change(|state: &mut AppState, over, _tx: &mut Tx| {
+                    state.git_hover(HoverOn::Changes, over)
+                })
                 .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_diff_panel(tx))
                 .child(glyph(&icons::FILE_DIFF, 16.0, kit.c.text_muted))
                 .child(
@@ -1465,10 +1486,289 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             4.0,
         ));
     }
+    hover_cards(state, kit, overlays);
     commit_dialog(state, kit, overlays);
     confirm_dialog(state, kit, overlays);
     publish_dialog(state, kit, overlays);
     toasts(state, kit, overlays);
+}
+
+/// T3's `ChangeBreakdownGrid`: a row per kind of changed file with lines added and removed,
+/// then a rule and the total when given.
+fn breakdown_grid<'a>(
+    files: impl Iterator<Item = (&'a str, u64, u64)>,
+    total: Option<(u64, u64)>,
+    kit: &Kit,
+) -> El {
+    let mut sums: Vec<(&str, &str, u64, u64)> = [
+        ("code", "Code"),
+        ("tests", "Tests"),
+        ("mocks", "Mocks"),
+        ("generated", "Generated"),
+        ("docs", "Docs"),
+    ]
+    .iter()
+    .map(|(k, l)| (*k, *l, 0, 0))
+    .collect();
+    for (path, a, d) in files {
+        let kind = classify(path);
+        if let Some(s) = sums.iter_mut().find(|s| s.0 == kind) {
+            s.2 += a;
+            s.3 += d;
+        }
+    }
+    let line = |label: &str, a: u64, d: u64| {
+        row()
+            .gap(16.0)
+            .center_y()
+            .child(
+                text(label.to_owned())
+                    .font(kit.ty.small)
+                    .color(kit.c.text_base.alpha(0.75))
+                    .w(72.0),
+            )
+            .child(
+                row().w(56.0).justify_end().child(
+                    text(format!("+{}", count(a)))
+                        .font(kit.ty.mono)
+                        .color(kit.c.success.fg),
+                ),
+            )
+            .child(
+                row().w(56.0).justify_end().child(
+                    text(format!("-{}", count(d)))
+                        .font(kit.ty.mono)
+                        .color(kit.c.danger.fg),
+                ),
+            )
+    };
+    let mut grid = col().gap(4.0).py(2.0);
+    for (_, label, a, d) in &sums {
+        if a + d > 0 {
+            grid = grid.child(line(label, *a, *d));
+        }
+    }
+    if let Some((a, d)) = total {
+        grid = grid
+            .child(el().w(232.0).h(1.0).fill(kit.c.border_muted))
+            .child(line("Total", a, d));
+    }
+    grid
+}
+
+/// The PR row's card (T3's pull request tooltip) and the Changes row's breakdown, while hovered.
+fn hover_cards(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(on) = state.git.hover else {
+        return;
+    };
+    let Some(st) = state.git.status.as_ref() else {
+        return;
+    };
+    let muted = kit.c.text_base.alpha(0.75);
+    let (body, anchor, placement) = match on {
+        HoverOn::Changes => {
+            let Some(c) = st
+                .changes
+                .as_ref()
+                .filter(|c| c.insertions + c.deletions > 0)
+            else {
+                return;
+            };
+            (
+                breakdown_grid(
+                    c.files
+                        .iter()
+                        .map(|f| (f.path.as_str(), f.insertions, f.deletions)),
+                    Some((c.insertions, c.deletions)),
+                    kit,
+                )
+                .padding(8.0),
+                "git-changes",
+                Placement::BottomStart,
+            )
+        }
+        HoverOn::Pr => {
+            let Some(pr) = st.pr.as_ref() else {
+                return;
+            };
+            let detail = state
+                .git
+                .pr_detail
+                .as_ref()
+                .filter(|(n, _)| *n == pr.number)
+                .and_then(|(_, d)| d.as_ref());
+            let (icon, color) = pr_icon(pr);
+            let line = |i: &'static Icon, c: Color, t: String| {
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(glyph(i, 12.0, c))
+                    .child(
+                        text(t)
+                            .font(kit.ty.small)
+                            .color(muted)
+                            .truncate()
+                            .shrink()
+                            .min_w(0.0),
+                    )
+            };
+            let mut card = col()
+                .w(300.0)
+                .px(4.0)
+                .py(8.0)
+                .gap(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(
+                            text(pr.title.clone())
+                                .font(kit.ty.small_medium)
+                                .color(kit.c.text_base)
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                        .child(
+                            text(format!("#{}", pr.number))
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                        ),
+                )
+                .child(line(icon, color, state_word(pr).into()))
+                .child(line(
+                    &icons::GIT_BRANCH,
+                    kit.c.text_muted,
+                    format!("{} ← {}", pr.base_ref, pr.head_ref),
+                ));
+            if let Some(d) = detail {
+                if pr.state == PrState::Open && !d.checks.is_empty() {
+                    let (i, c) = match checks_state(&d.checks) {
+                        "failing" => (&icons::CLOSE, kit.c.danger.fg),
+                        "pending" => (&icons::CLOCK, kit.c.warning.fg),
+                        _ => (&icons::CHECK, kit.c.success.fg),
+                    };
+                    card = card.child(line(i, c, describe_checks(&d.checks)));
+                }
+                if pr.is_draft && d.conflicting {
+                    card = card.child(
+                        row()
+                            .gap(8.0)
+                            .child(glyph(&icons::ALERT, 12.0, kit.c.danger.fg))
+                            .child(
+                                text(format!("Merge conflicts with {}", pr.base_ref))
+                                    .font(kit.ty.small)
+                                    .color(kit.c.danger.fg)
+                                    .wrap(),
+                            ),
+                    );
+                }
+                card = card.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(glyph(&icons::FILE_DIFF, 12.0, kit.c.text_muted))
+                        .child(
+                            text(format!(
+                                "{} {}",
+                                count(d.changed_files),
+                                if d.changed_files == 1 {
+                                    "file"
+                                } else {
+                                    "files"
+                                }
+                            ))
+                            .font(kit.ty.small)
+                            .color(muted),
+                        )
+                        .child(
+                            text(format!("+{}", count(d.additions)))
+                                .font(kit.ty.mono)
+                                .color(kit.c.success.fg),
+                        )
+                        .child(
+                            text(format!("-{}", count(d.deletions)))
+                                .font(kit.ty.mono)
+                                .color(kit.c.danger.fg),
+                        ),
+                );
+                if d.additions + d.deletions > 0 && !d.files.is_empty() {
+                    card = card.child(row().pl(20.0).child(breakdown_grid(
+                        d.files.iter().map(|(p, a, r)| (p.as_str(), *a, *r)),
+                        None,
+                        kit,
+                    )));
+                }
+            }
+
+            (card, "git-pr", Placement::TopStart)
+        }
+    };
+    overlays.push(popover::anchored(
+        kit,
+        popover::raised(
+            kit,
+            body.key("git-hover-card").role("tooltip"),
+            kit.radius.lg,
+        ),
+        anchor,
+        placement,
+        4.0,
+    ));
+}
+
+/// T3's `classifyPullRequestChecks`.
+fn checks_state(checks: &[CheckStatus]) -> &'static str {
+    if checks
+        .iter()
+        .any(|c| matches!(c, CheckStatus::Failure | CheckStatus::Cancelled))
+    {
+        "failing"
+    } else if checks
+        .iter()
+        .any(|c| matches!(c, CheckStatus::Pending | CheckStatus::ActionRequired))
+    {
+        "pending"
+    } else {
+        "passing"
+    }
+}
+
+/// T3's `describePullRequestChecks`.
+pub(crate) fn describe_checks(checks: &[CheckStatus]) -> String {
+    if checks.is_empty() {
+        return "No checks reported".into();
+    }
+    let total = checks.len();
+    let n = |f: &dyn Fn(&CheckStatus) -> bool| checks.iter().filter(|c| f(c)).count();
+    let failed = n(&|c| matches!(c, CheckStatus::Failure | CheckStatus::Cancelled));
+    let pending = n(&|c| *c == CheckStatus::Pending);
+    let action = n(&|c| *c == CheckStatus::ActionRequired);
+    let passed = n(&|c| *c == CheckStatus::Success);
+    let mut parts = Vec::new();
+    if pending > 0 {
+        parts.push(format!("{pending} of {total} running"));
+    }
+    if action > 0 {
+        parts.push(format!("{action} of {total} awaiting action"));
+    }
+    if failed > 0 {
+        parts.push(if parts.is_empty() {
+            format!("{failed} of {total} failing")
+        } else {
+            format!("{failed} failed")
+        });
+    }
+    if parts.is_empty() {
+        return if passed == total {
+            "All checks passed".into()
+        } else {
+            format!("{passed} of {total} passing")
+        };
+    }
+    parts.join(" · ")
 }
 
 fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
@@ -2294,6 +2594,20 @@ mod tests {
             (title.as_str(), cont.as_str()),
             ("Commit & push to default ref?", "Commit & push to main")
         );
+    }
+
+    #[test]
+    fn checks_are_described_like_t3() {
+        use CheckStatus::*;
+        assert_eq!(describe_checks(&[]), "No checks reported");
+        assert_eq!(describe_checks(&[Success, Success]), "All checks passed");
+        assert_eq!(describe_checks(&[Success, Pending]), "1 of 2 running");
+        assert_eq!(
+            describe_checks(&[Failure, Pending, Success]),
+            "1 of 3 running · 1 failed"
+        );
+        assert_eq!(describe_checks(&[Failure, Success]), "1 of 2 failing");
+        assert_eq!(describe_checks(&[Success, Skipped]), "1 of 2 passing");
     }
 
     #[test]

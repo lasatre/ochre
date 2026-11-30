@@ -192,7 +192,64 @@ impl Fake {
     }
 }
 
+/// `acp`: a one-shot ACP agent for text generation tests. It asks once for a permission (which
+/// must be refused) and answers the prompt with the same JSON the structured mode gives, split
+/// across message chunks.
+fn acp() {
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        match v["method"].as_str() {
+            Some("initialize") => emit(
+                &json!({ "jsonrpc": "2.0", "id": v["id"], "result": { "protocolVersion": 1 } }),
+            ),
+            Some("session/new") => {
+                emit(&json!({ "jsonrpc": "2.0", "id": v["id"], "result": { "sessionId": "s1" } }))
+            }
+            Some("session/prompt") => {
+                let prompt = v["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                emit(
+                    &json!({ "jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
+                    "params": { "options": [{ "optionId": "allow", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }] } }),
+                );
+                let reply = if prompt.contains("You write concise git commit messages.") {
+                    json!({ "subject": "OpenCode commit subject", "body": "" })
+                } else {
+                    json!({ "title": "OpenCode PR title", "body": "## Summary" })
+                };
+                let text = format!(
+                    "Here it is:
+```json
+{reply}
+```"
+                );
+                let (a, b) = text.split_at(text.len() / 2);
+                for part in [a, b] {
+                    emit(
+                        &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s1",
+                        "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": part } } } }),
+                    );
+                }
+                emit(
+                    &json!({ "jsonrpc": "2.0", "id": v["id"], "result": { "stopReason": "end_turn" } }),
+                );
+            }
+            None if v["id"] == 900 && v["result"]["outcome"]["optionId"] != "no" => {
+                std::process::exit(3);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("acp") {
+        acp();
+        return;
+    }
     // One-shot structured calls (titles, branch names): prompt on stdin, one JSON result out.
     if std::env::args().any(|a| a == "--json-schema") {
         let mut prompt = String::new();

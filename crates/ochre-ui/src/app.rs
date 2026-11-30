@@ -75,6 +75,10 @@ pub(crate) enum Incoming {
     GitInit(Result<(), String>),
     GitPublished(Result<(String, String, Option<String>, String), String>),
     GitLogin(Option<String>),
+    PrDetail {
+        number: u64,
+        detail: Option<ochre_engine::github::PrDetail>,
+    },
     /// A listed thread's folder and its branch's pull request, for the sidebar.
     FolderPr {
         cwd: PathBuf,
@@ -734,6 +738,10 @@ impl AppState {
                     changed = true;
                     self.folder_pr_pending = false;
                     self.folder_prs.insert(cwd, (self.clock, pr));
+                }
+                Incoming::PrDetail { number, detail } => {
+                    changed = true;
+                    self.pr_detail_loaded(number, detail);
                 }
                 Incoming::GitLogin(login) => {
                     changed = true;

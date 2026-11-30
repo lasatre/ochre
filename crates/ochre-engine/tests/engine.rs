@@ -987,3 +987,39 @@ async fn commit_push_and_pr_run_as_t3s_stacked_action() {
     assert_eq!(r.created_branch.as_deref(), Some("feature/fake-change"));
     assert!(matches!(r.cta, Cta::RunAction { .. }));
 }
+
+#[tokio::test]
+async fn an_opencode_writer_model_writes_over_acp_without_tools() {
+    use ochre_engine::source_control::{StackedAction, StackedRequest};
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-qm", "init"]);
+    std::fs::write(repo.path().join("a.txt"), "b\n").unwrap();
+    let fake = PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"));
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(fake.clone()),
+        opencode_binary: Some(fake),
+        gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+    })
+    .await
+    .unwrap();
+    let mut settings = ochre.settings();
+    settings.source_control.writer_model = Some("acme/model".into());
+    settings.source_control.writer_provider = ProviderKind::OpenCode;
+    ochre.update_settings(settings).unwrap();
+    let r = ochre
+        .run_git_action(
+            repo.path().to_path_buf(),
+            None,
+            StackedAction::Commit,
+            StackedRequest::default(),
+            |_| {},
+        )
+        .await
+        .expect("commit");
+    assert_eq!(r.commit_subject.as_deref(), Some("OpenCode commit subject"));
+}

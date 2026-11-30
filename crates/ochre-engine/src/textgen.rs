@@ -229,6 +229,126 @@ pub async fn generate(
         .ok_or_else(|| "the reply had no structured output".into())
 }
 
+/// One OpenCode run of `model` over ACP that answers `prompt` with a JSON object, or why it
+/// could not. The session may use no tools: its config denies every permission, and a
+/// permission request is refused.
+pub async fn generate_acp(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+    prompt: &str,
+    model: &str,
+    timeout: Duration,
+) -> Result<Value, String> {
+    use tokio::io::AsyncBufReadExt;
+    let config = json!({
+        "model": model,
+        "permission": { "edit": "deny", "bash": "deny", "webfetch": "deny", "external_directory": "deny" },
+    });
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.arg("acp")
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .env("OPENCODE_CONFIG_CONTENT", config.to_string())
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let run = async {
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start OpenCode: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
+        let mut send = async |v: Value| {
+            stdin
+                .write_all(format!("{v}\n").as_bytes())
+                .await
+                .map_err(|e| e.to_string())
+        };
+        send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": 1, "clientCapabilities": {} } }))
+        .await?;
+        let mut session = None;
+        let mut text = String::new();
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("OpenCode closed the connection")?;
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v["method"] == "session/request_permission" {
+                let reject = v["params"]["options"]
+                    .as_array()
+                    .and_then(|o| {
+                        o.iter()
+                            .find(|o| o["kind"].as_str().is_some_and(|k| k.starts_with("reject")))
+                    })
+                    .and_then(|o| o["optionId"].as_str())
+                    .unwrap_or("reject");
+                send(json!({ "jsonrpc": "2.0", "id": v["id"],
+                    "result": { "outcome": { "outcome": "selected", "optionId": reject } } }))
+                .await?;
+                continue;
+            }
+            if v["method"] == "session/update" {
+                let u = &v["params"]["update"];
+                if u["sessionUpdate"] == "agent_message_chunk"
+                    && let Some(t) = u["content"]["text"].as_str()
+                {
+                    text.push_str(t);
+                }
+                continue;
+            }
+            if let Some(err) = v.get("error") {
+                return Err(err["message"]
+                    .as_str()
+                    .unwrap_or("OpenCode refused the request")
+                    .to_owned());
+            }
+            match v["id"].as_i64() {
+                Some(1) => {
+                    send(json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new",
+                        "params": { "cwd": cwd, "mcpServers": [] } }))
+                    .await?;
+                }
+                Some(2) => {
+                    session = v["result"]["sessionId"].as_str().map(str::to_owned);
+                    let id = session.clone().ok_or("OpenCode gave no session")?;
+                    send(json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+                        "params": { "sessionId": id, "prompt": [{ "type": "text", "text": prompt }] } }))
+                    .await?;
+                }
+                Some(3) => break,
+                _ => {}
+            }
+        }
+        let _ = session;
+        json_object(&text).ok_or_else(|| "the reply had no JSON object".to_owned())
+    };
+    match tokio::time::timeout(timeout, run).await {
+        Ok(r) => r,
+        Err(_) => Err("timed out".into()),
+    }
+}
+
+/// The JSON object in a model's reply: the whole reply, a fenced block, or the outermost braces.
+fn json_object(text: &str) -> Option<Value> {
+    let t = text.trim();
+    if let Ok(v @ Value::Object(_)) = serde_json::from_str(t) {
+        return Some(v);
+    }
+    let (a, b) = (t.find('{')?, t.rfind('}')?);
+    serde_json::from_str(&t[a..=b])
+        .ok()
+        .filter(Value::is_object)
+}
+
 /// Trims quotes and trailing punctuation the prompt asks against; rejects empty titles.
 fn clean(title: &str) -> Option<String> {
     let t = title

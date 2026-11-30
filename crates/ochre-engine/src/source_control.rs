@@ -355,15 +355,14 @@ fn summarize(r: &ActionResult) -> (String, Option<String>) {
 }
 
 impl Ochre {
-    /// The model that writes commit messages, pull request text and branch names.
-    fn writer(&self) -> (super::LaunchSpec, String) {
-        let spec = self.launch_spec(ProviderKind::ClaudeCode);
-        let model = self
-            .settings()
-            .source_control
-            .writer_model
-            .unwrap_or_else(|| "haiku".into());
-        (spec, model)
+    /// The agent and model that write commit messages, pull request text and branch names.
+    fn writer(&self) -> (ProviderKind, super::LaunchSpec, String) {
+        let sc = self.settings().source_control;
+        let (kind, model) = match sc.writer_model {
+            Some(m) => (sc.writer_provider, m),
+            None => (ProviderKind::ClaudeCode, "haiku".into()),
+        };
+        (kind, self.launch_spec(kind), model)
     }
 
     async fn write(
@@ -373,21 +372,30 @@ impl Ochre {
         schema: serde_json::Value,
         operation: &str,
     ) -> Result<serde_json::Value, String> {
-        let (spec, model) = self.writer();
+        let (kind, spec, model) = self.writer();
         if !spec.enabled {
             return Err("No text generation provider is available. Enable a provider that can generate text in Settings → Providers.".into());
         }
-        crate::textgen::generate(
-            &spec.binary,
-            &spec.env,
-            cwd,
-            prompt,
-            &schema,
-            &model,
-            Duration::from_secs(180),
-        )
-        .await
-        .map_err(|e| format!("Text generation failed in {operation}: {e}"))
+        let timeout = Duration::from_secs(180);
+        let result = match kind {
+            ProviderKind::OpenCode => {
+                crate::textgen::generate_acp(&spec.binary, &spec.env, cwd, prompt, &model, timeout)
+                    .await
+            }
+            _ => {
+                crate::textgen::generate(
+                    &spec.binary,
+                    &spec.env,
+                    cwd,
+                    prompt,
+                    &schema,
+                    &model,
+                    timeout,
+                )
+                .await
+            }
+        };
+        result.map_err(|e| format!("Text generation failed in {operation}: {e}"))
     }
 
     fn policy(&self, cwd: &Path) -> (Policy, bool, bool) {
@@ -980,6 +988,25 @@ impl Ochre {
         .await
         .map_err(invalid)?;
         Ok((created, pushed))
+    }
+
+    /// The detail T3's pull request hover card shows, for the pull request from `cwd`'s branch.
+    pub async fn pr_detail(
+        &self,
+        cwd: PathBuf,
+        number: u64,
+    ) -> Result<crate::github::PrDetail, String> {
+        let gh = Gh {
+            binary: self.gh_bin(),
+            cwd: cwd.clone(),
+        };
+        blocking(move || {
+            let (_, host, repo) = vcs::pr_remote(&cwd)
+                .map_err(|e| e.0)?
+                .ok_or("No GitHub remote.")?;
+            gh.pr_detail(&host, &repo, number)
+        })
+        .await
     }
 
     /// The signed-in GitHub account, for the publish dialog's owner.

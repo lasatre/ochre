@@ -141,6 +141,42 @@ fn main() {
             "ssh_url": url,
             "clone_url": url,
         })
+    } else if path.contains("/pulls/") && path.contains("/files") {
+        let page = path.contains("page=1") || !path.contains("page=");
+        if page {
+            json!([
+                { "filename": "src/lib.rs", "additions": 6, "deletions": 2 },
+                { "filename": "tests/lib_test.rs", "additions": 3, "deletions": 0 },
+                { "filename": "README.md", "additions": 1, "deletions": 1 }
+            ])
+        } else {
+            json!([])
+        }
+    } else if path.contains("/pulls/") {
+        let number: u64 = path
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        let state = load();
+        let pr = state["pulls"]
+            .as_array()
+            .and_then(|p| p.iter().find(|p| p["number"] == number).cloned())
+            .unwrap_or_else(|| json!({}));
+        let mut pr = pr;
+        pr["additions"] = json!(10);
+        pr["deletions"] = json!(3);
+        pr["changed_files"] = json!(3);
+        pr["mergeable_state"] = json!("clean");
+        pr["head"]["sha"] = json!("abc123");
+        pr
+    } else if path.contains("/check-runs") {
+        json!({ "check_runs": [
+            { "status": "completed", "conclusion": "success" },
+            { "status": "in_progress", "conclusion": null }
+        ] })
+    } else if path.ends_with("/status") {
+        json!({ "statuses": [] })
     } else if path.starts_with("repos/") {
         json!({ "default_branch": "main" })
     } else {

@@ -914,28 +914,35 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     let separate = sc.writer_model.is_some();
     let mut writer = row().gap(12.0).center_y();
     if separate {
-        let models = state
-            .ochre
-            .model_names(ochre_core::ProviderKind::ClaudeCode);
-        let labels: Vec<&str> = models.iter().map(|m| m.name.as_str()).collect();
-        let current = sc
-            .writer_model
-            .as_deref()
-            .and_then(|slug| {
-                models
-                    .iter()
-                    .find(|m| m.slug == slug)
-                    .map(|m| m.name.as_str())
-            })
-            .or(sc.writer_model.as_deref());
-        let picks: Vec<(String, String)> = models
+        // T3's picker lists every enabled agent's models, grouped by agent.
+        let mut picks: Vec<(String, ochre_core::ProviderKind, String)> = Vec::new();
+        for kind in [
+            ochre_core::ProviderKind::ClaudeCode,
+            ochre_core::ProviderKind::OpenCode,
+        ] {
+            if !state.settings.provider(kind).enabled {
+                continue;
+            }
+            for m in state.ochre.model_names(kind).iter() {
+                picks.push((m.name.clone(), kind, m.slug.clone()));
+            }
+        }
+        let grouped: Vec<(&str, &str)> = picks
             .iter()
-            .map(|m| (m.name.clone(), m.slug.clone()))
+            .map(|(l, k, _)| (k.label(), l.as_str()))
             .collect();
+        let current = picks
+            .iter()
+            .find(|(_, k, slug)| {
+                *k == sc.writer_provider && sc.writer_model.as_deref() == Some(slug)
+            })
+            .map(|(l, _, _)| l.as_str())
+            .or(sc.writer_model.as_deref());
         writer = writer.child(
-            Select::new("settings-writer-model", &labels)
+            Select::grouped("settings-writer-model", &grouped)
                 .appearance(SelectAppearance::Field)
-                .width(200.0)
+                .width(220.0)
+                .menu_width(260.0)
                 .label("Source control writer model")
                 .current(current)
                 .open(state.writer_select_open)
@@ -944,7 +951,15 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 })
                 .on_close(|state: &mut AppState| state.writer_select_open = false)
                 .on_choose(move |state: &mut AppState, option, _| {
-                    if let Some((_, slug)) = picks.iter().find(|(name, _)| name == option) {
+                    // A name both agents use stays with the agent already picked.
+                    let pick = picks
+                        .iter()
+                        .find(|(l, k, _)| {
+                            l == option && *k == state.settings.source_control.writer_provider
+                        })
+                        .or_else(|| picks.iter().find(|(l, _, _)| l == option));
+                    if let Some((_, kind, slug)) = pick {
+                        state.settings.source_control.writer_provider = *kind;
                         state.settings.source_control.writer_model = Some(slug.clone());
                         state.save_settings();
                     }
@@ -964,6 +979,8 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                     .iter()
                     .find(|m| m.slug.contains("haiku"))
                     .map_or_else(|| "haiku".to_owned(), |m| m.slug.clone());
+                state.settings.source_control.writer_provider =
+                    ochre_core::ProviderKind::ClaudeCode;
                 state.settings.source_control.writer_model =
                     match state.settings.source_control.writer_model {
                         Some(_) => None,
