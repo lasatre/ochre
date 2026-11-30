@@ -27,8 +27,12 @@ name" and Ctrl+Shift+X/G/L.
 **2.2 (diff sources) is done**: the diff panel has T3's scope menu (Changes, Uncommitted, Latest
 turn, Turn, Commits), the head → base picker, stacked/split, wrap and whitespace toggles, and a
 Settings → Diffs page (`ochre-git` `review.rs`, `ochre-ui` `diff_sources.rs`). T3 has no find in
-diff, so the roadmap's "find in diff" was left out. 2.3
-(terminals) is next.
+diff, so the roadmap's "find in diff" was left out.
+
+**2.3 (terminals) is done**: several terminals per thread in groups and splits with T3's list,
+history saved per terminal and replayed after a restart, close confirmation, and the
+`OCHRE_TERMINAL_SHELL` override (`ochre-engine` `terminals.rs`, `ochre-ui` `terminals.rs` and
+`terminal_view.rs`). 2.4 (`t3.json` project scripts) is next.
 
 Seed threads for headless checks with `ochre-fake-claude` (dev/ui-scripts/README.md): set
 `OCHRE_CLAUDE_BIN` before the first CLI command on a home. The CLI refuses an owner started with
