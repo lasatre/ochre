@@ -1,0 +1,1132 @@
+//! T3's source control actions on a checkout: status for the git actions control, commit with
+//! T3's staging rules, push with its remote resolution, pull, and the facts its commit and pull
+//! request text generation reads (`apps/server/src/vcs/GitVcsDriverCore.ts`,
+//! `apps/server/src/git/GitManager.ts`). Errors carry T3's user-facing wording.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::process::{STRIPPED_ENV, git, os_args};
+use crate::worktrees::sanitize_branch_fragment;
+
+/// A source control failure, worded for the user as T3 words it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct VcsError(pub String);
+
+impl From<crate::CheckpointError> for VcsError {
+    fn from(e: crate::CheckpointError) -> Self {
+        VcsError(e.to_string())
+    }
+}
+
+type Result<T> = std::result::Result<T, VcsError>;
+
+fn run(cwd: &Path, args: &[&str]) -> Result<String> {
+    let out = git(cwd, &os_args(args), &[], None, false)?;
+    Ok(out.text())
+}
+
+fn run_ok(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
+    let out = git(cwd, &os_args(args), &[], None, true)?;
+    Ok((out.code == 0).then(|| out.text()))
+}
+
+/// One changed file of the working tree, with its line counts.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChangedFile {
+    pub path: String,
+    pub insertions: u64,
+    pub deletions: u64,
+}
+
+/// T3's local status (`VcsStatusLocalResult`) with the upstream counts git status reports.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LocalStatus {
+    /// The checked-out branch; `None` on a detached HEAD.
+    pub ref_name: Option<String>,
+    pub is_default_ref: bool,
+    pub has_primary_remote: bool,
+    pub has_working_tree_changes: bool,
+    pub files: Vec<ChangedFile>,
+    pub insertions: u64,
+    pub deletions: u64,
+    /// The upstream as git names it (`origin/feature`).
+    pub upstream: Option<String>,
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+/// The current branch, `None` when HEAD is detached or unborn-and-detached.
+pub fn current_branch(cwd: &Path) -> Result<Option<String>> {
+    Ok(run_ok(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])?.filter(|b| !b.is_empty()))
+}
+
+fn has_head(cwd: &Path) -> Result<bool> {
+    Ok(run_ok(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?.is_some())
+}
+
+/// The first remote, preferring `origin` (T3's primary remote).
+pub fn primary_remote(cwd: &Path) -> Result<Option<String>> {
+    let text = run(cwd, &["remote"])?;
+    let names: Vec<&str> = text.lines().filter(|n| !n.is_empty()).collect();
+    Ok(names
+        .iter()
+        .find(|n| **n == "origin")
+        .or(names.first())
+        .map(|n| (*n).to_owned()))
+}
+
+/// The repository's default branch name: the primary remote's `HEAD`, else a `main` or
+/// `master` that exists.
+pub fn default_branch(cwd: &Path) -> Result<Option<String>> {
+    if let Some(remote) = primary_remote(cwd)? {
+        let head = format!("refs/remotes/{remote}/HEAD");
+        if let Some(full) = run_ok(cwd, &["symbolic-ref", "--quiet", &head])?
+            && let Some(name) = full.strip_prefix(&format!("refs/remotes/{remote}/"))
+        {
+            return Ok(Some(name.to_owned()));
+        }
+        for name in ["main", "master"] {
+            if ref_exists(cwd, &format!("refs/remotes/{remote}/{name}"))? {
+                return Ok(Some(name.to_owned()));
+            }
+        }
+    }
+    for name in ["main", "master"] {
+        if ref_exists(cwd, &format!("refs/heads/{name}"))? {
+            return Ok(Some(name.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+fn ref_exists(cwd: &Path, full: &str) -> Result<bool> {
+    Ok(run_ok(cwd, &["show-ref", "--verify", "--quiet", full])?.is_some())
+}
+
+/// T3's local status, from `git status --porcelain=2 --branch -z` and line counts.
+pub fn local_status(cwd: &Path) -> Result<LocalStatus> {
+    let out = git(
+        cwd,
+        &os_args(&[
+            "status",
+            "--porcelain=2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+        ]),
+        &[],
+        None,
+        false,
+    )?;
+    let raw = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut status = LocalStatus::default();
+    let mut paths: Vec<String> = Vec::new();
+    let mut untracked: Vec<String> = Vec::new();
+    let mut entries = raw.split('\0').peekable();
+    while let Some(entry) = entries.next() {
+        if let Some(head) = entry.strip_prefix("# branch.head ") {
+            status.ref_name = (head != "(detached)").then(|| head.to_owned());
+        } else if let Some(up) = entry.strip_prefix("# branch.upstream ") {
+            status.upstream = Some(up.to_owned());
+        } else if let Some(ab) = entry.strip_prefix("# branch.ab ") {
+            let mut parts = ab.split(' ');
+            status.ahead = parts
+                .next()
+                .and_then(|a| a.trim_start_matches('+').parse().ok())
+                .unwrap_or(0);
+            status.behind = parts
+                .next()
+                .and_then(|b| b.trim_start_matches('-').parse().ok())
+                .unwrap_or(0);
+        } else if let Some(rest) = entry.strip_prefix("1 ") {
+            paths.push(rest.splitn(8, ' ').nth(7).unwrap_or_default().to_owned());
+        } else if let Some(rest) = entry.strip_prefix("2 ") {
+            paths.push(rest.splitn(9, ' ').nth(8).unwrap_or_default().to_owned());
+            entries.next();
+        } else if let Some(rest) = entry.strip_prefix("u ") {
+            paths.push(rest.splitn(10, ' ').nth(9).unwrap_or_default().to_owned());
+        } else if let Some(path) = entry.strip_prefix("? ") {
+            untracked.push(path.to_owned());
+        }
+    }
+    let mut counts: HashMap<String, (u64, u64)> = HashMap::new();
+    if has_head(cwd)? {
+        let out = git(
+            cwd,
+            &os_args(&["diff", "HEAD", "--numstat", "-z"]),
+            &[],
+            None,
+            true,
+        )?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut parts = text.split('\0');
+        while let Some(head) = parts.next() {
+            let mut cols = head.splitn(3, '\t');
+            let (Some(ins), Some(del), Some(path)) = (cols.next(), cols.next(), cols.next()) else {
+                continue;
+            };
+            let path = if path.is_empty() {
+                parts.next();
+                parts.next().unwrap_or_default().to_owned()
+            } else {
+                path.to_owned()
+            };
+            counts.insert(path, (ins.parse().unwrap_or(0), del.parse().unwrap_or(0)));
+        }
+    }
+    for path in paths.iter().chain(&untracked) {
+        let (insertions, deletions) = counts
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| (count_lines(&cwd.join(path)), 0));
+        status.insertions += insertions;
+        status.deletions += deletions;
+        status.files.push(ChangedFile {
+            path: path.clone(),
+            insertions,
+            deletions,
+        });
+    }
+    status.files.sort_by(|a, b| a.path.cmp(&b.path));
+    status.has_working_tree_changes = !status.files.is_empty();
+    status.has_primary_remote = primary_remote(cwd)?.is_some();
+    status.is_default_ref = match (&status.ref_name, default_branch(cwd)?) {
+        (Some(branch), Some(default)) => *branch == default,
+        _ => false,
+    };
+    Ok(status)
+}
+
+/// Lines of a new file (none for a binary or unreadable one).
+fn count_lines(path: &Path) -> u64 {
+    let Ok(bytes) = std::fs::read(path) else {
+        return 0;
+    };
+    if bytes.iter().take(8000).any(|&b| b == 0) {
+        return 0;
+    }
+    let n = bytes.iter().filter(|&&b| b == b'\n').count() as u64;
+    n + u64::from(!bytes.is_empty() && !bytes.ends_with(b"\n"))
+}
+
+/// Commits on HEAD that `base` lacks.
+pub fn ahead_of(cwd: &Path, base: &str) -> Result<Option<u64>> {
+    let range = format!("{base}..HEAD");
+    Ok(run_ok(cwd, &["rev-list", "--count", &range])?.and_then(|n| n.parse().ok()))
+}
+
+/// Fetches the upstream's remote quietly (T3's `refreshStatusUpstream`).
+pub fn fetch_upstream(cwd: &Path) -> Result<()> {
+    let Some(branch) = current_branch(cwd)? else {
+        return Ok(());
+    };
+    let key = format!("branch.{branch}.remote");
+    let Some(remote) = run_ok(cwd, &["config", "--get", &key])?.filter(|r| r != ".") else {
+        return Ok(());
+    };
+    git(
+        cwd,
+        &os_args(&["fetch", "--quiet", "--no-tags", "--", &remote]),
+        &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
+        None,
+        true,
+    )?;
+    Ok(())
+}
+
+/// `git init` (T3's `vcs.init`: nothing else).
+pub fn init(cwd: &Path) -> Result<()> {
+    run(cwd, &["init"])
+        .map(|_| ())
+        .map_err(|_| VcsError("git init failed".into()))
+}
+
+fn literal_pathspecs(files: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for f in files {
+        out.extend_from_slice(format!(":(top,literal){f}").as_bytes());
+        out.push(0);
+    }
+    out
+}
+
+fn git_dir_file(cwd: &Path, name: &str) -> Result<PathBuf> {
+    let p = run(cwd, &["rev-parse", "--git-path", name])?;
+    Ok(cwd.join(p))
+}
+
+fn operation_in_progress(cwd: &Path) -> Result<Option<&'static str>> {
+    for (file, op) in [
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ] {
+        if git_dir_file(cwd, file)?.exists() {
+            return Ok(Some(op));
+        }
+    }
+    Ok(None)
+}
+
+/// Stages what a commit takes (T3's `stageCommitChanges`): every change, or only `files`.
+fn stage(cwd: &Path, files: Option<&[String]>, env: &[(&'static str, OsString)]) -> Result<()> {
+    match files {
+        None => {
+            let unmerged = git(
+                cwd,
+                &os_args(&["diff", "--name-only", "--diff-filter=U"]),
+                env,
+                None,
+                false,
+            )?
+            .text();
+            let unmerged: Vec<&str> = unmerged.lines().filter(|l| !l.is_empty()).collect();
+            if !unmerged.is_empty() {
+                let mut args = vec!["diff", "--check", "--"];
+                args.extend(unmerged.iter().copied());
+                let check = git(cwd, &os_args(&args), env, None, true)?;
+                if check.code != 0 {
+                    return Err(VcsError(format!(
+                        "Cannot commit with unresolved merge conflicts in {}. Resolve them, then commit.",
+                        unmerged.join(", ")
+                    )));
+                }
+            }
+            git(cwd, &os_args(&["add", "-A"]), env, None, false)?;
+        }
+        Some(files) => {
+            if let Some(op) = operation_in_progress(cwd)? {
+                return Err(VcsError(format!(
+                    "Cannot commit selected files during a {op}. Commit all files to finish the {op}."
+                )));
+            }
+            if has_head(cwd)? {
+                git(cwd, &os_args(&["reset", "--quiet"]), env, None, false)?;
+            }
+            git(
+                cwd,
+                &os_args(&["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"]),
+                env,
+                Some(literal_pathspecs(files)),
+                false,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// What a commit of `files` (or everything) would contain, for its message: the staged
+/// name-status summary and patch, read from a copy of the index so nothing stays staged.
+pub fn commit_context(cwd: &Path, files: Option<&[String]>) -> Result<(String, String)> {
+    let index = git_dir_file(cwd, "index")?;
+    let temp = std::env::temp_dir().join(format!(
+        "ochre-commit-index-{}-{}",
+        std::process::id(),
+        uuid_like()
+    ));
+    if index.exists() {
+        std::fs::copy(&index, &temp).map_err(|e| VcsError(e.to_string()))?;
+    }
+    let env = [("GIT_INDEX_FILE", temp.clone().into_os_string())];
+    let result = (|| {
+        stage(cwd, files, &env)?;
+        let summary = git(
+            cwd,
+            &os_args(&["diff", "--cached", "--name-status"]),
+            &env,
+            None,
+            false,
+        )?
+        .text();
+        let patch = git(
+            cwd,
+            &os_args(&[
+                "-c",
+                "diff.relative=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--cached",
+                "--patch",
+                "--minimal",
+            ]),
+            &env,
+            None,
+            false,
+        )?;
+        Ok((summary, String::from_utf8_lossy(&patch.stdout).into_owned()))
+    })();
+    let _ = std::fs::remove_file(&temp);
+    result
+}
+
+fn uuid_like() -> String {
+    format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    )
+}
+
+/// What a commit step reports while it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitEvent {
+    HookStarted(String),
+    HookOutput(String),
+    HookFinished(String),
+}
+
+/// A commit's outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitOutcome {
+    Created { sha: String },
+    NothingToCommit,
+}
+
+/// Commits every change or only `files` with `subject` and `body` (T3's commit step), hooks
+/// running as usual and reported through `on_event` (from git's trace2 events).
+pub fn commit(
+    cwd: &Path,
+    subject: &str,
+    body: &str,
+    files: Option<&[String]>,
+    on_event: &mut dyn FnMut(CommitEvent),
+) -> Result<CommitOutcome> {
+    stage(cwd, files, &[])?;
+    let staged = git(
+        cwd,
+        &os_args(&[
+            "-c",
+            "diff.relative=false",
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--quiet",
+        ]),
+        &[],
+        None,
+        true,
+    )?;
+    if staged.code == 0 && operation_in_progress(cwd)? != Some("merge") {
+        return Ok(CommitOutcome::NothingToCommit);
+    }
+    let mut args: Vec<String> = vec!["commit".into(), "-m".into(), subject.into()];
+    if !body.trim().is_empty() {
+        args.push("-m".into());
+        args.push(body.into());
+    }
+    let stdin = files.map(|f| {
+        args.extend(["--only", "--pathspec-from-file=-", "--pathspec-file-nul"].map(String::from));
+        literal_pathspecs(f)
+    });
+    let out = run_traced(cwd, &args, stdin, on_event)?;
+    if out.0 != 0 {
+        let detail = out.1.trim();
+        return Err(VcsError(if detail.is_empty() {
+            "git commit failed".to_owned()
+        } else {
+            detail.to_owned()
+        }));
+    }
+    let sha = run(cwd, &["rev-parse", "HEAD"])?;
+    Ok(CommitOutcome::Created { sha })
+}
+
+/// Runs git with `GIT_TRACE2_EVENT` pointed at a file it tails for hook starts and ends, and
+/// passes each output line on while a hook runs. Returns the exit code and all output.
+fn run_traced(
+    cwd: &Path,
+    args: &[String],
+    stdin: Option<Vec<u8>>,
+    on_event: &mut dyn FnMut(CommitEvent),
+) -> Result<(i32, String)> {
+    let trace = std::env::temp_dir().join(format!(
+        "ochre-git-trace2-{}-{}.json",
+        std::process::id(),
+        uuid_like()
+    ));
+    let mut command = Command::new("git");
+    command.current_dir(cwd).arg("-c").arg("core.quotepath=off");
+    #[cfg(windows)]
+    command.arg("-c").arg("core.longpaths=true");
+    command.args(args);
+    for name in STRIPPED_ENV {
+        command.env_remove(name);
+    }
+    command
+        .env("GIT_TRACE2_EVENT", &trace)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let mut child = command
+        .spawn()
+        .map_err(|e| VcsError(format!("could not run git: {e}")))?;
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(&bytes);
+        });
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let readers: Vec<_> = [
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|pipe| {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                let _ = tx.send(line);
+            }
+        })
+    })
+    .collect();
+    drop(tx);
+    let mut all = String::new();
+    let mut seen = 0u64;
+    let mut hooks: Vec<String> = Vec::new();
+    let mut tail = |hooks: &mut Vec<String>, on_event: &mut dyn FnMut(CommitEvent)| {
+        let Ok(mut file) = std::fs::File::open(&trace) else {
+            return;
+        };
+        if file.seek(SeekFrom::Start(seen)).is_err() {
+            return;
+        }
+        let mut text = String::new();
+        let _ = file.read_to_string(&mut text);
+        let complete = text.rfind('\n').map_or(0, |i| i + 1);
+        seen += complete as u64;
+        for line in text[..complete].lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let Some(name) = v["hook_name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+            else {
+                continue;
+            };
+            match v["event"].as_str() {
+                Some("child_start") => {
+                    hooks.push(name.to_owned());
+                    on_event(CommitEvent::HookStarted(name.to_owned()));
+                }
+                Some("child_exit") => {
+                    hooks.retain(|h| h != name);
+                    on_event(CommitEvent::HookFinished(name.to_owned()));
+                }
+                _ => {}
+            }
+        }
+    };
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(line) => {
+                tail(&mut hooks, on_event);
+                if !hooks.is_empty() {
+                    on_event(CommitEvent::HookOutput(line.clone()));
+                }
+                all.push_str(&line);
+                all.push('\n');
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => tail(&mut hooks, on_event),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    for r in readers {
+        let _ = r.join();
+    }
+    let status = child.wait().map_err(|e| VcsError(e.to_string()))?;
+    tail(&mut hooks, on_event);
+    let _ = std::fs::remove_file(&trace);
+    Ok((status.code().unwrap_or(-1), all))
+}
+
+/// A push's outcome (T3's `push` result).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushOutcome {
+    Pushed {
+        branch: String,
+        upstream_branch: String,
+        set_upstream: bool,
+    },
+    UpToDate {
+        branch: String,
+    },
+}
+
+fn config(cwd: &Path, key: &str) -> Result<Option<String>> {
+    Ok(run_ok(cwd, &["config", "--get", key])?.filter(|v| !v.is_empty()))
+}
+
+/// Where a branch pushes (T3's `resolvePushDestination`): its push remote, else its upstream's
+/// remote, else the primary remote.
+fn push_remote(cwd: &Path, branch: &str) -> Result<Option<String>> {
+    if let Some(r) = config(cwd, &format!("branch.{branch}.pushRemote"))? {
+        return Ok(Some(r));
+    }
+    if let Some(r) = config(cwd, "remote.pushDefault")? {
+        return Ok(Some(r));
+    }
+    if let Some(r) = config(cwd, &format!("branch.{branch}.remote"))?.filter(|r| r != ".") {
+        return Ok(Some(r));
+    }
+    primary_remote(cwd)
+}
+
+/// Pushes the current branch (T3's `pushCurrentBranch`): `HEAD` to the same-named branch, or
+/// the upstream's, on the push remote; never forced. A branch without an upstream gets one.
+pub fn push(cwd: &Path) -> Result<PushOutcome> {
+    let Some(branch) = current_branch(cwd)? else {
+        return Err(VcsError("Cannot push from detached HEAD.".into()));
+    };
+    let Some(remote) = push_remote(cwd, &branch)? else {
+        return Err(VcsError(
+            "Cannot push because no git remote is configured for this repository.".into(),
+        ));
+    };
+    let upstream_remote = config(cwd, &format!("branch.{branch}.remote"))?;
+    let upstream_branch = config(cwd, &format!("branch.{branch}.merge"))?
+        .and_then(|m| m.strip_prefix("refs/heads/").map(str::to_owned));
+    let has_upstream = upstream_remote.is_some() && upstream_branch.is_some();
+    if has_upstream {
+        let status = local_status(cwd)?;
+        if status.ahead == 0 && status.behind == 0 && status.upstream.is_some() {
+            return Ok(PushOutcome::UpToDate { branch });
+        }
+    }
+    let target = match (&upstream_remote, &upstream_branch) {
+        (Some(r), Some(b)) if *r == remote => b.clone(),
+        _ => branch.clone(),
+    };
+    let refspec = format!("HEAD:refs/heads/{target}");
+    let out = git(
+        cwd,
+        &os_args(&["push", "--", &remote, &refspec]),
+        &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        let detail = out.stderr_text();
+        return Err(VcsError(format!("Could not push {branch}: {detail}")));
+    }
+    let set_upstream = !has_upstream;
+    if set_upstream {
+        let set = |key: String, value: &str| run(cwd, &["config", &key, value]);
+        let merge = format!("refs/heads/{target}");
+        if set(format!("branch.{branch}.remote"), &remote).is_err()
+            || set(format!("branch.{branch}.merge"), &merge).is_err()
+        {
+            return Err(VcsError(format!(
+                "Pushed {branch} to {remote}/{target}, but could not record it as the branch's upstream. Set the upstream, then try again."
+            )));
+        }
+        if matches!(
+            config(cwd, "branch.autoSetupRebase")?.as_deref(),
+            Some("always" | "remote")
+        ) {
+            let _ = set(format!("branch.{branch}.rebase"), "true");
+        }
+    }
+    Ok(PushOutcome::Pushed {
+        branch,
+        upstream_branch: target,
+        set_upstream,
+    })
+}
+
+/// A pull's outcome (T3's `vcs.pull` result).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullOutcome {
+    pub pulled: bool,
+    pub ref_name: String,
+    pub upstream: Option<String>,
+}
+
+/// `git pull --ff-only` on the current branch.
+pub fn pull(cwd: &Path) -> Result<PullOutcome> {
+    let Some(branch) = current_branch(cwd)? else {
+        return Err(VcsError("Cannot pull from detached HEAD.".into()));
+    };
+    let status = local_status(cwd)?;
+    let Some(upstream) = status.upstream else {
+        return Err(VcsError(
+            "Current branch has no upstream configured. Push with upstream first.".into(),
+        ));
+    };
+    let before = run(cwd, &["rev-parse", "HEAD"])?;
+    let out = git(
+        cwd,
+        &os_args(&["pull", "--ff-only"]),
+        &[("GIT_TERMINAL_PROMPT", OsString::from("0"))],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Err(VcsError(out.stderr_text()));
+    }
+    let after = run(cwd, &["rev-parse", "HEAD"])?;
+    Ok(PullOutcome {
+        pulled: before != after,
+        ref_name: branch,
+        upstream: Some(upstream),
+    })
+}
+
+/// The last 20 commit subjects (T3's repository-conventions examples).
+pub fn recent_subjects(cwd: &Path) -> Vec<String> {
+    run_ok(
+        cwd,
+        &[
+            "log",
+            "-n",
+            "20",
+            "--no-merges",
+            "--no-show-signature",
+            "--pretty=format:%s",
+        ],
+    )
+    .ok()
+    .flatten()
+    .map(|t| {
+        t.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// A guide file at the checkout's root (`AGENTS.md`, `CLAUDE.md`): a regular file inside it, at
+/// most 20,000 bytes, trimmed; empty otherwise.
+pub fn root_doc(cwd: &Path, name: &str) -> String {
+    let path = cwd.join(name);
+    let (Ok(real), Ok(root)) = (path.canonicalize(), cwd.canonicalize()) else {
+        return String::new();
+    };
+    match std::fs::metadata(&real) {
+        Ok(m) if m.is_file() && m.len() <= 20_000 && real.starts_with(&root) => {
+            std::fs::read_to_string(&real)
+                .map(|t| t.trim().to_owned())
+                .unwrap_or_default()
+        }
+        _ => String::new(),
+    }
+}
+
+/// T3's `sanitizeFeatureBranchName`: a sanitized fragment under `feature/` unless it has its
+/// own prefix.
+pub fn sanitize_feature_branch_name(raw: &str) -> String {
+    let s = sanitize_branch_fragment(raw);
+    if s.contains('/') {
+        s
+    } else {
+        format!("feature/{s}")
+    }
+}
+
+/// T3's `resolveAutoFeatureBranchName`: `name`, else `name-2`, `name-3`… where a local branch
+/// (case-insensitively, or one under `name/`) already takes it.
+pub fn resolve_feature_branch_name(cwd: &Path, name: &str) -> Result<String> {
+    let text = run(
+        cwd,
+        &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
+    )?;
+    let taken: Vec<String> = text.lines().map(str::to_lowercase).collect();
+    let free = |candidate: &str| {
+        let c = candidate.to_lowercase();
+        !taken
+            .iter()
+            .any(|t| *t == c || t.starts_with(&format!("{c}/")) || c.starts_with(&format!("{t}/")))
+    };
+    if free(name) {
+        return Ok(name.to_owned());
+    }
+    let mut n = 2;
+    loop {
+        let candidate = format!("{name}-{n}");
+        if free(&candidate) {
+            return Ok(candidate);
+        }
+        n += 1;
+    }
+}
+
+/// The GitHub `owner/name` a remote points at (`https://github.com/o/r.git`,
+/// `git@github.com:o/r.git`), with its host.
+pub fn github_repo(cwd: &Path, remote: &str) -> Result<Option<(String, String)>> {
+    let Some(url) = config(cwd, &format!("remote.{remote}.url"))? else {
+        return Ok(None);
+    };
+    Ok(parse_github_url(&url))
+}
+
+/// `(host, owner/name)` of a GitHub-style remote URL.
+pub fn parse_github_url(url: &str) -> Option<(String, String)> {
+    let url = url.trim().trim_end_matches('/');
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .or_else(|| url.strip_prefix("ssh://"))
+        .map(|r| r.trim_start_matches("git@").to_owned())
+        .or_else(|| url.strip_prefix("git@").map(|r| r.replacen(':', "/", 1)))?;
+    let rest = rest.trim_end_matches(".git");
+    let mut parts = rest.splitn(2, '/');
+    let host = parts.next()?.split(':').next()?.to_owned();
+    let repo = parts.next()?.to_owned();
+    (repo.split('/').count() == 2 && !host.is_empty()).then_some((host, repo))
+}
+
+/// The remote the current branch's pull request lives on, with its GitHub repository.
+pub fn pr_remote(cwd: &Path) -> Result<Option<(String, String, String)>> {
+    let Some(branch) = current_branch(cwd)? else {
+        return Ok(None);
+    };
+    let Some(remote) = push_remote(cwd, &branch)? else {
+        return Ok(None);
+    };
+    Ok(github_repo(cwd, &remote)?.map(|(host, repo)| (remote, host, repo)))
+}
+
+/// The branch a pull request from `branch` targets (T3's `resolvePrBase`): a recorded merge
+/// base, the stored worktree base, the upstream when it is another branch, the provider's
+/// default, the remote's `HEAD`, or `main`.
+pub fn pr_base(cwd: &Path, branch: &str, provider_default: Option<&str>) -> Result<String> {
+    let strip = |r: &str| {
+        r.strip_prefix("refs/heads/")
+            .or_else(|| {
+                r.strip_prefix("refs/remotes/")
+                    .and_then(|r| r.split_once('/').map(|(_, b)| b))
+            })
+            .map(str::to_owned)
+    };
+    if let Some(r) = config(cwd, &format!("branch.{branch}.t3-merge-base-ref"))?
+        && (r.starts_with("refs/heads/") || r.starts_with("refs/remotes/"))
+        && let Some(b) = strip(&r)
+    {
+        return Ok(b);
+    }
+    for key in ["gh-merge-base", "t3-base", "ochre-base"] {
+        if let Some(b) = config(cwd, &format!("branch.{branch}.{key}"))? {
+            let b = b.trim_start_matches("refs/heads/").to_owned();
+            if b != branch {
+                return Ok(b);
+            }
+        }
+    }
+    if let Some(m) = config(cwd, &format!("branch.{branch}.merge"))?
+        && let Some(b) = m.strip_prefix("refs/heads/")
+        && b != branch
+    {
+        return Ok(b.to_owned());
+    }
+    if let Some(d) = provider_default {
+        return Ok(d.to_owned());
+    }
+    Ok(default_branch(cwd)?.unwrap_or_else(|| "main".into()))
+}
+
+/// The commits, diff stat and patch a pull request from HEAD into `base` carries, against the
+/// remote copy of `base` when there is one.
+pub fn pr_context(cwd: &Path, base: &str) -> Result<(String, String, String)> {
+    let remote = primary_remote(cwd)?;
+    let base_ref = match &remote {
+        Some(r) if ref_exists(cwd, &format!("refs/remotes/{r}/{base}"))? => format!("{r}/{base}"),
+        _ => base.to_owned(),
+    };
+    let range = format!("{base_ref}..HEAD");
+    let three = format!("{base_ref}...HEAD");
+    let log = run_ok(
+        cwd,
+        &[
+            "log",
+            "--oneline",
+            "--no-color",
+            "--no-decorate",
+            "--no-show-signature",
+            &range,
+        ],
+    )?
+    .unwrap_or_default();
+    let stat = run_ok(cwd, &["diff", "--stat", &three])?.unwrap_or_default();
+    let patch = git(
+        cwd,
+        &os_args(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--patch",
+            "--minimal",
+            &three,
+        ]),
+        &[],
+        None,
+        true,
+    )?;
+    Ok((
+        log,
+        stat,
+        String::from_utf8_lossy(&patch.stdout).into_owned(),
+    ))
+}
+
+/// The repository's pull request template at `base` (T3's `gitHubChangeRequestTemplate`):
+/// a single file in `.github/`, the root or `docs/`, or the one template of a template
+/// directory there; at most 8,000 bytes.
+pub fn pr_template(cwd: &Path, base: &str) -> Option<String> {
+    let remote = primary_remote(cwd).ok().flatten();
+    let tree = match &remote {
+        Some(r) if ref_exists(cwd, &format!("refs/remotes/{r}/{base}")).unwrap_or(false) => {
+            format!("{r}/{base}")
+        }
+        _ => base.to_owned(),
+    };
+    let listing = git(
+        cwd,
+        &os_args(&["ls-tree", "-r", "-z", "--full-tree", "--name-only", &tree]),
+        &[],
+        None,
+        true,
+    )
+    .ok()?;
+    if listing.code != 0 || listing.stdout.len() > 100_000 {
+        return None;
+    }
+    let files: Vec<String> = String::from_utf8_lossy(&listing.stdout)
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let read = |path: &str| {
+        let spec = format!("{tree}:{path}");
+        let out = git(cwd, &os_args(&["cat-file", "blob", &spec]), &[], None, true).ok()?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if text.len() > 8_000 {
+            let mut end = 8_000;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str("\n\n[truncated]");
+        }
+        (!text.trim().is_empty()).then_some(text)
+    };
+    for dir in [".github/", "", "docs/"] {
+        let names = ["pull_request_template.md", "pull_request_template.txt"];
+        if let Some(found) = files.iter().find(|f| {
+            f.strip_prefix(dir)
+                .is_some_and(|rest| names.iter().any(|n| rest.eq_ignore_ascii_case(n)))
+        }) {
+            return read(found);
+        }
+        let in_dir: Vec<&String> = files
+            .iter()
+            .filter(|f| {
+                f.strip_prefix(dir).is_some_and(|rest| {
+                    rest.split_once('/').is_some_and(|(d, name)| {
+                        d.eq_ignore_ascii_case("pull_request_template")
+                            && !name.contains('/')
+                            && (name.ends_with(".md") || name.ends_with(".txt"))
+                    })
+                })
+            })
+            .collect();
+        let templates: Vec<String> = in_dir.iter().filter_map(|f| read(f)).collect();
+        match templates.len() {
+            0 => {}
+            1 => return templates.into_iter().next(),
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("temp");
+        let p = dir.path();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "t@example.com"],
+            vec!["config", "user.name", "T"],
+        ] {
+            run(p, &args).expect("git");
+        }
+        std::fs::write(p.join("a.txt"), "one\n").expect("write");
+        run(p, &["add", "-A"]).expect("add");
+        run(p, &["commit", "-q", "-m", "first"]).expect("commit");
+        dir
+    }
+
+    #[test]
+    fn status_counts_lines_and_knows_the_default_branch() {
+        let dir = repo();
+        let p = dir.path();
+        std::fs::write(p.join("a.txt"), "one\ntwo\n").expect("write");
+        std::fs::write(p.join("new.txt"), "x\ny\nz").expect("write");
+        let s = local_status(p).expect("status");
+        assert_eq!(s.ref_name.as_deref(), Some("main"));
+        assert!(s.is_default_ref);
+        assert!(!s.has_primary_remote);
+        assert_eq!(s.files.len(), 2);
+        assert_eq!((s.insertions, s.deletions), (4, 0));
+    }
+
+    #[test]
+    fn commits_selected_files_and_pushes_to_a_new_upstream() {
+        let dir = repo();
+        let p = dir.path();
+        let remote = tempfile::tempdir().expect("temp");
+        run(remote.path(), &["init", "-q", "--bare"]).expect("bare");
+        let url = remote.path().to_string_lossy().into_owned();
+        run(p, &["remote", "add", "origin", &url]).expect("remote");
+        std::fs::write(p.join("a.txt"), "changed\n").expect("write");
+        std::fs::write(p.join("b.txt"), "b\n").expect("write");
+        let files = vec!["b.txt".to_owned()];
+        let (summary, patch) = commit_context(p, Some(&files)).expect("context");
+        assert_eq!(summary, "A\tb.txt");
+        assert!(patch.contains("+b"));
+        let mut events = Vec::new();
+        let out = commit(p, "Add b", "", Some(&files), &mut |e| events.push(e)).expect("commit");
+        assert!(matches!(out, CommitOutcome::Created { .. }));
+        let s = local_status(p).expect("status");
+        assert_eq!(s.files.len(), 1, "a.txt stays uncommitted");
+        let pushed = push(p).expect("push");
+        assert_eq!(
+            pushed,
+            PushOutcome::Pushed {
+                branch: "main".into(),
+                upstream_branch: "main".into(),
+                set_upstream: true
+            }
+        );
+        assert_eq!(
+            push(p).expect("again"),
+            PushOutcome::UpToDate {
+                branch: "main".into()
+            }
+        );
+        let nothing = commit(p, "x", "", Some(&files), &mut |_| {}).expect("commit");
+        assert_eq!(nothing, CommitOutcome::NothingToCommit);
+    }
+
+    #[test]
+    fn hooks_are_reported_while_they_run() {
+        let dir = repo();
+        let p = dir.path();
+        let hook = p.join(".git/hooks/pre-commit");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh
+echo checking things
+",
+        )
+        .expect("hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        std::fs::write(
+            p.join("c.txt"),
+            "c
+",
+        )
+        .expect("write");
+        let mut events = Vec::new();
+        commit(p, "Add c", "", None, &mut |e| events.push(e)).expect("commit");
+        assert!(
+            events.contains(&CommitEvent::HookStarted("pre-commit".into())),
+            "{events:?}"
+        );
+        assert!(
+            events.contains(&CommitEvent::HookOutput("checking things".into())),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn templates_come_from_the_base_tree() {
+        let dir = repo();
+        let p = dir.path();
+        std::fs::create_dir_all(p.join(".github")).expect("dir");
+        std::fs::write(
+            p.join(".github/PULL_REQUEST_TEMPLATE.md"),
+            "## What
+",
+        )
+        .expect("write");
+        std::fs::write(
+            p.join("pull_request_template.md"),
+            "root
+",
+        )
+        .expect("write");
+        run(p, &["add", "-A"]).expect("add");
+        run(p, &["commit", "-q", "-m", "tpl"]).expect("commit");
+        assert_eq!(
+            pr_template(p, "main").as_deref(),
+            Some(
+                "## What
+"
+            )
+        );
+    }
+
+    #[test]
+    fn feature_branch_names_follow_t3() {
+        assert_eq!(
+            sanitize_feature_branch_name("Add the Thing!"),
+            "feature/add-the-thing"
+        );
+        assert_eq!(sanitize_feature_branch_name("fix/login"), "fix/login");
+        let dir = repo();
+        run(dir.path(), &["branch", "feature/x"]).expect("branch");
+        assert_eq!(
+            resolve_feature_branch_name(dir.path(), "feature/x").expect("name"),
+            "feature/x-2"
+        );
+        assert_eq!(
+            parse_github_url("git@github.com:o/r.git"),
+            Some(("github.com".into(), "o/r".into()))
+        );
+        assert_eq!(
+            parse_github_url("https://github.com/o/r"),
+            Some(("github.com".into(), "o/r".into()))
+        );
+    }
+}

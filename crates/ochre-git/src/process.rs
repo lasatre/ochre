@@ -20,7 +20,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Git plumbing variables that must never leak from the host into our commands: they would redirect
 /// commands at another repository, index or object store.
-const STRIPPED_ENV: &[&str] = &[
+pub(crate) const STRIPPED_ENV: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",

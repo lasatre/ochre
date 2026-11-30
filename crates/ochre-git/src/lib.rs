@@ -39,6 +39,7 @@ mod projects;
 mod refs;
 mod restore;
 mod review;
+pub mod vcs;
 mod worktrees;
 
 pub use capture::{Checkpoint, capture};
@@ -50,6 +51,9 @@ pub use restore::restore;
 pub use review::{
     REVIEW_COMMIT_LIMIT, ReviewCommit, ReviewCommits, ReviewDiff, ReviewSource, review_commits,
     review_diff,
+};
+pub use vcs::{
+    ChangedFile, CommitEvent, CommitOutcome, LocalStatus, PullOutcome, PushOutcome, VcsError,
 };
 pub use worktrees::{
     GitRef, SelectionTarget, Worktree, WorktreeInfo, build_temporary_branch_name, check_base,
