@@ -199,3 +199,12 @@ tools; UI `schedules_ui.rs`.
 `remarks`; `ochre-mcp` tools; UI `pr_watch_ui.rs`. The fake gh reads `check_runs`, and each
 pull request's `comments`, `review_comments` and `reviews`, from its state file. Phase 3 is done
 apart from what its rows defer.
+
+**4.1 (more ACP agents) is in progress**, in four steps agreed with the user: (a) done: ACP
+sessions set the model, the agent's options and its mode (`acp.rs` `configure`, per-agent
+`acp::Profile`), and the picker reads each agent's probed catalog (`models::acp_catalog`,
+`Ochre::models`); (b) done: Kiro, Grok and fx (`provider::acp_profile`, `sign_in_check`), off by
+default; (c) next: provider instances and the ACP Registry (search, binary/npx/uvx installs with
+sha256, Add provider dialog), which brings Copilot and the rest; (d) Antigravity (managed
+runtime, Google sign-in). Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
+the test agent (echoes model, effort, mode, auth and launch args).
