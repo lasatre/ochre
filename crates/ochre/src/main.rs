@@ -54,6 +54,8 @@ enum Cmd {
     Request(RequestCmd),
     #[command(subcommand)]
     Git(GitCmd),
+    /// This Ochre's version, platform and preferences.
+    Environment,
 }
 
 #[derive(Subcommand)]
@@ -137,6 +139,24 @@ enum ProviderCmd {
 #[derive(Subcommand)]
 enum ProjectCmd {
     List,
+    /// One project: its folder and saved actions.
+    Read {
+        project: String,
+    },
+    /// Delete a project (the folder stays); one with threads needs --force, which deletes them.
+    Delete {
+        project: String,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Clone a Git URL and add it as a project: into --into (new or empty), or inside --parent.
+    Clone {
+        url: String,
+        #[arg(long)]
+        into: Option<String>,
+        #[arg(long)]
+        parent: Option<String>,
+    },
     Create {
         root: String,
         #[arg(long, default_value = "")]
@@ -192,6 +212,44 @@ enum ThreadCmd {
         project: Option<String>,
         #[arg(long)]
         archived: bool,
+        /// Only threads whose title contains this.
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        cursor: u32,
+    },
+    /// Search threads by title, branch and project, then message text.
+    Search {
+        query: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Read a thread's provider, model and modes, or set its model and options
+    /// (`--option effort=high`).
+    Configure {
+        thread: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long = "option")]
+        options: Vec<String>,
+    },
+    /// The thread's worktree: attached, path, branch and the project root.
+    Worktree {
+        thread: String,
+    },
+    /// The thread's queued messages; --read, --cancel or --send-now one of them.
+    Queue {
+        thread: String,
+        #[arg(long)]
+        read: Option<String>,
+        #[arg(long)]
+        cancel: Option<String>,
+        #[arg(long)]
+        send_now: Option<String>,
     },
     Launch {
         #[arg(long)]
@@ -230,7 +288,11 @@ enum ThreadCmd {
     },
     Send {
         thread: String,
+        #[arg(default_value = "")]
         text: String,
+        /// A file to send with the message; repeat for more (up to 8).
+        #[arg(long = "attach")]
+        attach: Vec<String>,
         /// Join the running turn instead of queueing behind it (Claude Code).
         #[arg(long)]
         steer: bool,
@@ -481,14 +543,94 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 None,
             )
         }
-        Cmd::Thread(ThreadCmd::List { project, archived }) => (
+        Cmd::Thread(ThreadCmd::List {
+            project,
+            archived,
+            title,
+            limit,
+            cursor,
+        }) => (
             call(
                 "thread_list",
-                json!({ "project_id": project, "include_archived": archived }),
+                json!({ "project_id": project, "include_archived": archived, "title_contains": title, "limit": limit, "cursor": cursor }),
             )
             .await?,
             None,
         ),
+        Cmd::Thread(ThreadCmd::Search {
+            query,
+            project,
+            limit,
+        }) => (
+            call(
+                "thread_search",
+                json!({ "query": query, "project_id": project, "limit": limit }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Thread(ThreadCmd::Configure {
+            thread,
+            model,
+            options,
+        }) => {
+            let mut args = json!({ "thread_id": thread, "model": model });
+            if !options.is_empty() {
+                let mut map = serde_json::Map::new();
+                for o in &options {
+                    let (k, v) = o.split_once('=').context("use --option name=value")?;
+                    map.insert(k.to_owned(), json!(v));
+                }
+                args["model_options"] = serde_json::Value::Object(map);
+            }
+            (call("thread_configure", args).await?, None)
+        }
+        Cmd::Thread(ThreadCmd::Worktree { thread }) => (
+            call("worktree_status", json!({ "thread_id": thread })).await?,
+            None,
+        ),
+        Cmd::Thread(ThreadCmd::Queue {
+            thread,
+            read,
+            cancel,
+            send_now,
+        }) => {
+            let (action, id) = match (read, cancel, send_now) {
+                (Some(id), _, _) => ("read", Some(id)),
+                (_, Some(id), _) => ("cancel", Some(id)),
+                (_, _, Some(id)) => ("promote_to_steer", Some(id)),
+                _ => ("list", None),
+            };
+            (
+                call(
+                    "queue",
+                    json!({ "thread_id": thread, "action": action, "queued_turn_id": id }),
+                )
+                .await?,
+                None,
+            )
+        }
+        Cmd::Project(ProjectCmd::Read { project }) => (
+            call("project_read", json!({ "project_id": project })).await?,
+            None,
+        ),
+        Cmd::Project(ProjectCmd::Delete { project, force }) => (
+            call(
+                "project_delete",
+                json!({ "project_id": project, "force": force }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Project(ProjectCmd::Clone { url, into, parent }) => (
+            call(
+                "project_clone",
+                json!({ "url": url, "destination_path": into, "parent": parent }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Environment => (call("environment_read", json!({})).await?, None),
         Cmd::Thread(ThreadCmd::Launch {
             project,
             prompt,
@@ -518,6 +660,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Thread(ThreadCmd::Send {
             thread,
             text,
+            attach,
             steer,
             fresh,
             wait,
@@ -525,7 +668,13 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         }) => {
             let v = call(
                 "thread_send",
-                json!({ "thread_id": thread, "text": text, "steer": steer, "fresh": fresh }),
+                json!({
+                    "thread_id": thread,
+                    "text": text,
+                    "steer": steer,
+                    "fresh": fresh,
+                    "attachments": attach.iter().map(|p| json!({ "path": p })).collect::<Vec<_>>(),
+                }),
             )
             .await?;
             (v, wait.then(|| (json!(thread), timeout)))

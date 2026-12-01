@@ -39,6 +39,22 @@ pub fn migrate_legacy_database(home: &std::path::Path) {
     }
 }
 
+/// `~` or `~/...` from the user's home folder (T3's `expandHomePath`); other paths as given.
+pub fn expand_home(path: &str) -> std::path::PathBuf {
+    let home = || {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from)
+    };
+    match path.strip_prefix('~') {
+        Some("") => home().unwrap_or_else(|| path.into()),
+        Some(rest) if rest.starts_with(['/', '\\']) => home()
+            .map(|h| h.join(&rest[1..]))
+            .unwrap_or_else(|| path.into()),
+        _ => path.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

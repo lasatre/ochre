@@ -134,13 +134,14 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "project_clone",
-            "Clone a Git URL into a parent folder and add the clone as a project.",
+            "Clone a Git URL and add the clone as a project: into `destination_path` (new or empty), or into `parent`/<repository name>.",
             false,
             json!({
                 "url": { "type": "string" },
+                "destination_path": { "type": "string", "description": "Folder to clone into; new or empty" },
                 "parent": { "type": "string", "description": "Absolute folder the clone goes inside" }
             }),
-            &["url", "parent"],
+            &["url"],
         ),
         tool(
             "thread_implement_plan",
@@ -154,9 +155,18 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_list",
-            "List threads, newest activity first, with activity (idle, running, waiting-on-request).",
+            "List threads, newest activity first, with activity (idle, running, waiting-on-request), in one project or all. Page with `cursor`.",
             true,
-            json!({ "project_id": { "type": "string" }, "include_archived": { "type": "boolean" } }),
+            json!({
+                "project_id": { "type": "string" },
+                "include_archived": { "type": "boolean" },
+                "statuses": { "type": "array", "items": { "type": "string", "enum": ["idle", "running", "waiting-on-request"] }, "maxItems": 10 },
+                "title_contains": { "type": "string", "maxLength": 256 },
+                "settled": { "type": "boolean" },
+                "snoozed": { "type": "boolean" },
+                "cursor": { "type": "integer", "minimum": 0 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+            }),
             &[],
         ),
         tool(
@@ -187,9 +197,14 @@ pub fn definitions() -> Vec<Value> {
                 "thread_id": thread,
                 "text": { "type": "string" },
                 "steer": { "type": "boolean", "default": false, "description": "Join the running turn instead of queueing" },
-                "fresh": { "type": "boolean", "default": false, "description": "Start a fresh provider session (like /clear); earlier messages stay visible" }
+                "fresh": { "type": "boolean", "default": false, "description": "Start a fresh provider session (like /clear); earlier messages stay visible" },
+                "attachments": {
+                    "type": "array", "maxItems": 8,
+                    "description": "Files to send with the message: {path} of a file on this machine, or {name, data} with base64 data. Images up to 10 MiB, other files up to 50 MiB.",
+                    "items": { "type": "object", "properties": { "path": { "type": "string" }, "name": { "type": "string" }, "data": { "type": "string" } } }
+                }
             }),
-            &["thread_id", "text"],
+            &["thread_id"],
         ),
         tool(
             "thread_auto_resume",
@@ -200,25 +215,30 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_shelve",
-            "Pin, unpin, settle, unsettle, snooze or wake a thread in the sidebar. Settle means done for now; snooze hides it until `until` (Unix ms; omit for indefinitely). A new message brings a settled or snoozed thread back.",
+            "Pin, snooze, settle or archive a thread, or undo one of those. Settle means done for now; snooze hides it until `until` (Unix ms) or `snoozed_until` (ISO time); omit both for indefinitely. A new message brings a settled or snoozed thread back. Archived threads keep their history.",
             false,
             json!({
                 "thread_id": thread,
-                "action": { "type": "string", "enum": ["pin", "unpin", "settle", "unsettle", "snooze", "wake"] },
-                "until": { "type": "integer", "description": "Snooze until this Unix time in ms" }
+                "action": { "type": "string", "enum": ["pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "wake", "archive", "unarchive"] },
+                "until": { "type": "integer", "description": "Snooze until this Unix time in ms" },
+                "snoozed_until": { "type": "string", "description": "Snooze until this ISO time" }
             }),
             &["thread_id", "action"],
         ),
         tool(
             "git_refs",
-            "List the branches of a project's folder, or of a thread's worktree or folder: name, remote, current, default, and the other worktree a branch is checked out in.",
+            "List the branches of a project's folder, or of a thread's worktree or folder: name, remote, current, default, and the other worktree a branch is checked out in. Filter with `query` and `ref_kind`; page with `cursor` and `limit`.",
             true,
             json!({
-                "project_id": { "type": "string" },
+                "project_id": { "type": "string", "description": "Optional with `thread_id`" },
                 "thread_id": thread,
-                "worktree_path": { "type": "string", "description": "Without a thread: an existing worktree of the project to list from" }
+                "worktree_path": { "type": "string", "description": "Without a thread: an existing worktree of the project to list from" },
+                "query": { "type": "string", "maxLength": 256 },
+                "ref_kind": { "type": "string", "enum": ["all", "local", "remote"], "default": "all" },
+                "cursor": { "type": "integer", "minimum": 0 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
             }),
-            &["project_id"],
+            &[],
         ),
         tool(
             "git_switch_ref",
@@ -281,7 +301,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_update",
-            "Rename a thread, or archive/unarchive it (archived threads leave the default list).",
+            "Rename a thread (its first line, at most 512 characters), or archive/unarchive it (archived threads leave the default list). Workspace and branch cannot change here.",
             false,
             json!({ "thread_id": thread, "title": { "type": "string" }, "archived": { "type": "boolean" } }),
             &["thread_id"],
@@ -404,6 +424,69 @@ pub fn definitions() -> Vec<Value> {
             &["provider"],
         ),
         tool(
+            "thread_search",
+            "Search active threads by title, branch, project, then message text. `project_id`: one project, else all. Not exhaustive.",
+            true,
+            json!({
+                "query": { "type": "string", "minLength": 2, "maxLength": 200 },
+                "project_id": { "type": "string" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 50 }
+            }),
+            &["query"],
+        ),
+        tool(
+            "thread_configure",
+            "Read a thread's provider, model, options and permission mode, or set its model and options (from provider_models). The permission mode stays; a thread's provider cannot change.",
+            false,
+            json!({
+                "thread_id": thread,
+                "model": { "type": "string" },
+                "model_options": { "type": "object" }
+            }),
+            &["thread_id"],
+        ),
+        tool(
+            "project_read",
+            "Read one project: its folder and saved actions.",
+            true,
+            json!({ "project_id": { "type": "string" } }),
+            &["project_id"],
+        ),
+        tool(
+            "project_delete",
+            "Delete one project. One with threads needs `force: true`, which deletes them too. The folder on disk stays. Ask the user first.",
+            false,
+            json!({ "project_id": { "type": "string" }, "force": { "type": "boolean", "default": false } }),
+            &["project_id"],
+        ),
+        tool(
+            "worktree_status",
+            "Report a thread's worktree: attached or not, path, branch, project root, and the `start_from_origin` default for new worktrees.",
+            true,
+            json!({ "thread_id": thread }),
+            &["thread_id"],
+        ),
+        tool(
+            "queue",
+            "Manage a thread's queued messages. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. cancel: drop it. promote_to_steer: send it now (into the running turn when the agent can take it, else as the next turn). Writes fail once the message is no longer queued.",
+            false,
+            json!({
+                "thread_id": thread,
+                "action": { "type": "string", "enum": ["list", "read", "cancel", "promote_to_steer"] },
+                "queued_turn_id": { "type": "string" },
+                "cursor": { "type": "integer", "minimum": 0 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+            }),
+            &["thread_id", "action"],
+        ),
+        tool(
+            "environment_read",
+            "Read this Ochre's version, platform and preferences. Providers and models: provider_status and provider_models.",
+            true,
+            json!({}),
+            &[],
+        ),
+        tool(
             "thread_delete",
             "Delete a thread and its history. Cannot be undone; ask the user first.",
             false,
@@ -422,6 +505,80 @@ fn folder(ochre: &Ochre, args: &Value) -> Result<std::path::PathBuf, ToolError> 
     ochre
         .workspace_root(thread.as_ref(), project.as_ref())
         .ok_or_else(|| ToolError("give a `thread_id` or `project_id` that exists".into()))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// The message with each attachment saved and linked as the composer does: `{path}` of a file on
+/// this machine, or `{name, data}` with base64 bytes.
+fn with_attachments(ochre: &Ochre, text: &str, attachments: &Value) -> Result<String, ToolError> {
+    use base64::Engine as _;
+    let Some(list) = attachments.as_array().filter(|a| !a.is_empty()) else {
+        return Ok(text.to_owned());
+    };
+    if list.len() > 8 {
+        return Err(ToolError("at most 8 attachments".into()));
+    }
+    let mut links = vec![];
+    for a in list {
+        let (name, bytes) = match (a["path"].as_str(), a["data"].as_str()) {
+            (Some(path), _) => {
+                let p = std::path::Path::new(path);
+                let name = a["name"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "file".into())
+                });
+                let bytes = std::fs::read(p).map_err(|e| ToolError(format!("{path}: {e}")))?;
+                (name, bytes)
+            }
+            (None, Some(data)) => {
+                let name = a["name"]
+                    .as_str()
+                    .ok_or_else(|| ToolError("an attachment with `data` needs a `name`".into()))?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .map_err(|_| ToolError(format!("{name}: `data` is not base64")))?;
+                (name.to_owned(), bytes)
+            }
+            _ => {
+                return Err(ToolError(
+                    "each attachment needs `path`, or `name` and `data`".into(),
+                ));
+            }
+        };
+        let image = ochre_engine::provider::attachments::image_type(&name).is_some();
+        let cap = if image {
+            MAX_IMAGE_BYTES
+        } else {
+            MAX_FILE_BYTES
+        };
+        if bytes.is_empty() || bytes.len() as u64 > cap {
+            return Err(ToolError(format!(
+                "{name}: {} must be 1 byte to {} MiB",
+                if image { "an image" } else { "a file" },
+                cap / (1024 * 1024)
+            )));
+        }
+        let file = ochre.save_attachment(&name, &bytes)?;
+        let bang = if image { "!" } else { "" };
+        links.push(format!(
+            "{bang}[{}](attachment:{file})",
+            name.replace(['[', ']'], "")
+        ));
+    }
+    Ok(if text.trim().is_empty() {
+        links.join(" ")
+    } else {
+        format!("{}\n\n{}", text.trim_end(), links.join(" "))
+    })
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
@@ -540,11 +697,19 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             ochre.run_project_script(&thread, str_arg(args, "script_id")?, &terminal)?;
             json!({ "terminal_id": terminal })
         }
-        "project_clone" => json!({
-            "project_id": ochre
-                .clone_project(str_arg(args, "url")?, str_arg(args, "parent")?)
-                .await?
-        }),
+        "project_clone" => {
+            let url = str_arg(args, "url")?;
+            let id = match args["destination_path"].as_str() {
+                Some(dest) => ochre.clone_project_to(url, dest).await?,
+                None => {
+                    let parent = args["parent"].as_str().ok_or_else(|| {
+                        ToolError("give `destination_path`, or `parent` to clone inside".into())
+                    })?;
+                    ochre.clone_project(url, parent).await?
+                }
+            };
+            json!({ "project_id": id })
+        }
         "thread_implement_plan" => {
             let thread = ThreadId::from(str_arg(args, "thread_id")?);
             let mode: PermissionMode = match args.get("permission_mode") {
@@ -557,7 +722,54 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         "thread_list" => {
             let project = args["project_id"].as_str().map(ProjectId::from);
             let include = args["include_archived"].as_bool().unwrap_or(false);
-            json!({ "threads": ochre.list_threads(project.as_ref(), include) })
+            let statuses: Option<Vec<String>> = args["statuses"]
+                .as_array()
+                .filter(|a| !a.is_empty())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                });
+            let title = args["title_contains"].as_str().map(str::to_lowercase);
+            let now = now_ms();
+            let threads: Vec<_> = ochre
+                .list_threads(project.as_ref(), include)
+                .into_iter()
+                .filter(|t| {
+                    let activity = serde_json::to_value(t.activity)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    statuses.as_ref().is_none_or(|s| s.contains(&activity))
+                })
+                .filter(|t| {
+                    title
+                        .as_ref()
+                        .is_none_or(|q| t.thread.title.to_lowercase().contains(q))
+                })
+                .filter(|t| {
+                    args["settled"]
+                        .as_bool()
+                        .is_none_or(|want| t.thread.shelf.settled_at.is_some() == want)
+                })
+                .filter(|t| {
+                    args["snoozed"].as_bool().is_none_or(|want| {
+                        let asleep = t
+                            .thread
+                            .shelf
+                            .snooze
+                            .as_ref()
+                            .is_some_and(|z| z.until.is_none_or(|u| u > now));
+                        asleep == want
+                    })
+                })
+                .collect();
+            let total = threads.len();
+            let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
+            let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
+            let page: Vec<_> = threads.into_iter().skip(cursor).take(limit).collect();
+            let next = (cursor + limit < total).then_some(cursor + limit);
+            json!({ "threads": page, "total": total, "next_cursor": next })
         }
         "thread_launch" => {
             // Missing choices fall back to the user's defaults from Settings, as the project
@@ -620,13 +832,21 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "thread_send" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let text = with_attachments(
+                ochre,
+                args["text"].as_str().unwrap_or(""),
+                &args["attachments"],
+            )?;
+            if text.trim().is_empty() {
+                return Err(ToolError("give `text` or `attachments`".into()));
+            }
             if args["fresh"].as_bool().unwrap_or(false) {
-                json!({ "turn_id": ochre.send_fresh(&thread, str_arg(args, "text")?).await? })
+                json!({ "turn_id": ochre.send_fresh(&thread, &text).await? })
             } else if args["steer"].as_bool().unwrap_or(false) {
-                ochre.steer(&thread, str_arg(args, "text")?).await?;
+                ochre.steer(&thread, &text).await?;
                 json!({ "steered": true })
             } else {
-                json!({ "turn_id": ochre.send(&thread, str_arg(args, "text")?).await? })
+                json!({ "turn_id": ochre.send(&thread, &text).await? })
             }
         }
         "thread_auto_resume" => {
@@ -639,30 +859,69 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "auto_resume": args["on"].as_bool().unwrap_or(true) })
         }
         "thread_shelve" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            if let Some(archived) = match str_arg(args, "action")? {
+                "archive" => Some(true),
+                "unarchive" => Some(false),
+                _ => None,
+            } {
+                ochre.set_archived(&thread, archived).await?;
+                return Ok(json!({ "archived": archived }));
+            }
+            let until = match args["snoozed_until"].as_str() {
+                Some(t) => Some(
+                    chrono::DateTime::parse_from_rfc3339(t)
+                        .map_err(|_| ToolError("`snoozed_until` must be an ISO time".into()))?
+                        .timestamp_millis(),
+                ),
+                None => args["until"].as_i64(),
+            };
             let action = match str_arg(args, "action")? {
                 "pin" => ShelfAction::Pin,
                 "unpin" => ShelfAction::Unpin,
                 "settle" => ShelfAction::Settle,
                 "unsettle" => ShelfAction::Unsettle,
-                "snooze" => ShelfAction::Snooze(args["until"].as_i64()),
-                "wake" => ShelfAction::Wake,
+                "snooze" => ShelfAction::Snooze(until),
+                "wake" | "unsnooze" => ShelfAction::Wake,
                 other => return Err(ToolError(format!("unknown action `{other}`"))),
             };
-            let shelf = ochre
-                .shelve(&str_arg(args, "thread_id")?.into(), action)
-                .await?;
+            let shelf = ochre.shelve(&thread, action).await?;
             serde_json::to_value(shelf).unwrap_or_default()
         }
         "git_refs" => {
             let thread = args["thread_id"].as_str().map(ThreadId::from);
-            let refs = ochre
-                .refs(
-                    &str_arg(args, "project_id")?.into(),
-                    thread.as_ref(),
-                    args["worktree_path"].as_str(),
-                )
+            let project: ProjectId = match args["project_id"].as_str() {
+                Some(p) => p.into(),
+                None => thread
+                    .as_ref()
+                    .and_then(|t| ochre.read(|s| s.threads.get(t).map(|t| t.project_id.clone())))
+                    .ok_or_else(|| {
+                        ToolError("give a `project_id`, or a `thread_id` that exists".into())
+                    })?,
+            };
+            let mut refs = ochre
+                .refs(&project, thread.as_ref(), args["worktree_path"].as_str())
                 .await?;
-            json!({ "refs": refs })
+            match args["ref_kind"].as_str().unwrap_or("all") {
+                "local" => refs.retain(|r| !r.remote),
+                "remote" => refs.retain(|r| r.remote),
+                _ => {}
+            }
+            if let Some(q) = args["query"]
+                .as_str()
+                .map(str::to_lowercase)
+                .filter(|q| !q.is_empty())
+            {
+                refs.retain(|r| r.name.to_lowercase().contains(&q));
+            }
+            let total = refs.len();
+            let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
+            let limit = args["limit"]
+                .as_u64()
+                .map_or(total.max(1), |l| l.clamp(1, 200) as usize);
+            let page: Vec<_> = refs.into_iter().skip(cursor).take(limit).collect();
+            let next = (cursor + limit < total).then_some(cursor + limit);
+            json!({ "refs": page, "total_count": total, "next_cursor": next })
         }
         "git_switch_ref" => {
             let thread = args["thread_id"].as_str().map(ThreadId::from);
@@ -752,7 +1011,20 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         "thread_update" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
             if let Some(title) = args["title"].as_str() {
-                ochre.rename_thread(&thread, title).await?;
+                // As T3: the first line, at most 512 characters.
+                let title: String = title
+                    .trim()
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(512)
+                    .collect();
+                if title.is_empty() {
+                    return Err(ToolError("`title` is empty".into()));
+                }
+                ochre.rename_thread(&thread, &title).await?;
             }
             if let Some(archived) = args["archived"].as_bool() {
                 ochre.set_archived(&thread, archived).await?;
@@ -904,6 +1176,216 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({
                 "models": ochre_engine::models::catalog(kind),
                 "names": *ochre.model_names(kind),
+            })
+        }
+        "thread_search" => {
+            let query: String = str_arg(args, "query")?
+                .trim()
+                .chars()
+                .take(ochre_engine::thread_search::QUERY_MAX)
+                .collect();
+            if query.chars().count() < ochre_engine::thread_search::QUERY_MIN {
+                return Err(ToolError("`query` needs at least 2 characters".into()));
+            }
+            let project = args["project_id"].as_str().map(ProjectId::from);
+            let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+            let now = now_ms();
+            let matches = ochre.read(|s| {
+                ochre_engine::thread_search::search(s, &query, project.as_ref(), limit, now)
+            });
+            json!({ "matches": matches })
+        }
+        "thread_configure" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let current = ochre
+                .read(|s| s.threads.get(&thread).cloned())
+                .ok_or_else(|| ToolError("The thread was not found.".into()))?;
+            if args.get("provider").is_some_and(|p| !p.is_null()) {
+                let wanted: ProviderKind = serde_json::from_value(args["provider"].clone())
+                    .map_err(|e| ToolError(format!("`provider`: {e}")))?;
+                if wanted != current.provider {
+                    return Err(ToolError("A thread's provider cannot change in Ochre; fork the thread or launch a new one with that provider.".into()));
+                }
+            }
+            let model = args["model"].as_str().map(str::to_owned);
+            let options = args["model_options"].as_object().map(|o| {
+                o.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| v.to_string()),
+                        )
+                    })
+                    .collect()
+            });
+            if model.is_some() || options.is_some() {
+                ochre
+                    .set_thread_settings(
+                        &thread,
+                        model.or(current.model.clone()),
+                        options.unwrap_or_else(|| current.model_options.clone()),
+                        current.permission_mode,
+                    )
+                    .await?;
+            }
+            let t = ochre
+                .read(|s| s.threads.get(&thread).cloned())
+                .ok_or_else(|| ToolError("The thread was not found.".into()))?;
+            json!({
+                "thread_id": t.id,
+                "provider": t.provider,
+                "model": t.model,
+                "model_options": t.model_options,
+                "permission_mode": t.permission_mode,
+            })
+        }
+        "project_read" => {
+            let project_id: ProjectId = str_arg(args, "project_id")?.into();
+            let project = ochre
+                .read(|s| s.projects.get(&project_id).cloned())
+                .ok_or_else(|| ToolError("The project was not found.".into()))?;
+            json!({ "project": project })
+        }
+        "project_delete" => {
+            let project_id: ProjectId = str_arg(args, "project_id")?.into();
+            let (project, threads) = ochre
+                .read(|s| {
+                    s.projects.get(&project_id).cloned().map(|p| {
+                        (
+                            p,
+                            s.threads
+                                .values()
+                                .filter(|t| t.project_id == project_id)
+                                .count(),
+                        )
+                    })
+                })
+                .ok_or_else(|| ToolError("The project was not found.".into()))?;
+            if threads > 0 && !args["force"].as_bool().unwrap_or(false) {
+                return Err(ToolError(
+                    "The project is not empty; force=true is required to delete it.".into(),
+                ));
+            }
+            ochre.delete_project(&project_id).await?;
+            json!({ "project": project })
+        }
+        "worktree_status" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let (worktree, project_id) = ochre
+                .read(|s| {
+                    s.threads
+                        .get(&thread)
+                        .map(|t| (t.worktree.clone(), t.project_id.clone()))
+                })
+                .ok_or_else(|| ToolError("The thread was not found.".into()))?;
+            let root = ochre
+                .read(|s| s.projects.get(&project_id).map(|p| p.root.clone()))
+                .ok_or_else(|| ToolError("The project was not found.".into()))?;
+            json!({
+                "attached": worktree.is_some(),
+                "worktree_path": worktree.as_ref().map(|w| w.path.clone()),
+                "branch": worktree.as_ref().map(|w| w.branch.clone()),
+                "project_root": root,
+                "default_start_from_origin": ochre.settings_for(&project_id).new_worktrees_start_from_origin,
+            })
+        }
+        "queue" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            // Queued turns in send order, each with its message.
+            let queued: Vec<(TurnId, String)> = ochre.read(|s| {
+                s.turns_of(&thread)
+                    .filter(|t| t.status == TurnStatus::Queued)
+                    .map(|t| {
+                        let text = s
+                            .items
+                            .values()
+                            .find_map(|i| match &i.kind {
+                                ItemKind::UserMessage { text, .. } if i.turn_id == t.id => {
+                                    Some(text.clone())
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        (t.id.clone(), text)
+                    })
+                    .collect()
+            });
+            let cut = |text: &str, n: usize| {
+                let truncated = text.chars().count() > n;
+                (text.chars().take(n).collect::<String>(), truncated)
+            };
+            let wanted = || -> Result<TurnId, ToolError> {
+                let id: TurnId = args["queued_turn_id"]
+                    .as_str()
+                    .ok_or_else(|| ToolError("This action needs `queued_turn_id`.".into()))?
+                    .into();
+                if queued.iter().any(|(t, _)| t == &id) {
+                    Ok(id)
+                } else {
+                    Err(ToolError("The queued message was not found.".into()))
+                }
+            };
+            match str_arg(args, "action")? {
+                "list" => {
+                    let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
+                    let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+                    let items: Vec<Value> = queued
+                        .iter()
+                        .skip(cursor)
+                        .take(limit)
+                        .map(|(id, text)| {
+                            let (text, truncated) = cut(text, 1_000);
+                            json!({ "queued_turn_id": id, "text": text, "truncated": truncated })
+                        })
+                        .collect();
+                    let next = (cursor + limit < queued.len()).then_some(cursor + limit);
+                    json!({ "items": items, "next_cursor": next })
+                }
+                "read" => {
+                    let id = wanted()?;
+                    let text = queued
+                        .iter()
+                        .find(|(t, _)| t == &id)
+                        .map(|(_, x)| x.as_str())
+                        .unwrap_or_default();
+                    let (text, truncated) = cut(text, 16_000);
+                    json!({ "queued_turn_id": id, "text": text, "truncated": truncated })
+                }
+                "cancel" => {
+                    ochre.cancel_queued(&wanted()?).await?;
+                    json!({ "ok": true })
+                }
+                "promote_to_steer" => {
+                    ochre.send_queued_now(&wanted()?).await?;
+                    json!({ "ok": true })
+                }
+                other => return Err(ToolError(format!("unknown action `{other}`"))),
+            }
+        }
+        "environment_read" => {
+            let settings = ochre.settings();
+            let (instructions, truncated) = {
+                let text = &settings.source_control.custom_instructions;
+                (
+                    text.chars().take(4_000).collect::<String>(),
+                    text.chars().count() > 4_000,
+                )
+            };
+            json!({
+                "server_version": env!("CARGO_PKG_VERSION"),
+                "platform": std::env::consts::OS,
+                "preferences": {
+                    "default_provider": settings.default_provider,
+                    "new_worktrees_start_from_origin": settings.new_worktrees_start_from_origin,
+                    "source_control_writing_style": {
+                        "mode": settings.source_control.writing_style,
+                        "follow_change_request_templates": settings.source_control.follow_templates,
+                        "custom_instructions": instructions,
+                        "truncated": truncated,
+                    }
+                }
             })
         }
         "thread_delete" => {

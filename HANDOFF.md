@@ -162,3 +162,7 @@ Ochre's MCP.
 `events.rs` (list, poll, SSE stream) and `webhooks.rs` (subscribe, challenge, signing, retries,
 SSRF guard); `ochre mcp`'s bridge is concurrent now. When 3.8 adds PR watches, publish T3's
 `pr.watch_wake` from the same feeder.
+
+**3.4 (outside-agent tools) is done**: `ochre-engine` `thread_search.rs`; the rest are handlers
+in `ochre-mcp` `tools.rs` over existing engine calls, plus `ochre_git::clone_into` and
+`paths::expand_home`. The ROADMAP row lists what still waits on missing features.

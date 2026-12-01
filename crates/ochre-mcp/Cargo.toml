@@ -16,6 +16,7 @@ tracing.workspace = true
 uuid.workspace = true
 axum = "0.8"
 base64.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-util = "0.3"
 getrandom = "0.4"
 hmac = "0.12"

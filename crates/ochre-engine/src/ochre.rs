@@ -736,6 +736,26 @@ impl Ochre {
         self.create_project(&name, &dir.to_string_lossy()).await
     }
 
+    /// T3's clone with a destination path: clones `url` into `destination` (new or empty) and
+    /// adds it as a project.
+    pub async fn clone_project_to(
+        &self,
+        url: &str,
+        destination: &str,
+    ) -> Result<ProjectId, OchreError> {
+        let target = crate::paths::expand_home(destination.trim());
+        let (url, dir) = (url.to_owned(), target.clone());
+        tokio::task::spawn_blocking(move || ochre_git::clone_into(&url, &dir))
+            .await
+            .map_err(|e| CommandError::Invalid(e.to_string()))?
+            .map_err(|e| CommandError::Invalid(e.to_string()))?;
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.create_project(&name, &target.to_string_lossy()).await
+    }
+
     /// Renames, pins, archives or changes the icon of a project (T3's `project.update`).
     pub async fn update_project(
         &self,

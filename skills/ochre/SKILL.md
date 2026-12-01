@@ -34,6 +34,13 @@ is running.
    `thread_rollback` undoes a turn and every later one (files and the agent's memory of them);
    ask the user before using it. `thread_fork` starts a new thread from a turn, sharing the files.
 
+## Finding and managing threads
+
+`thread_search` finds threads by title, branch, project or message text; `thread_list` pages
+with `cursor` and filters by status, title, settled or snoozed. `thread_configure` reads or sets
+a thread's model; `queue` lists, cancels or sends now a thread's queued messages; `thread_send`
+takes `attachments` (`{path}` or `{name, data}`); `worktree_status` shows where a thread works.
+
 ## Events instead of polling
 
 Ochre serves the MCP Events extension (`io.modelcontextprotocol/events`): `thread.run_settled`,

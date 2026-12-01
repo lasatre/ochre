@@ -40,6 +40,35 @@ pub fn clone_repo(url: &str, parent: &Path) -> Result<PathBuf, CheckpointError> 
     Ok(target)
 }
 
+/// Clones `url` into exactly `target`, which must be new or an empty folder (T3's
+/// `cloneRepository` with a destination path, and its messages).
+pub fn clone_into(url: &str, target: &Path) -> Result<(), CheckpointError> {
+    let fail = |m: &str| Err(CheckpointError::Project(m.into()));
+    if target.as_os_str().is_empty() {
+        return fail("Choose a destination path before cloning.");
+    }
+    if url.trim().is_empty() {
+        return fail("Enter a repository path or clone URL before cloning.");
+    }
+    if target.exists() {
+        if !target.is_dir() {
+            return fail("Destination path already exists and is not a directory.");
+        }
+        let empty = std::fs::read_dir(target)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if !empty {
+            return fail("Destination path already exists and is not empty.");
+        }
+    }
+    let parent = target.parent().unwrap_or(target);
+    std::fs::create_dir_all(parent).map_err(|e| CheckpointError::Project(e.to_string()))?;
+    let mut args = os_args(&["clone", "--quiet", "--", url.trim()]);
+    args.push(target.as_os_str().to_owned());
+    git(parent, &args, &[], None, false)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
