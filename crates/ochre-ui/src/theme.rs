@@ -233,7 +233,9 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     c.surface_raised = r.get("surfaceRaised");
     c.surface_raised_base = c.surface_raised;
     c.surface_raised_hover = accent_surface;
-    c.surface_float = r.get("surfaceOverlay");
+    // T3's `dropdown-glass`: an 18% floor of the popover colour over it at the glass opacity.
+    let glass = f32::from(appearance.glass_opacity.clamp(40, 100)) / 100.0;
+    c.surface_float = r.get("surfaceOverlay").alpha(0.18 + 0.82 * glass);
     c.surface_disabled = accent_surface;
     c.border_weak = border;
     c.border_hover = input;
@@ -267,6 +269,22 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
         kit,
         side,
         secondary_label,
+    }
+}
+
+/// A glass surface's fill: its colour at the glass opacity (T3's `surface-glass`).
+pub(crate) fn glass_fill(base: Color, appearance: &Appearance) -> Color {
+    base.alpha(f32::from(appearance.glass_opacity.clamp(40, 100)) / 100.0)
+}
+
+/// Its backdrop blur: none when fully solid, else T3's 12 (light) or 16 (dark) points.
+pub(crate) fn glass_blur(appearance: &Appearance, kit: &Kit) -> f32 {
+    if appearance.glass_opacity >= 100 {
+        0.0
+    } else if kit.c.bg_base.luminance() < 0.2 {
+        16.0
+    } else {
+        12.0
     }
 }
 

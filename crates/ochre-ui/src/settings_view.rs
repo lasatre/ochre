@@ -2255,7 +2255,14 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
     ];
     let width_items: Vec<(String, String)> = widths
         .iter()
-        .map(|(_, label)| (label.to_lowercase(), (*label).to_owned()))
+        .map(|(w, label)| {
+            let shown = if *w == ChatWidth::Comfortable {
+                "Comfortable (default)".to_owned()
+            } else {
+                (*label).to_owned()
+            };
+            (label.to_lowercase(), shown)
+        })
         .collect();
     let current_width = widths
         .iter()
@@ -2311,14 +2318,34 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                     kit,
                     "Contrast",
                     Some("Adjust the contrast of colors and borders across the interface."),
-                    contrast_control,
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .children(crate::appearance_ui::reset_button(
+                            a.contrast != 100,
+                            "Reset contrast to default",
+                            kit,
+                            |a| a.contrast = 100,
+                        ))
+                        .child(contrast_control),
                 ),
+                crate::appearance_ui::glass_row(state, kit),
                 settings_row(
                     kit,
                     "Chat width",
                     Some("Set how wide messages and the composer can grow on large screens."),
-                    width_control,
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .children(crate::appearance_ui::reset_button(
+                            a.chat_width != ChatWidth::Comfortable,
+                            "Reset chat width to default",
+                            kit,
+                            |a| a.chat_width = ChatWidth::Comfortable,
+                        ))
+                        .child(width_control),
                 ),
+                crate::appearance_ui::effort_row(state, kit),
                 settings_row(
                     kit,
                     "Render math",
@@ -2333,6 +2360,7 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                         .build(kit)
                         .key("appearance-render-math"),
                 ),
+                crate::appearance_ui::advanced(state, kit),
             ],
         )))
 }

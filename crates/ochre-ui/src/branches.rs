@@ -541,9 +541,10 @@ fn strip_control(kit: &Kit, key: &'static str, label: String, icon: &'static run
 /// T3's composer context strip under a new thread's composer: the workspace on the left, the
 /// branch on the right. `None` outside a draft.
 pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
-    if state.thread.is_some() || state.draft_project.is_none() {
-        return None;
+    if let Some(thread) = &state.thread {
+        return started_strip(state, thread, kit);
     }
+    state.draft_project.as_ref()?;
     let mut strip = row().w_full().px(8.0).gap(4.0).center_y();
     if state.is_git_folder() {
         let (label, icon) = if state.draft_worktree {
@@ -594,6 +595,46 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
         );
     }
     Some(strip)
+}
+
+/// T3's composer context after a thread starts (with the setting on, in a git project): the
+/// workspace as a locked label, the branch still switchable.
+fn started_strip(state: &AppState, thread: &ochre_engine::ThreadView, kit: &Kit) -> Option<El> {
+    if !state.settings.appearance.composer_context || !state.is_git_folder() {
+        return None;
+    }
+    let t = &thread.summary.thread;
+    let label = locked_workspace_label(t.worktree.as_ref().map(|w| w.path.as_str()));
+    let icon = if t.worktree.is_some() {
+        &icons::FOLDER_GIT
+    } else {
+        &icons::CHECKOUT
+    };
+    let branch = state.branch_label();
+    Some(
+        row()
+            .w_full()
+            .px(8.0)
+            .gap(4.0)
+            .center_y()
+            .child(
+                strip_control(kit, "workspace-locked", label.clone(), icon)
+                    .label(format!("Run context: {label}"))
+                    .focusable(false),
+            )
+            .child(el().grow(1.0))
+            .child(
+                strip_control(kit, "branch-trigger", branch.clone(), &icons::GIT_BRANCH)
+                    .label(format!("Branch: {branch}"))
+                    .opacity(if state.branch_busy { 0.64 } else { 1.0 })
+                    .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                        if !state.branch_busy {
+                            state.open_branch_picker(Anchor::Strip, tx);
+                        }
+                    })
+                    .on_secondary_press(copy_branch_menu(state.listed_branch())),
+            ),
+    )
 }
 
 /// The thread details card's Workspace and Version Control rows for a started thread.

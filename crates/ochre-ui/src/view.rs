@@ -34,7 +34,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 state.paste_terminal(source);
             }
         })
-        .children((!state.sidebar_hidden).then(|| crate::sidebar::sidebar(state, &look)));
+        .children((!state.sidebar_hidden).then(|| {
+            crate::appearance_ui::panel_motion(
+                crate::sidebar::sidebar(state, &look),
+                state,
+                rune::Edge::Leading,
+            )
+        }));
     let mut overlays = Vec::new();
     root = if state.usage_page.open {
         root.child(crate::usage_page::page(state, &kit, &mut overlays))
@@ -49,7 +55,11 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     };
     if !state.settings_open && !state.usage_page.open {
         if state.right_panel_open() {
-            root = root.child(crate::files::right_panel(state, &kit, &mut overlays));
+            root = root.child(crate::appearance_ui::panel_motion(
+                crate::files::right_panel(state, &kit, &mut overlays),
+                state,
+                rune::Edge::Trailing,
+            ));
         } else if state.surfaces_open {
             root = root.child(surface_launcher(state, &kit));
         }
@@ -527,7 +537,11 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
     }
     // The terminal sits under the composer across the whole column, as T3's bottom panel.
     if state.terminal_open && state.selected.is_some() {
-        main = main.child(terminal_view::terminal_drawer(state, kit));
+        main = main.child(crate::appearance_ui::panel_motion(
+            terminal_view::terminal_drawer(state, kit),
+            state,
+            rune::Edge::Bottom,
+        ));
     }
     main
 }
@@ -2544,7 +2558,11 @@ fn composer(state: &AppState, kit: &Kit) -> El {
             .pb(8.0)
             .gap(4.0)
             .radius(12.0)
-            .fill(kit.c.layer_01)
+            .fill(crate::theme::glass_fill(
+                kit.c.layer_01,
+                &state.settings.appearance,
+            ))
+            .backdrop_blur(crate::theme::glass_blur(&state.settings.appearance, kit))
             .border(1.0, kit.c.border_base)
             .children(crate::attachments::strip(state, kit))
             .child(input)

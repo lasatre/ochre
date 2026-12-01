@@ -4,6 +4,7 @@ mod acp_ui;
 mod actions;
 mod antigravity_ui;
 mod app;
+mod appearance_ui;
 mod attachments;
 mod auth_ui;
 mod branches;

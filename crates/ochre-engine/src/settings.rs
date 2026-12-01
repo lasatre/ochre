@@ -315,6 +315,31 @@ pub struct Appearance {
     /// T3's "Render math": typeset LaTeX in messages and Markdown previews (off by default).
     #[serde(default)]
     pub render_math: bool,
+    /// T3's `glassOpacity` (40-100): how solid the composer, cards and popovers are.
+    #[serde(default = "glass_default")]
+    pub glass_opacity: u8,
+    /// T3's `effortDisplay`: the composer's reasoning effort as its name or as bars.
+    #[serde(default)]
+    pub effort_display: EffortDisplay,
+    /// T3's `panelAnimationDurationMs` (0-400): how long panels take to open and close.
+    #[serde(default)]
+    pub panel_animation_ms: u16,
+    /// T3's `persistComposerContextStrip`: branch and worktree controls stay under the
+    /// composer once a thread starts.
+    #[serde(default)]
+    pub composer_context: bool,
+}
+
+fn glass_default() -> u8 {
+    80
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EffortDisplay {
+    #[default]
+    Word,
+    Bars,
 }
 
 impl Default for Appearance {
@@ -327,6 +352,10 @@ impl Default for Appearance {
             chat_width: ChatWidth::Comfortable,
             thread_details: true,
             render_math: false,
+            glass_opacity: glass_default(),
+            effort_display: EffortDisplay::Word,
+            panel_animation_ms: 0,
+            composer_context: false,
         }
     }
 }

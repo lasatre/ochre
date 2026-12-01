@@ -74,6 +74,7 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             .padding(6.0)
             .radius(16.0)
             .fill(kit.c.surface_float)
+            .backdrop_blur(crate::theme::glass_blur(&state.settings.appearance, kit))
             .border(1.0, kit.c.border_muted)
             .children(branch)
             .children(divider)

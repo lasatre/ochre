@@ -128,10 +128,23 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit) -> El {
     };
     let effort = reasoning(&model).and_then(|o| {
         let id = chosen(state, o)?;
-        o.choices
+        let word = o
+            .choices
             .iter()
             .find(|c| c.id == id)
-            .map(|c| c.label.clone())
+            .map(|c| c.label.clone())?;
+        // T3's effort display: bars where the levels allow, else the word.
+        let bars = (state.settings.appearance.effort_display
+            == ochre_engine::settings::EffortDisplay::Bars)
+            .then(|| {
+                let levels: Vec<String> = o.choices.iter().map(|c| c.id.clone()).collect();
+                crate::appearance_ui::effort_bars(&levels, &id, kit.c.text_muted)
+            })
+            .flatten();
+        Some(match bars {
+            Some(b) => b.help(word_help(&word)).label(word),
+            None => text(word).font(kit.ty.ui).color(kit.c.text_muted),
+        })
     });
     row()
         .key("model-picker-trigger")
@@ -152,7 +165,11 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit) -> El {
         .on_press(|state: &mut AppState| state.toggle_picker())
         .child(rune::icon(icon, 15.0).color(tint))
         .child(text(name).font(kit.ty.ui_medium).color(kit.c.text_base))
-        .children(effort.map(|e| text(e).font(kit.ty.ui).color(kit.c.text_muted)))
+        .children(effort)
+}
+
+fn word_help(word: &str) -> String {
+    format!("Reasoning: {word}")
 }
 
 /// The popover and its click-away layer, pushed into the overlay layer while open.
