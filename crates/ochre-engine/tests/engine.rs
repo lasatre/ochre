@@ -2547,6 +2547,18 @@ async fn registry_agents_install_checked_and_run_as_instances() {
     });
     assert!(said.unwrap_or_default().ends_with("args=acp]"));
 
+    // A new registry version is installed on the next update pass.
+    let text = std::fs::read_to_string(&registry)
+        .unwrap()
+        .replace("1.2.3", "1.2.4");
+    std::fs::write(&registry, text).unwrap();
+    assert_eq!(ochre.update_acp_agents().await, ["fake-agent"]);
+    assert_eq!(
+        ochre.acp_agent_status("fake-agent").1.as_deref(),
+        Some("1.2.4")
+    );
+    assert!(ochre.update_acp_agents().await.is_empty());
+
     ochre.remove_acp_agent("fake-agent").await.unwrap();
     assert!(!home.path().join("tools").join("fake-agent").exists());
 }
@@ -2634,4 +2646,94 @@ async fn agents_sign_in_through_a_browser_link_or_a_login_terminal() {
     );
     ochre.update_acp_agent(changed).unwrap();
     assert!(!ochre.auth_confirmed(&target));
+}
+
+#[tokio::test]
+async fn agent_sessions_list_import_with_history_and_delete() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let project = ochre
+        .create_project("", repo.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let mut agent = ochre
+        .add_local_acp_agent(
+            "Fake",
+            env!("CARGO_BIN_EXE_ochre-fake-acp"),
+            vec!["acp".into()],
+        )
+        .unwrap();
+    agent
+        .env
+        .insert("OCHRE_FAKE_ACP_SESSIONS".into(), "1".into());
+    agent.custom_models.push("my-model".into());
+    ochre.update_acp_agent(agent.clone()).unwrap();
+
+    let page = ochre.acp_sessions(&agent.id, &project, None).await.unwrap();
+    assert!(page.capabilities.list && page.capabilities.load && page.capabilities.delete);
+    let titles: Vec<_> = page
+        .sessions
+        .iter()
+        .map(|s| s.title.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(titles, ["Fix the parser", "Write docs"]);
+
+    let (thread, fresh) = ochre
+        .import_acp_session(&agent.id, &project, &page.sessions[0])
+        .await
+        .unwrap();
+    assert!(fresh);
+    let view = ochre.read_thread(&thread).unwrap();
+    assert_eq!(view.summary.thread.title, "Fix the parser");
+    assert_eq!(
+        view.summary.thread.provider_session_id.as_deref(),
+        Some("old-1")
+    );
+    let texts: Vec<String> = view
+        .items
+        .iter()
+        .map(|i| match &i.kind {
+            ItemKind::UserMessage { text } => format!("user: {text}"),
+            ItemKind::AssistantText { text } => format!("agent: {text}"),
+            _ => String::new(),
+        })
+        .collect();
+    assert_eq!(texts, ["user: Fix the parser", "agent: Fixed it."]);
+    // Importing again finds the same thread; its session cannot be deleted under it.
+    let (again, fresh) = ochre
+        .import_acp_session(&agent.id, &project, &page.sessions[0])
+        .await
+        .unwrap();
+    assert!(!fresh && again == thread);
+    assert!(
+        ochre
+            .delete_acp_session(&agent.id, &project, "old-1")
+            .await
+            .is_err()
+    );
+    ochre
+        .delete_acp_session(&agent.id, &project, "old-2")
+        .await
+        .unwrap();
+
+    // Custom models are listed after the agent's own.
+    let mut models = vec![];
+    for _ in 0..200 {
+        models = ochre.models_for(ProviderKind::Acp, Some(&agent.id));
+        if models.len() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(models.last().map(|m| m.slug.as_str()), Some("my-model"));
 }

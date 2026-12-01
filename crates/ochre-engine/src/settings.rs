@@ -338,6 +338,9 @@ pub struct AcpAgent {
     /// The auth method to sign in with at session start (T3's "Authentication method").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_method: Option<String>,
+    /// Model ids the agent takes though it does not list them (T3's custom models).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_models: Vec<String>,
 }
 
 fn enabled_default() -> bool {

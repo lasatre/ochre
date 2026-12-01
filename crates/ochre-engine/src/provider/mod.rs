@@ -184,14 +184,21 @@ pub fn spawn(
     config: SessionConfig,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
-    spawn_with(kind, None, acp::Flavor::Generic, config, out)
+    spawn_with(kind, AcpExtras::default(), config, out)
 }
 
-/// [`spawn`], with an added ACP agent's auth method.
+/// What an added ACP agent brings to its sessions beyond its kind.
+#[derive(Clone, Debug, Default)]
+pub struct AcpExtras {
+    pub auth_method: Option<String>,
+    pub flavor: acp::Flavor,
+    pub custom_models: Vec<String>,
+}
+
+/// [`spawn`], with an added ACP agent's auth method, flavor and custom models.
 pub fn spawn_with(
     kind: ProviderKind,
-    auth_method: Option<String>,
-    flavor: acp::Flavor,
+    extras: AcpExtras,
     config: SessionConfig,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
@@ -204,10 +211,11 @@ pub fn spawn_with(
         | ProviderKind::Acp => {
             let mut profile =
                 acp_profile(kind, config.permission_mode, &config.env).unwrap_or_default();
-            if auth_method.is_some() {
-                profile.auth_method = auth_method;
+            if extras.auth_method.is_some() {
+                profile.auth_method = extras.auth_method;
             }
-            profile.flavor = flavor;
+            profile.flavor = extras.flavor;
+            profile.custom_models = extras.custom_models;
             Ok(acp::spawn(config, profile, out))
         }
         ProviderKind::Codex => Err("Codex is not supported yet in Ochre.".into()),

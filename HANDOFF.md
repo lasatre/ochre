@@ -207,9 +207,14 @@ sessions set the model, the agent's options and its mode (`acp.rs` `configure`, 
 default; (c) done: provider instances and the ACP Registry (`acp_registry.rs`: fetch, search,
 binary installs checked against SHA-256, npm/uv installs at pinned versions, receipts;
 `ProviderKind::Acp` + `Thread.provider_instance`; `Settings.acp_agents`; UI `acp_ui.rs`), verified
-live with GitHub Copilot; still missing from T3's registry driver: in-app sign-in (terminal and
-URL auth methods), its per-agent flavors (Devin, Copilot events, Kimi wire logs, elicitation
-forms), session list/import, custom models and background updates; (d) next: Antigravity
+live with GitHub Copilot. Since then: the sign-in setup screen (`acp_auth.rs`, UI `auth_ui.rs`:
+agent, terminal and credentials methods, URL elicitations, confirmation per launch, sign-out; the
+built-in CLIs sign in with their login command in the same terminal), T3's per-agent handling
+(`provider/acp_forms.rs` forms; Copilot events and restarts, Devin grouping, Kimi's log), native
+sessions (`acp_sessions.rs`: list, import with replayed history, delete), custom models and a
+15-minute registry update pass. Not ported: Copilot and Claude ACP subagent routing, Devin's
+client terminals, ACP v2 (Claude ACP's experimental mode), Vibe retries, GLM usage, configurable
+providers (`providers/*`); (d) next: Antigravity
 (managed runtime, Google sign-in). `OCHRE_ACP_REGISTRY_URL` (or `Ochre::use_acp_registry`) points
 at a development registry whose `file://` downloads are allowed. Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
 the test agent (echoes model, effort, mode, auth and launch args).

@@ -86,6 +86,8 @@ pub struct AuthState {
     /// A sign-in finished here and nothing about the launch changed since.
     pub signed_in: bool,
     pub can_logout: bool,
+    /// The agent lists its own sessions (`sessionCapabilities.list`).
+    pub can_list_sessions: bool,
 }
 
 impl AuthState {
@@ -224,6 +226,8 @@ pub(crate) struct Conn {
     stdin: tokio::process::ChildStdin,
     lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
     next: i64,
+    /// Notifications that came in while a request was out (a `session/load` replay).
+    notes: Vec<Value>,
 }
 
 /// What the agent asked of the client while a request was out.
@@ -259,6 +263,7 @@ impl Conn {
             stdin,
             lines: tokio::io::BufReader::new(stdout).lines(),
             next: 1,
+            notes: vec![],
         })
     }
 
@@ -295,6 +300,12 @@ impl Conn {
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
+            if v["method"].is_string() && v["id"].is_null() {
+                if self.notes.len() < 100_000 {
+                    self.notes.push(v);
+                }
+                continue;
+            }
             if v["method"].is_string() && !v["id"].is_null() {
                 let m = v["method"].as_str().unwrap_or_default();
                 let p = &v["params"];
@@ -348,6 +359,10 @@ impl Conn {
             |_| async { json!({ "action": "decline" }) },
         )
         .await
+    }
+
+    pub(crate) fn take_notes(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.notes)
     }
 
     pub(crate) async fn close(mut self) {
@@ -494,15 +509,17 @@ impl Ochre {
                 Ok((
                     parse_methods(&init),
                     !init["agentCapabilities"]["auth"]["logout"].is_null(),
+                    !init["agentCapabilities"]["sessionCapabilities"]["list"].is_null(),
                 ))
             }
             .await;
             ochre.set_auth(&key, |e| {
                 e.state.discovering = false;
                 match found {
-                    Ok((methods, logout)) => {
+                    Ok((methods, logout, list)) => {
                         e.state.methods = Some(methods);
                         e.state.can_logout = logout;
+                        e.state.can_list_sessions = list;
                     }
                     Err(m) => {
                         e.state.methods = Some(vec![]);

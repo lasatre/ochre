@@ -94,6 +94,8 @@ const COPILOT_EVENTS: [&str; 9] = [
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Profile {
     pub flavor: Flavor,
+    /// Model ids set though the agent does not list them (T3's custom models).
+    pub custom_models: Vec<String>,
     pub args: Vec<String>,
     /// `_meta` on `initialize`.
     pub initialize_meta: Option<Value>,
@@ -870,7 +872,8 @@ impl Translator {
         }
         if let Some(model) = self.model.clone() {
             if let Some(o) = acp_model_option(config) {
-                let offered = acp_choices(o).iter().any(|(v, _)| *v == model);
+                let offered = acp_choices(o).iter().any(|(v, _)| *v == model)
+                    || self.profile.custom_models.contains(&model);
                 if offered && o["currentValue"].as_str() != Some(model.as_str()) {
                     let id = o["id"].as_str().unwrap_or("model").trim().to_owned();
                     sets.push((
@@ -882,9 +885,10 @@ impl Translator {
                     tracing::warn!(%model, "acp: the agent does not offer the thread's model");
                 }
             } else if let Some(models) = result["models"]["availableModels"].as_array()
-                && models
+                && (models
                     .iter()
                     .any(|m| m["modelId"].as_str() == Some(model.as_str()))
+                    || self.profile.custom_models.contains(&model))
                 && result["models"]["currentModelId"].as_str() != Some(model.as_str())
             {
                 sets.push((

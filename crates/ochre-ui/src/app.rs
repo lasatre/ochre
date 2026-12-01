@@ -44,6 +44,12 @@ pub(crate) enum Incoming {
         result: Result<ochre_engine::settings::AcpAgent, String>,
     },
     AcpRemoved,
+    /// An agent's sessions were listed (after an import or delete, with its toast).
+    AcpSessions {
+        agent_id: String,
+        result: Result<ochre_engine::acp_sessions::SessionPage, String>,
+        toast: Option<(String, Option<String>)>,
+    },
     /// A secret card's answer was handed over; on failure the typed values come back.
     SecretAnswered {
         item_id: ItemId,
@@ -411,6 +417,9 @@ pub(crate) struct AppState {
     pub(crate) auth_states: std::collections::HashMap<String, ochre_engine::acp_auth::AuthState>,
     pub(crate) auth_method_picks: std::collections::HashMap<String, String>,
     pub(crate) auth_sign_out_confirm: Option<String>,
+    /// Each added agent's Native sessions row and custom model field.
+    pub(crate) acp_sessions: std::collections::HashMap<String, crate::acp_ui::SessionsView>,
+    pub(crate) acp_custom_model_edits: std::collections::HashMap<String, TextEdit>,
     /// Scheduled tasks: the New/Edit dialog, the deliveries dialog (task, delivery opened) and
     /// a delete or rotate waiting for its yes (what, task).
     pub(crate) schedule_editor: Option<crate::schedules_ui::ScheduleEditor>,
@@ -597,6 +606,8 @@ impl AppState {
             auth_states: Default::default(),
             auth_method_picks: Default::default(),
             auth_sign_out_confirm: None,
+            acp_sessions: Default::default(),
+            acp_custom_model_edits: Default::default(),
             schedule_editor: None,
             schedule_deliveries: None,
             schedule_confirm: None,
@@ -737,6 +748,14 @@ impl AppState {
                 }
                 Incoming::Update(Update::AcpAuth(key)) => {
                     self.refresh_auth(&key);
+                    changed = true;
+                }
+                Incoming::AcpSessions {
+                    agent_id,
+                    result,
+                    toast,
+                } => {
+                    self.acp_sessions_listed(agent_id, result, toast);
                     changed = true;
                 }
                 Incoming::AcpRemoved => {

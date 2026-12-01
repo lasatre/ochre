@@ -36,6 +36,9 @@ fn main() {
     }
     let signed_in = || marker.as_ref().is_none_or(|m| m.exists());
     let mut pending_auth: Option<Value> = None;
+    // `OCHRE_FAKE_ACP_SESSIONS`: two stored sessions to list, load (replaying one exchange) and
+    // delete.
+    let sessions = std::env::var_os("OCHRE_FAKE_ACP_SESSIONS").is_some();
     let mut model = "small".to_owned();
     let mut effort = "low".to_owned();
     let mut mode = "ask".to_owned();
@@ -69,7 +72,11 @@ fn main() {
                 }
                 send(&json!({ "jsonrpc": "2.0", "id": id, "result": {
                     "protocolVersion": 1,
-                    "agentCapabilities": { "loadSession": false, "auth": { "logout": {} } },
+                    "agentCapabilities": {
+                        "loadSession": sessions,
+                        "auth": { "logout": {} },
+                        "sessionCapabilities": if sessions { json!({ "list": {}, "delete": {} }) } else { json!({}) },
+                    },
                     "authMethods": methods,
                 } }));
             }
@@ -83,6 +90,27 @@ fn main() {
                 } }),
                 );
             }
+            "session/list" => send(
+                &json!({ "jsonrpc": "2.0", "id": id, "result": { "sessions": [
+                { "sessionId": "old-1", "cwd": p["cwd"], "title": "Fix the parser", "updatedAt": "2026-11-30T10:00:00Z" },
+                { "sessionId": "old-2", "cwd": p["cwd"], "title": "Write docs" }
+            ] } }),
+            ),
+            "session/load" => {
+                let sid = p["sessionId"].clone();
+                for (kind, text) in [
+                    ("user_message_chunk", "Fix the parser"),
+                    ("agent_message_chunk", "Fixed "),
+                    ("agent_message_chunk", "it."),
+                ] {
+                    send(
+                        &json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": sid,
+                        "update": { "sessionUpdate": kind, "messageId": kind, "content": { "type": "text", "text": text } } } }),
+                    );
+                }
+                send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            "session/delete" => send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
             "logout" => {
                 if let Some(m) = &marker {
                     let _ = std::fs::remove_file(m);

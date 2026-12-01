@@ -12,6 +12,8 @@ use tokio::sync::{broadcast, mpsc};
 pub mod acp_auth;
 #[path = "acp_registry.rs"]
 pub mod acp_registry;
+#[path = "acp_sessions.rs"]
+pub mod acp_sessions;
 #[path = "agent_tools.rs"]
 pub mod agent_tools;
 #[path = "cleanup.rs"]
@@ -452,6 +454,7 @@ impl Ochre {
         ochre.start_pull_request_watches();
         ochre.start_cleanup_schedule();
         ochre.start_settle_schedule();
+        ochre.start_acp_updates();
         Ok(ochre)
     }
 
@@ -640,6 +643,10 @@ impl Ochre {
             ));
         }
         let auth_method = launch.auth_method.clone();
+        let custom_models = self
+            .acp_agent(thread.provider_instance.as_deref().unwrap_or_default())
+            .map(|a| a.custom_models)
+            .unwrap_or_default();
         // An added agent's ways, by its registry id or its command's name.
         let flavor = match self
             .acp_agent(thread.provider_instance.as_deref().unwrap_or_default())
@@ -675,8 +682,11 @@ impl Ochre {
         env.extend(provider::acp_env(thread.provider));
         provider::spawn_with(
             thread.provider,
-            auth_method,
-            flavor,
+            provider::AcpExtras {
+                auth_method,
+                flavor,
+                custom_models,
+            },
             SessionConfig {
                 thread_id: thread_id.clone(),
                 cwd: root.into(),
@@ -1631,26 +1641,42 @@ impl Ochre {
             return crate::models::catalog(kind);
         };
         // An agent that offers no model choice (Copilot) still has its session options.
-        if catalog.models.is_empty() {
-            return vec![crate::models::ModelInfo {
+        let mut models: Vec<crate::models::ModelInfo> = if catalog.models.is_empty() {
+            vec![crate::models::ModelInfo {
                 slug: String::new(),
                 name: "Default".into(),
                 current: true,
                 default: true,
                 options: catalog.options.clone(),
-            }];
+            }]
+        } else {
+            catalog
+                .models
+                .iter()
+                .map(|(slug, name)| crate::models::ModelInfo {
+                    name: crate::models::display_name(kind, slug, name).name,
+                    slug: slug.clone(),
+                    current: true,
+                    default: catalog.current_model.as_deref() == Some(slug.as_str()),
+                    options: catalog.options.clone(),
+                })
+                .collect()
+        };
+        // The user's own model ids follow, always shown.
+        if let Some(agent) = instance.and_then(|id| self.acp_agent(id)) {
+            for custom in agent.custom_models {
+                if !models.iter().any(|m| m.slug == custom) {
+                    models.push(crate::models::ModelInfo {
+                        name: custom.clone(),
+                        slug: custom,
+                        current: true,
+                        default: false,
+                        options: catalog.options.clone(),
+                    });
+                }
+            }
         }
-        catalog
-            .models
-            .iter()
-            .map(|(slug, name)| crate::models::ModelInfo {
-                name: crate::models::display_name(kind, slug, name).name,
-                slug: slug.clone(),
-                current: true,
-                default: catalog.current_model.as_deref() == Some(slug.as_str()),
-                options: catalog.options.clone(),
-            })
-            .collect()
+        models
     }
 
     /// A provider's model display names: Claude's from its catalog, an ACP agent's from its
@@ -1771,6 +1797,7 @@ impl Ochre {
                     args: vec![],
                     env: Default::default(),
                     auth_method: None,
+                    custom_models: vec![],
                 };
                 settings.acp_agents.push(a.clone());
                 self.update_settings(settings)?;
@@ -1817,6 +1844,7 @@ impl Ochre {
             args,
             env: Default::default(),
             auth_method: None,
+            custom_models: vec![],
         };
         settings.acp_agents.push(a.clone());
         self.update_settings(settings)?;
@@ -1889,6 +1917,81 @@ impl Ochre {
             crate::settings::AcpSource::Local { .. } => None,
         });
         (spec.error.is_none(), version, spec.error)
+    }
+
+    /// Keeps added registry agents at the registry's version: every 15 minutes (and soon after
+    /// opening) the index is read again and a changed agent is reinstalled (T3 installs the
+    /// index's version on its next provider refresh).
+    fn start_acp_updates(&self) {
+        let ochre = self.clone();
+        self.inner.runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            loop {
+                ochre.update_acp_agents().await;
+                tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+            }
+        });
+    }
+
+    /// Reinstalls the added registry agents whose registry version changed; answers which.
+    pub async fn update_acp_agents(&self) -> Vec<String> {
+        let agents: Vec<String> = self
+            .acp_agents()
+            .into_iter()
+            .filter_map(|a| match a.source {
+                crate::settings::AcpSource::Registry { agent_id, .. } => Some(agent_id),
+                crate::settings::AcpSource::Local { .. } => None,
+            })
+            .collect();
+        if agents.is_empty() {
+            return vec![];
+        }
+        let (home, source) = (self.inner.config.home.clone(), self.acp_registry_source());
+        let wanted: Vec<(String, crate::acp_registry::DistKind)> = self
+            .acp_agents()
+            .into_iter()
+            .filter_map(|a| match a.source {
+                crate::settings::AcpSource::Registry {
+                    agent_id,
+                    distribution,
+                } => Some((agent_id, distribution)),
+                crate::settings::AcpSource::Local { .. } => None,
+            })
+            .collect();
+        let updated = tokio::task::spawn_blocking(move || {
+            let Ok(index) = crate::acp_registry::fetch(&home, &source) else {
+                return vec![];
+            };
+            let mut updated = vec![];
+            for (id, distribution) in wanted {
+                let Some(agent) = index.iter().find(|a| a.id == id) else {
+                    continue;
+                };
+                let current = crate::acp_registry::receipt(&home, &id).map(|r| r.version);
+                if current.as_deref() == Some(agent.version.as_str()) {
+                    continue;
+                }
+                match crate::acp_registry::install(&home, &source, agent, distribution) {
+                    Ok(_) => updated.push(id),
+                    Err(e) => tracing::warn!(agent = %id, error = %e, "ACP agent update failed"),
+                }
+            }
+            updated
+        })
+        .await
+        .unwrap_or_default();
+        for agent_id in &updated {
+            let ids: Vec<String> = self
+                .acp_agents()
+                .into_iter()
+                .filter(|a| matches!(&a.source, crate::settings::AcpSource::Registry { agent_id: x, .. } if x == agent_id))
+                .map(|a| a.id)
+                .collect();
+            for id in ids {
+                self.forget_acp_catalog(&id);
+            }
+        }
+        updated
     }
 
     fn forget_acp_catalog(&self, id: &str) {

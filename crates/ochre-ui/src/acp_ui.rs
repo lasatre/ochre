@@ -190,6 +190,8 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
         for (i, r) in account.into_iter().enumerate() {
             rows.insert(1 + i, r);
         }
+        rows.push(custom_models_row(state, kit, a));
+        rows.extend(sessions_rows(state, kit, a));
         list = list.child(crate::settings_view::section(kit, &a.label, "", rows));
     }
     col().w_full().gap(16.0).child(list).child(
@@ -654,5 +656,420 @@ impl AppState {
             let auth = auth.text.trim();
             a.auth_method = (!auth.is_empty() && auth != "auto").then(|| auth.to_owned());
         }
+    }
+}
+
+/// One agent's Native sessions row (T3's `AcpSessionManagementSection`).
+#[derive(Default)]
+pub(crate) struct SessionsView {
+    pub(crate) project: Option<ochre_core::ProjectId>,
+    pub(crate) page: Option<ochre_engine::acp_sessions::SessionPage>,
+    pub(crate) loading: bool,
+    /// Session id -> "Importing" or "Deleting", while it runs.
+    pub(crate) busy: BTreeMap<String, &'static str>,
+}
+
+/// Native sessions: list the agent's own conversations in a project and import or delete them.
+pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Vec<El> {
+    let key = ochre_engine::acp_auth::Target::Agent(agent.id.clone()).key();
+    if !state
+        .auth_states
+        .get(&key)
+        .is_some_and(|s| s.can_list_sessions)
+    {
+        return vec![];
+    }
+    let view = state.acp_sessions.get(&agent.id);
+    let projects: Vec<(String, String)> = state
+        .projects
+        .iter()
+        .filter(|p| p.archived_at.is_none())
+        .map(|p| (p.id.to_string(), p.name.clone()))
+        .collect();
+    let chosen = view
+        .and_then(|v| v.project.clone())
+        .or_else(|| state.projects.first().map(|p| p.id.clone()));
+    let chosen_name = chosen
+        .as_ref()
+        .and_then(|c| state.projects.iter().find(|p| &p.id == c))
+        .map_or_else(|| "No project".to_owned(), |p| p.name.clone());
+    let id = agent.id.clone();
+    let anchor = format!("acp-sessions-project-{}", agent.id);
+    let anchor2 = anchor.clone();
+    let current = chosen.as_ref().map(ToString::to_string).unwrap_or_default();
+    let picker = row()
+        .key(anchor)
+        .role("button")
+        .label("Project for ACP sessions")
+        .focusable(true)
+        .h(28.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_muted)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut rune::Tx| {
+            let id = id.clone();
+            tx.popup_menu(
+                rune::PopupMenu::picker(projects.clone(), &current),
+                anchor2.clone(),
+                move |state: &mut AppState, picked, _| {
+                    if let Some(p) = picked {
+                        let v = state.acp_sessions.entry(id.clone()).or_default();
+                        v.project = Some(ochre_core::ProjectId::from(p));
+                        v.page = None;
+                    }
+                },
+            );
+        })
+        .child(
+            text(chosen_name)
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_base),
+        )
+        .child(rune::icon(&crate::icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+    let loading = view.is_some_and(|v| v.loading);
+    let list_id = agent.id.clone();
+    let list_label = if loading {
+        "Loading"
+    } else if view.is_some_and(|v| v.page.is_some()) {
+        "Refresh"
+    } else {
+        "List sessions"
+    };
+    let mut list_button = Button::new(list_label)
+        .control_size(ControlSize::Small)
+        .variant(ButtonVariant::Outline);
+    if !loading && chosen.is_some() {
+        let project = chosen.clone();
+        list_button = list_button.on_press(move |state: &mut AppState| {
+            if let Some(p) = project.clone() {
+                state.list_acp_sessions(&list_id, p);
+            }
+        });
+    }
+    let mut rows = vec![crate::settings_view::settings_row(
+        kit,
+        "Native sessions",
+        Some(if state.projects.is_empty() {
+            "Add a project before importing sessions."
+        } else {
+            "Resume agent-owned conversations as Ochre threads."
+        }),
+        row().gap(8.0).center_y().child(picker).child(
+            list_button
+                .build(kit)
+                .key(format!("acp-sessions-list-{}", agent.id)),
+        ),
+    )];
+    if let (Some(v), Some(project)) = (view, chosen.clone())
+        && let Some(page) = &v.page
+    {
+        let mut list = col().w_full().px(16.0).pb(10.0).gap(2.0);
+        if page.sessions.is_empty() {
+            list = list.child(
+                text("No sessions in this project.")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            );
+        }
+        for s in &page.sessions {
+            let busy = v.busy.get(&s.session_id).copied();
+            let (imp_id, del_id, imp_s, del_sid, imp_p, del_p) = (
+                agent.id.clone(),
+                agent.id.clone(),
+                s.clone(),
+                s.session_id.clone(),
+                project.clone(),
+                project.clone(),
+            );
+            let imported = s.thread_id.is_some();
+            let mut import = Button::new(match busy {
+                Some("Importing") => "Importing",
+                _ if imported => "Imported",
+                _ => "Import",
+            })
+            .control_size(ControlSize::Small)
+            .variant(ButtonVariant::Outline);
+            if busy.is_none() && page.capabilities.load {
+                import = import.on_press(move |state: &mut AppState| {
+                    state.import_acp_session(&imp_id, imp_p.clone(), imp_s.clone())
+                });
+            }
+            let mut delete = Button::new(if busy == Some("Deleting") {
+                "Deleting"
+            } else {
+                "Delete"
+            })
+            .control_size(ControlSize::Small)
+            .variant(ButtonVariant::Ghost);
+            if busy.is_none() && !imported {
+                delete = delete.on_press(move |state: &mut AppState| {
+                    state.delete_acp_session(&del_id, del_p.clone(), &del_sid)
+                });
+            }
+            list = list.child(
+                row()
+                    .key(format!("acp-session-{}", s.session_id))
+                    .w_full()
+                    .py(4.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .child(
+                                text(s.title.clone().unwrap_or_else(|| s.session_id.clone()))
+                                    .font(kit.ty.ui_medium)
+                                    .color(kit.c.text_base)
+                                    .truncate(),
+                            )
+                            .children(
+                                s.updated_at
+                                    .clone()
+                                    .map(|u| text(u).font(kit.ty.small).color(kit.c.text_faint)),
+                            ),
+                    )
+                    .child(
+                        import
+                            .build(kit)
+                            .key(format!("acp-session-import-{}", s.session_id)),
+                    )
+                    .children(page.capabilities.delete.then(|| {
+                        delete
+                            .build(kit)
+                            .key(format!("acp-session-delete-{}", s.session_id))
+                            .opacity(if imported { 0.5 } else { 1.0 })
+                    })),
+            );
+        }
+        rows.push(list);
+    }
+    rows
+}
+
+/// Custom models: model ids the picker always shows and sessions set as given.
+pub(crate) fn custom_models_row(state: &AppState, kit: &Kit, agent: &AcpAgent) -> El {
+    let id = agent.id.clone();
+    let mut chips = row().gap(6.0).center_y();
+    for m in &agent.custom_models {
+        let (rid, rm) = (agent.id.clone(), m.clone());
+        chips = chips.child(
+            row()
+                .key(format!("acp-custom-{}-{m}", agent.id))
+                .gap(4.0)
+                .px(8.0)
+                .py(2.0)
+                .center_y()
+                .radius(kit.radius.sm)
+                .fill(kit.c.text_base.alpha(0.08))
+                .child(text(m.clone()).font(kit.ty.small).color(kit.c.text_base))
+                .child(
+                    row()
+                        .role("button")
+                        .label(format!("Remove custom model {m}"))
+                        .focusable(true)
+                        .on_press(move |state: &mut AppState| state.remove_custom_model(&rid, &rm))
+                        .child(rune::icon(&crate::icons::CLOSE, 11.0).color(kit.c.icon_muted)),
+                ),
+        );
+    }
+    let edit_id = id.clone();
+    let add_id = id.clone();
+    let empty = TextEdit::default();
+    let input = TextInput::new(state.acp_custom_model_edits.get(&id).unwrap_or(&empty))
+        .label("Add custom model")
+        .placeholder("model-slug")
+        .width(Some(180.0))
+        .on_edit(move |state: &mut AppState| {
+            state
+                .acp_custom_model_edits
+                .entry(edit_id.clone())
+                .or_default()
+        })
+        .on_submit(move |state: &mut AppState, _| state.add_custom_model(&add_id))
+        .build(kit)
+        .key(format!("acp-custom-input-{id}"));
+    let add_id2 = id.clone();
+    crate::settings_view::settings_row(
+        kit,
+        "Custom models",
+        Some("Custom models are always shown in the picker."),
+        col().gap(6.0).child(chips).child(
+            row().gap(6.0).center_y().child(input).child(
+                Button::new("Add")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |state: &mut AppState| state.add_custom_model(&add_id2))
+                    .build(kit)
+                    .key(format!("acp-custom-add-{id}")),
+            ),
+        ),
+    )
+}
+
+impl AppState {
+    pub(crate) fn list_acp_sessions(&mut self, id: &str, project: ochre_core::ProjectId) {
+        let v = self.acp_sessions.entry(id.to_owned()).or_default();
+        v.loading = true;
+        v.project = Some(project.clone());
+        let (ochre, id) = (self.ochre.clone(), id.to_owned());
+        self.spawn_message(async move {
+            let result = ochre
+                .acp_sessions(&id, &project, None)
+                .await
+                .map_err(|e| e.to_string());
+            crate::app::Incoming::AcpSessions {
+                agent_id: id,
+                result,
+                toast: None,
+            }
+        });
+    }
+
+    pub(crate) fn acp_sessions_listed(
+        &mut self,
+        agent_id: String,
+        result: Result<ochre_engine::acp_sessions::SessionPage, String>,
+        toast: Option<(String, Option<String>)>,
+    ) {
+        let v = self.acp_sessions.entry(agent_id).or_default();
+        v.loading = false;
+        v.busy.clear();
+        let failed = match result {
+            Ok(page) => {
+                v.page = Some(page);
+                None
+            }
+            Err(e) => Some(e),
+        };
+        if let Some((title, detail)) = toast {
+            let error = detail.is_some();
+            self.toast(
+                &title,
+                detail,
+                error,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
+        if let Some(e) = failed {
+            self.toast(
+                "Could not list ACP sessions",
+                Some(e),
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
+    }
+
+    pub(crate) fn import_acp_session(
+        &mut self,
+        id: &str,
+        project: ochre_core::ProjectId,
+        session: ochre_engine::acp_sessions::NativeSession,
+    ) {
+        if let Some(v) = self.acp_sessions.get_mut(id) {
+            v.busy.insert(session.session_id.clone(), "Importing");
+        }
+        let (ochre, id) = (self.ochre.clone(), id.to_owned());
+        self.spawn_message(async move {
+            let toast = match ochre.import_acp_session(&id, &project, &session).await {
+                Ok((_, true)) => ("ACP session imported".to_owned(), None),
+                Ok((_, false)) => ("ACP session already imported".to_owned(), None),
+                Err(e) => (
+                    "Could not import ACP session".to_owned(),
+                    Some(e.to_string()),
+                ),
+            };
+            let result = ochre
+                .acp_sessions(&id, &project, None)
+                .await
+                .map_err(|e| e.to_string());
+            crate::app::Incoming::AcpSessions {
+                agent_id: id,
+                result,
+                toast: Some(toast),
+            }
+        });
+    }
+
+    pub(crate) fn delete_acp_session(
+        &mut self,
+        id: &str,
+        project: ochre_core::ProjectId,
+        session_id: &str,
+    ) {
+        if let Some(v) = self.acp_sessions.get_mut(id) {
+            v.busy.insert(session_id.to_owned(), "Deleting");
+        }
+        let (ochre, id, sid) = (self.ochre.clone(), id.to_owned(), session_id.to_owned());
+        self.spawn_message(async move {
+            let toast = match ochre.delete_acp_session(&id, &project, &sid).await {
+                Ok(()) => ("ACP session deleted".to_owned(), None),
+                Err(e) => (
+                    "Could not delete ACP session".to_owned(),
+                    Some(e.to_string()),
+                ),
+            };
+            let result = ochre
+                .acp_sessions(&id, &project, None)
+                .await
+                .map_err(|e| e.to_string());
+            crate::app::Incoming::AcpSessions {
+                agent_id: id,
+                result,
+                toast: Some(toast),
+            }
+        });
+    }
+
+    pub(crate) fn add_custom_model(&mut self, id: &str) {
+        let slug = self
+            .acp_custom_model_edits
+            .get(id)
+            .map(|e| e.text.trim().to_owned())
+            .unwrap_or_default();
+        let problem = if slug.is_empty() {
+            Some("Enter a model slug.")
+        } else if slug.len() > 256 {
+            Some("Model slugs must be 256 characters or less.")
+        } else if self
+            .settings
+            .acp_agents
+            .iter()
+            .any(|a| a.id == id && a.custom_models.contains(&slug))
+        {
+            Some("That custom model is already saved.")
+        } else if self
+            .ochre
+            .models_for(ochre_core::ProviderKind::Acp, Some(id))
+            .iter()
+            .any(|m| m.slug == slug)
+        {
+            Some("That model is already built in.")
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            self.toast(p, None, true, ochre_engine::source_control::Cta::None);
+            return;
+        }
+        if let Some(a) = self.settings.acp_agents.iter_mut().find(|a| a.id == id) {
+            a.custom_models.push(slug);
+        }
+        if let Some(e) = self.acp_custom_model_edits.get_mut(id) {
+            e.replace_text("");
+        }
+        self.save_settings();
+    }
+
+    pub(crate) fn remove_custom_model(&mut self, id: &str, slug: &str) {
+        if let Some(a) = self.settings.acp_agents.iter_mut().find(|a| a.id == id) {
+            a.custom_models.retain(|m| m != slug);
+        }
+        self.save_settings();
     }
 }
