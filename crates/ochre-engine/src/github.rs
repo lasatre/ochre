@@ -377,6 +377,264 @@ impl Gh {
     }
 }
 
+/// A check as a pull request watch reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchCheck {
+    pub name: String,
+    pub status: CheckStatus,
+    pub url: Option<String>,
+    pub required: bool,
+}
+
+/// A comment or review on a pull request (T3's `PullRequestComment`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remark {
+    pub id: String,
+    pub author: Option<String>,
+    pub body: String,
+    pub created_at: i64,
+    pub edited_at: Option<i64>,
+    pub path: Option<String>,
+    pub url: Option<String>,
+    pub review_state: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mergeability {
+    Clean,
+    Conflicting,
+    /// GitHub is still computing after a push.
+    Unknown,
+}
+
+/// What a pull request watch reads each sweep.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchRead {
+    pub state: PrState,
+    pub title: String,
+    pub base_branch: String,
+    pub head_sha: Option<String>,
+    pub checks: Vec<WatchCheck>,
+    pub mergeability: Mergeability,
+    pub rebase_required: Option<bool>,
+    pub author: Option<String>,
+    pub merged_by: Option<String>,
+    pub merge_commit_sha: Option<String>,
+}
+
+fn millis(v: &Value) -> Option<i64> {
+    v.as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.timestamp_millis())
+}
+
+impl Gh {
+    /// One pull request by number.
+    pub fn pull_request(&self, host: &str, repo: &str, number: u64) -> Result<PullRequest, String> {
+        let v = self.api(host, &[&format!("repos/{repo}/pulls/{number}")])?;
+        parse_pr(&v).ok_or_else(|| "GitHub returned no pull request.".to_owned())
+    }
+
+    /// The pull request's state, head, checks (required ones marked) and mergeability.
+    pub fn watch_read(&self, host: &str, repo: &str, number: u64) -> Result<WatchRead, String> {
+        let pr = self.api(host, &[&format!("repos/{repo}/pulls/{number}")])?;
+        let parsed = parse_pr(&pr).ok_or_else(|| "GitHub returned no pull request.".to_owned())?;
+        let head_sha = pr["head"]["sha"].as_str().map(str::to_owned);
+        let mergeable_state = pr["mergeable_state"].as_str().unwrap_or("unknown");
+        let mut read = WatchRead {
+            state: parsed.state,
+            title: parsed.title,
+            base_branch: parsed.base_ref.clone(),
+            head_sha: head_sha.clone(),
+            checks: vec![],
+            mergeability: match mergeable_state {
+                "dirty" => Mergeability::Conflicting,
+                "unknown" => Mergeability::Unknown,
+                _ if pr["mergeable"].is_null() => Mergeability::Unknown,
+                _ => Mergeability::Clean,
+            },
+            rebase_required: (mergeable_state != "unknown").then_some(mergeable_state == "behind"),
+            author: pr["user"]["login"].as_str().map(str::to_owned),
+            merged_by: pr["merged_by"]["login"].as_str().map(str::to_owned),
+            merge_commit_sha: pr["merge_commit_sha"].as_str().map(str::to_owned),
+        };
+        let Some(sha) = head_sha else {
+            return Ok(read);
+        };
+        let required = self.required_checks(host, repo, &parsed.base_ref);
+        for page in 1..=3 {
+            let runs = self.api(
+                host,
+                &[&format!(
+                    "repos/{repo}/commits/{sha}/check-runs?per_page=100&page={page}"
+                )],
+            )?;
+            let list = runs["check_runs"].as_array().cloned().unwrap_or_default();
+            for r in &list {
+                let name = r["name"].as_str().unwrap_or_default().to_owned();
+                read.checks.push(WatchCheck {
+                    required: required.contains(&name),
+                    status: check_run_status(r),
+                    url: r["html_url"]
+                        .as_str()
+                        .or_else(|| r["details_url"].as_str())
+                        .map(str::to_owned),
+                    name,
+                });
+            }
+            if list.len() < 100 {
+                break;
+            }
+        }
+        let status = self.api(host, &[&format!("repos/{repo}/commits/{sha}/status")])?;
+        for s in status["statuses"].as_array().into_iter().flatten() {
+            let name = s["context"].as_str().unwrap_or_default().to_owned();
+            read.checks.push(WatchCheck {
+                required: required.contains(&name),
+                status: match s["state"].as_str() {
+                    Some("success") => CheckStatus::Success,
+                    Some("failure" | "error") => CheckStatus::Failure,
+                    _ => CheckStatus::Pending,
+                },
+                url: s["target_url"]
+                    .as_str()
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_owned),
+                name,
+            });
+        }
+        Ok(read)
+    }
+
+    /// The status checks branch protection or rulesets require on `branch`; none when the
+    /// account cannot read them.
+    fn required_checks(&self, host: &str, repo: &str, branch: &str) -> Vec<String> {
+        let mut names = vec![];
+        if let Ok(v) = self.api(
+            host,
+            &[&format!(
+                "repos/{repo}/branches/{branch}/protection/required_status_checks"
+            )],
+        ) {
+            names.extend(
+                v["contexts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.as_str().map(str::to_owned)),
+            );
+            names.extend(
+                v["checks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["context"].as_str().map(str::to_owned)),
+            );
+        }
+        if let Ok(v) = self.api(host, &[&format!("repos/{repo}/rules/branches/{branch}")]) {
+            for rule in v.as_array().into_iter().flatten() {
+                if rule["type"] == "required_status_checks" {
+                    names.extend(
+                        rule["parameters"]["required_status_checks"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|c| c["context"].as_str().map(str::to_owned)),
+                    );
+                }
+            }
+        }
+        names
+    }
+
+    /// Comments, review comments and reviews active at or after `since` (ms).
+    pub fn remarks(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        since: i64,
+    ) -> Result<Vec<Remark>, String> {
+        let since_iso = chrono::DateTime::from_timestamp_millis(since - 1_000)
+            .unwrap_or_default()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut out = vec![];
+        let comment = |kind: &str, c: &Value| {
+            let created = millis(&c["created_at"])?;
+            let updated = millis(&c["updated_at"]).filter(|u| *u > created);
+            Some(Remark {
+                id: format!("{kind}:{}", c["id"]),
+                author: c["user"]["login"].as_str().map(str::to_owned),
+                body: c["body"].as_str().unwrap_or_default().to_owned(),
+                created_at: created,
+                edited_at: updated,
+                path: c["path"].as_str().map(str::to_owned),
+                url: c["html_url"].as_str().map(str::to_owned),
+                review_state: None,
+            })
+        };
+        for (kind, path) in [
+            ("comment", format!("repos/{repo}/issues/{number}/comments")),
+            (
+                "review-comment",
+                format!("repos/{repo}/pulls/{number}/comments"),
+            ),
+        ] {
+            for page in 1..=5 {
+                let list = self.api(
+                    host,
+                    &[&format!(
+                        "{path}?since={since_iso}&per_page=100&page={page}"
+                    )],
+                )?;
+                let list = list.as_array().cloned().unwrap_or_default();
+                out.extend(list.iter().filter_map(|c| comment(kind, c)));
+                if list.len() < 100 {
+                    break;
+                }
+            }
+        }
+        for page in 1..=5 {
+            let list = self.api(
+                host,
+                &[&format!(
+                    "repos/{repo}/pulls/{number}/reviews?per_page=100&page={page}"
+                )],
+            )?;
+            let list = list.as_array().cloned().unwrap_or_default();
+            for r in &list {
+                let state = r["state"].as_str().unwrap_or_default().to_lowercase();
+                let body = r["body"].as_str().unwrap_or_default();
+                // A pending review is unsent; a bare "commented" review only holds the inline
+                // comments read above.
+                if state == "pending" || (state == "commented" && body.trim().is_empty()) {
+                    continue;
+                }
+                let Some(at) = millis(&r["submitted_at"]) else {
+                    continue;
+                };
+                if at < since - 1_000 {
+                    continue;
+                }
+                out.push(Remark {
+                    id: format!("review:{}", r["id"]),
+                    author: r["user"]["login"].as_str().map(str::to_owned),
+                    body: body.to_owned(),
+                    created_at: at,
+                    edited_at: None,
+                    path: None,
+                    url: r["html_url"].as_str().map(str::to_owned),
+                    review_state: Some(state),
+                });
+            }
+            if list.len() < 100 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

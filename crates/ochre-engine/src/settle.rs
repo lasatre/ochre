@@ -48,6 +48,8 @@ impl Ochre {
                         && !t.shelf.sleeping(now)
                         && s.pending_requests(Some(&t.id)).next().is_none()
                         && !s.turns_of(&t.id).any(|x| x.status.is_open())
+                        // Settling ends a watch, which would drop a reviewer's later comments.
+                        && !t.pull_requests.iter().any(|l| l.watch.is_some())
                 })
                 .map(|t| {
                     let activity = s

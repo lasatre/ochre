@@ -191,4 +191,11 @@ link, subagent rows and the provider subagent bar in `view.rs`. The fake Claude'
 **3.7 (scheduled tasks) is done**: `ochre-engine` `scheduled_tasks.rs` (tasks, schedule math, the
 tick, runs) and `scheduled_webhooks.rs` (the request pipeline, templates, filters, dedupe, log);
 core `Turn.scheduled_task_id` / `SendMessage.scheduled_task_id`; `ochre-mcp` `post_hook` and the
-tools; UI `schedules_ui.rs`. 3.8 (PR watch) is next.
+tools; UI `schedules_ui.rs`.
+
+**3.8 (PR watch) is done**: core `Thread.pull_requests` (`PullRequestLink`, `PullRequestWatch`),
+`SetThreadPullRequests`, `Turn.notification` / `SendMessage.notification`; `ochre-engine`
+`pr_watch.rs` (the evaluator, messages, links, the sweep) and `github.rs` `watch_read` /
+`remarks`; `ochre-mcp` tools; UI `pr_watch_ui.rs`. The fake gh reads `check_runs`, and each
+pull request's `comments`, `review_comments` and `reviews`, from its state file. Phase 3 is done
+apart from what its rows defer.

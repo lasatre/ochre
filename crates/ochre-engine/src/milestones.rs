@@ -2,8 +2,8 @@
 //! outside client about, kept only in memory. Outside clients read them as MCP events
 //! (SEP-3415, `ochre-mcp`'s `events`).
 //!
-//! Ochre has no guest shares, pull request watches or workflows yet, so it derives T3's thread
-//! milestones only: `thread.run_settled`, `thread.needs_input` and `thread.input_resolved`.
+//! Ochre has no guest shares or workflows yet, so it derives T3's thread milestones
+//! (`thread.run_settled`, `thread.needs_input`, `thread.input_resolved`) and `pr.watch_wake`.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -21,7 +21,7 @@ const IDS_KEPT: usize = 4 * KEPT;
 // A subscriber this far behind loses its oldest milestones, not the server's memory.
 const SUBSCRIBER_BACKLOG: usize = 256;
 
-pub const THREAD_TYPES: [(&str, &str); 3] = [
+pub const THREAD_TYPES: [(&str, &str); 4] = [
     (
         "thread.run_settled",
         "A thread's turn ended: completed, failed, interrupted or cancelled.",
@@ -33,6 +33,10 @@ pub const THREAD_TYPES: [(&str, &str); 3] = [
     (
         "thread.input_resolved",
         "A question or approval an agent waited on was answered, or lapsed.",
+    ),
+    (
+        "pr.watch_wake",
+        "A watched pull request changed and woke its thread.",
     ),
 ];
 
@@ -375,6 +379,34 @@ fn derive(ochre: &Ochre, e: &Event, since: i64) -> Vec<Value> {
     };
     let mut out = vec![];
     match e {
+        Event::TurnUpserted { turn }
+            if turn.status == TurnStatus::Queued
+                && turn.started_at.is_none()
+                && turn.created_at >= since
+                && turn.notification.is_some() =>
+        {
+            let Some(n) = &turn.notification else {
+                return out;
+            };
+            if let Some(mut m) = envelope(
+                format!("pr.watch_wake:{}", turn.id),
+                &turn.thread_id,
+                turn.created_at,
+                json!({ "type": "system", "label": "pull request watch" }),
+            ) {
+                m["type"] = json!("pr.watch_wake");
+                m["pullRequests"] = json!(
+                    n.pull_requests
+                        .iter()
+                        .map(|p| json!({ "host": p.host, "repository": p.repository, "number": p.number }))
+                        .collect::<Vec<_>>()
+                );
+                m["outcome"] = json!(n.outcome);
+                m["summary"] = json!(n.summary);
+                m["watchEnded"] = json!(n.pull_requests.iter().any(|p| p.watch_ended));
+                out.push(m);
+            }
+        }
         Event::TurnUpserted { turn } => {
             let outcome = match turn.status {
                 TurnStatus::Completed => "completed",

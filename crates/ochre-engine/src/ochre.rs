@@ -14,6 +14,8 @@ pub mod agent_tools;
 pub mod cleanup;
 #[path = "delegation.rs"]
 pub mod delegation;
+#[path = "pr_watch.rs"]
+pub mod pr_watch;
 #[path = "scheduled_tasks.rs"]
 pub mod scheduled_tasks;
 #[path = "scheduled_webhooks.rs"]
@@ -396,6 +398,7 @@ impl Ochre {
         tokio::spawn(delegation::run(ochre.clone()));
         ochre.start_secret_sweeps();
         ochre.start_scheduled_tasks();
+        ochre.start_pull_request_watches();
         ochre.start_cleanup_schedule();
         ochre.start_settle_schedule();
         Ok(ochre)
@@ -1266,6 +1269,7 @@ impl Ochre {
             item_id: ItemId::new(),
             text: text.into(),
             scheduled_task_id,
+            notification: None,
         })
         .await?;
         Ok(turn_id)
@@ -1700,6 +1704,9 @@ impl Ochre {
             ShelfAction::Wake => current.woken(),
         };
         self.set_shelf(thread_id, shelf.clone()).await?;
+        if matches!(action, ShelfAction::Settle) {
+            self.end_pull_request_watches(thread_id).await?;
+        }
         Ok(shelf)
     }
 

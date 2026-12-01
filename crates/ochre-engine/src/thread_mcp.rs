@@ -22,7 +22,7 @@ pub fn instructions(native_subagents: bool) -> String {
     } else {
         "- Use `delegate_task` for subagents, including when the child uses your provider and model. Set `isolation:\"worktree\"` for a separate checkout."
     };
-    format!("{HEAD}\n{subagents}\n{DELEGATES}\n{REST}")
+    format!("{HEAD}\n{subagents}\n{DELEGATES}\n{REST}\n\n{PULL_REQUEST_LINKING}")
 }
 
 const HEAD: &str = "## Ochre
@@ -41,6 +41,11 @@ const REST: &str = "- A login, token, PIN, pairing code or sudo password only th
 - Given a thread id, `thread_read` it before you answer about it. Asked to settle a thread, this one too: `thread_shelve`.
 - Adding or changing an MCP server for Ochre's agents: `mcp_server_update`, never settings.json.
 - Ochre tools may load late. Try the name once before you call it absent.";
+
+/// T3's `PULL_REQUEST_LINKING_INSTRUCTIONS`, without the PR toolkit and issue links Ochre lacks.
+const PULL_REQUEST_LINKING: &str = "<pull_request_linking>
+Link each PR you create, take over, or push to: link_pull_request, or link_pull_requests for several, full URL, every stack layer, as your next call. Host tools don't link for you. If linking fails, say so. Skip PRs you only read or review and PRs named only as background. Call watch_pull_request when asked to monitor or babysit, or when work you were asked to do, such as a merge, still waits on checks or reviews, even after an earlier unwatch. Finish any needed branch update and push first, then watch and end your turn. Otherwise act now or hand back. Delegated children never watch, even if the brief says babysit. After PR work, a child's last line is: PR <full URL>, head <SHA>, checks and reviews <state>. Links and watches persist across pushes. For PR waits, no sleep, loops, gh --watch, Monitor or ScheduleWakeup. Before handback, call unwatch_pull_request on any PR you watch.
+</pull_request_linking>";
 
 /// The server as a session gets it: where it listens and the thread's own token.
 #[derive(Clone, Debug, PartialEq, Eq)]

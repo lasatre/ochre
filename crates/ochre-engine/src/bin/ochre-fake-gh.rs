@@ -152,6 +152,35 @@ fn main() {
         } else {
             json!([])
         }
+    } else if path.contains("/protection/") {
+        std::process::exit(1);
+    } else if path.contains("/rules/branches/") {
+        json!([])
+    } else if let Some(kind) = ["/comments", "/reviews"]
+        .into_iter()
+        .find(|k| path.split('?').next().unwrap_or_default().ends_with(k))
+    {
+        // `pulls[n].comments`, `review_comments` and `reviews` in the state file.
+        let bare = path.split('?').next().unwrap_or_default();
+        let number: u64 = bare
+            .trim_end_matches(kind)
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        let field = match (kind, bare.contains("/issues/")) {
+            ("/reviews", _) => "reviews",
+            (_, true) => "comments",
+            _ => "review_comments",
+        };
+        let first = !path.contains("page=") || path.contains("page=1&") || path.ends_with("page=1");
+        let state = load();
+        state["pulls"]
+            .as_array()
+            .and_then(|p| p.iter().find(|p| p["number"] == number).cloned())
+            .map(|p| p[field].clone())
+            .filter(|v| v.is_array() && first)
+            .unwrap_or_else(|| json!([]))
     } else if path.contains("/pulls/") {
         let number: u64 = path
             .rsplit('/')
@@ -167,14 +196,26 @@ fn main() {
         pr["additions"] = json!(10);
         pr["deletions"] = json!(3);
         pr["changed_files"] = json!(3);
-        pr["mergeable_state"] = json!("clean");
-        pr["head"]["sha"] = json!("abc123");
+        if pr["mergeable_state"].is_null() {
+            pr["mergeable_state"] = json!("clean");
+        }
+        pr["mergeable"] = json!(true);
+        if pr["head"]["sha"].is_null() {
+            pr["head"]["sha"] = json!("abc123");
+        }
         pr
     } else if path.contains("/check-runs") {
-        json!({ "check_runs": [
+        let state = load();
+        if state["check_runs"].is_array() {
+            let first =
+                path.contains("page=1&") || path.ends_with("page=1") || !path.contains("page=");
+            json!({ "check_runs": if first { state["check_runs"].clone() } else { json!([]) } })
+        } else {
+            json!({ "check_runs": [
             { "status": "completed", "conclusion": "success" },
             { "status": "in_progress", "conclusion": null }
         ] })
+        }
     } else if path.ends_with("/status") {
         json!({ "statuses": [] })
     } else if path.starts_with("repos/") {

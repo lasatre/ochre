@@ -145,6 +145,11 @@ pub enum Command {
         thread_id: ThreadId,
         archived: bool,
     },
+    /// Replaces the thread's linked pull requests and their watches.
+    SetThreadPullRequests {
+        thread_id: ThreadId,
+        pull_requests: Vec<crate::model::PullRequestLink>,
+    },
     /// Replaces the thread's MCP server and skill switches; the next turn starts a fresh session.
     SetThreadToolOverrides {
         thread_id: ThreadId,
@@ -161,6 +166,9 @@ pub enum Command {
         /// A scheduled task's run sends it.
         #[serde(default)]
         scheduled_task_id: Option<String>,
+        /// A pull request watch's wake.
+        #[serde(default)]
+        notification: Option<crate::model::Notification>,
     },
     Interrupt {
         thread_id: ThreadId,

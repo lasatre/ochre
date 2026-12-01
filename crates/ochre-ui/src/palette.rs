@@ -978,6 +978,7 @@ mod tests {
                 tool_overrides: Default::default(),
                 delegated_from: None,
                 provider_subagent: None,
+                pull_requests: Vec::new(),
                 archived: false,
                 created_at: 0,
                 updated_at: at,

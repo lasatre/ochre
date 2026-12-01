@@ -609,6 +609,72 @@ pub fn definitions() -> Vec<Value> {
             &["task_id"],
         ),
         tool(
+            "link_pull_request",
+            "Link a PR to this thread. Ochre shows its status. For several PRs, use `link_pull_requests`.",
+            false,
+            pr_target(),
+            &[],
+        ),
+        tool(
+            "link_pull_requests",
+            "Link several PRs to a thread. Use it instead of one `link_pull_request` per PR. URLs that are not PRs come back in `invalid_urls`.",
+            false,
+            json!({
+                "thread_id": { "type": "string", "description": "Thread. Default: this thread." },
+                "urls": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+            }),
+            &["urls"],
+        ),
+        tool(
+            "unlink_pull_request",
+            "Remove a PR link from this thread. Succeeds with `was_linked=false` when it was not linked.",
+            false,
+            pr_target(),
+            &[],
+        ),
+        tool(
+            "unlink_pull_requests",
+            "Unlink a thread's PRs whose last known state is in `states`. Use it instead of one `unlink_pull_request` per PR. PRs with no known state stay linked.",
+            false,
+            json!({
+                "thread_id": { "type": "string", "description": "Thread. Default: this thread." },
+                "states": { "type": "array", "items": { "type": "string", "enum": ["open", "closed", "merged"] }, "minItems": 1 }
+            }),
+            &["states"],
+        ),
+        tool(
+            "list_thread_pull_requests",
+            "List a thread's PRs, with last known state. Not an end-of-work check.",
+            true,
+            json!({
+                "thread_id": { "type": "string", "description": "Thread. Default: this thread." },
+                "states": { "type": "array", "items": { "type": "string", "enum": ["open", "closed", "merged"] } }
+            }),
+            &[],
+        ),
+        tool(
+            "watch_pull_request",
+            "Watch an open PR for this thread, linking it if needed. Ochre wakes you on failed checks, passed required checks, new comments or reviews, conflicts, and once on merge or close unless you did it via CLI. Handle old comments first; only new ones wake you. After this call, end your turn. The watch stays on: do not call this again on a wake. A wake is not a merge decision. Check readiness yourself.",
+            false,
+            {
+                let mut p = pr_target();
+                p["until"] = json!({
+                    "type": "string",
+                    "enum": ["checks", "merged"],
+                    "description": "How long this thread stays working. Omit to keep the current value; a new watch starts at \"checks\". \"checks\": until checks finish, for a PR you hand to the user. \"merged\": until it merges, closes or is unwatched, when you act on it yourself, such as merging after approval."
+                });
+                p
+            },
+            &[],
+        ),
+        tool(
+            "unwatch_pull_request",
+            "Stop watching a PR for this thread. It stays linked.",
+            false,
+            pr_target(),
+            &[],
+        ),
+        tool(
             "thread_delete",
             "Delete a thread and its history. Cannot be undone; ask the user first.",
             false,
@@ -641,6 +707,9 @@ fn mode_name(mode: PermissionMode) -> String {
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
+
+/// Tools a delegated task's child thread does not see (T3's `hiddenFromSubagents`).
+pub const HIDDEN_FROM_SUBAGENTS: [&str; 2] = ["watch_pull_request", "unwatch_pull_request"];
 
 /// Tools only an agent inside a thread sees (T3's `hiddenFromOutsideClients`).
 pub const THREAD_ONLY: [&str; 4] = [
@@ -1127,6 +1196,52 @@ fn schedule_task(
         ))
     })?;
     Ok(task_summary(ochre, &task, created))
+}
+
+fn pr_target() -> Value {
+    json!({
+        "thread_id": { "type": "string", "description": "Thread. Default: this thread." },
+        "url": { "type": "string" },
+        "repository": { "type": "string", "description": "With `number`, when no `url`." },
+        "number": { "type": "integer", "minimum": 1, "description": "With `repository`, when no `url`." },
+        "host": { "type": "string", "description": "Default: this project's host." }
+    })
+}
+
+fn target_input(args: &Value) -> ochre_engine::pr_watch::TargetInput {
+    ochre_engine::pr_watch::TargetInput {
+        url: args["url"].as_str().map(str::to_owned),
+        repository: args["repository"].as_str().map(str::to_owned),
+        number: args["number"].as_u64(),
+        host: args["host"].as_str().map(str::to_owned),
+    }
+}
+
+fn linked(
+    ochre: &Ochre,
+    thread: &ThreadId,
+    t: &ochre_engine::pr_watch::Target,
+) -> Result<bool, ToolError> {
+    Ok(ochre.thread_pull_requests(thread)?.iter().any(|l| {
+        l.host.eq_ignore_ascii_case(&t.host)
+            && l.repository.eq_ignore_ascii_case(&t.repository)
+            && l.number == t.number
+    }))
+}
+
+/// T3's `PullRequestNumbersByRepository`.
+fn by_repository(targets: &[ochre_engine::pr_watch::Target]) -> Value {
+    let mut groups: Vec<(String, String, Vec<u64>)> = vec![];
+    for t in targets {
+        match groups
+            .iter_mut()
+            .find(|g| g.0 == t.host && g.1 == t.repository)
+        {
+            Some(g) => g.2.push(t.number),
+            None => groups.push((t.host.clone(), t.repository.clone(), vec![t.number])),
+        }
+    }
+    json!(groups.into_iter().map(|(host, repository, numbers)| json!({ "host": host, "repository": repository, "numbers": numbers })).collect::<Vec<_>>())
 }
 
 /// The folder a git tool works in: the thread's, else the project's.
@@ -2094,6 +2209,129 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 "run_count": t.as_ref().map(|t| t.run_count),
                 "next_run_at": t.as_ref().and_then(|t| t.next_run_at).map(ochre_engine::milestones::iso),
             })
+        }
+        "link_pull_request" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let target = ochre.resolve_pull_request(&thread, &target_input(args))?;
+            let already = linked(ochre, &thread, &target)?;
+            ochre
+                .link_pull_requests(&thread, std::slice::from_ref(&target))
+                .await?;
+            let mut v = serde_json::to_value(&target)?;
+            v["already_linked"] = json!(already);
+            v
+        }
+        "link_pull_requests" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let mut targets = vec![];
+            let mut invalid = vec![];
+            for url in args["urls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                match ochre_engine::pr_watch::parse_pull_request_url(url) {
+                    Some(t) => targets.push(t),
+                    None => invalid.push(url.to_owned()),
+                }
+            }
+            let mut linked_now = vec![];
+            let mut already = vec![];
+            for t in &targets {
+                if linked(ochre, &thread, t)? {
+                    already.push(t.clone());
+                } else if !linked_now.contains(t) {
+                    linked_now.push(t.clone());
+                }
+            }
+            ochre.link_pull_requests(&thread, &targets).await?;
+            let mut v = json!({
+                "linked": by_repository(&linked_now),
+                "already_linked": by_repository(&already),
+                "linked_count": linked_now.len(),
+            });
+            if !invalid.is_empty() {
+                v["invalid_urls"] = json!(invalid);
+            }
+            v
+        }
+        "unlink_pull_request" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let target = ochre.resolve_pull_request(&thread, &target_input(args))?;
+            let removed = ochre
+                .unlink_pull_requests(&thread, std::slice::from_ref(&target))
+                .await?;
+            json!({ "host": target.host, "repository": target.repository, "number": target.number, "was_linked": removed > 0 })
+        }
+        "unlink_pull_requests" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let states: Vec<&str> = args["states"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let gone: Vec<ochre_engine::pr_watch::Target> = ochre
+                .thread_pull_requests(&thread)?
+                .into_iter()
+                .filter(|l| l.state.as_deref().is_some_and(|s| states.contains(&s)))
+                .map(|l| ochre_engine::pr_watch::Target {
+                    host: l.host,
+                    repository: l.repository,
+                    number: l.number,
+                    url: l.url,
+                })
+                .collect();
+            ochre.unlink_pull_requests(&thread, &gone).await?;
+            json!({ "unlinked": by_repository(&gone), "unlinked_count": gone.len() })
+        }
+        "list_thread_pull_requests" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let states: Option<Vec<&str>> = args["states"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect());
+            let list: Vec<Value> = ochre
+                .thread_pull_requests(&thread)?
+                .into_iter()
+                .filter(|l| {
+                    states
+                        .as_ref()
+                        .is_none_or(|s| l.state.as_deref().is_some_and(|x| s.contains(&x)))
+                })
+                .map(|l| {
+                    json!({
+                        "host": l.host,
+                        "repository": l.repository,
+                        "number": l.number,
+                        "url": l.url,
+                        "watching": l.watch.is_some(),
+                        "state": l.state,
+                        "title": l.title,
+                    })
+                })
+                .collect();
+            json!({ "pull_requests": list })
+        }
+        "watch_pull_request" | "unwatch_pull_request" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let target = ochre.resolve_pull_request(&thread, &target_input(args))?;
+            let until = match args["until"].as_str() {
+                None => None,
+                Some("checks") => Some(false),
+                Some("merged") => Some(true),
+                Some(other) => {
+                    return Err(ToolError(format!(
+                        "`until` is checks or merged, not {other}"
+                    )));
+                }
+            };
+            let watching = name == "watch_pull_request";
+            serde_json::to_value(
+                ochre
+                    .watch_pull_request(&thread, &target, watching, until)
+                    .await?,
+            )?
         }
         "thread_delete" => {
             ochre

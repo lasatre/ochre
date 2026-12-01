@@ -58,6 +58,36 @@ enum Cmd {
     Environment,
     #[command(subcommand)]
     Schedule(ScheduleCmd),
+    /// Pull requests linked to a thread, and their watches.
+    #[command(subcommand)]
+    Pr(PrCmd),
+}
+
+#[derive(Subcommand)]
+enum PrCmd {
+    List {
+        thread: String,
+    },
+    Link {
+        thread: String,
+        url: String,
+    },
+    Unlink {
+        thread: String,
+        url: String,
+    },
+    /// Wake the thread on its checks, comments, conflicts and merge.
+    Watch {
+        thread: String,
+        url: String,
+        /// Keep the thread working until it merges or closes, not only until checks finish.
+        #[arg(long)]
+        until_merged: bool,
+    },
+    Unwatch {
+        thread: String,
+        url: String,
+    },
 }
 
 /// Scheduled tasks: a prompt that runs on an interval, at a time, once, or on a webhook.
@@ -677,6 +707,34 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::Environment => (call("environment_read", json!({})).await?, None),
+        Cmd::Pr(cmd) => {
+            let v = match cmd {
+                PrCmd::List { thread } => {
+                    call("list_thread_pull_requests", json!({ "thread_id": thread })).await?
+                }
+                PrCmd::Link { thread, url } => {
+                    call("link_pull_request", json!({ "thread_id": thread, "url": url })).await?
+                }
+                PrCmd::Unlink { thread, url } => {
+                    call("unlink_pull_request", json!({ "thread_id": thread, "url": url })).await?
+                }
+                PrCmd::Watch {
+                    thread,
+                    url,
+                    until_merged,
+                } => {
+                    let mut args = json!({ "thread_id": thread, "url": url });
+                    if until_merged {
+                        args["until"] = json!("merged");
+                    }
+                    call("watch_pull_request", args).await?
+                }
+                PrCmd::Unwatch { thread, url } => {
+                    call("unwatch_pull_request", json!({ "thread_id": thread, "url": url })).await?
+                }
+            };
+            (v, None)
+        }
         Cmd::Schedule(cmd) => {
             let v = match cmd {
                 ScheduleCmd::List { project } => {

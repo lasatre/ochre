@@ -2126,3 +2126,108 @@ async fn mcp_servers_and_tool_switches_follow_settings_project_and_thread() {
     e.send(&thread, "again").await;
     assert!(e.last_text(&thread).starts_with("echo: again"));
 }
+
+#[tokio::test]
+async fn a_watched_pull_request_wakes_its_thread_and_ends_on_merge() {
+    use ochre_engine::milestones::Filter;
+    use ochre_engine::pr_watch::Target;
+    let e = env().await;
+    let hub = e.ochre.milestones();
+    let start = hub.read(None, None, &Filter::default(), 1, 0).cursor;
+    let (thread, _) = e.launch("hello").await;
+    let state = e.repo.join(".git/ochre-fake-gh.json");
+    let mut pr = serde_json::json!({
+        "number": 1, "title": "Add x", "html_url": "https://github.com/o/r/pull/1",
+        "base": { "ref": "main" }, "head": { "ref": "f", "sha": "aaa1111" },
+        "state": "open", "merged_at": null, "user": { "login": "tester" },
+    });
+    let write = |pr: &serde_json::Value, ci: serde_json::Value| {
+        std::fs::write(
+            &state,
+            serde_json::json!({ "pulls": [pr], "check_runs": [ci] }).to_string(),
+        )
+        .unwrap();
+    };
+    let ci = |status: &str, conclusion: serde_json::Value| serde_json::json!({ "name": "ci", "status": status, "conclusion": conclusion, "html_url": "https://github.com/o/r/actions/runs/5/job/1" });
+    write(&pr, ci("in_progress", serde_json::Value::Null));
+    let target = Target {
+        host: "github.com".into(),
+        repository: "o/r".into(),
+        number: 1,
+        url: "https://github.com/o/r/pull/1".into(),
+    };
+    let outcome = e
+        .ochre
+        .watch_pull_request(&thread, &target, true, None)
+        .await
+        .unwrap();
+    assert!(outcome.watching && !outcome.was_watching);
+    assert_eq!(outcome.checks_state.as_deref(), Some("pending"));
+    let links = e.ochre.thread_pull_requests(&thread).unwrap();
+    assert_eq!(links[0].title.as_deref(), Some("Add x"));
+    assert_eq!(links[0].watch.as_ref().unwrap().checks_pending, Some(true));
+
+    // CI fails and a reviewer comments: one wake with both.
+    pr["comments"] = serde_json::json!([{ "id": 9, "user": { "login": "reviewer" }, "body": "Please add a test", "created_at": "2099-01-01T00:00:00Z", "updated_at": "2099-01-01T00:00:00Z", "html_url": "https://github.com/o/r/pull/1#c9" }]);
+    write(&pr, ci("completed", serde_json::json!("failure")));
+    e.ochre.sweep_pull_request_watches_now().await;
+    let wake = e.ochre.read(|s| {
+        s.turns_of(&thread)
+            .find(|t| t.notification.is_some())
+            .cloned()
+    });
+    let wake = wake.expect("a wake");
+    let n = wake.notification.clone().unwrap();
+    assert_eq!(n.outcome, "failed");
+    assert_eq!(n.summary, "#1: checks failed, new comments");
+    let text = e.ochre.read(|s| {
+        s.items_of(&thread)
+            .find(|i| i.turn_id == wake.id)
+            .map(|i| match &i.kind {
+                ItemKind::UserMessage { text } => text.clone(),
+                _ => String::new(),
+            })
+    });
+    let text = text.unwrap();
+    assert!(text.starts_with("Update on pull request #1 (https://github.com/o/r/pull/1), which Ochre is watching for you:\n- Checks failed on aaa1111:\n  - ci https://github.com/o/r/actions/runs/5/job/1\n- 1 new comment:\n  - reviewer: \"Please add a test\" https://github.com/o/r/pull/1#c9"), "{text}");
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let m = hub.read(Some(&start), None, &Filter::default(), 100, 0);
+    let wake_milestone = m
+        .events
+        .iter()
+        .map(|(m, _)| m.clone())
+        .find(|m| m["type"] == "pr.watch_wake")
+        .expect("milestone");
+    assert_eq!(wake_milestone["pullRequests"][0]["number"], 1);
+    assert_eq!(wake_milestone["watchEnded"], false);
+
+    // Nothing new: no wake.
+    let turns = e.ochre.read(|s| s.turns_of(&thread).count());
+    e.ochre.sweep_pull_request_watches_now().await;
+    assert_eq!(e.ochre.read(|s| s.turns_of(&thread).count()), turns);
+
+    // It merges: one last wake and the watch ends; watching again reports the end.
+    pr["state"] = "closed".into();
+    pr["merged_at"] = "2099-01-02T00:00:00Z".into();
+    pr["merged_by"] = serde_json::json!({ "login": "octo" });
+    pr["merge_commit_sha"] = "1234567890".into();
+    write(&pr, ci("completed", serde_json::json!("failure")));
+    e.ochre.sweep_pull_request_watches_now().await;
+    let last = e.ochre.read(|s| {
+        s.turns_of(&thread)
+            .filter_map(|t| t.notification.clone())
+            .last()
+    });
+    assert_eq!(last.unwrap().summary, "#1: merged, stopped watching");
+    let links = e.ochre.thread_pull_requests(&thread).unwrap();
+    assert!(links[0].watch.is_none() && links[0].ended_watch.is_some());
+    assert_eq!(links[0].state.as_deref(), Some("merged"));
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let again = e
+        .ochre
+        .watch_pull_request(&thread, &target, true, None)
+        .await
+        .unwrap();
+    assert_eq!(again.state.as_deref(), Some("merged"));
+    assert!(!again.watching);
+}

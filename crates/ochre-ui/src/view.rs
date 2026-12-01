@@ -919,6 +919,17 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
             ),
         // T3's "Automation" row: the message a scheduled run sent, folded under its task.
+        // T3's monitor row: a pull request watch's wake, its message folded under it.
+        ItemKind::UserMessage { text: source }
+            if let Some(n) = state.thread.as_ref().and_then(|t| {
+                t.turns
+                    .iter()
+                    .find(|turn| turn.id == item.turn_id)
+                    .and_then(|turn| turn.notification.clone())
+            }) =>
+        {
+            crate::pr_watch_ui::notification_row(item.id.as_str(), source, &n, state, kit)
+        }
         ItemKind::UserMessage { text: source }
             if let Some(task) = state.thread.as_ref().and_then(|t| {
                 t.turns
@@ -2171,6 +2182,11 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         && let Some(line) = crate::usage::snooze_line(&thread.summary, now, kit)
     {
         panel = panel.child(line);
+    }
+    if !state.is_running()
+        && let Some(banner) = crate::pr_watch_ui::watch_banner(state, kit)
+    {
+        panel = panel.child(banner);
     }
     let queued = state.queued();
     if !queued.is_empty() {

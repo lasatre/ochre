@@ -49,6 +49,7 @@ fn send(s: &mut State, t: &ThreadId) -> (TurnId, Decision) {
             item_id: ItemId::new(),
             text: "hi".into(),
             scheduled_task_id: None,
+            notification: None,
         },
     );
     (turn, d)
@@ -414,6 +415,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             tool_overrides: Default::default(),
             delegated_from: None,
             provider_subagent: None,
+            pull_requests: Vec::new(),
             archived: false,
             created_at: 7,
             updated_at: 9,
@@ -433,6 +435,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             held: false,
             idle_compaction: None,
             scheduled_task_id: None,
+            notification: None,
         }],
         items: vec![Item {
             id: ItemId::new(),

@@ -1141,6 +1141,8 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
     if let Some(pr) = &st.pr {
         let (icon, color) = pr_icon(pr);
         let url = pr.url.clone();
+        let watched = crate::pr_watch_ui::link_for(state, &pr.url)
+            .filter(|l| l.watch.is_some() && pr.state == PrState::Open);
         rows = rows.child(
             panel_row("git-pr")
                 .role("link")
@@ -1163,8 +1165,16 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
                     format!("#{}: {}", pr.number, pr.title),
                     kit.c.text_base.alpha(0.8),
                     kit,
-                )),
+                ))
+                .children(
+                    watched.map(|l| crate::pr_watch_ui::watch_eye("git-pr-watch".into(), l, kit)),
+                ),
         );
+    }
+    if let Some(linked) =
+        crate::pr_watch_ui::linked_rows(state, kit, st.pr.as_ref().map(|p| p.url.as_str()))
+    {
+        rows = rows.child(linked);
     }
     if quiet {
         return Some(rows);

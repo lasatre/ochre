@@ -85,6 +85,15 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
             if caller == &tools::Caller::Outside {
                 defs.retain(|d| !tools::THREAD_ONLY.iter().any(|n| d["name"] == *n));
             }
+            if let tools::Caller::Thread(me) = caller
+                && ochre.read(|s| {
+                    s.threads
+                        .get(me)
+                        .is_some_and(|t| t.delegated_from.is_some())
+                })
+            {
+                defs.retain(|d| !tools::HIDDEN_FROM_SUBAGENTS.iter().any(|n| d["name"] == *n));
+            }
             Ok(json!({ "tools": defs }))
         }
         "tools/call" => {

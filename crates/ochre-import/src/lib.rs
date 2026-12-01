@@ -344,6 +344,7 @@ impl Import<'_> {
                     .unwrap_or_default(),
                 delegated_from: None,
                 provider_subagent: None,
+                pull_requests: Vec::new(),
                 archived: archived_at.is_some(),
                 created_at: parse_millis(&created_at).unwrap_or_default(),
                 updated_at: parse_millis(&updated_at).unwrap_or_default(),
@@ -511,6 +512,7 @@ impl Import<'_> {
                 held: false,
                 idle_compaction: None,
                 scheduled_task_id: None,
+                notification: None,
             });
             self.stats().turns_imported += 1;
         }

@@ -241,6 +241,7 @@ mod tests {
                 item_id: ItemId::new(),
                 text: "hi".into(),
                 scheduled_task_id: None,
+                notification: None,
             },
             Command::SetProjectScripts {
                 project_id: p.clone(),

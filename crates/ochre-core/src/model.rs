@@ -297,6 +297,9 @@ pub struct Thread {
     /// session (T3's provider-subagent thread).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_subagent: Option<ProviderSubagent>,
+    /// Pull requests linked to the thread, watched or not (T3's thread `pullRequests`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pull_requests: Vec<PullRequestLink>,
     pub archived: bool,
     pub created_at: Millis,
     pub updated_at: Millis,
@@ -342,6 +345,95 @@ pub struct ProviderSubagent {
     pub parent_thread_id: ThreadId,
     /// The parent's `Agent` tool call.
     pub tool_use_id: String,
+}
+
+/// A pull request linked to a thread (T3's `ThreadPullRequestLink`), with its watch while one
+/// runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequestLink {
+    pub url: String,
+    pub host: String,
+    /// `owner/name`.
+    pub repository: String,
+    pub number: u64,
+    pub linked_at: Millis,
+    /// The last read: open, closed or merged, and its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<PullRequestWatch>,
+    /// The last watch, so watching again does not repeat news it told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_watch: Option<PullRequestWatch>,
+}
+
+impl PullRequestLink {
+    /// The watch holds the thread's completion (T3's awaited pull request watch task): while
+    /// checks may still run, until it ends when the agent acts on it itself, and until a merge
+    /// is read.
+    pub fn watch_holds(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| {
+            w.checks_pending != Some(false)
+                || w.until_merged
+                || self.state.as_deref() == Some("merged")
+        })
+    }
+}
+
+/// What a pull request watch has told its thread (T3's `ThreadPullRequestWatch`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PullRequestWatch {
+    pub started_at: Millis,
+    pub head_sha: Option<String>,
+    pub failed_checks: Vec<String>,
+    pub passed: bool,
+    pub passed_checks: Vec<String>,
+    pub owed_checks: Vec<String>,
+    pub awaiting_approval: Vec<String>,
+    pub approval_announced: bool,
+    pub remarks_through: Millis,
+    pub remark_ids: Vec<String>,
+    pub conflicting: bool,
+    pub rebase_required: Option<bool>,
+    /// Comment-only wakes in a row.
+    pub wakes: u32,
+    pub awaiting_baseline: Option<WatchBaseline>,
+    pub checks_awaited_since: Option<Millis>,
+    pub checks_pending: Option<bool>,
+    /// T3's `until: "merged"`: the thread stays working until the pull request ends, not only
+    /// until checks finish.
+    pub until_merged: bool,
+}
+
+/// What the watch's first read records without waking (T3's `awaitingBaseline`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchBaseline {
+    All,
+    Checks,
+}
+
+/// Why a message woke the thread (T3's message `notification`): a pull request watch's news.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    /// `failed`, `completed` or `updated`.
+    pub outcome: String,
+    pub summary: String,
+    /// The watched pull requests it reports on.
+    #[serde(default)]
+    pub pull_requests: Vec<NotifiedPullRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifiedPullRequest {
+    pub host: String,
+    pub repository: String,
+    pub number: u64,
+    #[serde(default)]
+    pub watch_ended: bool,
 }
 
 /// Where a delegated task's result goes (T3's delegated completion delivery).
@@ -516,6 +608,9 @@ pub struct Turn {
     /// A scheduled task's run started this turn (T3's message `scheduledTaskId`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_task_id: Option<String>,
+    /// A pull request watch's wake sent this turn's message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification: Option<Notification>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -219,6 +219,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     tool_overrides: Default::default(),
                     delegated_from: delegated_from.clone(),
                     provider_subagent: None,
+                    pull_requests: Vec::new(),
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -347,6 +348,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     held: false,
                     idle_compaction: None,
                     scheduled_task_id: None,
+                    notification: None,
                 },
             });
             if !prompt.trim().is_empty() {
@@ -412,6 +414,16 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
+        Command::SetThreadPullRequests {
+            thread_id,
+            pull_requests,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if &t.pull_requests != pull_requests {
+                t.pull_requests = pull_requests.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
         Command::SetThreadToolOverrides {
             thread_id,
             overrides,
@@ -472,6 +484,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             item_id,
             text,
             scheduled_task_id,
+            notification,
         } => {
             let mut t = thread(state, thread_id)?.clone();
             if t.provider_subagent.is_some() {
@@ -516,6 +529,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     held: waiting && held,
                     idle_compaction: None,
                     scheduled_task_id: scheduled_task_id.clone(),
+                    notification: notification.clone(),
                 },
             });
             d.events.push(Event::ItemUpserted {
@@ -714,6 +728,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     item_id: item_id.clone(),
                     text,
                     scheduled_task_id: None,
+                    notification: None,
                 },
                 now,
             )?;
@@ -1018,6 +1033,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     tool_overrides: src.tool_overrides.clone(),
                     delegated_from: None,
                     provider_subagent: None,
+                    pull_requests: Vec::new(),
                     archived: false,
                     created_at: now,
                     updated_at: now,
