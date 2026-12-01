@@ -2319,6 +2319,20 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                     Some("Set how wide messages and the composer can grow on large screens."),
                     width_control,
                 ),
+                settings_row(
+                    kit,
+                    "Render math",
+                    Some(r"Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable."),
+                    Switch::new(a.render_math)
+                        .web()
+                        .label("Render math")
+                        .hide_label()
+                        .on_toggle(|state: &mut AppState| {
+                            state.set_appearance(true, |a| a.render_math = !a.render_math)
+                        })
+                        .build(kit)
+                        .key("appearance-render-math"),
+                ),
             ],
         )))
 }

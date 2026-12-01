@@ -1129,10 +1129,22 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             .scroll(ScrollSpec::default())
             .child(
                 col().w_full().padding(16.0).child(
-                    Markdown::new(&file.contents)
-                        .selectable(true)
-                        .wrap_anywhere(true)
-                        .build(kit),
+                    crate::md::with_diagrams(
+                        Markdown::new(
+                            crate::md::prepare(
+                                &file.contents,
+                                state.settings.appearance.render_math,
+                            )
+                            .text
+                            .as_ref(),
+                        ),
+                        state,
+                        "file",
+                        kit,
+                    )
+                    .selectable(true)
+                    .wrap_anywhere(true)
+                    .build(kit),
                 ),
             ),
         FileLoad::Text(_) if view.editor.is_some() => editor(state, path, view, kit),

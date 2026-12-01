@@ -19,6 +19,7 @@ mod fuzzy;
 mod git_actions;
 mod icons;
 mod labels;
+mod md;
 mod model_picker;
 mod palette;
 mod plan_card;

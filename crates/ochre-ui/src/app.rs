@@ -433,6 +433,11 @@ pub(crate) struct AppState {
     /// T3's Usage page.
     pub(crate) usage_page: crate::usage_page::UsagePage,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
+    /// Diagrams showing their code (`scope#index`), and the one expanded.
+    pub(crate) diagram_code: std::collections::HashSet<String>,
+    /// The system's dark mode as the last frame saw it.
+    pub(crate) system_dark: std::cell::Cell<bool>,
+    pub(crate) diagram_expanded: Option<String>,
     pub(crate) composer_limits: Option<(
         ochre_engine::usage::Provider,
         i64,
@@ -633,6 +638,9 @@ impl AppState {
             auth_code_edit: TextEdit::default(),
             usage_page: Default::default(),
             composer_limits: None,
+            diagram_code: Default::default(),
+            system_dark: Default::default(),
+            diagram_expanded: None,
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
             schedule_editor: None,
@@ -3356,6 +3364,10 @@ impl AppState {
                 });
                 self.close_palette(tx);
             }
+            Target::Scheme(scheme) => {
+                self.set_appearance(true, move |a| a.color_scheme = scheme);
+                self.close_palette(tx);
+            }
             Target::Action(action) => {
                 self.close_palette(tx);
                 self.run_action(action, tx);
@@ -3514,11 +3526,7 @@ impl AppState {
                 }
                 // T3's theme.select: the palette's theme list.
                 (Some('a'), false) if !terminal_focus => {
-                    self.palette_open = true;
-                    self.palette_view.clear();
-                    self.palette_query.replace_text("Change theme");
-                    self.palette_active = 0;
-                    tx.focus_when_shown("palette-input", true);
+                    self.open_palette_view(crate::palette::View::Themes, tx);
                     true
                 }
                 // T3's appearance.cycle.
@@ -3922,6 +3930,18 @@ impl AppState {
                 ColorScheme::Dark => ColorScheme::System,
             }
         });
+        // T3's "Appearance: Light" toast.
+        let label = match self.settings.appearance.color_scheme {
+            ColorScheme::System => "System",
+            ColorScheme::Light => "Light",
+            ColorScheme::Dark => "Dark",
+        };
+        self.toast(
+            format!("Appearance: {label}"),
+            None,
+            false,
+            ochre_engine::source_control::Cta::None,
+        );
     }
 
     /// T3's workspace.focusNext / focusPrevious (F6): sidebar, composer, terminal.

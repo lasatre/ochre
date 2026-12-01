@@ -17,6 +17,7 @@ use crate::app::AppState;
 use crate::{diff_view, icons, terminal_view, theme};
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    state.system_dark.set(cx.system_dark());
     let look = theme::look(&state.settings.appearance, cx.system_dark());
     let kit = look.kit.clone();
     let mut root = row()
@@ -65,6 +66,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::acp_ui::add_dialog(state, &kit, &mut overlays);
     crate::auth_ui::sign_out_dialog(state, &kit, &mut overlays);
     crate::antigravity_ui::remove_dialog(state, &kit, &mut overlays);
+    crate::md::expanded_dialog(state, &kit, &mut overlays);
     crate::schedules_ui::other_dialogs(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
@@ -576,7 +578,7 @@ impl TimelineRow {
             Self::Streaming {
                 item_id,
                 text: source,
-            } => assistant_markdown(item_id, source, true, Vec::new(), kit),
+            } => assistant_markdown(state, item_id, source, true, Vec::new(), kit),
             Self::Fold {
                 turn_id,
                 label,
@@ -1020,7 +1022,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         ItemKind::SecretRequest { .. } => crate::secret_card::render(item, state, kit),
         ItemKind::AssistantText { text: source } => {
             let marks = crate::find::markdown_highlights(state, &item.id, source, kit);
-            assistant_markdown(&item.id, source, false, marks, kit)
+            assistant_markdown(state, &item.id, source, false, marks, kit)
         }
         ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, state, kit),
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => {
@@ -1094,6 +1096,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             kit,
         ),
         ItemKind::ProposedPlan { markdown } => crate::plan_card::card(
+            state,
             item.id.to_string(),
             markdown,
             state.expanded.contains(&format!("{}-expanded", item.id)),
@@ -1125,6 +1128,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
 type Marks = Vec<(Vec<std::ops::Range<usize>>, rune_kit::Highlight)>;
 
 fn assistant_markdown(
+    state: &AppState,
     item_id: &ItemId,
     source: &str,
     streaming: bool,
@@ -1141,14 +1145,21 @@ fn assistant_markdown(
         .on_selection_change(move |state: &mut AppState, change, _tx: &mut Tx| {
             state.assistant_selection(&message_id, change)
         })
-        .child(
-            Markdown::new(source)
-                .streaming(streaming)
-                .highlights(marks)
-                .selectable(true)
-                .wrap_anywhere(true)
-                .build(kit),
-        )
+        .child({
+            let prepared = crate::md::prepare(source, state.settings.appearance.render_math);
+            let marks = prepared.map_marks(marks);
+            crate::md::with_diagrams(
+                Markdown::new(prepared.text.as_ref()),
+                state,
+                &item_id.to_string(),
+                kit,
+            )
+            .streaming(streaming)
+            .highlights(marks)
+            .selectable(true)
+            .wrap_anywhere(true)
+            .build(kit)
+        })
 }
 
 /// Splits a turn's narration from its tool work: runs of tool calls and reasoning become one

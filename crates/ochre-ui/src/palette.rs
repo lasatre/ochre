@@ -20,6 +20,10 @@ pub(crate) enum View {
     GitUrl,
     /// T3's "Go to file" (`filePicker.toggle`).
     Files,
+    /// T3's "Change theme" submenu.
+    Themes,
+    /// T3's "Change appearance" submenu.
+    Appearance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +51,7 @@ pub(crate) enum Target {
     Open(View),
     LocalFolder,
     Theme(String),
+    Scheme(ochre_engine::settings::ColorScheme),
     CreateNamed(String),
     CloneUrl(String),
     /// A workspace file to open beside the chat.
@@ -195,6 +200,24 @@ fn actions(state: &AppState) -> Vec<Row> {
     );
     list.push(
         row_of(
+            "Change theme",
+            Glyph::Icon(&icons::PALETTE),
+            Target::Open(View::Themes),
+        )
+        .keywords("change theme appearance colors palette")
+        .shortcut("Ctrl+Alt+A"),
+    );
+    list.push(
+        row_of(
+            "Change appearance",
+            Glyph::Icon(&icons::PALETTE),
+            Target::Open(View::Appearance),
+        )
+        .keywords("change appearance light dark system mode toggle")
+        .shortcut("Ctrl+Alt+Shift+A"),
+    );
+    list.push(
+        row_of(
             "Open usage",
             Glyph::Icon(&icons::CHART),
             Target::Action(PaletteAction::OpenUsage),
@@ -334,6 +357,59 @@ fn theme_rows() -> Vec<Row> {
         .collect()
 }
 
+/// The theme in use for the appearance showing now.
+fn current_theme(state: &AppState) -> String {
+    let a = &state.settings.appearance;
+    if theme::is_dark(a, state.system_dark.get()) {
+        a.dark_theme.clone()
+    } else {
+        a.light_theme.clone()
+    }
+}
+
+/// T3's "Change theme" list: every theme, the one in use marked "Current".
+fn theme_choices(state: &AppState) -> Vec<Row> {
+    let current = current_theme(state);
+    theme::themes()
+        .iter()
+        .map(|t| {
+            let r = row_of(
+                t.label.clone(),
+                Glyph::Theme(t.light.get("accent"), t.dark.get("accent")),
+                Target::Theme(t.id.clone()),
+            )
+            .keywords("theme appearance color palette");
+            if t.id == current {
+                r.detail("Current")
+            } else {
+                r
+            }
+        })
+        .collect()
+}
+
+/// T3's "Change appearance" list: System, Light, Dark.
+fn appearance_choices(state: &AppState) -> Vec<Row> {
+    use ochre_engine::settings::ColorScheme;
+    let current = state.settings.appearance.color_scheme;
+    [
+        (ColorScheme::System, "System"),
+        (ColorScheme::Light, "Light"),
+        (ColorScheme::Dark, "Dark"),
+    ]
+    .into_iter()
+    .map(|(scheme, label)| {
+        let r = row_of(label, Glyph::Icon(&icons::PALETTE), Target::Scheme(scheme))
+            .keywords("appearance light dark system mode");
+        if scheme == current {
+            r.detail("Current")
+        } else {
+            r
+        }
+    })
+    .collect()
+}
+
 fn source_rows() -> Vec<Row> {
     vec![
         row_of(
@@ -384,6 +460,20 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
             push(&mut groups, "Suggestions", ranked(&query, theme_rows()));
             push(&mut groups, "Threads", ranked(&query, thread_rows(state)));
             push(&mut groups, "Projects", ranked(&query, project_rows(state)));
+        }
+        Some(View::Themes) => {
+            push(
+                &mut groups,
+                "Change theme",
+                ranked(&query, theme_choices(state)),
+            );
+        }
+        Some(View::Appearance) => {
+            push(
+                &mut groups,
+                "Change appearance",
+                ranked(&query, appearance_choices(state)),
+            );
         }
         Some(View::Sources) => {
             push(&mut groups, "Sources", ranked(&query, source_rows()));

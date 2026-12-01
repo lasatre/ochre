@@ -312,6 +312,9 @@ pub struct Appearance {
     pub chat_width: ChatWidth,
     /// Show the thread details card (T3's floating card) over the chat.
     pub thread_details: bool,
+    /// T3's "Render math": typeset LaTeX in messages and Markdown previews (off by default).
+    #[serde(default)]
+    pub render_math: bool,
 }
 
 impl Default for Appearance {
@@ -323,6 +326,7 @@ impl Default for Appearance {
             contrast: 100,
             chat_width: ChatWidth::Comfortable,
             thread_details: true,
+            render_math: false,
         }
     }
 }
