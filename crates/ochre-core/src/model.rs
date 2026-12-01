@@ -543,6 +543,45 @@ pub enum ItemKind {
     },
     /// The thread started a fresh provider session here (T3's "New session" divider).
     NewSession,
+    /// An agent asks the user for a secret in a private card (T3's `secret_request` item). The
+    /// value never enters the thread; only the card's status does.
+    SecretRequest {
+        label: String,
+        reason: String,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        placeholder: Option<String>,
+        /// Saved as files the agent's commands read, instead of a one-use `secret_ref`.
+        #[serde(default)]
+        file: bool,
+        /// Several values in one card, each a file.
+        #[serde(default)]
+        fields: Vec<SecretField>,
+        status: SecretStatus,
+    },
+}
+
+/// One value of a several-value secret card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretField {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    /// `false` shows the typed value, e.g. an email.
+    #[serde(default = "yes")]
+    pub secret: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretStatus {
+    Pending,
+    Saved,
+    Declined,
+    /// The run ended, the wait timed out, or Ochre restarted with the card open.
+    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

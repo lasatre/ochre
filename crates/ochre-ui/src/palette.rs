@@ -1018,6 +1018,7 @@ mod tests {
                 claude_binary: None,
                 opencode_binary: None,
                 gh_binary: None,
+                mcp_port: 0,
             }))
             .expect("ochre");
         // The engine's tasks live on this runtime; it must outlive the state.

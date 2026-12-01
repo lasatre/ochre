@@ -40,6 +40,7 @@ async fn env() -> Env {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        mcp_port: 0,
     })
     .await
     .unwrap();
@@ -571,6 +572,179 @@ async fn delegated_tasks_wake_their_parent_or_hand_the_result_to_a_wait() {
     e.ochre.task_cancel(&parent, &child).await.unwrap();
 }
 
+/// The secret card waiting in the thread, once it opens.
+async fn pending_card(e: &Env) -> ItemId {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let found = e.ochre.read(|s| {
+                s.items
+                    .values()
+                    .find(|i| {
+                        matches!(
+                            &i.kind,
+                            ItemKind::SecretRequest {
+                                status: SecretStatus::Pending,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|i| i.id.clone())
+            });
+            if let Some(id) = found {
+                break id;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the card opens")
+}
+
+#[tokio::test]
+async fn secret_cards_hand_over_one_use_refs_and_files_never_the_value() {
+    use ochre_engine::secret_requests::{SecretAnswer, SecretAsk};
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("hang".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    until_running(&e, &thread).await;
+    // A secret_ref: spent once, for this project only.
+    let ochre = e.ochre.clone();
+    let t = thread.clone();
+    let asked = tokio::spawn(async move {
+        ochre
+            .request_secret(
+                &t,
+                SecretAsk {
+                    label: "GitHub token".into(),
+                    reason: "For the webhook".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+    });
+    let id = pending_card(&e).await;
+    e.ochre
+        .answer_secret_request(&id, SecretAnswer::Save("  ghp_123  ".into()))
+        .await
+        .unwrap();
+    let answer = asked.await.unwrap().unwrap();
+    assert_eq!(answer["status"], "saved");
+    let secret_ref = answer["secret_ref"].as_str().unwrap().to_owned();
+    assert!(
+        !e.ochre
+            .read(|s| format!("{:?}", s.items))
+            .contains("ghp_123"),
+        "never in the thread"
+    );
+    let other = ProjectId::from("someone-else");
+    assert!(e.ochre.consume_secret_ref(&secret_ref, &other).is_err());
+    assert_eq!(
+        e.ochre.consume_secret_ref(&secret_ref, &e.project).unwrap(),
+        "ghp_123"
+    );
+    assert!(
+        e.ochre
+            .consume_secret_ref(&secret_ref, &e.project)
+            .unwrap_err()
+            .to_string()
+            .contains("already used")
+    );
+
+    // Fields come back as files, one per name.
+    let ochre = e.ochre.clone();
+    let t = thread.clone();
+    let asked = tokio::spawn(async move {
+        ochre
+            .request_secret(
+                &t,
+                SecretAsk {
+                    label: "Login".into(),
+                    reason: "r".into(),
+                    file: true,
+                    fields: vec![
+                        SecretField {
+                            name: "email".into(),
+                            label: "Email".into(),
+                            placeholder: None,
+                            secret: false,
+                        },
+                        SecretField {
+                            name: "password".into(),
+                            label: "Password".into(),
+                            placeholder: None,
+                            secret: true,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            )
+            .await
+    });
+    let id = pending_card(&e).await;
+    let mut values = std::collections::BTreeMap::new();
+    values.insert("email".to_owned(), "a@b.c".to_owned());
+    values.insert("password".to_owned(), "pw".to_owned());
+    e.ochre
+        .answer_secret_request(&id, SecretAnswer::SaveFields(values))
+        .await
+        .unwrap();
+    let answer = asked.await.unwrap().unwrap();
+    let file = answer["files"]["password"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "pw");
+
+    // Declined, and a card open when the run stops closes with it.
+    let ochre = e.ochre.clone();
+    let t = thread.clone();
+    let asked = tokio::spawn(async move {
+        ochre
+            .request_secret(
+                &t,
+                SecretAsk {
+                    label: "x".into(),
+                    reason: "y".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+    });
+    let id = pending_card(&e).await;
+    e.ochre
+        .answer_secret_request(&id, SecretAnswer::Decline)
+        .await
+        .unwrap();
+    assert_eq!(asked.await.unwrap().unwrap()["status"], "declined");
+    let ochre = e.ochre.clone();
+    let t = thread.clone();
+    let asked = tokio::spawn(async move {
+        ochre
+            .request_secret(
+                &t,
+                SecretAsk {
+                    label: "x".into(),
+                    reason: "y".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+    });
+    let _ = pending_card(&e).await;
+    e.ochre.interrupt(&thread).await.unwrap();
+    assert_eq!(asked.await.unwrap().unwrap()["status"], "cancelled");
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+}
+
 #[tokio::test]
 async fn an_approval_and_a_finished_turn_are_milestones() {
     use ochre_engine::milestones::{Filter, FollowItem};
@@ -801,6 +975,7 @@ async fn a_restart_resumes_the_cut_short_turn() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        mcp_port: 0,
     };
     let repo = tempfile::tempdir().unwrap();
     let thread = {
@@ -1234,6 +1409,7 @@ async fn an_opencode_writer_model_writes_over_acp_without_tools() {
         claude_binary: Some(fake.clone()),
         opencode_binary: Some(fake),
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        mcp_port: 0,
     })
     .await
     .unwrap();

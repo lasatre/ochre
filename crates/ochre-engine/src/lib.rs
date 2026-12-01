@@ -24,6 +24,7 @@ pub mod workspace;
 
 pub use ochre::cleanup;
 pub use ochre::delegation;
+pub use ochre::secret_requests;
 pub use ochre::source_control;
 pub use ochre::thread_mcp;
 pub use ochre::{

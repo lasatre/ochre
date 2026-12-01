@@ -194,6 +194,11 @@ impl Fake {
             });
             self.text(&shown.to_string());
             self.result(None);
+        } else if prompt.trim() == "ask-secret" {
+            // Calls Ochre's own `request_secret` as a real agent would, then says the answer.
+            let answer = ask_secret().unwrap_or_else(|e| format!("no answer: {e}"));
+            self.text(&answer);
+            self.result(None);
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
         } else if prompt.trim() == "hang" {
@@ -263,6 +268,41 @@ fn acp() {
             _ => {}
         }
     }
+}
+
+/// One `request_secret` call on the `ochre` server from `--mcp-config`, over plain HTTP/1.0.
+fn ask_secret() -> Result<String, String> {
+    use std::io::{Read, Write};
+    let config: Value = serde_json::from_str(&arg("--mcp-config").ok_or("no --mcp-config")?)
+        .map_err(|e| e.to_string())?;
+    let server = &config["mcpServers"]["ochre"];
+    let url = server["url"].as_str().ok_or("no ochre server")?;
+    let auth = server["headers"]["Authorization"]
+        .as_str()
+        .unwrap_or_default();
+    let addr = url
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "request_secret",
+        "arguments": { "label": "GitHub token", "reason": "To publish the repository.", "url": "https://github.com/settings/tokens" }
+    }})
+    .to_string();
+    let mut stream = std::net::TcpStream::connect(&addr).map_err(|e| e.to_string())?;
+    write!(
+        stream,
+        "POST /mcp HTTP/1.0\r\nAuthorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .map_err(|e| e.to_string())?;
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+    let reply: Value = serde_json::from_str(raw.split_once("\r\n\r\n").map_or("", |(_, b)| b))
+        .map_err(|e| e.to_string())?;
+    Ok(reply["result"]["structuredContent"].to_string())
 }
 
 fn main() {

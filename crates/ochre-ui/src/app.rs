@@ -36,6 +36,12 @@ pub(crate) enum Incoming {
     ThreadDeleted(Option<(String, String)>),
     /// Background work that only reports failure finished.
     Done,
+    /// A secret card's answer was handed over; on failure the typed values come back.
+    SecretAnswered {
+        item_id: ItemId,
+        result: Result<(), String>,
+        typed: Vec<(String, TextEdit)>,
+    },
     /// An error toast from background work.
     Toast {
         title: String,
@@ -266,6 +272,12 @@ pub(crate) struct AppState {
     pub(crate) expanded: BTreeSet<String>,
     /// Answers being composed for agent questions, keyed by `answer_key`.
     pub(crate) question_answers: std::collections::BTreeMap<String, TextEdit>,
+    /// Secret cards: what is typed per card and field, which values show, errors, and the
+    /// cards being saved.
+    pub(crate) secret_inputs: std::collections::BTreeMap<String, TextEdit>,
+    pub(crate) secret_revealed: std::collections::BTreeSet<String>,
+    pub(crate) secret_errors: std::collections::BTreeMap<String, String>,
+    pub(crate) secret_busy: std::collections::BTreeSet<String>,
     /// T3's question stepper: the options picked per question (same keys as the answers), the
     /// question shown per request, and requests whose panel is folded.
     pub(crate) question_picks: std::collections::BTreeMap<String, Vec<String>>,
@@ -449,6 +461,10 @@ impl AppState {
             streaming: BTreeMap::new(),
             expanded: BTreeSet::from(["sidebar-working".to_owned()]),
             question_answers: std::collections::BTreeMap::new(),
+            secret_inputs: Default::default(),
+            secret_revealed: Default::default(),
+            secret_errors: Default::default(),
+            secret_busy: Default::default(),
             question_picks: Default::default(),
             question_step: Default::default(),
             question_folded: Default::default(),
@@ -670,6 +686,18 @@ impl AppState {
                     }
                 }
                 Incoming::Done => changed = true,
+                Incoming::SecretAnswered {
+                    item_id,
+                    result,
+                    typed,
+                } => {
+                    changed = true;
+                    self.secret_busy.remove(&item_id.to_string());
+                    if let Err(e) = result {
+                        self.secret_inputs.extend(typed);
+                        self.secret_errors.insert(item_id.to_string(), e);
+                    }
+                }
                 Incoming::Toast { title, description } => {
                     changed = true;
                     self.toast(

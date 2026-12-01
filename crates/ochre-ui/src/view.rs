@@ -770,6 +770,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                             | ItemKind::ProposedPlan { .. }
                             | ItemKind::Compaction { .. }
                             | ItemKind::NewSession
+                            | ItemKind::SecretRequest { .. }
                     ) || position == answer
                     {
                         continue;
@@ -808,6 +809,13 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             }
         } else {
             rows.extend(inner_rows);
+        }
+        // Secret cards stay in view, never folded into the work log, before the reply.
+        for card in items
+            .iter()
+            .filter(|i| matches!(i.kind, ItemKind::SecretRequest { .. }))
+        {
+            rows.push(TimelineRow::Item(card.clone()));
         }
         if let Some(index) = answer {
             rows.push(TimelineRow::Item(items[index].clone()));
@@ -967,6 +975,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                         ))
                 }))
         }
+        ItemKind::SecretRequest { .. } => crate::secret_card::render(item, state, kit),
         ItemKind::AssistantText { text: source } => {
             let marks = crate::find::markdown_highlights(state, &item.id, source, kit);
             assistant_markdown(&item.id, source, false, marks, kit)

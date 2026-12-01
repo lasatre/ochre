@@ -2558,6 +2558,7 @@ mod tests {
                 claude_binary: None,
                 opencode_binary: None,
                 gh_binary: None,
+                mcp_port: 0,
             }))
             .expect("ochre");
         let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));

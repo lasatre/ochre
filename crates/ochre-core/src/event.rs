@@ -89,6 +89,15 @@ pub enum Command {
         #[serde(default)]
         delegated_from: Option<Delegation>,
     },
+    /// An agent's secret card opens in its running turn (T3's `secret_request.record`).
+    OpenSecretRequest {
+        item: Item,
+    },
+    /// The card was answered or closed. Only a pending card changes.
+    CloseSecretRequest {
+        item_id: ItemId,
+        status: SecretStatus,
+    },
     /// A delegated task's wake policy or delivery changed.
     SetDelegation {
         thread_id: ThreadId,

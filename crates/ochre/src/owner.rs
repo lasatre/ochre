@@ -11,15 +11,18 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 /// Takes the owner lock, opens the engine and starts MCP. Keep the returned file alive: dropping
 /// it releases ownership.
 pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
-    let config = Config::from_env();
+    let mut config = Config::from_env();
     ochre_engine::process::contain_child_processes();
     std::fs::create_dir_all(&config.home).with_context(|| config.home.display().to_string())?;
     let lock = File::create(config.home.join("owner.lock"))?;
     if lock.try_lock().is_err() {
         bail!("another Ochre already owns {}", config.home.display());
     }
+    // Bound before the engine opens, so a turn it resumes at once gets Ochre's server too.
+    let listener = ochre_mcp::bind(port).await?;
+    config.mcp_port = listener.local_addr()?.port();
     let ochre = Ochre::open(config).await?;
-    let endpoint = ochre_mcp::serve(ochre.clone(), port).await?;
+    let endpoint = ochre_mcp::serve_on(ochre.clone(), listener).await?;
     tracing::info!(url = %endpoint.url(), "MCP listening");
     Ok((ochre, lock))
 }
@@ -240,6 +243,7 @@ mod tests {
             claude_binary,
             opencode_binary: None,
             gh_binary: None,
+            mcp_port: 0,
         };
         assert!(refuse_other_binaries(&endpoint(None), &mine(None)).is_ok());
         assert!(refuse_other_binaries(&endpoint(fake.clone()), &mine(fake.clone())).is_ok());

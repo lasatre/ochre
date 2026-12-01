@@ -200,9 +200,20 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// Serves MCP on 127.0.0.1 (`port` 0 picks one) and writes the endpoint file. The token is kept
 /// across restarts so configured agents keep working.
 pub async fn serve(ochre: Ochre, port: u16) -> std::io::Result<Endpoint> {
+    serve_on(ochre, bind(port).await?).await
+}
+
+/// The listener `serve_on` takes, bound first so the engine opens knowing the port.
+pub async fn bind(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind(("127.0.0.1", port)).await
+}
+
+pub async fn serve_on(
+    ochre: Ochre,
+    listener: tokio::net::TcpListener,
+) -> std::io::Result<Endpoint> {
     let home = ochre.config().home.clone();
     let token = load_or_create_token(&home)?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let endpoint = Endpoint {
         port: listener.local_addr()?.port(),
         token: token.clone(),

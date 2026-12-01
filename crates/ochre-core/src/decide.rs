@@ -286,6 +286,45 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
+        Command::OpenSecretRequest { item } => {
+            if state.items.contains_key(&item.id) {
+                return Ok(d);
+            }
+            let turn = turn(state, &item.turn_id)?;
+            if !turn.status.is_open() {
+                return Err(CommandError::Conflict(format!(
+                    "turn {} has ended",
+                    turn.id
+                )));
+            }
+            d.events.push(Event::ItemUpserted { item: item.clone() });
+        }
+        Command::CloseSecretRequest { item_id, status } => {
+            let Some(item) = state.items.get(item_id) else {
+                return Err(CommandError::NotFound(format!("item {item_id}")));
+            };
+            let ItemKind::SecretRequest {
+                status: SecretStatus::Pending,
+                ..
+            } = &item.kind
+            else {
+                return Ok(d);
+            };
+            let mut item = item.clone();
+            if let ItemKind::SecretRequest { status: s, .. } = &mut item.kind {
+                *s = *status;
+            }
+            // T3: saving a secret wakes a snoozed thread.
+            if *status == SecretStatus::Saved
+                && let Some(t) = state.threads.get(&item.thread_id)
+                && t.shelf.snooze.is_some()
+            {
+                let mut t = t.clone();
+                t.shelf = t.shelf.woken();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+            d.events.push(Event::ItemUpserted { item });
+        }
         Command::SetDelegation {
             thread_id,
             delegation,
@@ -1181,6 +1220,18 @@ fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut D
                 output: Some("The turn ended before this tool finished.".into()),
                 is_error: true,
             };
+            d.events.push(Event::ItemUpserted { item });
+        }
+        // A secret card still open when its run ends closes with it.
+        if let ItemKind::SecretRequest {
+            status: SecretStatus::Pending,
+            ..
+        } = &item.kind
+        {
+            let mut item = item.clone();
+            if let ItemKind::SecretRequest { status, .. } = &mut item.kind {
+                *status = SecretStatus::Cancelled;
+            }
             d.events.push(Event::ItemUpserted { item });
         }
         // T3: a compaction still running when its turn ends failed, or stopped if interrupted.

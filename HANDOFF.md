@@ -175,5 +175,10 @@ got.
 **3.5 step 2 (delegated subagents) is done**: core `Thread.delegated_from` (`Delegation`) and
 `SetDelegation`; `ochre-engine` `delegation.rs` (start, view, cancel, the feeder that wakes the
 parent); `ochre-mcp` routes the task tools for thread callers in `call_as`. 3.6 should nest
-children under their parent in the sidebar and show the parent's subagent rows. Step 3 is
-`request_secret`.
+children under their parent in the sidebar and show the parent's subagent rows.
+
+**3.5 is done** with step 3, `request_secret`: core `ItemKind::SecretRequest` with
+`OpenSecretRequest` / `CloseSecretRequest`; `ochre-engine` `secret_requests.rs`; the UI card in
+`secret_card.rs`. The fake Claude's `ask-secret` prompt calls the real tool, for end-to-end checks
+(`sc1.json`-style scripts tap `secret-input-` and `secret-save`).
+3.6 (subagent view) is next.

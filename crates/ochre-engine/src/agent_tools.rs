@@ -285,7 +285,7 @@ fn transport_from(
                         o["secret"].as_str().unwrap_or_default().to_owned(),
                         true,
                     ),
-                    Value::Object(o) if o.contains_key("secretRef") => {
+                    Value::Object(o) if o.contains_key("secretRef") || o.contains_key("secret_ref") => {
                         return Err(invalid(
                             "A `secretRef` can only be used from the thread that asked for it."
                                 .into(),

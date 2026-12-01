@@ -16,6 +16,8 @@ pub mod cleanup;
 pub mod delegation;
 #[path = "scripts.rs"]
 mod scripts;
+#[path = "secret_requests.rs"]
+pub mod secret_requests;
 #[path = "settle.rs"]
 mod settle;
 #[path = "source_control.rs"]
@@ -43,6 +45,9 @@ pub struct Config {
     pub opencode_binary: Option<PathBuf>,
     /// The GitHub CLI; `gh` on PATH when `None` (`OCHRE_GH_BIN`).
     pub gh_binary: Option<PathBuf>,
+    /// Where Ochre's MCP server listens, known before any session starts (a turn resumed at
+    /// open gets the server too); 0 when none runs.
+    pub mcp_port: u16,
 }
 
 /// An `OCHRE_*_BIN` override; set but empty counts as unset.
@@ -59,6 +64,7 @@ impl Config {
             claude_binary: bin_override("OCHRE_CLAUDE_BIN"),
             opencode_binary: bin_override("OCHRE_OPENCODE_BIN"),
             gh_binary: bin_override("OCHRE_GH_BIN"),
+            mcp_port: 0,
         }
     }
 }
@@ -333,10 +339,11 @@ impl Ochre {
         let (outputs, rx) = mpsc::unbounded_channel();
         let terminals = crate::terminals::Terminals::new(&config.home);
         let config_home = config.home.clone();
+        let mcp_port = config.mcp_port;
         let ochre = Self {
             inner: Arc::new(Inner {
                 config,
-                mcp_port: Default::default(),
+                mcp_port: std::sync::atomic::AtomicU16::new(mcp_port),
                 thread_tokens: Default::default(),
                 milestones: Arc::new(crate::milestones::Hub::new(provider::now_ms())),
                 settings: RwLock::new(settings),
@@ -377,6 +384,7 @@ impl Ochre {
         tokio::spawn(crate::notify::run(ochre.clone()));
         tokio::spawn(crate::milestones::run(ochre.clone()));
         tokio::spawn(delegation::run(ochre.clone()));
+        ochre.start_secret_sweeps();
         ochre.start_cleanup_schedule();
         ochre.start_settle_schedule();
         Ok(ochre)
@@ -564,6 +572,18 @@ impl Ochre {
             ));
         }
         let mut env: Vec<(String, String)> = launch.env;
+        // As T3's 65-minute timeout for its own server: `request_secret` waits up to an hour.
+        if thread.provider == ProviderKind::ClaudeCode
+            && self
+                .inner
+                .mcp_port
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != 0
+            && !env.iter().any(|(k, _)| k == "MCP_TOOL_TIMEOUT")
+            && std::env::var_os("MCP_TOOL_TIMEOUT").is_none()
+        {
+            env.push(("MCP_TOOL_TIMEOUT".into(), (65 * 60 * 1000).to_string()));
+        }
         if thread.provider == ProviderKind::OpenCode {
             env.extend(provider::opencode_permission_env(permission_mode));
         }

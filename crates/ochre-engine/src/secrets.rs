@@ -31,6 +31,11 @@ impl SecretStore {
         }
     }
 
+    /// Where the secrets live.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     fn path(&self, name: &str) -> io::Result<PathBuf> {
         if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
             return Err(io::Error::new(
@@ -78,13 +83,13 @@ impl SecretStore {
 }
 
 #[cfg(unix)]
-fn owner_only(path: &Path, mode: u32) {
+pub(crate) fn owner_only(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
 }
 
 #[cfg(not(unix))]
-fn owner_only(_: &Path, _: u32) {}
+pub(crate) fn owner_only(_: &Path, _: u32) {}
 
 /// Who owns a server's secrets: the settings, or one project's own entry.
 pub fn owner(project_id: Option<&str>) -> String {

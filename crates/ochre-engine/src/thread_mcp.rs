@@ -35,7 +35,8 @@ const DELEGATES: &str = "- Call `orchestrator_capabilities` once per thread, bef
 - Follow a running delegate's `next`. Don't poll it (`task_status`, `sleep`, watchers). Stop a delegate run you replace or no longer need with `task_cancel`, never `thread_interrupt` on a child thread.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.";
 
-const REST: &str = "- Ochre's tools act on this thread when you omit `thread_id`, and on this thread's project when you omit `project_id`.
+const REST: &str = "- A login, token, PIN, pairing code or sudo password only the user can give: call `request_secret`, not a chat ask or a handoff. Not for access you have. Sudo: if `sudo -n <cmd>` needs a password, use `delivery: \"file\"` and run `sudo -S -p '' <cmd> < \"$file\"`; the password takes stdin, so give other input as a file argument.
+- Ochre's tools act on this thread when you omit `thread_id`, and on this thread's project when you omit `project_id`.
 - `thread_launch` makes a new top-level thread, only when the user asks for a new thread. \"Subagent\", \"delegate\", and \"parallel\" never mean one.
 - Given a thread id, `thread_read` it before you answer about it. Asked to settle a thread, this one too: `thread_shelve`.
 - Adding or changing an MCP server for Ochre's agents: `mcp_server_update`, never settings.json.

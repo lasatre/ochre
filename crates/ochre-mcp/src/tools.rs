@@ -22,12 +22,17 @@ fn tool(
     required: &[&str],
 ) -> Value {
     let destructive = matches!(name, "thread_delete" | "thread_rollback");
-    json!({
+    let mut def = json!({
         "name": name,
         "description": description,
         "inputSchema": { "type": "object", "properties": properties, "required": required },
         "annotations": { "readOnlyHint": read_only, "destructiveHint": destructive },
-    })
+    });
+    // Claude Code defers MCP tools behind a search; agents that never load this one ask in chat.
+    if name == "request_secret" {
+        def["_meta"] = json!({ "anthropic/alwaysLoad": true });
+    }
+    def
 }
 
 pub fn definitions() -> Vec<Value> {
@@ -105,7 +110,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "mcp_server_update",
-            "Add, replace or remove (`server: null`) an MCP server Ochre gives agents. `command` (+ `args`, `env`) or `url` (+ `headers`). Values are saved as written, so a secret is `${ENV_VAR}`, or `{ stored: true }` to keep one. With `project_id`, that project only; there `{ enabled }` alone switches the server the settings define. Agents get the change when their next session starts.",
+            "Add, replace or remove (`server: null`) an MCP server Ochre gives agents. `command` (+ `args`, `env`) or `url` (+ `headers`). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secret_ref, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `project_id`, that project only; there `{ enabled }` alone switches the server the settings define. Agents get the change when their next session starts.",
             false,
             json!({
                 "project_id": { "type": "string" },
@@ -533,6 +538,32 @@ pub fn definitions() -> Vec<Value> {
             &["task_id"],
         ),
         tool(
+            "request_secret",
+            "Ask for secrets in a private card, one value per single-line input; never combine values in one. Open it, don't offer it. Returns one-use `secret_ref`, or `delivery: \"file\"` a file read only in its command, e.g. `adb pair <ip:port> \"$(cat <file>)\"`. Asked how: call now. Sign-in link: `url`. Pasted secret for child/script: `value`. Never from an old thread.",
+            false,
+            json!({
+                "label": { "type": "string", "description": "Card title, such as 'GitHub webhook secret'." },
+                "reason": { "type": "string", "description": "What it is for and where to get it. A link goes in `url`." },
+                "url": { "type": "string", "description": "Sign-in or setup page for the value. Shown as a button." },
+                "placeholder": { "type": "string" },
+                "delivery": { "type": "string", "enum": ["secret_ref", "file"], "description": "secret_ref (default) for an Ochre tool; file for a command." },
+                "fields": {
+                    "type": "array", "minItems": 1, "maxItems": 8,
+                    "description": "Values only the user has, in one card, e.g. email + password, with delivery \"file\". Returns `files` by name.",
+                    "items": { "type": "object", "properties": {
+                        "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$" },
+                        "label": { "type": "string" },
+                        "placeholder": { "type": "string" },
+                        "secret": { "type": "boolean", "description": "false shows the typed value, e.g. an email." }
+                    }, "required": ["name", "label"] }
+                },
+                "value": { "type": "string", "description": "Pasted in this thread; no card." },
+                "timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 3600000, "description": "Default 10 minutes." },
+                "client_request_id": { "type": "string", "maxLength": 256, "description": "Retry key." }
+            }),
+            &["label", "reason"],
+        ),
+        tool(
             "thread_delete",
             "Delete a thread and its history. Cannot be undone; ask the user first.",
             false,
@@ -567,7 +598,12 @@ fn mode_name(mode: PermissionMode) -> String {
 }
 
 /// Tools only an agent inside a thread sees (T3's `hiddenFromOutsideClients`).
-pub const THREAD_ONLY: [&str; 3] = ["delegate_task", "task_status", "task_cancel"];
+pub const THREAD_ONLY: [&str; 4] = [
+    "delegate_task",
+    "task_status",
+    "task_cancel",
+    "request_secret",
+];
 
 // Tools whose `project_id` means "this thread's project" when a thread agent leaves it out.
 const PROJECT_DEFAULTS: [&str; 5] = [
@@ -772,6 +808,73 @@ pub async fn call_as(
                 )
                 .await?;
             return Ok(serde_json::to_value(view)?);
+        }
+        "request_secret" => {
+            let fields: Vec<SecretField> = match args.get("fields").filter(|v| !v.is_null()) {
+                Some(v) => serde_json::from_value(v.clone())
+                    .map_err(|e| ToolError(format!("`fields`: {e}")))?,
+                None => vec![],
+            };
+            if !fields.is_empty() && args["delivery"].as_str() == Some("secret_ref") {
+                return Err(ToolError("`fields` values are saved as files. Leave out `value` and `delivery: \"secret_ref\"`.".into()));
+            }
+            if args["value"].is_string() && args["delivery"].as_str() == Some("secret_ref") {
+                return Err(ToolError(
+                    "A pasted `value` is saved as a file. Leave out `delivery: \"secret_ref\"`."
+                        .into(),
+                ));
+            }
+            let answer = ochre
+                .request_secret(
+                    me,
+                    ochre_engine::secret_requests::SecretAsk {
+                        label: str_arg(&args, "label")?.trim().to_owned(),
+                        reason: str_arg(&args, "reason")?.trim().to_owned(),
+                        url: args["url"].as_str().map(str::to_owned),
+                        placeholder: args["placeholder"].as_str().map(str::to_owned),
+                        file: args["delivery"].as_str() == Some("file"),
+                        fields,
+                        value: args["value"].as_str().map(str::to_owned),
+                        timeout_ms: args["timeout_ms"].as_u64(),
+                        client_request_id: args["client_request_id"].as_str().map(str::to_owned),
+                    },
+                )
+                .await?;
+            return Ok(answer);
+        }
+        // A `secret_ref` is spent for this thread's project and saved as a secret.
+        "mcp_server_update" => {
+            let mut server = args.get("server").cloned().unwrap_or(Value::Null);
+            for field in ["env", "headers"] {
+                let Some(vars) = server.get_mut(field).and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                for value in vars.values_mut() {
+                    let Some(o) = value.as_object() else { continue };
+                    if o.contains_key("secret") {
+                        return Err(ToolError("Values are saved as written; a secret is `${ENV_VAR}`, `{ secret_ref, prefix? }` or `{ stored: true }`.".into()));
+                    }
+                    let Some(r) = o
+                        .get("secret_ref")
+                        .or_else(|| o.get("secretRef"))
+                        .and_then(Value::as_str)
+                    else {
+                        continue;
+                    };
+                    let secret = ochre.consume_secret_ref(r, &my_project)?;
+                    let prefix = o.get("prefix").and_then(Value::as_str).unwrap_or("");
+                    *value = json!({ "secret": format!("{prefix}{secret}") });
+                }
+            }
+            let project = args["project_id"].as_str().map(ProjectId::from);
+            ochre.mcp_server_save(
+                project.as_ref(),
+                None,
+                str_arg(&args, "name")?,
+                Some(&server),
+                true,
+            )?;
+            return Ok(json!({ "servers": ochre.mcp_servers_read(project.as_ref())["servers"] }));
         }
         "task_cancel" => {
             return Ok(ochre
@@ -1707,7 +1810,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .collect();
             json!({ "providers": providers })
         }
-        "delegate_task" | "task_status" | "task_cancel" => {
+        "delegate_task" | "task_status" | "task_cancel" | "request_secret" => {
             return Err(ToolError(format!(
                 "`{name}` acts as the calling thread, so it needs an agent running inside Ochre. This MCP client is not running inside a thread."
             )));
