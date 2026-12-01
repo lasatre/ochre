@@ -60,6 +60,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::tools_ui::server_dialog(state, &kit, &mut overlays);
     crate::tools_ui::thread_tools_dialog(state, &kit, &mut overlays);
     crate::schedules_ui::editor_dialog(state, &kit, &mut overlays);
+    crate::acp_ui::add_dialog(state, &kit, &mut overlays);
     crate::schedules_ui::other_dialogs(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
@@ -3112,9 +3113,10 @@ fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 pub(crate) fn model_options_for(
     ochre: &ochre_engine::Ochre,
     provider: ochre_core::ProviderKind,
+    instance: Option<&str>,
     model: Option<&str>,
 ) -> Vec<ochre_engine::models::ModelOption> {
-    let catalog = ochre.models(provider);
+    let catalog = ochre.models_for(provider, instance);
     let found = match model {
         Some(m) => catalog.iter().find(|x| x.slug == m),
         None => catalog.iter().find(|x| x.default),

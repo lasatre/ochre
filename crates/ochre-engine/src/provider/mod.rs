@@ -29,6 +29,11 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
     match kind {
         ProviderKind::ClaudeCode => claude::CAPABILITIES,
         ProviderKind::OpenCode => acp::CAPABILITIES,
+        // A registry agent's permissions are its own: every tool call may ask.
+        ProviderKind::Acp => Capabilities {
+            permission_modes: &[PermissionMode::Supervised],
+            ..acp::CAPABILITIES
+        },
         // T3's Kiro, Grok and fx drivers offer approval-required and full access only.
         ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx => Capabilities {
             permission_modes: &[PermissionMode::Supervised, PermissionMode::FullAccess],
@@ -178,11 +183,28 @@ pub fn spawn(
     config: SessionConfig,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
+    spawn_with(kind, None, config, out)
+}
+
+/// [`spawn`], with an added ACP agent's auth method.
+pub fn spawn_with(
+    kind: ProviderKind,
+    auth_method: Option<String>,
+    config: SessionConfig,
+    out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
     match kind {
         ProviderKind::ClaudeCode => Ok(claude::spawn(config, out)),
-        ProviderKind::OpenCode | ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx => {
-            let profile =
+        ProviderKind::OpenCode
+        | ProviderKind::Kiro
+        | ProviderKind::Grok
+        | ProviderKind::Fx
+        | ProviderKind::Acp => {
+            let mut profile =
                 acp_profile(kind, config.permission_mode, &config.env).unwrap_or_default();
+            if auth_method.is_some() {
+                profile.auth_method = auth_method;
+            }
             Ok(acp::spawn(config, profile, out))
         }
         ProviderKind::Codex => Err("Codex is not supported yet in Ochre.".into()),
@@ -198,6 +220,7 @@ pub fn binary_name(kind: ProviderKind) -> &'static str {
         ProviderKind::Kiro => "kiro-cli",
         ProviderKind::Grok => "grok",
         ProviderKind::Fx => "fx",
+        ProviderKind::Acp => "",
     }
 }
 
@@ -262,6 +285,8 @@ pub fn acp_profile(
             mode: Some(if full { "full-access" } else { "ask" }.into()),
             ..Default::default()
         },
+        // The install's own arguments come with its launch.
+        ProviderKind::Acp => acp::Profile::default(),
         ProviderKind::ClaudeCode | ProviderKind::Codex => return None,
     })
 }

@@ -79,6 +79,8 @@ pub enum Command {
         project_id: ProjectId,
         title: String,
         provider: ProviderKind,
+        #[serde(default)]
+        provider_instance: Option<String>,
         model: Option<String>,
         permission_mode: PermissionMode,
         /// Created by the caller before this command; the thread works there.

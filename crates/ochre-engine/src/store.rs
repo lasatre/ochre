@@ -229,6 +229,7 @@ mod tests {
                 project_id: p.clone(),
                 title: "t".into(),
                 provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
                 model: None,
                 permission_mode: PermissionMode::Supervised,
                 worktree: None,

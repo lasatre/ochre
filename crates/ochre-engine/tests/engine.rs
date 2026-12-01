@@ -64,6 +64,7 @@ impl Env {
                 project_id: self.project.clone(),
                 title: String::new(),
                 provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
                 model: None,
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
@@ -184,6 +185,7 @@ async fn a_proposed_plan_waits_and_implement_builds_it() {
             project_id: e.project.clone(),
             title: String::new(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: None,
             model_options: Default::default(),
             permission_mode: PermissionMode::Plan,
@@ -244,6 +246,7 @@ async fn a_steer_joins_the_running_turn() {
             project_id: e.project.clone(),
             title: String::new(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: None,
             model_options: Default::default(),
             permission_mode: PermissionMode::FullAccess,
@@ -273,6 +276,7 @@ async fn stop_holds_follow_ups_and_resume_runs_them() {
             project_id: e.project.clone(),
             title: String::new(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: None,
             model_options: Default::default(),
             permission_mode: PermissionMode::FullAccess,
@@ -610,6 +614,7 @@ async fn secret_cards_hand_over_one_use_refs_and_files_never_the_value() {
             project_id: e.project.clone(),
             title: String::new(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: None,
             model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
@@ -1128,6 +1133,7 @@ async fn interrupt_stops_a_running_turn() {
             project_id: e.project.clone(),
             title: String::new(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: None,
             model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
@@ -1216,6 +1222,7 @@ async fn a_restart_resumes_the_cut_short_turn() {
                 project_id: project,
                 title: String::new(),
                 provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
                 model: None,
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
@@ -1274,6 +1281,7 @@ async fn titles_are_generated_and_regenerated_but_never_over_a_rename() {
             project_id: e.project.clone(),
             title: String::new(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: None,
             model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
@@ -1301,6 +1309,7 @@ async fn a_new_worktree_branch_is_named_from_the_first_message() {
                 project_id: e.project.clone(),
                 title: String::new(),
                 provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
                 model: None,
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
@@ -1485,6 +1494,7 @@ async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree()
                 project_id: e.project.clone(),
                 title: "t".into(),
                 provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
                 model: None,
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
@@ -1665,6 +1675,7 @@ async fn worktree_thread(e: &Env) -> (ThreadId, String) {
                 project_id: e.project.clone(),
                 title: String::new(),
                 provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
                 model: None,
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
@@ -1951,6 +1962,7 @@ async fn a_waited_setup_that_fails_stops_the_start_and_settling_runs_the_settle_
                 project_id: e.project.clone(),
                 title: "t".into(),
                 provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
                 model: None,
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
@@ -2283,6 +2295,7 @@ async fn acp_sessions_get_the_threads_model_reasoning_and_mode() {
             project_id: project,
             title: String::new(),
             provider: ProviderKind::OpenCode,
+            provider_instance: None,
             model: Some("big".into()),
             model_options: [
                 ("effort".to_owned(), "high".to_owned()),
@@ -2367,6 +2380,7 @@ async fn kiro_grok_and_fx_launch_with_t3s_flags() {
                 project_id: project.clone(),
                 title: String::new(),
                 provider: kind,
+                provider_instance: None,
                 model: None,
                 model_options: Default::default(),
                 permission_mode: mode,
@@ -2391,4 +2405,148 @@ async fn kiro_grok_and_fx_launch_with_t3s_flags() {
             "{kind:?}: {said:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn registry_agents_install_checked_and_run_as_instances() {
+    use sha2::Digest as _;
+    let dir = tempfile::tempdir().unwrap();
+    // A release archive of the fake agent, as the registry would list it.
+    let stage = dir.path().join("stage");
+    std::fs::create_dir_all(stage.join("bin")).unwrap();
+    let exe = if cfg!(windows) {
+        "fake-agent.exe"
+    } else {
+        "fake-agent"
+    };
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_ochre-fake-acp"),
+        stage.join("bin").join(exe),
+    )
+    .unwrap();
+    let archive = dir.path().join("fake-agent.tar.gz");
+    let tar = std::env::var_os("SystemRoot")
+        .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("tar"));
+    assert!(
+        std::process::Command::new(&tar)
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&stage)
+            .arg("bin")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let sha = sha2::Sha256::digest(std::fs::read(&archive).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let url = format!(
+        "file:///{}",
+        archive
+            .display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+            .trim_start_matches('/')
+    );
+    let targets: serde_json::Value = ochre_engine::acp_registry::platform_targets()
+        .into_iter()
+        .map(|t| (t.to_owned(), serde_json::json!({ "archive": url, "cmd": format!("./bin/{exe}"), "args": ["acp"], "sha256": sha })))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let mut bad_targets = targets.clone();
+    for t in bad_targets.as_object_mut().unwrap().values_mut() {
+        t["sha256"] = serde_json::json!("00");
+    }
+    let registry = dir.path().join("registry.json");
+    std::fs::write(
+        &registry,
+        serde_json::json!({ "version": "1.0.0", "agents": [
+            { "id": "fake-agent", "name": "Fake Agent", "version": "1.2.3", "description": "A test agent",
+              "distribution": { "binary": targets } },
+            { "id": "tampered", "name": "Tampered", "version": "1.0.0", "description": "Wrong hash",
+              "distribution": { "binary": bad_targets } },
+            { "id": "opencode", "name": "OpenCode", "version": "1.0.0", "description": "First-class",
+              "distribution": { "binary": {} } }
+        ] })
+        .to_string(),
+    )
+    .unwrap();
+
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    ochre.use_acp_registry(registry.to_str().unwrap());
+    let found = ochre.acp_registry_search("agent").await.unwrap();
+    let ids: Vec<_> = found
+        .iter()
+        .map(|r| (r.agent.id.as_str(), r.integrity))
+        .collect();
+    assert_eq!(ids, [("fake-agent", "sha256")]);
+
+    let err = ochre
+        .add_acp_registry_agent("tampered", None, Default::default())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("did not match its declared SHA-256"),
+        "{err}"
+    );
+    let added = ochre
+        .add_acp_registry_agent("fake-agent", None, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        (added.id.as_str(), added.label.as_str()),
+        ("fake-agent", "Fake Agent")
+    );
+    assert_eq!(
+        ochre.acp_agent_status("fake-agent").1.as_deref(),
+        Some("1.2.3")
+    );
+
+    let project = ochre
+        .create_project("", repo.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let (thread, _) = ochre
+        .launch_thread(LaunchThread {
+            project_id: project,
+            title: String::new(),
+            provider: ProviderKind::Acp,
+            provider_instance: Some("fake-agent".into()),
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("hi".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    ochre.wait(&thread, WAIT).await.unwrap();
+    let said = ochre.read(|s| {
+        s.items_of(&thread)
+            .filter_map(|i| match &i.kind {
+                ItemKind::AssistantText { text } => Some(text.clone()),
+                _ => None,
+            })
+            .last()
+    });
+    assert!(said.unwrap_or_default().ends_with("args=acp]"));
+
+    ochre.remove_acp_agent("fake-agent").await.unwrap();
+    assert!(!home.path().join("tools").join("fake-agent").exists());
 }

@@ -167,7 +167,7 @@ fn error_banner(error: &str, kit: &Kit) -> El {
         )
 }
 
-fn section(kit: &Kit, title: &str, description: &str, rows: Vec<El>) -> El {
+pub(crate) fn section(kit: &Kit, title: &str, description: &str, rows: Vec<El>) -> El {
     col()
         .w_full()
         .gap(8.0)
@@ -339,7 +339,7 @@ fn scoped_row(
         .child(control)
 }
 
-fn settings_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
+pub(crate) fn settings_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
     let control = if PROJECT_SCOPE.get() {
         el().help(DEVICE_ONLY).child(control.inert().opacity(0.5))
     } else {
@@ -966,7 +966,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
             .collect(),
         ));
     }
-    cards
+    cards.child(crate::acp_ui::agents_section(state, kit))
 }
 
 // ---- Chat ----

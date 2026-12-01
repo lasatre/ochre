@@ -432,6 +432,7 @@ fn derive(ochre: &Ochre, e: &Event, since: i64) -> Vec<Value> {
                         ochre_core::ProviderKind::Kiro => "kiro",
                         ochre_core::ProviderKind::Grok => "grok",
                         ochre_core::ProviderKind::Fx => "fx",
+                        ochre_core::ProviderKind::Acp => "acpRegistry",
                     })
             });
             let actor = match provider {

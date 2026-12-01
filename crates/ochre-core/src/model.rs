@@ -61,6 +61,9 @@ pub enum ProviderKind {
     Grok,
     /// fx over ACP (`fx acp`).
     Fx,
+    /// An ACP agent added in Settings, from the ACP Registry or a local command; the thread's
+    /// `provider_instance` names which.
+    Acp,
 }
 
 impl ProviderKind {
@@ -81,6 +84,7 @@ impl ProviderKind {
             ProviderKind::Kiro => "Kiro",
             ProviderKind::Grok => "Grok",
             ProviderKind::Fx => "fx",
+            ProviderKind::Acp => "ACP agent",
         }
     }
 
@@ -280,6 +284,9 @@ pub struct Thread {
     pub project_id: ProjectId,
     pub title: String,
     pub provider: ProviderKind,
+    /// With [`ProviderKind::Acp`]: the added agent (T3's provider instance id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_instance: Option<String>,
     /// `None` means the provider's default; never send the "Default" sentinel to a provider.
     pub model: Option<String>,
     /// Per-model options from the provider's catalog, e.g. `effort` = `high`, `fastMode` = `true`.

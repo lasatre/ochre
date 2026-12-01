@@ -29,6 +29,7 @@ fn setup() -> (State, ThreadId) {
             project_id: p,
             title: "".into(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: Some("Default".into()),
             permission_mode: PermissionMode::Supervised,
             worktree: None,
@@ -401,6 +402,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             project_id: known.clone(),
             title: "old work".into(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: None,
             model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
@@ -745,6 +747,7 @@ fn worktree_branch_follows_renames_and_needs_a_worktree() {
             project_id,
             title: "".into(),
             provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
             model: None,
             permission_mode: PermissionMode::Supervised,
             worktree: Some(WorktreeRef {

@@ -34,7 +34,9 @@ pub(crate) fn short_name(name: &str) -> &str {
 }
 
 fn current_model(state: &AppState) -> Option<ModelInfo> {
-    let list = state.ochre.models(state.picker_provider());
+    let list = state
+        .ochre
+        .models_for(state.picker_provider(), state.picker_instance().as_deref());
     match state.picker_model_value() {
         Some(slug) => list.into_iter().find(|m| m.slug == slug),
         None => list.into_iter().find(|m| m.default),
@@ -109,14 +111,18 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit) -> El {
     let (icon, tint) = provider_icon(kind);
     let model = current_model(state);
     let name = match (&model, state.picker_model_value()) {
+        // An agent without a model choice is named for itself.
+        (Some(m), _) if m.slug.is_empty() => {
+            provider_name(state, kind, state.picker_instance().as_deref())
+        }
         (Some(m), _) => short_name(&m.name).to_owned(),
         (None, Some(typed)) => state
             .ochre
-            .model_names(kind)
+            .model_names_for(kind, state.picker_instance().as_deref())
             .iter()
             .find(|m| m.slug == typed)
             .map_or(typed, |m| m.name.clone()),
-        (None, None) => kind.label().to_owned(),
+        (None, None) => provider_name(state, kind, state.picker_instance().as_deref()),
     };
     let effort = reasoning(&model).and_then(|o| {
         let id = chosen(state, o)?;
@@ -246,7 +252,57 @@ fn rail(state: &AppState, kit: &Kit) -> El {
             button = button
                 .focusable(true)
                 .hover(kit.c.hover)
-                .on_press(move |state: &mut AppState| state.picker_tab = Some(kind));
+                .on_press(move |state: &mut AppState| state.show_picker_tab(kind, None));
+        } else {
+            button = button.opacity(0.4);
+        }
+        rail = rail.child(button);
+    }
+    // Added ACP agents, each its own tab (T3's provider instances).
+    let tab_instance = state.picker_tab_instance();
+    for agent in state.settings.acp_agents.iter() {
+        let selected =
+            tab == ProviderKind::Acp && tab_instance.as_deref() == Some(agent.id.as_str());
+        let usable = agent.enabled
+            && (!locked
+                || (state.picker_provider() == ProviderKind::Acp
+                    && state.picker_instance().as_deref() == Some(agent.id.as_str())));
+        let label = if !agent.enabled {
+            format!("{}: Disabled in settings.", agent.label)
+        } else if usable {
+            agent.label.clone()
+        } else {
+            format!(
+                "{} is unavailable in this thread. Start a new thread to switch providers.",
+                agent.label
+            )
+        };
+        let id = agent.id.clone();
+        let mut button = row()
+            .key(format!("picker-tab-acp-{}", agent.id))
+            .role("tab")
+            .label(label.clone())
+            .help(label)
+            .size(44.0, 34.0)
+            .child(el().w(2.0).h(18.0).radius(1.0).fill(if selected {
+                kit.c.border_focus
+            } else {
+                Color::TRANSPARENT
+            }))
+            .child(
+                el().grow(1.0)
+                    .h_full()
+                    .center()
+                    .child(monogram(&agent.label, kit)),
+            );
+        if usable {
+            button =
+                button
+                    .focusable(true)
+                    .hover(kit.c.hover)
+                    .on_press(move |state: &mut AppState| {
+                        state.show_picker_tab(ProviderKind::Acp, Some(id.clone()))
+                    });
         } else {
             button = button.opacity(0.4);
         }
@@ -255,9 +311,37 @@ fn rail(state: &AppState, kit: &Kit) -> El {
     rail
 }
 
+/// An added ACP agent's mark: its name's first letter.
+pub(crate) fn monogram(label: &str, kit: &Kit) -> El {
+    let letter: String = label
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "A".into());
+    el().size(18.0, 18.0)
+        .radius(5.0)
+        .center()
+        .fill(kit.c.text_base.alpha(0.12))
+        .child(
+            text(letter)
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_base),
+        )
+}
+
+/// What the trigger calls a provider without a chosen model: an added agent's label, else the
+/// provider's.
+fn provider_name(state: &AppState, kind: ProviderKind, instance: Option<&str>) -> String {
+    instance
+        .filter(|_| kind == ProviderKind::Acp)
+        .and_then(|id| state.settings.acp_agents.iter().find(|a| a.id == id))
+        .map_or_else(|| kind.label().to_owned(), |a| a.label.clone())
+}
+
 fn model_column(state: &AppState, kit: &Kit) -> El {
     let kind = state.picker_tab();
-    let models = state.ochre.models(kind);
+    let tab_instance = state.picker_tab_instance();
+    let models = state.ochre.models_for(kind, tab_instance.as_deref());
     let query = state.picker_query.text.trim().to_lowercase();
     let search = row()
         .w_full()
@@ -312,7 +396,7 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
                 ),
         );
     } else {
-        let selected = (kind == state.picker_provider())
+        let selected = (kind == state.picker_provider() && tab_instance == state.picker_instance())
             .then(|| current_model(state).map(|m| m.slug))
             .flatten();
         let matches = |m: &&ModelInfo| query.is_empty() || m.name.to_lowercase().contains(&query);
@@ -466,7 +550,9 @@ fn column_heading(kit: &Kit, label: String) -> El {
 /// The Reasoning column: the model's effort levels, the chosen one checked; then an ACP agent's
 /// other session options (T3's traits menu: a radio group per select, On / Off per toggle).
 fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
-    if state.picker_tab() != state.picker_provider() {
+    if state.picker_tab() != state.picker_provider()
+        || state.picker_tab_instance() != state.picker_instance()
+    {
         return None;
     }
     let model = current_model(state);
@@ -741,24 +827,35 @@ fn permissions_card(state: &AppState, kit: &Kit) -> El {
 
 /// T3's `modelPicker.previousProvider` / `nextProvider`: the next provider tab the picker can
 /// show, skipping disabled ones and, in a thread, the ones it cannot switch to.
-pub(crate) fn adjacent_provider(state: &AppState, step: isize) -> Option<ProviderKind> {
+pub(crate) fn adjacent_provider(
+    state: &AppState,
+    step: isize,
+) -> Option<(ProviderKind, Option<String>)> {
     let locked = state.thread.is_some();
-    let usable: Vec<ProviderKind> = ProviderKind::SUPPORTED
+    let mine = (state.picker_provider(), state.picker_instance());
+    let usable: Vec<(ProviderKind, Option<String>)> = ProviderKind::SUPPORTED
         .into_iter()
         .filter(|k| state.settings.provider(*k).enabled)
-        .filter(|k| !locked || *k == state.picker_provider())
+        .map(|k| (k, None))
+        .chain(
+            state
+                .settings
+                .acp_agents
+                .iter()
+                .filter(|a| a.enabled)
+                .map(|a| (ProviderKind::Acp, Some(a.id.clone()))),
+        )
+        .filter(|p| !locked || *p == mine)
         .collect();
     if usable.is_empty() {
         return None;
     }
-    let at = usable
-        .iter()
-        .position(|k| *k == state.picker_tab())
-        .unwrap_or(0) as isize;
+    let tab = (state.picker_tab(), state.picker_tab_instance());
+    let at = usable.iter().position(|p| *p == tab).unwrap_or(0) as isize;
     let n = usable.len() as isize;
     usable
         .get(((at + step) % n + n) as usize % usable.len())
-        .copied()
+        .cloned()
 }
 
 /// Ctrl+1..9 while the picker is open: the numbered current models of the shown provider.
@@ -766,7 +863,7 @@ pub(crate) fn numbered_model(state: &AppState, n: usize) -> Option<(ProviderKind
     let kind = state.picker_tab();
     state
         .ochre
-        .models(kind)
+        .models_for(kind, state.picker_tab_instance().as_deref())
         .into_iter()
         .filter(|m| m.current)
         .nth(n.checked_sub(1)?)

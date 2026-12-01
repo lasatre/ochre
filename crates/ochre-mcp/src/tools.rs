@@ -183,7 +183,8 @@ pub fn definitions() -> Vec<Value> {
                 "project_id": { "type": "string" },
                 "prompt": { "type": "string" },
                 "title": { "type": "string" },
-                "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx"], "description": "Defaults to the user's default provider" },
+                "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx", "acp"], "description": "Defaults to the user's default provider" },
+                "provider_instance": { "type": "string", "description": "With provider `acp`: the added ACP agent's id, from orchestrator_capabilities" },
                 "model": { "type": "string" },
                 "model_options": { "type": "object", "description": "Per-model options from provider_models, e.g. {\"effort\": \"high\"}" },
                 "worktree": { "type": "boolean", "description": "Work in a new git worktree instead of the project checkout" },
@@ -426,7 +427,7 @@ pub fn definitions() -> Vec<Value> {
             "provider_models",
             "Models a provider offers, with their options (e.g. effort), for thread_launch.",
             true,
-            json!({ "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx"] } }),
+            json!({ "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx", "acp"] } }),
             &["provider"],
         ),
         tool(
@@ -508,7 +509,7 @@ pub fn definitions() -> Vec<Value> {
                 "target": {
                     "type": "object",
                     "properties": {
-                        "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx"], "description": "From `orchestrator_capabilities`. Default: yours." },
+                        "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx", "acp"], "description": "From `orchestrator_capabilities`. Default: yours." },
                         "model": { "type": "string" },
                         "options": { "type": "object", "description": "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. {} clears." }
                     }
@@ -1119,6 +1120,7 @@ fn schedule_task(
         }
         if let Some(t) = &me {
             input.provider = Some(t.provider);
+            input.provider_instance = Some(t.provider_instance.clone());
             input.model = Some(t.model.clone());
             input.model_options = Some(t.model_options.clone());
             input.permission_mode = Some(t.permission_mode);
@@ -1547,6 +1549,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     .flatten()
             });
             let launch = LaunchThread {
+                provider_instance: args["provider_instance"].as_str().map(str::to_owned),
                 project_id: str_arg(args, "project_id")?.into(),
                 title: args["title"].as_str().unwrap_or("").into(),
                 provider,
@@ -2147,7 +2150,8 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .iter()
                 .filter(|k| ochre.settings().provider(**k).enabled)
                 .map(|k| {
-                    let models: Vec<Value> = ochre_engine::models::catalog(*k)
+                    let models: Vec<Value> = ochre
+                        .models(*k)
                         .into_iter()
                         .filter(|m| m.current || search.is_some())
                         .filter(|m| {
@@ -2166,6 +2170,28 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     })
                 })
                 .collect();
+            let agents: Vec<Value> = ochre
+                .acp_agents()
+                .into_iter()
+                .filter(|a| a.enabled)
+                .map(|a| {
+                    let models: Vec<Value> = ochre
+                        .models_for(ProviderKind::Acp, Some(&a.id))
+                        .into_iter()
+                        .map(|m| json!({ "id": m.slug, "label": m.name, "options": m.options, "default": m.default }))
+                        .collect();
+                    json!({
+                        "provider": "acp",
+                        "provider_instance": a.id,
+                        "display_name": a.label,
+                        "models": models,
+                        "permission_modes": ochre_engine::provider::capabilities(ProviderKind::Acp).permission_modes,
+                        "can_run_child_task": true,
+                    })
+                })
+                .collect();
+            let mut providers = providers;
+            providers.extend(agents);
             json!({ "providers": providers })
         }
         "delegate_task" | "task_status" | "task_cancel" | "request_secret" => {

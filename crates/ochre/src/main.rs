@@ -333,9 +333,12 @@ enum ThreadCmd {
         prompt: Option<String>,
         #[arg(long)]
         title: Option<String>,
-        /// claude-code, open-code, kiro, grok or fx; defaults to your setting.
+        /// claude-code, open-code, kiro, grok, fx or acp; defaults to your setting.
         #[arg(long)]
         provider: Option<String>,
+        /// With --provider acp: the added ACP agent's id.
+        #[arg(long)]
+        instance: Option<String>,
         #[arg(long)]
         model: Option<String>,
         /// supervised, accept-edits, full-access or plan; defaults to your setting.
@@ -786,6 +789,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             prompt,
             title,
             provider,
+            instance,
             model,
             permission_mode,
             worktree,
@@ -799,7 +803,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             let v = call(
                 "thread_launch",
                 json!({ "project_id": project, "prompt": prompt, "title": title, "provider": provider,
-                        "model": model, "permission_mode": permission_mode,
+                        "provider_instance": instance, "model": model, "permission_mode": permission_mode,
                         "worktree": worktree, "base_ref": base, "branch": branch,
                         "start_from_origin": start_from_origin, "worktree_path": worktree_path }),
             )

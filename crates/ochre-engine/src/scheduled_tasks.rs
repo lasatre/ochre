@@ -99,6 +99,9 @@ pub struct ScheduledTask {
     #[serde(default)]
     pub workspace: Workspace,
     pub provider: ProviderKind,
+    /// With an added ACP agent: which one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_instance: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -137,6 +140,7 @@ pub struct TaskInput {
     pub thread_mode: Option<ThreadMode>,
     pub workspace: Option<Workspace>,
     pub provider: Option<ProviderKind>,
+    pub provider_instance: Option<Option<String>>,
     pub model: Option<Option<String>>,
     pub model_options: Option<BTreeMap<String, String>>,
     pub permission_mode: Option<PermissionMode>,
@@ -337,6 +341,7 @@ impl Ochre {
                     thread_mode: ThreadMode::NewThread,
                     workspace: Workspace::Root,
                     provider: settings.default_provider,
+                    provider_instance: None,
                     model: settings.default_model.clone(),
                     model_options: BTreeMap::new(),
                     permission_mode: settings.default_permission_mode,
@@ -379,6 +384,9 @@ impl Ochre {
         }
         if let Some(v) = input.provider {
             task.provider = v;
+        }
+        if let Some(v) = input.provider_instance {
+            task.provider_instance = v;
         }
         if let Some(v) = input.model {
             task.model = v;
@@ -663,6 +671,7 @@ impl Ochre {
                     project_id: task.project_id.clone(),
                     title: task.title.clone(),
                     provider: task.provider,
+                    provider_instance: task.provider_instance.clone(),
                     model: task.model.clone(),
                     model_options: task.model_options.clone(),
                     permission_mode: task.permission_mode,

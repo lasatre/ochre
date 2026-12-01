@@ -22,6 +22,7 @@ pub mod thread_search;
 pub mod tools;
 pub mod workspace;
 
+pub use ochre::acp_registry;
 pub use ochre::cleanup;
 pub use ochre::delegation;
 pub use ochre::pr_watch;

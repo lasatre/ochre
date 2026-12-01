@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
+#[path = "acp_registry.rs"]
+pub mod acp_registry;
 #[path = "agent_tools.rs"]
 pub mod agent_tools;
 #[path = "cleanup.rs"]
@@ -54,6 +56,33 @@ pub struct Config {
     /// Where Ochre's MCP server listens, known before any session starts (a turn resumed at
     /// open gets the server too); 0 when none runs.
     pub mcp_port: u16,
+}
+
+/// An instance id for a new added agent: the name, made unique (T3's instance ids: letters,
+/// digits, `-` and `_`).
+fn unique_instance_id(existing: &[crate::settings::AcpAgent], name: &str) -> String {
+    let base: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = if base.is_empty() {
+        "agent".to_owned()
+    } else {
+        base
+    };
+    let mut id = base.clone();
+    let mut n = 2;
+    while existing.iter().any(|a| a.id == id) {
+        id = format!("{base}-{n}");
+        n += 1;
+    }
+    id
 }
 
 /// An `OCHRE_*_BIN` override; set but empty counts as unset.
@@ -106,6 +135,10 @@ struct LaunchSpec {
     binary: PathBuf,
     args: Vec<String>,
     env: Vec<(String, String)>,
+    /// Why it cannot launch (an added ACP agent that is missing or not installed).
+    error: Option<String>,
+    /// An added ACP agent's sign-in method.
+    auth_method: Option<String>,
 }
 
 /// A provider CLI's health, from [`Ochre::provider_status`].
@@ -232,6 +265,9 @@ pub struct LaunchThread {
     #[serde(default)]
     pub title: String,
     pub provider: ProviderKind,
+    /// With [`ProviderKind::Acp`]: the added agent to run.
+    #[serde(default)]
+    pub provider_instance: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     /// Per-model options from [`crate::models::catalog`], e.g. `effort` = `high`.
@@ -314,8 +350,11 @@ struct Inner {
     catalog_probing: std::sync::atomic::AtomicBool,
     /// OpenCode's model display names, once probed.
     /// What each ACP agent's `session/new` offered: its models and session options.
-    acp_catalogs: Mutex<HashMap<ProviderKind, std::sync::Arc<crate::models::AcpCatalog>>>,
-    acp_probing: Mutex<std::collections::HashSet<ProviderKind>>,
+    /// Where the ACP Registry is read from.
+    acp_registry: Mutex<crate::acp_registry::Source>,
+    /// Keyed by provider, or `acp:<instance>` for an added agent.
+    acp_catalogs: Mutex<HashMap<String, std::sync::Arc<crate::models::AcpCatalog>>>,
+    acp_probing: Mutex<std::collections::HashSet<String>>,
     /// The runtime the engine was opened on, for work started from a UI thread.
     runtime: tokio::runtime::Handle,
     /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
@@ -372,6 +411,7 @@ impl Ochre {
                 outputs,
                 catalog: Mutex::new(None),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
+                acp_registry: Mutex::new(crate::acp_registry::Source::from_env()),
                 acp_catalogs: Mutex::new(HashMap::new()),
                 acp_probing: Mutex::new(std::collections::HashSet::new()),
                 runtime: tokio::runtime::Handle::current(),
@@ -581,13 +621,17 @@ impl Ochre {
         } else {
             PermissionMode::Supervised
         };
-        let launch = self.launch_spec(thread.provider);
+        let launch = self.launch_spec_for(thread.provider, thread.provider_instance.as_deref());
+        if let Some(error) = launch.error {
+            return Err(error);
+        }
         if !launch.enabled {
             return Err(format!(
                 "{} is turned off in Settings.",
                 thread.provider.label()
             ));
         }
+        let auth_method = launch.auth_method.clone();
         let mut env: Vec<(String, String)> = launch.env;
         // As T3's 65-minute timeout for its own server: `request_secret` waits up to an hour.
         if thread.provider == ProviderKind::ClaudeCode
@@ -605,8 +649,9 @@ impl Ochre {
             env.extend(provider::opencode_permission_env(permission_mode));
         }
         env.extend(provider::acp_env(thread.provider));
-        provider::spawn(
+        provider::spawn_with(
             thread.provider,
+            auth_method,
             SessionConfig {
                 thread_id: thread_id.clone(),
                 cwd: root.into(),
@@ -958,6 +1003,7 @@ impl Ochre {
             project_id: args.project_id,
             title,
             provider: args.provider,
+            provider_instance: args.provider_instance,
             model: args.model,
             permission_mode: args.permission_mode,
             worktree,
@@ -1450,19 +1496,36 @@ impl Ochre {
         known
     }
 
+    fn catalog_key(kind: ProviderKind, instance: Option<&str>) -> String {
+        match (kind, instance) {
+            (ProviderKind::Acp, Some(id)) => format!("acp:{id}"),
+            _ => format!("{kind:?}"),
+        }
+    }
+
     /// What an ACP agent's sessions offer, from a probe `session/new` (the first call starts it;
     /// until it answers there is none). `None` for providers that are not ACP agents.
     pub fn acp_catalog(
         &self,
         kind: ProviderKind,
     ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
+        self.acp_catalog_for(kind, None)
+    }
+
+    /// [`Self::acp_catalog`] for a provider or an added ACP agent.
+    pub fn acp_catalog_for(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+    ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
         provider::acp_profile(kind, PermissionMode::Supervised, &[])?;
+        let key = Self::catalog_key(kind, instance);
         let known = self
             .inner
             .acp_catalogs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&kind)
+            .get(&key)
             .cloned();
         if known.is_none()
             && self
@@ -1470,37 +1533,40 @@ impl Ochre {
                 .acp_probing
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(kind)
+                .insert(key.clone())
         {
             let ochre = self.clone();
+            let instance = instance.map(str::to_owned);
             self.inner.runtime.spawn(async move {
-                let spec = ochre.launch_spec(kind);
+                let spec = ochre.launch_spec_for(kind, instance.as_deref());
                 let cwd = ochre.config().home.clone();
-                let profile = provider::acp_profile(kind, PermissionMode::Supervised, &spec.env)
-                    .unwrap_or_default();
+                let mut profile =
+                    provider::acp_profile(kind, PermissionMode::Supervised, &spec.env)
+                        .unwrap_or_default();
+                if spec.auth_method.is_some() {
+                    profile.auth_method = spec.auth_method.clone();
+                }
                 let mut env = spec.env.clone();
                 env.extend(provider::acp_env(kind));
-                let catalog = crate::textgen::probe_acp_models(
-                    &spec.binary,
-                    &profile,
-                    &spec.args,
-                    &env,
-                    &cwd,
-                )
-                .await;
+                let catalog = if spec.error.is_some() {
+                    None
+                } else {
+                    crate::textgen::probe_acp_models(&spec.binary, &profile, &spec.args, &env, &cwd)
+                        .await
+                };
                 ochre
                     .inner
                     .acp_probing
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .remove(&kind);
+                    .remove(&key);
                 if let Some(catalog) = catalog {
                     ochre
                         .inner
                         .acp_catalogs
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(kind, std::sync::Arc::new(catalog));
+                        .insert(key, std::sync::Arc::new(catalog));
                     let _ = ochre.inner.updates.send(Update::Catalog);
                 }
             });
@@ -1512,9 +1578,27 @@ impl Ochre {
     /// agent's probed one (every model with the session's options; the agent's current one is
     /// the default).
     pub fn models(&self, kind: ProviderKind) -> Vec<crate::models::ModelInfo> {
-        let Some(catalog) = self.acp_catalog(kind) else {
+        self.models_for(kind, None)
+    }
+
+    pub fn models_for(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+    ) -> Vec<crate::models::ModelInfo> {
+        let Some(catalog) = self.acp_catalog_for(kind, instance) else {
             return crate::models::catalog(kind);
         };
+        // An agent that offers no model choice (Copilot) still has its session options.
+        if catalog.models.is_empty() {
+            return vec![crate::models::ModelInfo {
+                slug: String::new(),
+                name: "Default".into(),
+                current: true,
+                default: true,
+                options: catalog.options.clone(),
+            }];
+        }
         catalog
             .models
             .iter()
@@ -1531,7 +1615,15 @@ impl Ochre {
     /// A provider's model display names: Claude's from its catalog, an ACP agent's from its
     /// probe (empty until it answers).
     pub fn model_names(&self, kind: ProviderKind) -> std::sync::Arc<Vec<crate::models::ModelName>> {
-        let Some(catalog) = self.acp_catalog(kind) else {
+        self.model_names_for(kind, None)
+    }
+
+    pub fn model_names_for(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+    ) -> std::sync::Arc<Vec<crate::models::ModelName>> {
+        let Some(catalog) = self.acp_catalog_for(kind, instance) else {
             return std::sync::Arc::new(
                 crate::models::catalog(kind)
                     .into_iter()
@@ -1550,6 +1642,221 @@ impl Ochre {
                 .map(|(slug, name)| crate::models::display_name(kind, slug, name))
                 .collect(),
         )
+    }
+
+    // ---- Added ACP agents (T3's ACP Registry instances) ----
+
+    fn acp_registry_source(&self) -> crate::acp_registry::Source {
+        self.inner
+            .acp_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Reads the ACP Registry from somewhere else (development and tests); `file://` downloads
+    /// are allowed from it.
+    pub fn use_acp_registry(&self, url: &str) {
+        *self
+            .inner
+            .acp_registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = crate::acp_registry::Source::development(url);
+    }
+
+    pub fn acp_agents(&self) -> Vec<crate::settings::AcpAgent> {
+        self.settings().acp_agents
+    }
+
+    pub fn acp_agent(&self, id: &str) -> Option<crate::settings::AcpAgent> {
+        self.settings().acp_agents.into_iter().find(|a| a.id == id)
+    }
+
+    /// The ACP Registry's agents this machine can run, matching `query`.
+    pub async fn acp_registry_search(
+        &self,
+        query: &str,
+    ) -> Result<Vec<crate::acp_registry::SearchResult>, OchreError> {
+        let (home, query, source) = (
+            self.inner.config.home.clone(),
+            query.to_owned(),
+            self.acp_registry_source(),
+        );
+        tokio::task::spawn_blocking(move || crate::acp_registry::search(&home, &source, &query))
+            .await
+            .map_err(|e| CommandError::Invalid(e.to_string()))?
+            .map_err(|e| CommandError::Invalid(e).into())
+    }
+
+    /// Installs a registry agent (T3's Add: "Downloading" or "Preparing") and adds it as an
+    /// instance named after it; an agent already added is reinstalled at the registry's version.
+    pub async fn add_acp_registry_agent(
+        &self,
+        agent_id: &str,
+        label: Option<&str>,
+        distribution: crate::acp_registry::DistKind,
+    ) -> Result<crate::settings::AcpAgent, OchreError> {
+        let home = self.inner.config.home.clone();
+        let wanted = agent_id.to_owned();
+        let source = self.acp_registry_source();
+        let installed = tokio::task::spawn_blocking(move || {
+            let agent = crate::acp_registry::fetch(&home, &source)?
+                .into_iter()
+                .find(|a| a.id == wanted)
+                .ok_or_else(|| format!("ACP Registry does not contain agent '{wanted}'."))?;
+            crate::acp_registry::install(&home, &source, &agent, distribution).map(|r| (agent, r))
+        })
+        .await
+        .map_err(|e| CommandError::Invalid(e.to_string()))?
+        .map_err(CommandError::Invalid)?;
+        let (agent, _) = installed;
+        let mut settings = self.settings();
+        let existing = settings.acp_agents.iter().position(|a| {
+            matches!(&a.source, crate::settings::AcpSource::Registry { agent_id: id, .. } if id == agent_id)
+        });
+        let added = match existing {
+            Some(i) => settings.acp_agents[i].clone(),
+            None => {
+                let id = unique_instance_id(&settings.acp_agents, &agent.id);
+                let a = crate::settings::AcpAgent {
+                    id,
+                    label: label.map(str::to_owned).unwrap_or(agent.name.clone()),
+                    enabled: true,
+                    source: crate::settings::AcpSource::Registry {
+                        agent_id: agent.id.clone(),
+                        distribution,
+                    },
+                    binary: None,
+                    args: vec![],
+                    env: Default::default(),
+                    auth_method: None,
+                };
+                settings.acp_agents.push(a.clone());
+                self.update_settings(settings)?;
+                a
+            }
+        };
+        self.forget_acp_catalog(&added.id);
+        Ok(added)
+    }
+
+    /// Adds an installed ACP executable (T3's "Local ACP command"). It runs without a shell, so
+    /// a Windows batch wrapper is refused.
+    pub fn add_local_acp_agent(
+        &self,
+        label: &str,
+        command: &str,
+        args: Vec<String>,
+    ) -> Result<crate::settings::AcpAgent, OchreError> {
+        let command = command.trim();
+        if command.is_empty() {
+            return Err(CommandError::Invalid("Executable is required.".into()).into());
+        }
+        let lower = command.to_lowercase();
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            return Err(CommandError::Invalid("Local ACP commands launch without a shell. For a Windows batch wrapper, configure the underlying executable (for example node.exe) and pass the script path as an argument.".into()).into());
+        }
+        let mut settings = self.settings();
+        let stem = std::path::Path::new(command)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| "local".into());
+        let a = crate::settings::AcpAgent {
+            id: unique_instance_id(&settings.acp_agents, &stem),
+            label: if label.trim().is_empty() {
+                stem.clone()
+            } else {
+                label.trim().to_owned()
+            },
+            enabled: true,
+            source: crate::settings::AcpSource::Local {
+                command: command.into(),
+            },
+            binary: None,
+            args,
+            env: Default::default(),
+            auth_method: None,
+        };
+        settings.acp_agents.push(a.clone());
+        self.update_settings(settings)?;
+        Ok(a)
+    }
+
+    /// Replaces an added agent's settings (label, switch, override, arguments, environment).
+    pub fn update_acp_agent(&self, agent: crate::settings::AcpAgent) -> Result<(), OchreError> {
+        let mut settings = self.settings();
+        let slot = settings
+            .acp_agents
+            .iter_mut()
+            .find(|a| a.id == agent.id)
+            .ok_or_else(|| CommandError::NotFound(format!("ACP agent {}", agent.id)))?;
+        *slot = agent.clone();
+        self.update_settings(settings)?;
+        self.forget_acp_catalog(&agent.id);
+        Ok(())
+    }
+
+    /// Removes an added agent; its registry install goes too unless another instance uses it.
+    /// Sessions running it stop first, so its files are free to delete.
+    pub async fn remove_acp_agent(&self, id: &str) -> Result<(), OchreError> {
+        let users: Vec<ThreadId> = self.read(|s| {
+            s.threads
+                .values()
+                .filter(|t| t.provider_instance.as_deref() == Some(id))
+                .map(|t| t.id.clone())
+                .collect()
+        });
+        for thread_id in users {
+            let tx = self
+                .inner
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&thread_id);
+            if let Some(tx) = tx {
+                let _ = tx.send(SessionInput::Stop);
+            }
+        }
+        let mut settings = self.settings();
+        let Some(i) = settings.acp_agents.iter().position(|a| a.id == id) else {
+            return Err(CommandError::NotFound(format!("ACP agent {id}")).into());
+        };
+        let removed = settings.acp_agents.remove(i);
+        if let crate::settings::AcpSource::Registry { agent_id, .. } = &removed.source
+            && !settings.acp_agents.iter().any(|a| {
+                matches!(&a.source, crate::settings::AcpSource::Registry { agent_id: other, .. } if other == agent_id)
+            })
+        {
+            let (home, agent_id) = (self.inner.config.home.clone(), agent_id.clone());
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::acp_registry::uninstall(&home, &agent_id)
+            })
+            .await;
+        }
+        self.update_settings(settings)?;
+        self.forget_acp_catalog(id);
+        Ok(())
+    }
+
+    /// Whether an added agent can launch: its install (or command) and version.
+    pub fn acp_agent_status(&self, id: &str) -> (bool, Option<String>, Option<String>) {
+        let spec = self.launch_spec_for(ProviderKind::Acp, Some(id));
+        let version = self.acp_agent(id).and_then(|a| match a.source {
+            crate::settings::AcpSource::Registry { agent_id, .. } => {
+                crate::acp_registry::receipt(&self.inner.config.home, &agent_id).map(|r| r.version)
+            }
+            crate::settings::AcpSource::Local { .. } => None,
+        });
+        (spec.error.is_none(), version, spec.error)
+    }
+
+    fn forget_acp_catalog(&self, id: &str) {
+        self.inner
+            .acp_catalogs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&format!("acp:{id}"));
+        let _ = self.inner.updates.send(Update::Catalog);
     }
 
     /// T3's `/clear`: the thread's next message starts a fresh provider session; earlier
@@ -2373,6 +2680,74 @@ impl Ochre {
     /// How a provider's CLI is launched: Settings first, then the `OCHRE_*_BIN` overrides,
     /// then the plain name on PATH (with PATHEXT, so npm `.cmd` shims resolve).
     fn launch_spec(&self, kind: ProviderKind) -> LaunchSpec {
+        self.launch_spec_for(kind, None)
+    }
+
+    /// The launch of a provider, or of an added ACP agent (`instance`): its install's executable,
+    /// arguments and environment, the user's additions after them.
+    fn launch_spec_for(&self, kind: ProviderKind, instance: Option<&str>) -> LaunchSpec {
+        if kind == ProviderKind::Acp {
+            let failed = |error: String| LaunchSpec {
+                enabled: false,
+                binary: PathBuf::new(),
+                args: vec![],
+                env: vec![],
+                error: Some(error),
+                auth_method: None,
+            };
+            let Some(agent) = instance.and_then(|id| self.acp_agent(id)) else {
+                return failed(format!(
+                    "The ACP agent '{}' is not set up on this machine. Add it in Settings → Providers.",
+                    instance.unwrap_or_default()
+                ));
+            };
+            let mut env: Vec<(String, String)> = vec![];
+            let (binary, mut args) = match &agent.source {
+                crate::settings::AcpSource::Local { command } => {
+                    let binary = which::which(command).unwrap_or_else(|_| command.clone());
+                    if !binary.is_file() {
+                        return failed(
+                            "Local ACP executable is not available on this environment's PATH."
+                                .into(),
+                        );
+                    }
+                    (binary, vec![])
+                }
+                crate::settings::AcpSource::Registry { agent_id, .. } => {
+                    let Some(receipt) =
+                        crate::acp_registry::receipt(&self.inner.config.home, agent_id)
+                    else {
+                        return failed(format!(
+                            "ACP Registry agent '{agent_id}' has not been prepared on this environment."
+                        ));
+                    };
+                    env.extend(receipt.env.clone());
+                    if let Some(bin) = &receipt.bin_dir {
+                        let path = std::env::var_os("PATH").unwrap_or_default();
+                        let mut dirs = vec![bin.clone()];
+                        dirs.extend(std::env::split_paths(&path));
+                        if let Ok(joined) = std::env::join_paths(dirs) {
+                            env.push(("PATH".into(), joined.to_string_lossy().into_owned()));
+                        }
+                    }
+                    let binary = match &agent.binary {
+                        Some(b) => which::which(b).unwrap_or_else(|_| b.clone()),
+                        None => receipt.executable.clone(),
+                    };
+                    (binary, receipt.args)
+                }
+            };
+            args.extend(agent.args.iter().cloned());
+            env.extend(agent.env.clone());
+            return LaunchSpec {
+                enabled: agent.enabled,
+                binary,
+                args,
+                env,
+                error: None,
+                auth_method: agent.auth_method.clone(),
+            };
+        }
         let p = self.settings().provider(kind);
         let fallback = match kind {
             ProviderKind::ClaudeCode => self.inner.config.claude_binary.clone(),
@@ -2381,6 +2756,7 @@ impl Ochre {
             ProviderKind::Kiro => bin_override("OCHRE_KIRO_BIN"),
             ProviderKind::Grok => bin_override("OCHRE_GROK_BIN"),
             ProviderKind::Fx => bin_override("OCHRE_FX_BIN"),
+            ProviderKind::Acp => None,
         };
         let name = provider::binary_name(kind);
         let binary = p.binary.or(fallback).unwrap_or_else(|| name.into());
@@ -2390,6 +2766,8 @@ impl Ochre {
             binary,
             args: p.args,
             env: p.env.into_iter().collect(),
+            error: None,
+            auth_method: None,
         }
     }
 
@@ -2411,7 +2789,7 @@ impl Ochre {
                 .acp_catalogs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&kind);
+                .remove(&Self::catalog_key(kind, None));
         }
         let spec = self.launch_spec(kind);
         let mut status = ProviderStatus {

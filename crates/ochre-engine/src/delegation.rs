@@ -223,6 +223,10 @@ impl Ochre {
                     project_id: parent.project_id.clone(),
                     title,
                     provider,
+                    // A child on the parent's own added agent runs on it too.
+                    provider_instance: (provider == parent.provider)
+                        .then(|| parent.provider_instance.clone())
+                        .flatten(),
                     model,
                     model_options,
                     permission_mode,

@@ -964,6 +964,7 @@ mod tests {
                 project_id: project.clone(),
                 title: title.into(),
                 provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
                 model: None,
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,

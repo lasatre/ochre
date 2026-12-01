@@ -23,6 +23,9 @@ pub struct Settings {
     pub webhook: Option<Webhook>,
     /// How each provider's CLI is launched (T3's provider instance settings).
     pub providers: BTreeMap<ProviderKind, ProviderSettings>,
+    /// ACP agents added from the ACP Registry or as local commands (T3's `acpRegistry`
+    /// provider instances).
+    pub acp_agents: Vec<AcpAgent>,
     /// Name new threads with a short generated title (one cheap Claude call per thread).
     pub auto_titles: bool,
     /// How the desktop app looks (T3's Appearance settings).
@@ -315,6 +318,45 @@ pub struct ProviderSettings {
     pub idle_compaction: Option<IdleCompactionMode>,
 }
 
+/// An added ACP agent (T3's `acpRegistry` instance settings).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpAgent {
+    /// The instance id threads name (letters, digits, `-` and `_`).
+    pub id: String,
+    pub label: String,
+    #[serde(default = "enabled_default")]
+    pub enabled: bool,
+    pub source: AcpSource,
+    /// Runs this executable instead, with the registry's arguments (T3's "Executable override").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<PathBuf>,
+    /// Added after the agent's own arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// The auth method to sign in with at session start (T3's "Authentication method").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_method: Option<String>,
+}
+
+fn enabled_default() -> bool {
+    true
+}
+
+/// Where an added ACP agent comes from (T3's "ACP source").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AcpSource {
+    Registry {
+        agent_id: String,
+        #[serde(default)]
+        distribution: crate::acp_registry::DistKind,
+    },
+    /// An installed ACP executable, launched without a shell.
+    Local { command: PathBuf },
+}
+
 /// T3's `idleCompaction`: when an idle Claude thread over 200,000 tokens is compacted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -340,15 +382,22 @@ impl Default for ProviderSettings {
     }
 }
 
+impl ProviderSettings {
+    /// What a provider has with no settings of its own (Kiro, Grok and fx start turned off).
+    pub fn default_for(kind: ProviderKind) -> ProviderSettings {
+        ProviderSettings {
+            enabled: kind.enabled_by_default(),
+            ..Default::default()
+        }
+    }
+}
+
 impl Settings {
     pub fn provider(&self, kind: ProviderKind) -> ProviderSettings {
         self.providers
             .get(&kind)
             .cloned()
-            .unwrap_or_else(|| ProviderSettings {
-                enabled: kind.enabled_by_default(),
-                ..Default::default()
-            })
+            .unwrap_or_else(|| ProviderSettings::default_for(kind))
     }
 
     /// T3's `resolveIdleCompaction`: the provider's override, else the default.
@@ -439,6 +488,7 @@ impl Default for Settings {
             new_worktrees_start_from_origin: true,
             webhook: None,
             providers: BTreeMap::new(),
+            acp_agents: Vec::new(),
             auto_titles: true,
             appearance: Appearance::default(),
             tool_calls: ToolCalls::ShowAll,

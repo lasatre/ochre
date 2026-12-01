@@ -36,6 +36,14 @@ pub(crate) enum Incoming {
     ThreadDeleted(Option<(String, String)>),
     /// Background work that only reports failure finished.
     Done,
+    /// The ACP Registry search answered.
+    AcpSearch(Result<Vec<ochre_engine::acp_registry::SearchResult>, String>),
+    /// A registry agent was installed and added, or why not.
+    AcpAdded {
+        agent_id: String,
+        result: Result<ochre_engine::settings::AcpAgent, String>,
+    },
+    AcpRemoved,
     /// A secret card's answer was handed over; on failure the typed values come back.
     SecretAnswered {
         item_id: ItemId,
@@ -346,6 +354,8 @@ pub(crate) struct AppState {
     pub(crate) reveal_endpoint_token: bool,
     pub(crate) archived: Vec<ThreadSummary>,
     pub(crate) draft_provider: ProviderKind,
+    /// With an added ACP agent as the draft's provider: which one.
+    pub(crate) draft_provider_instance: Option<String>,
     /// The next new thread works in its own git worktree (T3's "New worktree").
     pub(crate) draft_worktree: bool,
     /// The new worktree's base picked in the branch picker; T3's default base when `None`.
@@ -370,6 +380,8 @@ pub(crate) struct AppState {
     pub(crate) picker_query: TextEdit,
     /// The provider tab the picker shows; `None` follows the thread's or draft's provider.
     pub(crate) picker_tab: Option<ProviderKind>,
+    /// The added ACP agent the picker shows, with `picker_tab` set to it.
+    pub(crate) picker_tab_instance: Option<String>,
     /// "Show more": older models are listed too.
     pub(crate) picker_more: bool,
     pub(crate) permissions_open: bool,
@@ -389,6 +401,11 @@ pub(crate) struct AppState {
     pub(crate) favicon_picker: Option<crate::projects::FaviconPicker>,
     pub(crate) remove_project_confirm: Option<ProjectId>,
     pub(crate) server_editor: Option<crate::tools_ui::ServerEditor>,
+    /// Settings → Providers: the Add provider dialog, and each added ACP agent's text fields.
+    pub(crate) acp_add: Option<crate::acp_ui::AcpAdd>,
+    pub(crate) acp_edits: BTreeMap<String, [TextEdit; 4]>,
+    /// Each added agent's (ready, version, why not), checked with the providers.
+    pub(crate) acp_status: BTreeMap<String, (bool, Option<String>, Option<String>)>,
     /// Scheduled tasks: the New/Edit dialog, the deliveries dialog (task, delivery opened) and
     /// a delete or rotate waiting for its yes (what, task).
     pub(crate) schedule_editor: Option<crate::schedules_ui::ScheduleEditor>,
@@ -415,6 +432,7 @@ impl AppState {
         let selected = threads.first().map(|summary| summary.thread.id.clone());
         let thread = selected.as_ref().and_then(|id| ochre.read_thread(id));
         let settings = ochre.settings();
+        let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
         let permission_mode = settings.default_permission_mode;
         let draft_provider = settings.default_provider;
         let mut picker_model = TextEdit::default();
@@ -538,6 +556,7 @@ impl AppState {
             reveal_endpoint_token: false,
             archived,
             draft_provider,
+            draft_provider_instance: None,
             draft_worktree: false,
             draft_base: None,
             draft_start_from_origin: false,
@@ -552,6 +571,7 @@ impl AppState {
             picker_open: false,
             picker_query: TextEdit::default(),
             picker_tab: None,
+            picker_tab_instance: None,
             picker_more: false,
             permissions_open: false,
             header_menu_open: false,
@@ -566,6 +586,9 @@ impl AppState {
             favicon_picker: None,
             remove_project_confirm: None,
             server_editor: None,
+            acp_add: None,
+            acp_edits,
+            acp_status: BTreeMap::new(),
             schedule_editor: None,
             schedule_deliveries: None,
             schedule_confirm: None,
@@ -696,6 +719,18 @@ impl AppState {
                     }
                 }
                 Incoming::Done => changed = true,
+                Incoming::AcpSearch(result) => {
+                    self.acp_searched(result);
+                    changed = true;
+                }
+                Incoming::AcpAdded { agent_id, result } => {
+                    self.acp_added(agent_id, result);
+                    changed = true;
+                }
+                Incoming::AcpRemoved => {
+                    self.reload_acp_agents();
+                    changed = true;
+                }
                 Incoming::SecretAnswered {
                     item_id,
                     result,
@@ -2048,6 +2083,9 @@ impl AppState {
         let wake = self.wake.clone();
         let permission_mode = self.permission_mode;
         let provider = self.draft_provider;
+        let provider_instance = (provider == ProviderKind::Acp)
+            .then(|| self.draft_provider_instance.clone())
+            .flatten();
         let model = self.picker_model_value();
         let options = self.picker_options.clone();
         let worktree = if self.draft_worktree {
@@ -2069,6 +2107,7 @@ impl AppState {
             let result = ochre
                 .launch_thread_in(
                     LaunchThread {
+                        provider_instance,
                         project_id,
                         title: String::new(),
                         provider,
@@ -2441,6 +2480,7 @@ impl AppState {
 
     /// Fetches each provider's status off the UI thread (`refresh` re-runs the check).
     pub(crate) fn check_providers(&mut self, refresh: bool) {
+        self.check_acp_agents();
         for kind in ProviderKind::SUPPORTED {
             let (ochre, sender, wake) =
                 (self.ochre.clone(), self.sender.clone(), self.wake.clone());
@@ -2627,6 +2667,7 @@ impl AppState {
             .trim()
             .to_owned();
 
+        self.fold_acp_edits();
         for (kind, [binary, args, env]) in &self.settings_edits.providers {
             let mut p = self.settings.provider(*kind);
             p.binary = non_empty(binary.text.trim()).map(std::path::PathBuf::from);
@@ -2638,7 +2679,7 @@ impl AppState {
                 .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
                 .filter(|(k, _)| !k.is_empty())
                 .collect();
-            if p == ochre_engine::settings::ProviderSettings::default() {
+            if p == ochre_engine::settings::ProviderSettings::default_for(*kind) {
                 self.settings.providers.remove(kind);
             } else {
                 self.settings.providers.insert(*kind, p);
@@ -2720,6 +2761,30 @@ impl AppState {
         self.picker_tab.unwrap_or_else(|| self.picker_provider())
     }
 
+    /// The added ACP agent of the tab the picker shows.
+    pub(crate) fn picker_tab_instance(&self) -> Option<String> {
+        match self.picker_tab {
+            Some(_) => self.picker_tab_instance.clone(),
+            None => self.picker_instance(),
+        }
+    }
+
+    /// The added ACP agent the picker configures: the open thread's, else the draft's.
+    pub(crate) fn picker_instance(&self) -> Option<String> {
+        match &self.thread {
+            Some(t) => t.summary.thread.provider_instance.clone(),
+            None => (self.draft_provider == ProviderKind::Acp)
+                .then(|| self.draft_provider_instance.clone())
+                .flatten(),
+        }
+    }
+
+    /// Shows a provider's (or added agent's) tab in the picker.
+    pub(crate) fn show_picker_tab(&mut self, kind: ProviderKind, instance: Option<String>) {
+        self.picker_tab = Some(kind);
+        self.picker_tab_instance = instance;
+    }
+
     pub(crate) fn close_picker(&mut self) {
         self.picker_open = false;
         self.permissions_open = false;
@@ -2728,8 +2793,12 @@ impl AppState {
     /// A catalog model from the picker; on a draft, a model from another provider's tab
     /// switches the draft to that provider.
     pub(crate) fn pick_catalog_model(&mut self, kind: ProviderKind, slug: String) {
-        if self.thread.is_none() && kind != self.draft_provider {
+        let instance = self.picker_tab_instance();
+        if self.thread.is_none()
+            && (kind != self.draft_provider || instance != self.picker_instance())
+        {
             self.set_draft_provider(kind);
+            self.draft_provider_instance = instance;
         }
         self.picker_tab = None;
         self.pick_model(Some(slug));
@@ -2869,6 +2938,7 @@ impl AppState {
 
     pub(crate) fn set_draft_provider(&mut self, kind: ProviderKind) {
         self.draft_provider = kind;
+        self.draft_provider_instance = None;
         if !ochre_engine::provider::capabilities(kind)
             .permission_modes
             .contains(&self.permission_mode)
@@ -2886,11 +2956,15 @@ impl AppState {
     pub(crate) fn pick_model(&mut self, slug: Option<String>) {
         self.picker_model
             .replace_text(slug.as_deref().unwrap_or(""));
-        let offered: Vec<String> =
-            crate::view::model_options_for(&self.ochre, self.picker_provider(), slug.as_deref())
-                .into_iter()
-                .map(|o| o.id)
-                .collect();
+        let offered: Vec<String> = crate::view::model_options_for(
+            &self.ochre,
+            self.picker_provider(),
+            self.picker_instance().as_deref(),
+            slug.as_deref(),
+        )
+        .into_iter()
+        .map(|o| o.id)
+        .collect();
         self.picker_options.retain(|id, _| offered.contains(id));
         if self.thread.is_some() {
             self.apply_thread_settings(None);
@@ -3272,8 +3346,8 @@ impl AppState {
             } else {
                 1
             };
-            if let Some(kind) = crate::model_picker::adjacent_provider(self, step) {
-                self.picker_tab = Some(kind);
+            if let Some((kind, instance)) = crate::model_picker::adjacent_provider(self, step) {
+                self.show_picker_tab(kind, instance);
                 self.picker_query = Default::default();
             }
             return true;

@@ -322,6 +322,7 @@ impl Import<'_> {
                 project_id: project_id_new,
                 title,
                 provider: provider_kind,
+                provider_instance: None,
                 model,
                 model_options,
                 permission_mode: map_permission_mode(&runtime_mode, &interaction_mode),
