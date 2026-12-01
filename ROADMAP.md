@@ -79,7 +79,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 
 | # | Item | Size | T3 |
 |---|---|---|---|
-| 4.1 | More ACP agents (Kiro, Grok, Copilot, Cursor): a spawn command each; ACP Registry with verified installs (L) | S each | `provider/acp/*`, `AcpRegistrySessions.ts` |
+| 4.1 | ✅ done 2026-12-01 (ACP sessions set the model, options and mode; Kiro, Grok and fx built in; provider instances and the ACP Registry with checked installs, sign-in setup, per-agent handling, native sessions, custom models and updates; Antigravity with Google's managed runtime, its protocol and Google sign-in. Not ported: see HANDOFF) — More ACP agents (Kiro, Grok, Copilot, Cursor): a spawn command each; ACP Registry with verified installs (L) | S each | `provider/acp/*`, `AcpRegistrySessions.ts` |
 | 4.2 | Usage page (tokens, cost, cache from local logs) + subscription limit windows | L | `server/usage/*` |
 | 4.3 | Appearance: theme picker, manual light/dark, Mermaid and math in Markdown | M | appearance.md |
 | 4.4 | Keybindings editor + JSON file with `when` contexts; F2 rename (F6 area cycling and Ctrl+1..9 thread jumps were built 2026-11-30) | M | `keybindings.ts` |

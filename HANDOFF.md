@@ -200,7 +200,7 @@ tools; UI `schedules_ui.rs`.
 pull request's `comments`, `review_comments` and `reviews`, from its state file. Phase 3 is done
 apart from what its rows defer.
 
-**4.1 (more ACP agents) is in progress**, in four steps agreed with the user: (a) done: ACP
+**4.1 (more ACP agents) is done**, in four steps agreed with the user: (a) done: ACP
 sessions set the model, the agent's options and its mode (`acp.rs` `configure`, per-agent
 `acp::Profile`), and the picker reads each agent's probed catalog (`models::acp_catalog`,
 `Ochre::models`); (b) done: Kiro, Grok and fx (`provider::acp_profile`, `sign_in_check`), off by
@@ -214,7 +214,21 @@ built-in CLIs sign in with their login command in the same terminal), T3's per-a
 sessions (`acp_sessions.rs`: list, import with replayed history, delete), custom models and a
 15-minute registry update pass. Not ported: Copilot and Claude ACP subagent routing, Devin's
 client terminals, ACP v2 (Claude ACP's experimental mode), Vibe retries, GLM usage, configurable
-providers (`providers/*`); (d) next: Antigravity
-(managed runtime, Google sign-in). `OCHRE_ACP_REGISTRY_URL` (or `Ochre::use_acp_registry`) points
+providers (`providers/*`); (d) done: Antigravity (`antigravity.rs`: Google's manifest, download
+checked against SHA-512 and by an ACP handshake, `active.json` and install records, resolve as
+custom path > managed > `agy` on PATH, per-profile launch env; `Flavor::Antigravity` in `acp.rs`:
+eager authenticate, `session/resume`, model before its thinking level, permission answers from
+the thread's mode, `interaction_` questions, `ask_question` forms, command tool calls, steering,
+`provider/antigravity_outcome.rs` reading agy's session log for quota and API errors, the
+15-minute inactivity stop; Google code sign-in through `agy --login`, Enterprise link, key
+methods, `logout`; UI `antigravity_ui.rs`). Verified live: Google's real 1.5.21 release installs
+and passes the handshake (`live_antigravity_install`, ignored by default); a real Google sign-in
+was not done (no account). `ochre-fake-agy` is the test agy; `OCHRE_ANTIGRAVITY_MANIFEST_URL`
+(or `Ochre::use_antigravity_manifest`) points at a development manifest. Not ported for
+Antigravity: subagent child work (read from agy's sqlite and protobuf records), post-settle
+replies from background commands and timers, edit patches built from chunks, `update_steps` as a
+plan (Ochre has no ACP plan view), client file reads, image/audio/PDF prompt blocks, usage reading,
+skills discovery, the `/logout` chat command, the free-space check, the compatibility advisory
+feed, and more than one Antigravity instance. `OCHRE_ACP_REGISTRY_URL` (or `Ochre::use_acp_registry`) points
 at a development registry whose `file://` downloads are allowed. Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
 the test agent (echoes model, effort, mode, auth and launch args).
