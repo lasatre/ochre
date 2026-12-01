@@ -48,6 +48,7 @@ fn send(s: &mut State, t: &ThreadId) -> (TurnId, Decision) {
             turn_id: turn.clone(),
             item_id: ItemId::new(),
             text: "hi".into(),
+            scheduled_task_id: None,
         },
     );
     (turn, d)
@@ -431,6 +432,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             waiting: false,
             held: false,
             idle_compaction: None,
+            scheduled_task_id: None,
         }],
         items: vec![Item {
             id: ItemId::new(),

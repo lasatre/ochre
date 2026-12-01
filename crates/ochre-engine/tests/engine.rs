@@ -801,6 +801,178 @@ async fn claudes_own_subagents_become_read_only_child_threads() {
 }
 
 #[tokio::test]
+async fn scheduled_tasks_run_bind_and_answer_webhooks() {
+    use ochre_engine::scheduled_tasks::{RunStatus, Schedule, TaskInput, ThreadMode};
+    use ochre_engine::scheduled_webhooks::{
+        Dedupe, Filter, FilterOp, WebhookConfig, WebhookRequest,
+    };
+    let e = env().await;
+    let user_text = |thread: &ThreadId| {
+        e.ochre.read(|s| {
+            s.items
+                .values()
+                .filter(|i| &i.thread_id == thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::UserMessage { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+
+    // Run now: a new thread named after the task, its turn marked with the task.
+    let task = e
+        .ochre
+        .upsert_scheduled_task(TaskInput {
+            prompt: Some("check things".into()),
+            schedule: Some(Schedule::Interval {
+                every_ms: 3_600_000,
+            }),
+            project_id: Some(e.project.clone()),
+            thread_mode: Some(ThreadMode::Continue),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(task.title, "check things");
+    assert!(task.next_run_at.is_some());
+    let thread = e
+        .ochre
+        .run_scheduled_task_now(&task.id)
+        .await
+        .unwrap()
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let marked = e.ochre.read(|s| {
+        s.turns_of(&thread)
+            .any(|t| t.scheduled_task_id.as_deref() == Some(task.id.as_str()))
+    });
+    assert!(marked);
+    let after = e.ochre.scheduled_task(&task.id).unwrap();
+    assert_eq!(
+        (after.last_run_status, after.run_count),
+        (RunStatus::Succeeded, 1)
+    );
+    assert_eq!(
+        after.thread_id.as_ref(),
+        Some(&thread),
+        "continue binds the first run's thread"
+    );
+    // The next run posts in the same thread.
+    assert_eq!(
+        e.ochre.run_scheduled_task_now(&task.id).await.unwrap(),
+        Some(thread.clone())
+    );
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(user_text(&thread), ["check things", "check things"]);
+
+    // A once task goes after its run completes.
+    let once = e
+        .ochre
+        .upsert_scheduled_task(TaskInput {
+            prompt: Some("one time".into()),
+            schedule: Some(Schedule::Once {
+                run_at: "2099-01-01T00:00:00Z".into(),
+            }),
+            project_id: Some(e.project.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let t = e
+        .ochre
+        .run_scheduled_task_now(&once.id)
+        .await
+        .unwrap()
+        .unwrap();
+    e.ochre.wait(&t, WAIT).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while e.ochre.scheduled_task(&once.id).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the once task is deleted");
+
+    // A webhook: token, prompt from the body, replay dedupe, filters.
+    let hook = e
+        .ochre
+        .upsert_scheduled_task(TaskInput {
+            prompt: Some("Handle {{body.action}}".into()),
+            schedule: Some(Schedule::Webhook(WebhookConfig {
+                dedupe: Some(Dedupe {
+                    replay_key: Some("{{headers.delivery-id}}".into()),
+                    ..Default::default()
+                }),
+                filters: vec![Filter {
+                    path: "body.action".into(),
+                    op: FilterOp::NotEquals,
+                    value: Some(serde_json::json!("closed")),
+                }],
+                ..Default::default()
+            })),
+            project_id: Some(e.project.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let token = hook.webhook_token.clone().unwrap();
+    let request = |action: &str, id: &str| WebhookRequest {
+        method: "POST".into(),
+        path: "/api/hooks/x/y".into(),
+        headers: vec![("delivery-id".into(), id.into())],
+        body: format!(r#"{{"action":"{action}"}}"#).into_bytes(),
+        received_at: 0,
+        ..Default::default()
+    };
+    assert_eq!(
+        e.ochre
+            .trigger_webhook(&hook.id, "wrong", request("opened", "1"))
+            .await
+            .status,
+        404
+    );
+    let first = e
+        .ochre
+        .trigger_webhook(&hook.id, &token, request("opened", "1"))
+        .await;
+    assert_eq!((first.status, first.outcome), (202, "accepted"));
+    let again = e
+        .ochre
+        .trigger_webhook(&hook.id, &token, request("opened", "1"))
+        .await;
+    assert_eq!(again.outcome, "duplicate");
+    let closed = e
+        .ochre
+        .trigger_webhook(&hook.id, &token, request("closed", "2"))
+        .await;
+    assert_eq!(closed.outcome, "filtered");
+    let ran = tokio::time::timeout(WAIT, async {
+        loop {
+            let found = e.ochre.read(|s| {
+                s.turns
+                    .values()
+                    .find(|t| t.scheduled_task_id.as_deref() == Some(hook.id.as_str()))
+                    .map(|t| t.thread_id.clone())
+            });
+            if let Some(t) = found {
+                break t;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the webhook ran");
+    let text = user_text(&ran).join("");
+    assert!(text.starts_with("Handle <webhook-data-") && text.contains(">opened</webhook-data-"));
+    let log: Vec<String> = e
+        .ochre
+        .webhook_deliveries(&hook.id)
+        .iter()
+        .map(|d| d.outcome.clone())
+        .collect();
+    assert_eq!(log, ["filtered", "duplicate", "accepted"]);
+    e.ochre.wait(&ran, WAIT).await.unwrap();
+}
+
+#[tokio::test]
 async fn an_approval_and_a_finished_turn_are_milestones() {
     use ochre_engine::milestones::{Filter, FollowItem};
     let e = env().await;

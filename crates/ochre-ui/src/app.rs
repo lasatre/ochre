@@ -668,7 +668,9 @@ impl AppState {
                         });
                     entry.text.push_str(&text);
                 }
-                Incoming::Update(Update::Catalog | Update::Cleanup) => changed = true,
+                Incoming::Update(Update::Catalog | Update::Cleanup | Update::ScheduledTasks) => {
+                    changed = true
+                }
                 Incoming::CleanupDone(report) => {
                     changed = true;
                     self.cleanup_pending = false;
@@ -4055,6 +4057,7 @@ mod tests {
             waiting: false,
             held: false,
             idle_compaction: None,
+            scheduled_task_id: None,
         };
         assert_eq!(
             turn_signature(&turn).as_deref(),

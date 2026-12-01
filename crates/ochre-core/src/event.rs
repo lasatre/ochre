@@ -158,6 +158,9 @@ pub enum Command {
         turn_id: TurnId,
         item_id: ItemId,
         text: String,
+        /// A scheduled task's run sends it.
+        #[serde(default)]
+        scheduled_task_id: Option<String>,
     },
     Interrupt {
         thread_id: ThreadId,

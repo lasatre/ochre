@@ -14,6 +14,10 @@ pub mod agent_tools;
 pub mod cleanup;
 #[path = "delegation.rs"]
 pub mod delegation;
+#[path = "scheduled_tasks.rs"]
+pub mod scheduled_tasks;
+#[path = "scheduled_webhooks.rs"]
+pub mod scheduled_webhooks;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "secret_requests.rs"]
@@ -91,6 +95,8 @@ pub enum Update {
     Catalog,
     /// A worktree cleanup sweep finished; read it with [`Ochre::cleanup_report`].
     Cleanup,
+    /// The scheduled tasks changed; read them with [`Ochre::scheduled_tasks`].
+    ScheduledTasks,
 }
 
 struct LaunchSpec {
@@ -285,6 +291,8 @@ pub struct Ochre {
 struct Inner {
     config: Config,
     mcp_port: std::sync::atomic::AtomicU16,
+    tasks: scheduled_tasks::Tasks,
+    hooks: scheduled_webhooks::Hooks,
     thread_tokens: Mutex<thread_mcp::ThreadTokens>,
     milestones: Arc<crate::milestones::Hub>,
     state: RwLock<State>,
@@ -345,6 +353,8 @@ impl Ochre {
                 config,
                 mcp_port: std::sync::atomic::AtomicU16::new(mcp_port),
                 thread_tokens: Default::default(),
+                tasks: Default::default(),
+                hooks: Default::default(),
                 milestones: Arc::new(crate::milestones::Hub::new(provider::now_ms())),
                 settings: RwLock::new(settings),
                 state: RwLock::new(state),
@@ -385,6 +395,7 @@ impl Ochre {
         tokio::spawn(crate::milestones::run(ochre.clone()));
         tokio::spawn(delegation::run(ochre.clone()));
         ochre.start_secret_sweeps();
+        ochre.start_scheduled_tasks();
         ochre.start_cleanup_schedule();
         ochre.start_settle_schedule();
         Ok(ochre)
@@ -1238,12 +1249,23 @@ impl Ochre {
     }
 
     pub async fn send(&self, thread_id: &ThreadId, text: &str) -> Result<TurnId, OchreError> {
+        self.send_as(thread_id, text, None).await
+    }
+
+    /// A message, from a scheduled task's run when `scheduled_task_id` says so.
+    pub async fn send_as(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        scheduled_task_id: Option<String>,
+    ) -> Result<TurnId, OchreError> {
         let turn_id = TurnId::new();
         self.dispatch(Command::SendMessage {
             thread_id: thread_id.clone(),
             turn_id: turn_id.clone(),
             item_id: ItemId::new(),
             text: text.into(),
+            scheduled_task_id,
         })
         .await?;
         Ok(turn_id)

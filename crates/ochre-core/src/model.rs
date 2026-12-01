@@ -513,6 +513,9 @@ pub struct Turn {
     /// The turn is an idle compaction (its message is `/compact`).
     #[serde(default)]
     pub idle_compaction: Option<IdleCompaction>,
+    /// A scheduled task's run started this turn (T3's message `scheduledTaskId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_task_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

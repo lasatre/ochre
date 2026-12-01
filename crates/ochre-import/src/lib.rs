@@ -510,6 +510,7 @@ impl Import<'_> {
                 waiting: false,
                 held: false,
                 idle_compaction: None,
+                scheduled_task_id: None,
             });
             self.stats().turns_imported += 1;
         }

@@ -240,6 +240,7 @@ mod tests {
                 turn_id: TurnId::new(),
                 item_id: ItemId::new(),
                 text: "hi".into(),
+                scheduled_task_id: None,
             },
             Command::SetProjectScripts {
                 project_id: p.clone(),

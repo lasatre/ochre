@@ -346,6 +346,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     waiting: false,
                     held: false,
                     idle_compaction: None,
+                    scheduled_task_id: None,
                 },
             });
             if !prompt.trim().is_empty() {
@@ -470,6 +471,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             turn_id,
             item_id,
             text,
+            scheduled_task_id,
         } => {
             let mut t = thread(state, thread_id)?.clone();
             if t.provider_subagent.is_some() {
@@ -513,6 +515,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     waiting,
                     held: waiting && held,
                     idle_compaction: None,
+                    scheduled_task_id: scheduled_task_id.clone(),
                 },
             });
             d.events.push(Event::ItemUpserted {
@@ -710,6 +713,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     turn_id: turn_id.clone(),
                     item_id: item_id.clone(),
                     text,
+                    scheduled_task_id: None,
                 },
                 now,
             )?;
