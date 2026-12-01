@@ -24,6 +24,8 @@ pub(crate) fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
         ProviderKind::Kiro => (&icons::KIRO, crate::theme::color("#ffffff")),
         ProviderKind::Grok => (&icons::BOLT, crate::theme::color("#e5e5e5")),
         ProviderKind::Fx => (&icons::CODE, crate::theme::color("#a3a3a3")),
+        // The Antigravity mark carries its own colours.
+        ProviderKind::Antigravity => (&icons::ANTIGRAVITY, crate::theme::color("#ffffff")),
         _ => (&icons::OPENCODE, crate::theme::color("#a3a3a3")),
     }
 }

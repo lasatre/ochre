@@ -72,6 +72,8 @@ pub enum Interaction {
     Terminal,
     /// A link to open in the browser.
     Browser { url: String, message: String },
+    /// A Google sign-in link, and a field for the code its page shows (Antigravity).
+    Code { url: String, message: String },
 }
 
 /// A provider's sign-in, as the setup screen shows it.
@@ -106,6 +108,10 @@ pub(crate) struct Entry {
     /// Bumped by cancel; a flow ends when the generation it started with is gone.
     generation: u64,
     browser: Option<tokio::sync::oneshot::Sender<bool>>,
+    /// The code a code sign-in waits for; `None` cancels it.
+    code: Option<tokio::sync::oneshot::Sender<Option<String>>>,
+    /// The pending Google link's `state`, which a pasted callback URL must carry.
+    code_state: Option<String>,
 }
 
 pub(crate) type Flows = std::sync::Mutex<HashMap<String, Entry>>;
@@ -235,7 +241,12 @@ pub(crate) struct Conn {
 pub(crate) enum AgentAsk {
     /// A URL elicitation: (message, url).
     Url(String, String),
+    /// A sign-in link the agent printed instead of opening it (Antigravity); nothing answers.
+    Link(String),
 }
+
+/// Antigravity's printed sign-in link.
+const AGY_LINK_PREFIX: &str = "Open the following link to authenticate the ACP server:";
 
 impl Conn {
     pub(crate) fn spawn(
@@ -329,6 +340,12 @@ impl Conn {
                 _ => return Err((-1, "The agent exited.".into())),
             };
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                if let Some(url) = line.trim().strip_prefix(AGY_LINK_PREFIX).map(str::trim)
+                    && url.starts_with("https://")
+                    && url.len() <= 16_384
+                {
+                    let _ = ask(AgentAsk::Link(url.to_owned())).await;
+                }
                 continue;
             };
             if v["method"].is_string() && v["id"].is_null() {
@@ -484,6 +501,20 @@ impl Ochre {
             .get(&target.key())
             .map(|e| e.state.clone())
             .unwrap_or_default();
+        if *target == Target::Builtin(ProviderKind::Antigravity) {
+            let method = self.settings().antigravity.auth_method;
+            state.methods = Some(vec![AuthMethod {
+                name: crate::antigravity::AUTH_METHODS
+                    .iter()
+                    .find(|(id, _)| *id == method)
+                    .map_or("Google account", |(_, label)| label)
+                    .to_owned(),
+                id: method,
+                description: None,
+                kind: AuthKind::Agent,
+            }]);
+            state.can_logout = true;
+        }
         if let Target::Builtin(kind) = target
             && state.methods.is_none()
         {
@@ -615,12 +646,19 @@ impl Ochre {
         self.auth_changed(&key);
         let ochre = self.clone();
         self.inner.runtime.spawn(async move {
+            let antigravity = target == Target::Builtin(ProviderKind::Antigravity);
             let outcome = tokio::time::timeout(
                 FLOW_TIMEOUT,
                 ochre.run_sign_in(&target, &chosen, generation),
             )
             .await
-            .unwrap_or_else(|_| Err("Sign-in expired. Start again.".into()));
+            .unwrap_or_else(|_| {
+                Err(if antigravity {
+                    "Google sign-in expired. Start sign-in again.".into()
+                } else {
+                    "Sign-in expired. Start again.".into()
+                })
+            });
             if ochre.flows().get(&key).map(|e| e.generation) != Some(generation) {
                 return;
             }
@@ -635,7 +673,16 @@ impl Ochre {
                 match outcome {
                     Ok(()) => {
                         e.state.phase = Phase::Succeeded;
-                        e.state.message = Some("Sign-in complete.".into());
+                        e.state.message = Some(
+                            if !antigravity {
+                                "Sign-in complete."
+                            } else if crate::antigravity::browser_method(&chosen.id) {
+                                "Signed in with Google."
+                            } else {
+                                "Connected to Antigravity."
+                            }
+                            .into(),
+                        );
                         e.state.signed_in = true;
                     }
                     Err(m) => {
@@ -647,6 +694,10 @@ impl Ochre {
             // The models and status come from a signed-in session now.
             if let Target::Agent(id) = &target {
                 ochre.forget_acp_catalog(id);
+            }
+            if antigravity {
+                ochre.forget_antigravity_catalog();
+                ochre.provider_status(ProviderKind::Antigravity, true).await;
             }
         });
         Ok(())
@@ -668,6 +719,9 @@ impl Ochre {
             Target::Builtin(kind) => self.launch_spec_for(*kind, None),
         };
         let home = self.inner.config.home.clone();
+        if *target == Target::Builtin(ProviderKind::Antigravity) {
+            return self.antigravity_sign_in(&spec, method, generation).await;
+        }
         match &method.kind {
             AuthKind::Terminal { args, env } => {
                 let mut all_args = match target {
@@ -815,7 +869,19 @@ impl Ochre {
                     let ochre = ochre.clone();
                     let key = ask_key.clone();
                     async move {
-                        let AgentAsk::Url(message, url) = ask;
+                        let (message, url) = match ask {
+                            AgentAsk::Url(message, url) => (message, url),
+                            // Shown; the agent goes on by itself (a loopback callback).
+                            AgentAsk::Link(url) => {
+                                ochre.set_auth(&key, |e| {
+                                    e.state.interaction = Interaction::Browser {
+                                        url,
+                                        message: "Open the Google sign-in link.".into(),
+                                    };
+                                });
+                                return Value::Null;
+                            }
+                        };
                         let (tx, rx) = tokio::sync::oneshot::channel();
                         ochre.set_auth(&key, |e| {
                             e.browser = Some(tx);
@@ -873,14 +939,24 @@ impl Ochre {
             if let Some(tx) = e.browser.take() {
                 let _ = tx.send(false);
             }
+            if let Some(tx) = e.code.take() {
+                let _ = tx.send(None);
+            }
             e.state.phase = Phase::Cancelled;
-            e.state.message = Some("Sign-in cancelled.".into());
+            e.state.message = Some(if target == &Target::Builtin(ProviderKind::Antigravity) {
+                "Google sign-in was cancelled.".into()
+            } else {
+                "Sign-in cancelled.".into()
+            });
             e.state.interaction = Interaction::None;
         });
     }
 
     /// Signs out (an agent that advertises `logout`), and forgets the confirmation.
     pub async fn sign_out(&self, target: &Target) -> Result<(), OchreError> {
+        if *target == Target::Builtin(ProviderKind::Antigravity) {
+            return self.antigravity_sign_out().await;
+        }
         if let Target::Agent(id) = target {
             let spec = self.launch_spec_for(ProviderKind::Acp, Some(id));
             if let Some(e) = spec.error {
@@ -949,5 +1025,470 @@ impl Ochre {
                 e.state.message = Some(message.to_owned());
             });
         }
+    }
+}
+
+/// A Google link agy printed for its code sign-in: `https://accounts.google.com/o/oauth2/auth`
+/// to Antigravity's callback page, with one `state`. Answers the state.
+fn google_code_link(url: &str) -> Option<String> {
+    if url.len() > 16_384 || url.contains(char::is_whitespace) || url.contains('#') {
+        return None;
+    }
+    let rest = url.strip_prefix("https://accounts.google.com/o/oauth2/auth?")?;
+    let params = query(rest);
+    let one = |k: &str| {
+        let v: Vec<&String> = params
+            .iter()
+            .filter(|(n, _)| n == k)
+            .map(|(_, v)| v)
+            .collect();
+        (v.len() == 1).then(|| v[0].clone())
+    };
+    let state = one("state").filter(|s| !s.is_empty() && s.len() <= 512)?;
+    (one("redirect_uri")? == "https://antigravity.google/oauth-callback"
+        && one("response_type")? == "code")
+        .then_some(state)
+}
+
+fn query(q: &str) -> Vec<(String, String)> {
+    q.split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                match std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                {
+                    Some(b) => {
+                        out.push(b);
+                        i += 2;
+                    }
+                    None => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What the user pasted, as agy takes it: the code alone, or the callback page's URL carrying
+/// this sign-in's state and one code.
+pub fn agy_login_response(pasted: &str, state: &str) -> Result<String, String> {
+    let bad = || "Paste the code from the Antigravity page, or that page's full URL.".to_owned();
+    let value = pasted.trim();
+    let plain = !value.is_empty()
+        && value.len() <= 2048
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./~-".contains(c));
+    if plain {
+        return Ok(value.to_owned());
+    }
+    if value.len() > 16_384 || value.contains(char::is_whitespace) {
+        return Err(bad());
+    }
+    let rest = value
+        .strip_prefix("https://antigravity.google/oauth-callback?")
+        .ok_or_else(bad)?;
+    let rest = rest.split('#').next().unwrap_or_default();
+    let params = query(rest);
+    let all = |k: &str| -> Vec<String> {
+        params
+            .iter()
+            .filter(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    let (states, codes) = (all("state"), all("code"));
+    if states.len() == 1 && states[0] == state && codes.len() == 1 && !codes[0].is_empty() {
+        Ok(value.to_owned())
+    } else {
+        Err(bad())
+    }
+}
+
+/// T3's account-facing wording for a failed Antigravity sign-in.
+fn antigravity_failure(code: i64, message: &str, browser: bool, opening: bool) -> String {
+    let lower = message.to_lowercase();
+    if message.contains("SUBSCRIPTION_REQUIRED") {
+        "Google requires an eligible Antigravity subscription for this account.".into()
+    } else if lower.contains("access_denied")
+        || lower.contains("denied access")
+        || lower.contains("cancelled")
+    {
+        "Google sign-in was not approved. Start sign-in again.".into()
+    } else if opening && code == -32603 {
+        "Antigravity authenticated, but could not initialize a session or load models.".into()
+    } else if !browser && code == -32602 {
+        "Antigravity rejected the configured credentials. Check the provider settings.".into()
+    } else if browser {
+        "Google sign-in failed. Start sign-in again.".into()
+    } else {
+        "Antigravity could not authenticate with the configured credentials.".into()
+    }
+}
+
+impl Ochre {
+    /// Antigravity's sign-in (T3's `AntigravityAuth`): a Google account signs in through
+    /// `agy … --login`, which prints a link and reads the code the callback page shows; the
+    /// other methods are checked by authenticating. Each ends by opening a session.
+    async fn antigravity_sign_in(
+        &self,
+        spec: &super::LaunchSpec,
+        method: &AuthMethod,
+        generation: u64,
+    ) -> Result<(), String> {
+        let key = Target::Builtin(ProviderKind::Antigravity).key();
+        let browser = crate::antigravity::browser_method(&method.id);
+        // Sessions share the profile's sign-in.
+        self.stop_antigravity_sessions();
+        self.prepare_antigravity();
+        if !browser {
+            self.set_auth(&key, |e| {
+                e.state.message = Some("Checking credentials.".into())
+            });
+        } else {
+            self.set_auth(&key, |e| {
+                e.state.message = Some("Starting Google sign-in.".into())
+            });
+        }
+        let temp =
+            std::env::temp_dir().join(format!("ochre-antigravity-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp)
+            .map_err(|_| "Could not start Antigravity sign-in.".to_owned())?;
+        let result = async {
+            if method.id == crate::antigravity::DEFAULT_AUTH_METHOD {
+                self.antigravity_code_login(spec, &temp, generation).await?;
+            }
+            if !self.still(&key, generation) {
+                return Err("Google sign-in was cancelled.".to_owned());
+            }
+            self.set_auth(&key, |e| {
+                e.state.phase = Phase::Verifying;
+                e.state.message = Some(if browser {
+                    "Checking Antigravity access and models.".into()
+                } else {
+                    "Checking credentials and loading models…".into()
+                });
+                e.state.interaction = Interaction::None;
+            });
+            let mut conn =
+                Conn::spawn_clean(&spec.binary, &spec.args, &spec.env, &spec.env_remove, &temp)
+                    .map_err(|_| "Could not start Antigravity sign-in.".to_owned())?;
+            let init = conn.initialize().await.map_err(|_| {
+                "Antigravity did not respond. Its runtime may not run on this machine.".to_owned()
+            })?;
+            if let Some(m) = init["agentInfo"]["version"].as_str().and_then(|v| {
+                crate::antigravity::version_gate(
+                    v,
+                    spec.binary
+                        .components()
+                        .any(|c| c.as_os_str() == "antigravity-acp"),
+                    &spec.binary,
+                )
+            }) {
+                conn.close().await;
+                return Err(m);
+            }
+            let ochre = self.clone();
+            let ask_key = key.clone();
+            let authed = conn
+                .request(
+                    "authenticate",
+                    json!({ "methodId": method.id }),
+                    move |ask| {
+                        let ochre = ochre.clone();
+                        let key = ask_key.clone();
+                        async move {
+                            if let AgentAsk::Link(url) = ask {
+                                ochre.set_auth(&key, |e| {
+                                    e.state.phase = Phase::Waiting;
+                                    e.state.message =
+                                        Some("Finish signing in in your browser.".into());
+                                    e.state.interaction = Interaction::Browser {
+                                        url,
+                                        message: "Open the Google sign-in link.".into(),
+                                    };
+                                });
+                            }
+                            json!({ "action": "decline" })
+                        }
+                    },
+                )
+                .await;
+            if let Err((code, message)) = authed {
+                conn.close().await;
+                return Err(antigravity_failure(code, &message, browser, false));
+            }
+            self.set_auth(&key, |e| {
+                e.state.phase = Phase::Verifying;
+                e.state.interaction = Interaction::None;
+            });
+            let opened = conn
+                .request(
+                    "session/new",
+                    json!({ "cwd": temp, "mcpServers": [] }),
+                    |_| async { json!({ "action": "decline" }) },
+                )
+                .await;
+            conn.close().await;
+            opened
+                .map(|_| ())
+                .map_err(|(code, message)| antigravity_failure(code, &message, browser, true))
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&temp);
+        result
+    }
+
+    /// `agy acp … --login`: its Google link goes to the setup screen, the pasted code to its
+    /// input; it exits 0 once Google finished.
+    async fn antigravity_code_login(
+        &self,
+        spec: &super::LaunchSpec,
+        temp: &Path,
+        generation: u64,
+    ) -> Result<(), String> {
+        let key = Target::Builtin(ProviderKind::Antigravity).key();
+        let mut cmd = tokio::process::Command::new(&spec.binary);
+        // No display: agy prints the link instead of opening a browser.
+        for k in spec
+            .env_remove
+            .iter()
+            .map(String::as_str)
+            .chain(["DISPLAY", "WAYLAND_DISPLAY"])
+        {
+            cmd.env_remove(k);
+        }
+        cmd.args(&spec.args)
+            .arg("--login")
+            .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .current_dir(temp)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let mut child = cmd
+            .spawn()
+            .map_err(|_| "Could not start Antigravity sign-in.".to_owned())?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or("Could not start Antigravity sign-in.")?;
+        let mut lines = tokio::io::BufReader::new(
+            child
+                .stdout
+                .take()
+                .ok_or("Could not start Antigravity sign-in.")?,
+        )
+        .lines();
+        // The link, with a hint when the runtime is slow to start.
+        let started = std::time::Instant::now();
+        let url = loop {
+            let next = tokio::time::timeout(Duration::from_secs(1), lines.next_line()).await;
+            if !self.still(&key, generation) {
+                return Err("Google sign-in was cancelled.".into());
+            }
+            match next {
+                Err(_) => {
+                    if started.elapsed() >= Duration::from_secs(90) {
+                        self.set_auth(&key, |e| {
+                            e.state.message = Some("Antigravity has not started after 90 seconds. Its runtime may be stuck starting on this machine.".into());
+                        });
+                    }
+                }
+                Ok(Ok(Some(line))) => {
+                    let line = line.trim();
+                    if line.starts_with("https://accounts.google.com/") {
+                        break line.to_owned();
+                    }
+                }
+                Ok(_) => return Err("Antigravity sign-in stopped unexpectedly.".into()),
+            }
+        };
+        let state =
+            google_code_link(&url).ok_or("Antigravity returned an invalid Google sign-in link.")?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.set_auth(&key, |e| {
+            e.code = Some(tx);
+            e.code_state = Some(state);
+            e.state.phase = Phase::Waiting;
+            e.state.message = Some(
+                "Open the Google sign-in link, then paste the code from the Antigravity page here."
+                    .into(),
+            );
+            e.state.interaction = Interaction::Code {
+                url,
+                message: "Code from the Antigravity page".into(),
+            };
+        });
+        // The code, or agy giving up first.
+        let code = tokio::select! {
+            code = rx => code.ok().flatten(),
+            _ = child.wait() => return Err("Antigravity could not finish Google sign-in. Start sign-in again.".into()),
+        };
+        let Some(code) = code else {
+            return Err("Google sign-in was cancelled.".into());
+        };
+        stdin
+            .write_all(format!("{code}\n").as_bytes())
+            .await
+            .map_err(|_| "Antigravity sign-in stopped unexpectedly.".to_owned())?;
+        let _ = stdin.flush().await;
+        let status = child
+            .wait()
+            .await
+            .map_err(|_| "Antigravity sign-in stopped unexpectedly.".to_owned())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Antigravity could not finish Google sign-in. Start sign-in again.".into())
+        }
+    }
+
+    /// The code (or callback page URL) the user pasted for a code sign-in.
+    pub fn submit_sign_in_code(&self, target: &Target, pasted: &str) -> Result<(), OchreError> {
+        let invalid = |m: &str| -> OchreError { CommandError::Invalid(m.into()).into() };
+        let mut flows = self.flows();
+        let e = flows
+            .get_mut(&target.key())
+            .ok_or_else(|| invalid("This sign-in is no longer active in this client."))?;
+        if !e.state.active() {
+            return Err(invalid("This sign-in is no longer active in this client."));
+        }
+        let Some(state) = e.code_state.clone() else {
+            return Err(invalid(
+                "Wait for the Google sign-in link before you send a code.",
+            ));
+        };
+        let Some(tx) = e.code.take() else {
+            return Err(invalid(
+                "The sign-in response was already sent. Wait for Google to finish.",
+            ));
+        };
+        let response = match agy_login_response(pasted, &state) {
+            Ok(r) => r,
+            Err(m) => {
+                e.code = Some(tx);
+                return Err(invalid(&m));
+            }
+        };
+        let _ = tx.send(Some(response));
+        e.state.phase = Phase::Verifying;
+        e.state.message = Some("Waiting for Google to finish sign-in.".into());
+        e.state.interaction = Interaction::None;
+        drop(flows);
+        self.auth_changed(&target.key());
+        Ok(())
+    }
+
+    /// Antigravity's `logout`, in a runtime of its own; sessions sharing the sign-in stop.
+    async fn antigravity_sign_out(&self) -> Result<(), OchreError> {
+        let target = Target::Builtin(ProviderKind::Antigravity);
+        if self.auth_state(&target).active() {
+            self.cancel_sign_in(&target);
+        }
+        self.stop_antigravity_sessions();
+        self.prepare_antigravity();
+        let spec = self.launch_spec_for(ProviderKind::Antigravity, None);
+        let temp =
+            std::env::temp_dir().join(format!("ochre-antigravity-logout-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&temp);
+        let result = tokio::time::timeout(Duration::from_secs(90), async {
+            let mut conn =
+                Conn::spawn_clean(&spec.binary, &spec.args, &spec.env, &spec.env_remove, &temp)
+                    .map_err(|_| "Antigravity sign-out failed. Try again.".to_owned())?;
+            let init = conn
+                .initialize()
+                .await
+                .map_err(|_| "Antigravity sign-out failed. Try again.".to_owned())?;
+            if init["agentCapabilities"]["auth"]["logout"].is_null() {
+                conn.close().await;
+                return Err(
+                    "This Antigravity version does not support sign-out. Update the provider."
+                        .to_owned(),
+                );
+            }
+            let out = conn
+                .request("logout", json!({}), |_| async {
+                    json!({ "action": "decline" })
+                })
+                .await;
+            conn.close().await;
+            out.map(|_| ())
+                .map_err(|_| "Antigravity sign-out failed. Try again.".to_owned())
+        })
+        .await
+        .unwrap_or_else(|_| Err("Antigravity sign-out timed out.".into()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let key = target.key();
+        match result {
+            Ok(()) => {
+                self.set_confirmed(&target, false);
+                self.forget_antigravity_catalog();
+                self.set_auth(&key, |e| {
+                    e.state.signed_in = false;
+                    e.state.phase = Phase::Idle;
+                    e.state.message = Some("Signed out of Google.".into());
+                });
+                self.provider_status(ProviderKind::Antigravity, true).await;
+                Ok(())
+            }
+            Err(m) => {
+                self.set_auth(&key, |e| {
+                    e.state.phase = Phase::Failed;
+                    e.state.message = Some(m.clone());
+                });
+                Err(CommandError::Invalid(m).into())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    #[test]
+    fn google_links_and_pasted_codes() {
+        let link = "https://accounts.google.com/o/oauth2/auth?client_id=x&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=st1";
+        assert_eq!(google_code_link(link).as_deref(), Some("st1"));
+        assert_eq!(
+            google_code_link(&link.replace("antigravity.google", "evil.example")),
+            None
+        );
+        assert_eq!(google_code_link(&format!("{link}&state=two")), None);
+        assert_eq!(
+            agy_login_response(" 4/0Ab-c_d.e~f ", "st1").unwrap(),
+            "4/0Ab-c_d.e~f"
+        );
+        let page = "https://antigravity.google/oauth-callback?code=abc&state=st1";
+        assert_eq!(agy_login_response(page, "st1").unwrap(), page);
+        assert!(
+            agy_login_response(
+                "https://antigravity.google/oauth-callback?code=abc&state=other",
+                "st1"
+            )
+            .is_err()
+        );
+        assert!(agy_login_response("two words", "st1").is_err());
     }
 }

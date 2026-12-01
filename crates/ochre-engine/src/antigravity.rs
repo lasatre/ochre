@@ -1226,7 +1226,7 @@ impl Ochre {
     }
 
     /// Antigravity threads with a live session.
-    fn stop_antigravity_sessions(&self) {
+    pub(crate) fn stop_antigravity_sessions(&self) {
         let users: Vec<ThreadId> = self.read(|s| {
             s.threads
                 .values()

@@ -2,6 +2,7 @@
 
 mod acp_ui;
 mod actions;
+mod antigravity_ui;
 mod app;
 mod attachments;
 mod auth_ui;

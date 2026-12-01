@@ -854,6 +854,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                     .on_change(|state: &mut AppState, _| state.save_settings())
                     .build(kit)
             };
+        let antigravity = kind == ProviderKind::Antigravity;
         let (env_help, env_hint) = match kind {
             ProviderKind::ClaudeCode => (
                 "One KEY=VALUE per line; CLAUDE_CONFIG_DIR picks another Claude account.",
@@ -933,12 +934,21 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                     Some("Turned-off providers cannot start threads."),
                     enabled,
                 ),
-                settings_row(
-                    kit,
-                    "Executable",
-                    Some("Empty finds it on PATH."),
-                    field(binary, "Executable", "On PATH", 0),
-                ),
+                if antigravity {
+                    settings_row(
+                        kit,
+                        "Binary path",
+                        Some("Custom ACP executable. Leave empty to select automatically."),
+                        field(binary, "Binary path", "Automatic", 0),
+                    )
+                } else {
+                    settings_row(
+                        kit,
+                        "Executable",
+                        Some("Empty finds it on PATH."),
+                        field(binary, "Executable", "On PATH", 0),
+                    )
+                },
                 settings_row(
                     kit,
                     "Extra arguments",
@@ -963,6 +973,12 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
             ]
             .into_iter()
             .chain(compaction_row)
+            .chain(
+                antigravity
+                    .then(|| crate::antigravity_ui::rows(state, kit))
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(
                 matches!(
                     kind,
@@ -1006,7 +1022,7 @@ fn menu_select(
 }
 
 /// [`menu_select`] over options known only at run time.
-fn owned_select(
+pub(crate) fn owned_select(
     kit: &Kit,
     key: &'static str,
     label: &'static str,

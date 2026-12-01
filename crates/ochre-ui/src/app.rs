@@ -417,6 +417,12 @@ pub(crate) struct AppState {
     pub(crate) auth_states: std::collections::HashMap<String, ochre_engine::acp_auth::AuthState>,
     pub(crate) auth_method_picks: std::collections::HashMap<String, String>,
     pub(crate) auth_sign_out_confirm: Option<String>,
+    /// Antigravity's runtime installation, its key and project fields, and the remove dialog.
+    pub(crate) antigravity_install: ochre_engine::antigravity::InstallState,
+    pub(crate) antigravity_edits: [TextEdit; 3],
+    pub(crate) antigravity_remove_confirm: bool,
+    /// The code a Google code sign-in waits for.
+    pub(crate) auth_code_edit: TextEdit,
     /// Each added agent's Native sessions row and custom model field.
     pub(crate) acp_sessions: std::collections::HashMap<String, crate::acp_ui::SessionsView>,
     pub(crate) acp_custom_model_edits: std::collections::HashMap<String, TextEdit>,
@@ -606,6 +612,10 @@ impl AppState {
             auth_states: Default::default(),
             auth_method_picks: Default::default(),
             auth_sign_out_confirm: None,
+            antigravity_install: Default::default(),
+            antigravity_edits: Default::default(),
+            antigravity_remove_confirm: false,
+            auth_code_edit: TextEdit::default(),
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
             schedule_editor: None,
@@ -746,7 +756,13 @@ impl AppState {
                     self.acp_added(agent_id, result);
                     changed = true;
                 }
-                Incoming::Update(Update::Antigravity) => changed = true,
+                Incoming::Update(Update::Antigravity) => {
+                    self.antigravity_install = self.ochre.antigravity_install();
+                    if !self.antigravity_install.installing() {
+                        self.check_provider(ProviderKind::Antigravity, false);
+                    }
+                    changed = true;
+                }
                 Incoming::Update(Update::AcpAuth(key)) => {
                     self.refresh_auth(&key);
                     changed = true;
@@ -2507,6 +2523,7 @@ impl AppState {
     pub(crate) fn open_settings(&mut self) {
         self.settings_open = true;
         self.refresh_all_auth();
+        self.refresh_antigravity();
         self.refresh_endpoint();
         self.check_providers(false);
     }
@@ -2515,15 +2532,19 @@ impl AppState {
     pub(crate) fn check_providers(&mut self, refresh: bool) {
         self.check_acp_agents();
         for kind in ProviderKind::SUPPORTED {
-            let (ochre, sender, wake) =
-                (self.ochre.clone(), self.sender.clone(), self.wake.clone());
-            let _operation = self.rt.spawn(async move {
-                let status = ochre.provider_status(kind, refresh).await;
-                if sender.send(Incoming::ProviderStatus(status)).is_ok() {
-                    wake();
-                }
-            });
+            self.check_provider(kind, refresh);
         }
+    }
+
+    /// One provider's status, fetched off the UI thread.
+    pub(crate) fn check_provider(&mut self, kind: ProviderKind, refresh: bool) {
+        let (ochre, sender, wake) = (self.ochre.clone(), self.sender.clone(), self.wake.clone());
+        let _operation = self.rt.spawn(async move {
+            let status = ochre.provider_status(kind, refresh).await;
+            if sender.send(Incoming::ProviderStatus(status)).is_ok() {
+                wake();
+            }
+        });
     }
 
     pub(crate) fn toggle_provider_enabled(&mut self, kind: ProviderKind) {
@@ -3890,7 +3911,7 @@ fn archived_threads(ochre: &Ochre) -> Vec<ThreadSummary> {
         .collect()
 }
 
-fn seeded_edit(value: Option<&str>) -> TextEdit {
+pub(crate) fn seeded_edit(value: Option<&str>) -> TextEdit {
     let mut edit = TextEdit::default();
     edit.replace_text(value.unwrap_or(""));
     edit

@@ -3214,3 +3214,104 @@ async fn antigravity_reads_quota_failures_from_its_log_and_takes_steering() {
         a.texts(&thread)
     );
 }
+
+async fn auth_settled(ochre: &Ochre) -> ochre_engine::acp_auth::AuthState {
+    let target = ochre_engine::acp_auth::Target::Builtin(ProviderKind::Antigravity);
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let s = ochre.auth_state(&target);
+        if !s.active() || std::time::Instant::now() > deadline {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_signs_in_with_a_google_code_a_key_or_enterprise() {
+    use ochre_engine::acp_auth::{Interaction, Phase, Target};
+    let a = Agy::new().await;
+    let target = Target::Builtin(ProviderKind::Antigravity);
+
+    // Google account: agy's link shows with a field for the code its page gives.
+    a.ochre.start_sign_in(target.clone(), None).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    let url = loop {
+        if let Interaction::Code { url, .. } = a.ochre.auth_state(&target).interaction {
+            break url;
+        }
+        assert!(std::time::Instant::now() < deadline, "no sign-in link");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(url.starts_with("https://accounts.google.com/o/oauth2/auth?"));
+    let err = a
+        .ochre
+        .submit_sign_in_code(&target, "not a code")
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Paste the code from the Antigravity page")
+    );
+    a.ochre
+        .submit_sign_in_code(
+            &target,
+            "https://antigravity.google/oauth-callback?code=good-code&state=fakestate",
+        )
+        .unwrap();
+    let s = auth_settled(&a.ochre).await;
+    assert_eq!(s.phase, Phase::Succeeded, "{s:?}");
+    assert_eq!(s.message.as_deref(), Some("Signed in with Google."));
+    assert!(s.signed_in);
+    assert!(
+        !a.ochre
+            .provider_status(ProviderKind::Antigravity, true)
+            .await
+            .needs_sign_in
+    );
+
+    // Sign-out goes through agy's own logout.
+    a.ochre.sign_out(&target).await.unwrap();
+    let s = a.ochre.auth_state(&target);
+    assert!(!s.signed_in);
+    assert_eq!(s.message.as_deref(), Some("Signed out of Google."));
+    let (thread, _) = a.launch("hi", PermissionMode::Supervised, None, &[]).await;
+    assert_eq!(
+        a.last_status(&thread),
+        TurnStatus::Failed {
+            message: ochre_engine::antigravity::SIGN_IN_REQUIRED.into()
+        }
+    );
+
+    // A Gemini API key: none set cannot launch; with one, sign-in checks it.
+    let mut settings = a.ochre.settings();
+    settings.antigravity.auth_method = "gemini-api-key".into();
+    a.ochre.update_settings(settings).unwrap();
+    assert!(a.ochre.start_sign_in(target.clone(), None).is_err());
+    a.ochre.set_antigravity_api_key(Some("k-123")).unwrap();
+    a.ochre.start_sign_in(target.clone(), None).unwrap();
+    let s = auth_settled(&a.ochre).await;
+    assert_eq!(s.phase, Phase::Succeeded, "{s:?}");
+    assert_eq!(s.message.as_deref(), Some("Connected to Antigravity."));
+    let (thread, _) = a.launch("hi", PermissionMode::Supervised, None, &[]).await;
+    assert!(a.last_text(&thread).ends_with("auth=gemini-api-key]"));
+
+    // Gemini Enterprise needs its project; agy's printed link shows for the browser.
+    let mut settings = a.ochre.settings();
+    settings.antigravity.auth_method = "oauth-business".into();
+    a.ochre.update_settings(settings).unwrap();
+    assert!(a.ochre.start_sign_in(target.clone(), None).is_err());
+    let mut settings = a.ochre.settings();
+    settings.antigravity.gcp_project = Some("proj".into());
+    settings.antigravity.gcp_location = Some("us-central1".into());
+    a.ochre.update_settings(settings).unwrap();
+    a.ochre.start_sign_in(target.clone(), None).unwrap();
+    let s = auth_settled(&a.ochre).await;
+    assert_eq!(s.phase, Phase::Succeeded, "{s:?}");
+    let written = std::fs::read_to_string(
+        ochre_engine::antigravity::profile_dir(&a.ochre.config().home)
+            .join("antigravity-acp")
+            .join("settings.json"),
+    )
+    .unwrap();
+    assert!(written.contains("\"oauth-business\"") && written.contains("\"proj\""));
+}

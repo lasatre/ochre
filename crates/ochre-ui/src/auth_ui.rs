@@ -41,19 +41,32 @@ fn provider_label(state: &AppState, target: &Target) -> String {
     }
 }
 
+/// Antigravity's key methods connect rather than sign in (T3's credential wording).
+fn key_method(state: &AppState, target: &Target) -> bool {
+    *target == Target::Builtin(ProviderKind::Antigravity)
+        && !ochre_engine::antigravity::browser_method(&state.settings.antigravity.auth_method)
+}
+
 /// T3's description line for the Account row.
-fn description(s: &AuthState) -> String {
+fn description(s: &AuthState, key: bool) -> String {
     match s.phase {
-        Phase::Starting => s
-            .message
-            .clone()
-            .unwrap_or_else(|| "Starting sign-in…".into()),
+        Phase::Starting => s.message.clone().unwrap_or_else(|| {
+            if key {
+                "Connecting…"
+            } else {
+                "Starting sign-in…"
+            }
+            .into()
+        }),
+        Phase::Verifying if key => "Checking credentials and loading models…".into(),
         Phase::Verifying => "Checking your account…".into(),
         Phase::Waiting => match s.interaction {
             Interaction::Terminal => "Complete sign-in in the terminal below.".into(),
+            Interaction::Code { .. } => "Enter your credentials below.".into(),
             _ => "Finish signing in in your browser.".into(),
         },
         _ if s.signed_in => "Signed in.".into(),
+        _ if key => "Connect on this computer to load models.".into(),
         _ if s.discovering || s.methods.is_none() => "Discovering sign-in methods…".into(),
         _ if s.methods.as_ref().is_some_and(Vec::is_empty) => {
             "No in-app sign-in advertised. Follow the provider's docs to finish setup.".into()
@@ -67,6 +80,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
     let key = target.key();
     let s = state.auth_states.get(&key).cloned().unwrap_or_default();
     let methods = s.methods.clone().unwrap_or_default();
+    let connects = key_method(state, target);
     let mut controls = row().gap(8.0).center_y();
     // The method choice, when there is more than one and nothing runs.
     if methods.len() > 1 && !s.active() {
@@ -140,12 +154,16 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                 .key(format!("auth-cancel-{key}")),
         );
     } else {
-        let label = if s.signed_in {
-            "Change account"
-        } else if matches!(s.phase, Phase::Failed | Phase::Cancelled) {
-            "Retry sign-in"
-        } else {
-            "Sign in"
+        let label = match (
+            s.signed_in,
+            matches!(s.phase, Phase::Failed | Phase::Cancelled),
+            connects,
+        ) {
+            (true, _, _) => "Change account",
+            (_, true, true) => "Retry connection",
+            (_, true, false) => "Retry sign-in",
+            (_, _, true) => "Connect",
+            _ => "Sign in",
         };
         let usable = enabled && !methods.is_empty() && !s.discovering;
         let t = target.clone();
@@ -160,7 +178,9 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
             b = b.opacity(0.5);
         }
         controls = controls.child(b);
-        if s.signed_in && matches!(target, Target::Agent(_)) && s.can_logout {
+        let signs_out = matches!(target, Target::Agent(_))
+            || *target == Target::Builtin(ProviderKind::Antigravity);
+        if s.signed_in && signs_out && s.can_logout {
             let k = key.clone();
             controls = controls.child(
                 Button::new("Sign out")
@@ -185,7 +205,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                 .color(kit.c.text_base),
         )
         .child(
-            text(description(&s))
+            text(description(&s, connects))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted)
                 .wrap(),
@@ -200,9 +220,10 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                 .wrap(),
         );
     }
-    // How the chosen method signs in, in a line.
+    // How the chosen method signs in, in a line (Antigravity's method is its own setting).
     if !s.active()
         && !s.signed_in
+        && *target != Target::Builtin(ProviderKind::Antigravity)
         && let Some(m) = state
             .auth_method_picks
             .get(&key)
@@ -308,6 +329,84 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                     ),
             );
         }
+        Interaction::Code { url, message } => {
+            let (open_url, copy_url) = (url.clone(), url.clone());
+            let submit = target.clone();
+            let submit2 = target.clone();
+            rows.push(
+                col()
+                    .key(format!("auth-code-{key}"))
+                    .w_full()
+                    .px(16.0)
+                    .pb(12.0)
+                    .gap(8.0)
+                    .child(
+                        text(url.clone())
+                            .font(kit.ty.mono)
+                            .color(kit.c.text_base)
+                            .wrap()
+                            .padding(8.0)
+                            .radius(kit.radius.md)
+                            .fill(kit.c.layer_01),
+                    )
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .child(
+                                Button::new("Open browser")
+                                    .control_size(ControlSize::Small)
+                                    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                                        if tx.open_url(&open_url).is_err() {
+                                            state.toast(
+                                                "Could not open the sign-in page. Copy the link and open it in your browser.",
+                                                None,
+                                                true,
+                                                ochre_engine::source_control::Cta::None,
+                                            );
+                                        }
+                                    })
+                                    .build(kit)
+                                    .key(format!("auth-open-{key}")),
+                            )
+                            .child(
+                                Button::new("Copy sign-in link")
+                                    .control_size(ControlSize::Small)
+                                    .variant(ButtonVariant::Outline)
+                                    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                                        tx.copy(copy_url.clone());
+                                    })
+                                    .build(kit)
+                                    .key(format!("auth-copy-{key}")),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(
+                                rune_kit::TextInput::new(&state.auth_code_edit)
+                                    .label(message.clone())
+                                    .placeholder(message.clone())
+                                    .width(Some(280.0))
+                                    .on_edit(|state: &mut AppState| &mut state.auth_code_edit)
+                                    .on_submit(move |state: &mut AppState, _| {
+                                        state.submit_auth_code(&submit)
+                                    })
+                                    .build(kit)
+                                    .key(format!("auth-code-input-{key}")),
+                            )
+                            .child(
+                                Button::new("Connect")
+                                    .control_size(ControlSize::Small)
+                                    .on_press(move |state: &mut AppState| {
+                                        state.submit_auth_code(&submit2)
+                                    })
+                                    .build(kit)
+                                    .key(format!("auth-code-connect-{key}")),
+                            ),
+                    ),
+            );
+        }
         Interaction::None => {}
     }
     rows
@@ -363,6 +462,13 @@ impl AppState {
             return;
         };
         let s = self.ochre.auth_state(&target);
+        // A sign-in that ended changes the provider's status line too.
+        if let Target::Builtin(kind) = &target
+            && !s.active()
+            && self.auth_states.get(key).is_some_and(AuthState::active)
+        {
+            self.check_provider(*kind, false);
+        }
         let id = terminal_id(&target);
         if matches!(s.interaction, Interaction::Terminal) {
             if let Some(t) = self.ochre.auth_terminal(&target) {
@@ -378,6 +484,7 @@ impl AppState {
     pub(crate) fn refresh_all_auth(&mut self) {
         for kind in [
             ProviderKind::ClaudeCode,
+            ProviderKind::Antigravity,
             ProviderKind::Kiro,
             ProviderKind::Grok,
             ProviderKind::Fx,
