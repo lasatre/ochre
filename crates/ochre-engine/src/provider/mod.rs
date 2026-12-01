@@ -175,8 +175,23 @@ pub fn spawn(
 ) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
     match kind {
         ProviderKind::ClaudeCode => Ok(claude::spawn(config, out)),
-        ProviderKind::OpenCode => Ok(acp::spawn(config, vec!["acp".into()], out)),
+        ProviderKind::OpenCode => {
+            let profile = acp_profile(kind, config.permission_mode).unwrap_or_default();
+            Ok(acp::spawn(config, profile, out))
+        }
         ProviderKind::Codex => Err("Codex is not supported yet in Ochre.".into()),
+    }
+}
+
+/// How an ACP agent is launched and set up for a permission mode; `None` for providers that are
+/// not ACP agents.
+pub fn acp_profile(kind: ProviderKind, _mode: PermissionMode) -> Option<acp::Profile> {
+    match kind {
+        ProviderKind::OpenCode => Some(acp::Profile {
+            args: vec!["acp".into()],
+            ..Default::default()
+        }),
+        ProviderKind::ClaudeCode | ProviderKind::Codex => None,
     }
 }
 

@@ -3,7 +3,7 @@
 //! Reasoning column, and a footer for speed, Ultracode and permissions.
 
 use ochre_core::{PermissionMode, ProviderKind};
-use ochre_engine::models::{ModelInfo, ModelOption, catalog};
+use ochre_engine::models::{ModelInfo, ModelOption};
 use rune::{Color, El, Icon, Key, col, el, row, text};
 use rune_kit::{Kit, Placement, TextArea, TextInput, popover};
 
@@ -30,7 +30,7 @@ pub(crate) fn short_name(name: &str) -> &str {
 }
 
 fn current_model(state: &AppState) -> Option<ModelInfo> {
-    let list = catalog(state.picker_provider());
+    let list = state.ochre.models(state.picker_provider());
     match state.picker_model_value() {
         Some(slug) => list.into_iter().find(|m| m.slug == slug),
         None => list.into_iter().find(|m| m.default),
@@ -39,6 +39,28 @@ fn current_model(state: &AppState) -> Option<ModelInfo> {
 
 fn option<'a>(model: &'a Option<ModelInfo>, id: &str) -> Option<&'a ModelOption> {
     model.as_ref()?.options.iter().find(|o| o.id == id)
+}
+
+/// The model's reasoning select: Claude's `effort`, or the select an ACP agent marked as
+/// reasoning (T3's `isReasoningSelect`).
+fn reasoning(model: &Option<ModelInfo>) -> Option<&ModelOption> {
+    model
+        .as_ref()?
+        .options
+        .iter()
+        .find(|o| o.kind == "select" && (o.id == EFFORT || o.role.as_deref() == Some("reasoning")))
+}
+
+/// An ACP agent's other session options, shown as T3's traits menu shows them.
+fn extra_options(model: &Option<ModelInfo>) -> Vec<&ModelOption> {
+    let Some(m) = model.as_ref() else {
+        return vec![];
+    };
+    let reasoning_id = reasoning(model).map(|o| o.id.as_str());
+    m.options
+        .iter()
+        .filter(|o| Some(o.id.as_str()) != reasoning_id && o.id != FAST && o.id != "thinking")
+        .collect()
 }
 
 /// The chosen value of an option, else its default choice.
@@ -92,7 +114,7 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit) -> El {
             .map_or(typed, |m| m.name.clone()),
         (None, None) => kind.label().to_owned(),
     };
-    let effort = option(&model, EFFORT).and_then(|o| {
+    let effort = reasoning(&model).and_then(|o| {
         let id = chosen(state, o)?;
         o.choices
             .iter()
@@ -228,7 +250,7 @@ fn rail(state: &AppState, kit: &Kit) -> El {
 
 fn model_column(state: &AppState, kit: &Kit) -> El {
     let kind = state.picker_tab();
-    let models = catalog(kind);
+    let models = state.ochre.models(kind);
     let query = state.picker_query.text.trim().to_lowercase();
     let search = row()
         .w_full()
@@ -400,20 +422,60 @@ fn kbd(kit: &Kit, keys: &str) -> El {
         .fill(kit.c.text_base.alpha(0.07))
 }
 
-/// The Reasoning column: the model's effort levels, the chosen one checked.
+fn choice_row(
+    kit: &Kit,
+    key: String,
+    label: String,
+    on: bool,
+    option: String,
+    value: String,
+) -> El {
+    row()
+        .key(key)
+        .role("radio")
+        .label(label.clone())
+        .focusable(true)
+        .w_full()
+        .h(34.0)
+        .px(8.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .hover(kit.c.text_base.alpha(0.06))
+        .on_press(move |state: &mut AppState| state.set_model_option(option.clone(), value.clone()))
+        .child(text(label).font(kit.ty.ui_medium).color(kit.c.text_base))
+        .child(el().grow(1.0))
+        .children(on.then(|| rune::icon(&icons::CHECK, 13.0).color(kit.c.text_muted)))
+}
+
+fn column_heading(kit: &Kit, label: String) -> El {
+    row()
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .center_y()
+        .child(text(label).font(kit.ty.ui).color(kit.c.text_muted))
+}
+
+/// The Reasoning column: the model's effort levels, the chosen one checked; then an ACP agent's
+/// other session options (T3's traits menu: a radio group per select, On / Off per toggle).
 fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
     if state.picker_tab() != state.picker_provider() {
         return None;
     }
     let model = current_model(state);
-    let effort = option(&model, EFFORT)?;
-    let value = chosen(state, effort);
+    let effort = reasoning(&model);
+    let extras = extra_options(&model);
+    if effort.is_none() && extras.is_empty() {
+        return None;
+    }
     let mut column = col()
         .w(176.0)
         .h_full()
         .px(6.0)
-        .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
-        .child(
+        .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted);
+    if let Some(effort) = effort {
+        let value = chosen(state, effort);
+        column = column.child(
             row()
                 .w_full()
                 .h(40.0)
@@ -427,38 +489,56 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
                         .color(kit.c.text_faint)
                 })),
         );
-    for choice in effort
-        .choices
-        .iter()
-        .filter(|c| !NOT_LEVELS.contains(&c.id.as_str()))
-    {
-        let on = value.as_deref() == Some(choice.id.as_str());
-        let id = choice.id.clone();
-        column = column.child(
-            row()
-                .key(format!("picker-effort-{}", choice.id))
-                .role("radio")
-                .label(choice.label.clone())
-                .focusable(true)
-                .w_full()
-                .h(34.0)
-                .px(8.0)
-                .center_y()
-                .radius(kit.radius.md)
-                .hover(kit.c.text_base.alpha(0.06))
-                .on_press(move |state: &mut AppState| {
-                    state.set_model_option(EFFORT.into(), id.clone())
-                })
-                .child(
-                    text(choice.label.clone())
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base),
-                )
-                .child(el().grow(1.0))
-                .children(on.then(|| rune::icon(&icons::CHECK, 13.0).color(kit.c.text_muted))),
-        );
+        for choice in effort
+            .choices
+            .iter()
+            .filter(|c| !NOT_LEVELS.contains(&c.id.as_str()))
+        {
+            column = column.child(choice_row(
+                kit,
+                format!("picker-effort-{}", choice.id),
+                choice.label.clone(),
+                value.as_deref() == Some(choice.id.as_str()),
+                effort.id.clone(),
+                choice.id.clone(),
+            ));
+        }
     }
-    Some(column)
+    for o in extras {
+        column = column.child(column_heading(kit, o.label.clone()));
+        if o.kind == "boolean" {
+            let on = state.picker_options.get(&o.id).map(String::as_str) == Some("true");
+            for (label, value) in [("On", true), ("Off", false)] {
+                column = column.child(choice_row(
+                    kit,
+                    format!("picker-option-{}-{value}", o.id),
+                    label.into(),
+                    on == value,
+                    o.id.clone(),
+                    value.to_string(),
+                ));
+            }
+        } else {
+            let value = chosen(state, o);
+            for choice in &o.choices {
+                column = column.child(choice_row(
+                    kit,
+                    format!("picker-option-{}-{}", o.id, choice.id),
+                    choice.label.clone(),
+                    value.as_deref() == Some(choice.id.as_str()),
+                    o.id.clone(),
+                    choice.id.clone(),
+                ));
+            }
+        }
+    }
+    Some(
+        col()
+            .key("picker-options")
+            .h_full()
+            .scroll(rune::ScrollSpec::default())
+            .child(column),
+    )
 }
 
 fn footer(state: &AppState, kit: &Kit) -> El {
@@ -655,7 +735,9 @@ fn permissions_card(state: &AppState, kit: &Kit) -> El {
 /// Ctrl+1..9 while the picker is open: the numbered current models of the shown provider.
 pub(crate) fn numbered_model(state: &AppState, n: usize) -> Option<(ProviderKind, String)> {
     let kind = state.picker_tab();
-    catalog(kind)
+    state
+        .ochre
+        .models(kind)
         .into_iter()
         .filter(|m| m.current)
         .nth(n.checked_sub(1)?)

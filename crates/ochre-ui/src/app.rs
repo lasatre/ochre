@@ -2887,7 +2887,7 @@ impl AppState {
         self.picker_model
             .replace_text(slug.as_deref().unwrap_or(""));
         let offered: Vec<String> =
-            crate::view::model_options_for(self.picker_provider(), slug.as_deref())
+            crate::view::model_options_for(&self.ochre, self.picker_provider(), slug.as_deref())
                 .into_iter()
                 .map(|o| o.id)
                 .collect();

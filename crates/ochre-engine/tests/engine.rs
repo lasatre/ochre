@@ -2231,3 +2231,81 @@ async fn a_watched_pull_request_wakes_its_thread_and_ends_on_merge() {
     assert_eq!(again.state.as_deref(), Some("merged"));
     assert!(!again.watching);
 }
+
+#[tokio::test]
+async fn acp_sessions_get_the_threads_model_reasoning_and_mode() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-acp"))),
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let project = ochre
+        .create_project("", repo.path().to_str().unwrap())
+        .await
+        .unwrap();
+    // The picker's catalog comes from a probe session.
+    let _ = ochre.models(ProviderKind::OpenCode);
+    let mut models = vec![];
+    for _ in 0..200 {
+        models = ochre.models(ProviderKind::OpenCode);
+        if !models.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let names: Vec<_> = models
+        .iter()
+        .map(|m| (m.slug.as_str(), m.default))
+        .collect();
+    assert_eq!(names, [("small", true), ("big", false)]);
+    let roles: Vec<_> = models[0]
+        .options
+        .iter()
+        .map(|o| (o.id.as_str(), o.role.as_deref()))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("effort", Some("reasoning")),
+            ("_t3/session-mode", Some("mode"))
+        ]
+    );
+
+    let (thread, _) = ochre
+        .launch_thread(LaunchThread {
+            project_id: project,
+            title: String::new(),
+            provider: ProviderKind::OpenCode,
+            model: Some("big".into()),
+            model_options: [
+                ("effort".to_owned(), "high".to_owned()),
+                ("_t3/session-mode".to_owned(), "auto".to_owned()),
+            ]
+            .into(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("hi".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    ochre.wait(&thread, WAIT).await.unwrap();
+    let said = ochre.read(|s| {
+        s.items_of(&thread)
+            .filter_map(|i| match &i.kind {
+                ItemKind::AssistantText { text } => Some(text.clone()),
+                _ => None,
+            })
+            .last()
+    });
+    assert_eq!(
+        said.as_deref(),
+        Some("echo: hi [model=big effort=high mode=auto args=acp]")
+    );
+}

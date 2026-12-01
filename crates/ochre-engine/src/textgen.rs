@@ -493,12 +493,13 @@ pub async fn probe_catalog(
 /// in its `model` config option. No prompt is sent, so no model runs.
 pub async fn probe_acp_models(
     binary: &Path,
+    args: &[String],
     env: &[(String, String)],
     cwd: &Path,
-) -> Option<Vec<crate::models::ModelName>> {
+) -> Option<crate::models::AcpCatalog> {
     use tokio::io::AsyncBufReadExt;
     let mut cmd = tokio::process::Command::new(binary);
-    cmd.arg("acp")
+    cmd.args(args)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -534,21 +535,9 @@ pub async fn probe_acp_models(
                 }
             }
         }
-        let options = result["configOptions"].as_array()?;
-        let model = options.iter().find(|o| o["id"] == "model")?;
-        Some(
-            model["options"]
-                .as_array()?
-                .iter()
-                .filter_map(|o| {
-                    let slug = o["value"].as_str()?;
-                    Some(crate::models::ModelName::opencode(
-                        slug,
-                        o["name"].as_str().unwrap_or(slug),
-                    ))
-                })
-                .collect(),
-        )
+        result
+            .is_object()
+            .then(|| crate::models::acp_catalog(&result))
     };
     tokio::time::timeout(TIMEOUT, run).await.ok().flatten()
 }

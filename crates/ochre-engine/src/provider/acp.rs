@@ -2,10 +2,12 @@
 //! (`opencode acp`). Strict ACP v1 only: no agent-specific branches (docs/internals/03_providers.md).
 //! If an agent deviates from the spec, capabilities degrade; nothing here detects agent names.
 //!
-//! ACP v1 has no way to choose a model at session creation, so `SessionConfig::model` is ignored;
-//! the model comes from the agent's own configuration. ACP also has no permission modes: every
-//! tool call may turn into a `session/request_permission`, which is exactly Supervised, the only
-//! mode `CAPABILITIES` offers. `resume` is honest because OpenCode advertises `loadSession`
+//! The model, the agent's other session options and its session mode are set once the session is
+//! open, through `session/set_config_option` (or `session/set_model` / `session/set_mode` for
+//! agents that only advertise `models` / `modes`), as T3's `AcpSessionRuntime` does; prompts wait
+//! until the agent answered. What differs per agent (launch arguments, `_meta`, the mode a
+//! permission mode maps to, the auth method) comes in a [`Profile`] from outside the adapter.
+//! `resume` is honest because OpenCode advertises `loadSession`
 //! (see fixtures/acp-opencode-turn.jsonl); at runtime the stored id is only reused through
 //! `session/load` when the agent advertises that capability, otherwise a fresh session starts.
 //! `rollback` stays false: v1's `session/load` cannot rewind to a message, so
@@ -41,11 +43,30 @@ pub enum Action {
     Write(Value),
 }
 
+/// What one ACP agent needs beyond the protocol: how it is launched and set up (T3's per-driver
+/// `acpSupport.ts`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Profile {
+    pub args: Vec<String>,
+    /// `_meta` on `initialize`.
+    pub initialize_meta: Option<Value>,
+    /// `_meta` on `session/new` and `session/load`.
+    pub session_meta: Option<Value>,
+    /// The session mode the thread's permission mode maps to, when the agent offers it.
+    pub mode: Option<String>,
+    /// Config options set when a session opens (id, value), e.g. Kiro's `autopilot`.
+    pub config: Vec<(String, Value)>,
+    /// The auth method to `authenticate` with before the session, when the agent offers it.
+    pub auth_method: Option<String>,
+}
+
 /// A client request whose response is still outstanding.
 #[derive(Clone, Debug, PartialEq)]
 enum Pending {
     Initialize,
+    Authenticate,
     NewSession,
+    Configure(&'static str),
     Prompt(TurnId),
 }
 
@@ -100,6 +121,14 @@ pub struct Translator {
     permissions: HashMap<String, PermissionOptions>,
     /// Set when the connection cannot carry sessions; the run loop fails every open turn with it.
     fatal: Option<String>,
+    pub profile: Profile,
+    model: Option<String>,
+    model_options: std::collections::BTreeMap<String, String>,
+    /// The `session/new` answer's MCP list, kept for after `authenticate`.
+    mcp: Vec<Value>,
+    /// An open session whose options are still being set; prompts wait for it.
+    opening: Option<String>,
+    configuring: usize,
 }
 
 impl Translator {
@@ -121,6 +150,12 @@ impl Translator {
             tools: HashMap::new(),
             permissions: HashMap::new(),
             fatal: None,
+            profile: Profile::default(),
+            model: config.model.clone(),
+            model_options: config.model_options.clone(),
+            mcp: vec![],
+            opening: None,
+            configuring: 0,
         }
     }
 
@@ -128,7 +163,7 @@ impl Translator {
     /// client capabilities are advertised, so those client methods answer -32601.
     pub fn begin(&mut self) -> Value {
         let id = self.register(Pending::Initialize);
-        json!({
+        let mut v = json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": "initialize",
@@ -137,7 +172,11 @@ impl Translator {
                 "clientCapabilities": {},
                 "clientInfo": { "name": "ochre", "version": env!("CARGO_PKG_VERSION") },
             },
-        })
+        });
+        if let Some(meta) = &self.profile.initialize_meta {
+            v["params"]["_meta"] = meta.clone();
+        }
+        v
     }
 
     /// Forget everything a dead process knew; the next process starts at `initialize` again.
@@ -149,6 +188,9 @@ impl Translator {
         self.permissions.clear();
         self.fatal = None;
         self.instructed = false;
+        self.mcp.clear();
+        self.opening = None;
+        self.configuring = 0;
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -534,23 +576,42 @@ impl Translator {
                         mcp.push(json!({ "name": name, "command": exe.display().to_string(), "args": ["mcp"], "env": env }));
                     }
                 }
-                let request_id = self.register(Pending::NewSession);
-                let (method, params) = if self.load_session
-                    && let Some(session) = self.resume.clone()
-                {
-                    (
-                        "session/load",
-                        json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": mcp }),
-                    )
+                self.mcp = mcp;
+                // An agent that offers the profile's auth method signs in with it first.
+                let offered = self.profile.auth_method.as_ref().filter(|m| {
+                    v["result"]["authMethods"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|a| a["id"].as_str() == Some(m.as_str()))
+                });
+                if let Some(method) = offered.cloned() {
+                    let request_id = self.register(Pending::Authenticate);
+                    out.push(Action::Write(json!({
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "method": "authenticate",
+                        "params": { "methodId": method },
+                    })));
                 } else {
-                    ("session/new", json!({ "cwd": self.cwd, "mcpServers": mcp }))
-                };
-                out.push(Action::Write(json!({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "method": method,
-                    "params": params,
-                })));
+                    out.push(Action::Write(self.open_session()));
+                }
+            }
+            Pending::Authenticate => {
+                if let Some(message) = v["error"]["message"].as_str() {
+                    self.fatal = Some(format!("The agent could not sign in: {message}"));
+                    return out;
+                }
+                out.push(Action::Write(self.open_session()));
+            }
+            Pending::Configure(what) => {
+                if let Some(message) = v["error"]["message"].as_str() {
+                    tracing::warn!(what, message, "acp: the agent refused a session setting");
+                }
+                self.configuring = self.configuring.saturating_sub(1);
+                if self.configuring == 0 {
+                    self.session_id = self.opening.take();
+                }
             }
             Pending::NewSession => {
                 if let Some(message) = v["error"]["message"].as_str() {
@@ -564,8 +625,15 @@ impl Translator {
                     .or_else(|| self.resume.clone());
                 match session_id {
                     Some(session_id) => {
-                        self.session_id = Some(session_id.clone());
-                        out.push(Action::Out(SessionOutput::SessionId(session_id)));
+                        out.push(Action::Out(SessionOutput::SessionId(session_id.clone())));
+                        let writes = self.configure(&session_id, &v["result"]);
+                        if writes.is_empty() {
+                            self.session_id = Some(session_id);
+                        } else {
+                            self.opening = Some(session_id);
+                            self.configuring = writes.len();
+                            out.extend(writes.into_iter().map(Action::Write));
+                        }
                     }
                     None => self.fatal = Some("The agent did not return a session id.".into()),
                 }
@@ -573,6 +641,169 @@ impl Translator {
             Pending::Prompt(turn_id) => self.end_turn(&turn_id, v, now, &mut out),
         }
         out
+    }
+
+    /// `session/new`, or `session/load` for a stored session the agent can load.
+    fn open_session(&mut self) -> Value {
+        let request_id = self.register(Pending::NewSession);
+        let mcp = std::mem::take(&mut self.mcp);
+        let (method, mut params) = if self.load_session
+            && let Some(session) = self.resume.clone()
+        {
+            (
+                "session/load",
+                json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": mcp }),
+            )
+        } else {
+            ("session/new", json!({ "cwd": self.cwd, "mcpServers": mcp }))
+        };
+        if let Some(meta) = &self.profile.session_meta {
+            params["_meta"] = meta.clone();
+        }
+        json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": params,
+        })
+    }
+
+    /// The writes that give a just-opened session the thread's model, its options and the mode:
+    /// only values the agent offers and does not already have.
+    fn configure(&mut self, session_id: &str, result: &Value) -> Vec<Value> {
+        use crate::models::{
+            ACP_EMPTY_OPTION_VALUE, ACP_SESSION_MODE_OPTION_ID, acp_choices, acp_model_option,
+        };
+        let config = &result["configOptions"];
+        let mut sets: Vec<(&'static str, &'static str, Value)> = vec![];
+        let set_option = |id: &str, value: Value| {
+            let mut params = json!({ "sessionId": session_id, "configId": id, "value": value });
+            if value.is_boolean() {
+                params["type"] = json!("boolean");
+            }
+            params
+        };
+        let find = |id: &str| {
+            config
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|o| o["id"].as_str() == Some(id))
+        };
+        // The fixed settings first, so the user's own choices win.
+        for (id, value) in &self.profile.config {
+            if let Some(o) = find(id)
+                && o["currentValue"] != *value
+            {
+                sets.push((
+                    "session/set_config_option",
+                    "option",
+                    set_option(id, value.clone()),
+                ));
+            }
+        }
+        if let Some(model) = self.model.clone() {
+            if let Some(o) = acp_model_option(config) {
+                let offered = acp_choices(o).iter().any(|(v, _)| *v == model);
+                if offered && o["currentValue"].as_str() != Some(model.as_str()) {
+                    let id = o["id"].as_str().unwrap_or("model").trim().to_owned();
+                    sets.push((
+                        "session/set_config_option",
+                        "model",
+                        set_option(&id, json!(model)),
+                    ));
+                } else if !offered {
+                    tracing::warn!(%model, "acp: the agent does not offer the thread's model");
+                }
+            } else if let Some(models) = result["models"]["availableModels"].as_array()
+                && models
+                    .iter()
+                    .any(|m| m["modelId"].as_str() == Some(model.as_str()))
+                && result["models"]["currentModelId"].as_str() != Some(model.as_str())
+            {
+                sets.push((
+                    "session/set_model",
+                    "model",
+                    json!({ "sessionId": session_id, "modelId": model }),
+                ));
+            }
+        }
+        let mut mode = self.profile.mode.clone();
+        for (id, value) in &self.model_options {
+            if id == ACP_SESSION_MODE_OPTION_ID {
+                mode = Some(value.clone());
+                continue;
+            }
+            let Some(o) = find(id).filter(|o| o["category"] != "model") else {
+                continue;
+            };
+            if o["type"] == "boolean" {
+                let want = value == "true";
+                if o["currentValue"].as_bool() != Some(want) {
+                    sets.push((
+                        "session/set_config_option",
+                        "option",
+                        set_option(id, json!(want)),
+                    ));
+                }
+                continue;
+            }
+            let value = if value == ACP_EMPTY_OPTION_VALUE {
+                ""
+            } else {
+                value.as_str()
+            };
+            if o["category"] == "mode" {
+                mode = Some(value.to_owned());
+                continue;
+            }
+            if acp_choices(o).iter().any(|(v, _)| v == value)
+                && o["currentValue"].as_str() != Some(value)
+            {
+                sets.push((
+                    "session/set_config_option",
+                    "option",
+                    set_option(id, json!(value)),
+                ));
+            }
+        }
+        // The mode: the mode config option, else ACP v1's `session/set_mode`.
+        if let Some(mode) = mode {
+            let mode_option = config
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|o| o["category"] == "mode" && o["type"] == "select");
+            if let Some(o) = mode_option {
+                if acp_choices(o).iter().any(|(v, _)| *v == mode)
+                    && o["currentValue"].as_str() != Some(mode.as_str())
+                {
+                    let id = o["id"].as_str().unwrap_or("mode").to_owned();
+                    sets.push((
+                        "session/set_config_option",
+                        "mode",
+                        set_option(&id, json!(mode)),
+                    ));
+                }
+            } else if let Some(modes) = result["modes"]["availableModes"].as_array()
+                && modes
+                    .iter()
+                    .any(|m| m["id"].as_str() == Some(mode.as_str()))
+                && result["modes"]["currentModeId"].as_str() != Some(mode.as_str())
+            {
+                sets.push((
+                    "session/set_mode",
+                    "mode",
+                    json!({ "sessionId": session_id, "modeId": mode }),
+                ));
+            }
+        }
+        sets.into_iter()
+            .map(|(method, what, params)| {
+                let id = self.register(Pending::Configure(what));
+                json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+            })
+            .collect()
     }
 
     /// The `session/prompt` response ends the turn; the stop reason chooses the outcome.
@@ -648,11 +879,11 @@ fn content_text(content: &Value) -> String {
 
 pub fn spawn(
     config: SessionConfig,
-    args: Vec<String>,
+    profile: Profile,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) -> mpsc::UnboundedSender<SessionInput> {
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(run(config, args, rx, out));
+    tokio::spawn(run(config, profile, rx, out));
     tx
 }
 
@@ -714,7 +945,7 @@ async fn write(stdin: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
 
 async fn run(
     config: SessionConfig,
-    args: Vec<String>,
+    profile: Profile,
     mut rx: mpsc::UnboundedReceiver<SessionInput>,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) {
@@ -724,6 +955,8 @@ async fn run(
     };
     let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
     let mut tr = Translator::new(&config);
+    let args = profile.args.clone();
+    tr.profile = profile;
     let mut proc: Option<Proc> = None;
     let fail_all =
         |queue: &mut VecDeque<(TurnId, String)>, tr: &mut Translator, message: String| {
@@ -1130,6 +1363,120 @@ mod tests {
         assert!(
             writes.is_empty(),
             "every recorded client line was reproduced"
+        );
+    }
+
+    #[test]
+    fn sessions_get_the_model_options_and_mode_before_the_first_prompt() {
+        let mut c = config(None);
+        c.model = Some("big".into());
+        c.model_options = [("effort".to_owned(), "high".to_owned())].into();
+        let mut tr = Translator::new(&c);
+        tr.profile = Profile {
+            args: vec!["acp".into()],
+            mode: Some("auto".into()),
+            auth_method: Some("cached_token".into()),
+            session_meta: Some(json!({ "fx": { "profileMcpServers": true } })),
+            config: vec![("autopilot".into(), json!("on"))],
+            ..Default::default()
+        };
+        tr.begin();
+        let init = json!({ "jsonrpc": "2.0", "id": 1, "result": {
+            "protocolVersion": 1, "agentCapabilities": {},
+            "authMethods": [{ "id": "cached_token", "name": "Cached" }] } });
+        let actions = tr.on_line(&init.to_string(), 1);
+        let [Action::Write(auth)] = &actions[..] else {
+            panic!("no authenticate")
+        };
+        assert_eq!(auth["method"], "authenticate");
+        assert_eq!(auth["params"]["methodId"], "cached_token");
+        let actions = tr.on_line(
+            &json!({ "jsonrpc": "2.0", "id": 2, "result": {} }).to_string(),
+            1,
+        );
+        let [Action::Write(new)] = &actions[..] else {
+            panic!("no session/new")
+        };
+        assert_eq!(new["method"], "session/new");
+        assert_eq!(new["params"]["_meta"]["fx"]["profileMcpServers"], true);
+        let opened = json!({ "jsonrpc": "2.0", "id": 3, "result": {
+            "sessionId": "s1",
+            "configOptions": [
+                { "id": "model", "name": "Model", "category": "model", "type": "select",
+                  "currentValue": "small",
+                  "options": [{ "value": "small", "name": "Small" }, { "value": "big", "name": "Big" }] },
+                { "id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+                  "currentValue": "low",
+                  "options": [{ "group": "g", "name": "G", "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }] }] },
+                { "id": "autopilot", "name": "Autopilot", "type": "select", "currentValue": "off",
+                  "options": [{ "value": "off", "name": "Off" }, { "value": "on", "name": "On" }] }
+            ],
+            "modes": { "currentModeId": "ask", "availableModes": [{ "id": "ask", "name": "Ask" }, { "id": "auto", "name": "Auto" }] }
+        } });
+        let actions = tr.on_line(&opened.to_string(), 1);
+        let writes: Vec<&Value> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Write(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        let calls: Vec<(String, String)> = writes
+            .iter()
+            .map(|w| {
+                (
+                    w["method"].as_str().unwrap().to_owned(),
+                    w["params"]["configId"]
+                        .as_str()
+                        .or(w["params"]["modeId"].as_str())
+                        .unwrap()
+                        .to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (
+                    "session/set_config_option".to_owned(),
+                    "autopilot".to_owned()
+                ),
+                ("session/set_config_option".to_owned(), "model".to_owned()),
+                ("session/set_config_option".to_owned(), "effort".to_owned()),
+                ("session/set_mode".to_owned(), "auto".to_owned()),
+            ]
+        );
+        assert_eq!(writes[1]["params"]["value"], "big");
+        // Prompts wait until every setting is answered, even a refused one.
+        assert!(tr.prompt(TurnId::new(), "hi").is_none());
+        for (i, w) in writes.iter().enumerate() {
+            let reply = if i == 0 {
+                json!({ "jsonrpc": "2.0", "id": w["id"], "error": { "code": -32602, "message": "no" } })
+            } else {
+                json!({ "jsonrpc": "2.0", "id": w["id"], "result": {} })
+            };
+            tr.on_line(&reply.to_string(), 1);
+        }
+        assert_eq!(
+            tr.prompt(TurnId::new(), "hi").unwrap()["params"]["sessionId"],
+            "s1"
+        );
+
+        let catalog = crate::models::acp_catalog(&opened["result"]);
+        assert_eq!(catalog.models.len(), 2);
+        assert_eq!(catalog.current_model.as_deref(), Some("small"));
+        let ids: Vec<(&str, Option<&str>)> = catalog
+            .options
+            .iter()
+            .map(|o| (o.id.as_str(), o.role.as_deref()))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("effort", Some("reasoning")),
+                ("autopilot", None),
+                ("_t3/session-mode", Some("mode"))
+            ]
         );
     }
 

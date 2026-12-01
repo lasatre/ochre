@@ -311,8 +311,9 @@ struct Inner {
     catalog: Mutex<Option<provider::Catalog>>,
     catalog_probing: std::sync::atomic::AtomicBool,
     /// OpenCode's model display names, once probed.
-    model_names: Mutex<Option<std::sync::Arc<Vec<crate::models::ModelName>>>>,
-    model_names_probing: std::sync::atomic::AtomicBool,
+    /// What each ACP agent's `session/new` offered: its models and session options.
+    acp_catalogs: Mutex<HashMap<ProviderKind, std::sync::Arc<crate::models::AcpCatalog>>>,
+    acp_probing: Mutex<std::collections::HashSet<ProviderKind>>,
     /// The runtime the engine was opened on, for work started from a UI thread.
     runtime: tokio::runtime::Handle,
     /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
@@ -369,8 +370,8 @@ impl Ochre {
                 outputs,
                 catalog: Mutex::new(None),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
-                model_names: Mutex::new(None),
-                model_names_probing: std::sync::atomic::AtomicBool::new(false),
+                acp_catalogs: Mutex::new(HashMap::new()),
+                acp_probing: Mutex::new(std::collections::HashSet::new()),
                 runtime: tokio::runtime::Handle::current(),
                 cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
                 cleanup_running: tokio::sync::Mutex::new(()),
@@ -1446,10 +1447,80 @@ impl Ochre {
         known
     }
 
-    /// A provider's model display names: Claude's from its catalog, OpenCode's from a probe of
-    /// its ACP server (the first call starts it; until it answers, the list is empty).
+    /// What an ACP agent's sessions offer, from a probe `session/new` (the first call starts it;
+    /// until it answers there is none). `None` for providers that are not ACP agents.
+    pub fn acp_catalog(
+        &self,
+        kind: ProviderKind,
+    ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
+        let profile = provider::acp_profile(kind, PermissionMode::Supervised)?;
+        let known = self
+            .inner
+            .acp_catalogs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&kind)
+            .cloned();
+        if known.is_none()
+            && self
+                .inner
+                .acp_probing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(kind)
+        {
+            let ochre = self.clone();
+            self.inner.runtime.spawn(async move {
+                let spec = ochre.launch_spec(kind);
+                let cwd = ochre.config().home.clone();
+                let mut args = profile.args.clone();
+                args.extend(spec.args.iter().cloned());
+                let catalog =
+                    crate::textgen::probe_acp_models(&spec.binary, &args, &spec.env, &cwd).await;
+                ochre
+                    .inner
+                    .acp_probing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&kind);
+                if let Some(catalog) = catalog {
+                    ochre
+                        .inner
+                        .acp_catalogs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(kind, std::sync::Arc::new(catalog));
+                    let _ = ochre.inner.updates.send(Update::Catalog);
+                }
+            });
+        }
+        known
+    }
+
+    /// The models a provider offers with their options: Claude's bundled catalog, an ACP
+    /// agent's probed one (every model with the session's options; the agent's current one is
+    /// the default).
+    pub fn models(&self, kind: ProviderKind) -> Vec<crate::models::ModelInfo> {
+        let Some(catalog) = self.acp_catalog(kind) else {
+            return crate::models::catalog(kind);
+        };
+        catalog
+            .models
+            .iter()
+            .map(|(slug, name)| crate::models::ModelInfo {
+                name: crate::models::display_name(kind, slug, name).name,
+                slug: slug.clone(),
+                current: true,
+                default: catalog.current_model.as_deref() == Some(slug.as_str()),
+                options: catalog.options.clone(),
+            })
+            .collect()
+    }
+
+    /// A provider's model display names: Claude's from its catalog, an ACP agent's from its
+    /// probe (empty until it answers).
     pub fn model_names(&self, kind: ProviderKind) -> std::sync::Arc<Vec<crate::models::ModelName>> {
-        if kind != ProviderKind::OpenCode {
+        let Some(catalog) = self.acp_catalog(kind) else {
             return std::sync::Arc::new(
                 crate::models::catalog(kind)
                     .into_iter()
@@ -1460,36 +1531,14 @@ impl Ochre {
                     })
                     .collect(),
             );
-        }
-        let known = self
-            .inner
-            .model_names
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if known.is_none()
-            && !self
-                .inner
-                .model_names_probing
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            let ochre = self.clone();
-            self.inner.runtime.spawn(async move {
-                let spec = ochre.launch_spec(ProviderKind::OpenCode);
-                let cwd = ochre.config().home.clone();
-                if let Some(names) =
-                    crate::textgen::probe_acp_models(&spec.binary, &spec.env, &cwd).await
-                {
-                    *ochre
-                        .inner
-                        .model_names
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(names));
-                    let _ = ochre.inner.updates.send(Update::Catalog);
-                }
-            });
-        }
-        known.unwrap_or_default()
+        };
+        std::sync::Arc::new(
+            catalog
+                .models
+                .iter()
+                .map(|(slug, name)| crate::models::display_name(kind, slug, name))
+                .collect(),
+        )
     }
 
     /// T3's `/clear`: the thread's next message starts a fresh provider session; earlier
@@ -2346,6 +2395,13 @@ impl Ochre {
                 .get(&kind)
         {
             return s.clone();
+        }
+        if refresh {
+            self.inner
+                .acp_catalogs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&kind);
         }
         let spec = self.launch_spec(kind);
         let mut status = ProviderStatus {

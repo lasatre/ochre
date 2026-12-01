@@ -704,13 +704,16 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     let model_name = e.model.clone().map_or_else(
         || "Default model".to_owned(),
         |slug| {
-            ochre_engine::models::catalog(e.provider)
+            state
+                .ochre
+                .models(e.provider)
                 .into_iter()
                 .find(|m| m.slug == slug)
                 .map_or(slug, |m| m.name)
         },
     );
     let provider = e.provider;
+    let ochre = state.ochre.clone();
     let model_picker = row()
         .key("schedule-model")
         .role("button")
@@ -726,10 +729,7 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             let mut items: Vec<(String, String)> = vec![("default".into(), "Default model".into())];
             for kind in ProviderKind::SUPPORTED {
-                for m in ochre_engine::models::catalog(kind)
-                    .into_iter()
-                    .filter(|m| m.current)
-                {
+                for m in ochre.models(kind).into_iter().filter(|m| m.current) {
                     items.push((
                         format!(
                             "{}|{}",
