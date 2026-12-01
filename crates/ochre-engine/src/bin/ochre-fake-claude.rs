@@ -203,6 +203,40 @@ impl Fake {
             self.tool_round("mcp__ochre__delegate_task", input, &out, false);
             self.text("delegated it");
             self.result(None);
+        } else if prompt.trim() == "subagent" {
+            // Claude Code's own subagent: the Agent call, task_started, the subagent's messages
+            // (tagged with the call), task_notification, then the call's result.
+            let call = uuid();
+            let input = json!({ "description": "Look around", "prompt": "Find the config file" });
+            self.assistant(
+                json!({ "type": "tool_use", "id": call, "name": "Agent", "input": input }),
+            );
+            emit(
+                &json!({ "type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": call,
+                "description": "Look around", "prompt": "Find the config file" }),
+            );
+            let read = uuid();
+            emit(
+                &json!({ "type": "assistant", "parent_tool_use_id": call, "message": { "role": "assistant", "content": [
+                { "type": "text", "text": "Looking for it" },
+                { "type": "tool_use", "id": read, "name": "Read", "input": { "file_path": "config.toml" } }
+            ] } }),
+            );
+            emit(
+                &json!({ "type": "user", "parent_tool_use_id": call, "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": read, "content": "key = 1" }
+            ] } }),
+            );
+            emit(
+                &json!({ "type": "system", "subtype": "task_notification", "task_id": "t1", "status": "completed", "summary": "Found config.toml" }),
+            );
+            emit(
+                &json!({ "type": "user", "parent_tool_use_id": null, "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": call, "content": "Found config.toml" }
+            ] } }),
+            );
+            self.text("the subagent found it");
+            self.result(None);
         } else if prompt.trim() == "ask-secret" {
             // Calls Ochre's own `request_secret` as a real agent would, then says the answer.
             let answer = ask_secret().unwrap_or_else(|e| format!("no answer: {e}"));

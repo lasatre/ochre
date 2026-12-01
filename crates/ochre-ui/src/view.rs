@@ -470,7 +470,10 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
     }
     if state.selected.is_some() || state.draft_project.is_some() {
         main = main
-            .child(composer(state, kit))
+            .child(match provider_subagent_bar(state, kit) {
+                Some(bar) => col().w_full().items_center().px(24.0).pb(16.0).child(bar),
+                None => composer(state, kit),
+            })
             .on_drop_files(|state: &mut AppState, paths: &[std::path::PathBuf], _| {
                 state.drop_hover = false;
                 state.attach_paths(paths.to_vec());
@@ -701,12 +704,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     }
 
     let mode = state.settings.tool_calls;
-    let parent = thread
-        .summary
-        .thread
-        .delegated_from
-        .as_ref()
-        .map(|d| d.parent_thread_id.clone());
+    let parent = crate::sidebar::parent_of(&thread.summary.thread);
     let mut by_turn: BTreeMap<TurnId, Vec<TimelineEntry>> = BTreeMap::new();
     let mut streaming = Vec::new();
     for entry in entries.into_values() {
@@ -1379,6 +1377,108 @@ fn render_parent_link(parent: &ThreadId, state: &AppState, kit: &Kit) -> El {
         .child(el().h(1.0).grow(1.0).fill(kit.c.border_base))
 }
 
+/// The thread Claude's own subagent of this `Agent` call works in.
+fn provider_child(item: &Item, state: &AppState) -> Option<ThreadId> {
+    let ItemKind::ToolCall { call_id, .. } = &item.kind else {
+        return None;
+    };
+    state.ochre.read(|s| {
+        s.threads
+            .values()
+            .find(|t| {
+                t.provider_subagent.as_ref().is_some_and(|p| {
+                    p.parent_thread_id == item.thread_id && &p.tool_use_id == call_id
+                })
+            })
+            .map(|t| t.id.clone())
+    })
+}
+
+/// T3's `ProviderSubagentBar`, in place of the composer: a provider's own subagent runs on its
+/// own and takes no messages.
+fn provider_subagent_bar(state: &AppState, kit: &Kit) -> Option<El> {
+    let thread = &state.thread.as_ref()?.summary.thread;
+    let parent = thread.provider_subagent.as_ref()?.parent_thread_id.clone();
+    let (icon, tint) = crate::model_picker::provider_icon(thread.provider);
+    // Named as the model picker names it; no model is the provider's default one.
+    let catalog = ochre_engine::models::catalog(thread.provider);
+    let model = match &thread.model {
+        Some(slug) => catalog
+            .iter()
+            .find(|m| &m.slug == slug)
+            .map_or_else(|| slug.clone(), |m| m.name.clone()),
+        None => catalog
+            .iter()
+            .find(|m| m.default)
+            .map_or_else(|| thread.provider.label().to_owned(), |m| m.name.clone()),
+    };
+    let model = crate::model_picker::short_name(&model).to_owned();
+    let effort = thread.model_options.get("effort").cloned();
+    // T3's status: "Working 12s" while live, "Completed in 3s", else the bare outcome.
+    let now = now_millis();
+    let status = state
+        .ochre
+        .read(|s| {
+            let turn = s.turns_of(&thread.id).last()?;
+            let started = turn.started_at.unwrap_or(turn.created_at);
+            let elapsed = |end: Millis| {
+                format_duration(end.saturating_sub(started).max(1_000) / 1_000 * 1_000)
+            };
+            Some(match &turn.status {
+                ochre_core::TurnStatus::Queued | ochre_core::TurnStatus::Running => {
+                    format!("Working {}", elapsed(now))
+                }
+                ochre_core::TurnStatus::Completed => {
+                    format!("Completed in {}", elapsed(turn.ended_at.unwrap_or(now)))
+                }
+                ochre_core::TurnStatus::Interrupted => "Interrupted".into(),
+                ochre_core::TurnStatus::Failed { .. } => "Failed".into(),
+            })
+        })
+        .unwrap_or_else(|| "Starting".into());
+    Some(
+        row()
+            .key("provider-subagent-bar")
+            .w_full()
+            .max_w(chat_width(state))
+            .h(44.0)
+            .px(14.0)
+            .gap(8.0)
+            .center_y()
+            .radius(kit.radius.lg)
+            .border(1.0, kit.c.border_base)
+            .fill(kit.c.layer_01.alpha(0.7))
+            .role("status")
+            .label(format!("{model} subagent: {status}"))
+            .child(rune::icon(icon, 15.0).color(tint))
+            .child(
+                text(model)
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base)
+                    .shrink()
+                    .truncate(),
+            )
+            .children(effort.map(|e| text(e).font(kit.ty.ui).color(kit.c.text_muted)))
+            .child(text(status).font(kit.ty.small).color(kit.c.text_muted))
+            .child(el().grow(1.0))
+            .child(
+                text("Runs on its own")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            )
+            .child(
+                Button::new("Open parent")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.select_thread(parent.clone(), tx)
+                    })
+                    .build(kit)
+                    .key("subagent-open-parent"),
+            ),
+    )
+}
+
 /// The child thread a `delegate_task` call started, from its result.
 fn delegated_child(item: &Item) -> Option<ThreadId> {
     let ItemKind::ToolCall { name, output, .. } = &item.kind else {
@@ -1507,7 +1607,7 @@ fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) 
 /// A subagent row: Claude's own, or a delegated task, which opens its child thread with the
 /// child's live status (T3's `SubagentTimelineLink`).
 fn render_subagent(item: &Item, state: &AppState, kit: &Kit) -> El {
-    if let Some(child) = delegated_child(item) {
+    if let Some(child) = delegated_child(item).or_else(|| provider_child(item, state)) {
         return render_delegated(item, &child, state, kit);
     }
     let ItemKind::ToolCall {

@@ -141,7 +141,21 @@ const ROW_INSET: f32 = 10.0;
 /// A thread the lists show: delegated tasks' children live under their parent (T3's
 /// `isListedThreadLineage`).
 pub(crate) fn listed(summary: &ThreadSummary) -> bool {
-    summary.thread.delegated_from.is_none()
+    parent_of(&summary.thread).is_none()
+}
+
+/// The thread a subagent belongs to: a delegated task's, or a provider's own subagent's.
+pub(crate) fn parent_of(thread: &ochre_core::Thread) -> Option<ThreadId> {
+    thread
+        .delegated_from
+        .as_ref()
+        .map(|d| d.parent_thread_id.clone())
+        .or_else(|| {
+            thread
+                .provider_subagent
+                .as_ref()
+                .map(|p| p.parent_thread_id.clone())
+        })
 }
 
 /// The thread a subagent belongs to, through any depth; a listed thread is its own.
@@ -152,8 +166,7 @@ pub(crate) fn listed_ancestor(state: &AppState, mut id: ThreadId) -> ThreadId {
             .iter()
             .chain(&state.archived)
             .find(|s| s.thread.id == id)
-            .and_then(|s| s.thread.delegated_from.as_ref())
-            .map(|d| d.parent_thread_id.clone());
+            .and_then(|s| parent_of(&s.thread));
         match parent {
             Some(p) => id = p,
             None => break,
@@ -168,11 +181,7 @@ pub(crate) fn running_subagents(state: &AppState, parent: &ThreadId) -> usize {
         .threads
         .iter()
         .filter(|s| {
-            s.thread
-                .delegated_from
-                .as_ref()
-                .is_some_and(|d| &d.parent_thread_id == parent)
-                && s.activity != ThreadActivity::Idle
+            parent_of(&s.thread).as_ref() == Some(parent) && s.activity != ThreadActivity::Idle
         })
         .count()
 }

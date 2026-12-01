@@ -464,6 +464,131 @@ impl Ochre {
     }
 }
 
+impl Ochre {
+    fn provider_child(&self, parent: &ThreadId, tool_use_id: &str) -> Option<ThreadId> {
+        self.read(|s| {
+            s.threads
+                .values()
+                .find(|t| {
+                    t.provider_subagent.as_ref().is_some_and(|p| {
+                        &p.parent_thread_id == parent && p.tool_use_id == tool_use_id
+                    })
+                })
+                .map(|t| t.id.clone())
+        })
+    }
+
+    /// A provider's own subagent, from its parent's session (T3's provider-native subagent
+    /// thread): started, its items, its outcome.
+    pub(crate) async fn on_provider_subagent(
+        &self,
+        parent: &ThreadId,
+        tool_use_id: &str,
+        event: crate::provider::SubagentEvent,
+    ) {
+        use crate::provider::SubagentEvent;
+        let child = self.provider_child(parent, tool_use_id);
+        let open = |c: &ThreadId| self.read(|s| s.open_turn(c).map(|t| t.id.clone()));
+        let command = match event {
+            SubagentEvent::Started {
+                title,
+                prompt,
+                prompt_item,
+            } => Command::StartProviderSubagent {
+                parent_thread_id: parent.clone(),
+                child_thread_id: child.unwrap_or_default(),
+                tool_use_id: tool_use_id.to_owned(),
+                title: child_title(Some(&title), &prompt),
+                turn_id: ochre_core::TurnId::new(),
+                item_id: prompt_item,
+                prompt,
+            },
+            SubagentEvent::Item {
+                id,
+                kind,
+                created_at,
+            } => {
+                let Some((child, turn)) = child.and_then(|c| open(&c).map(|t| (c, t))) else {
+                    return;
+                };
+                Command::RecordItem {
+                    item: ochre_core::Item {
+                        id,
+                        thread_id: child,
+                        turn_id: turn,
+                        kind,
+                        created_at,
+                    },
+                }
+            }
+            SubagentEvent::Finished { status, result } => {
+                let Some((child, turn)) = child.and_then(|c| open(&c).map(|t| (c, t))) else {
+                    return;
+                };
+                // The answer its parent got, when the subagent did not already say it.
+                let last = self.read(|s| {
+                    s.items
+                        .values()
+                        .filter(|i| i.turn_id == turn)
+                        .filter_map(|i| match &i.kind {
+                            ItemKind::AssistantText { text } => Some(text.trim().to_owned()),
+                            _ => None,
+                        })
+                        .next_back()
+                });
+                if let Some(text) =
+                    result.filter(|r| !r.trim().is_empty() && Some(r.trim().to_owned()) != last)
+                    && status == TurnStatus::Completed
+                {
+                    let _ = self
+                        .dispatch(Command::RecordItem {
+                            item: ochre_core::Item {
+                                id: ochre_core::ItemId::new(),
+                                thread_id: child.clone(),
+                                turn_id: turn.clone(),
+                                kind: ItemKind::AssistantText { text },
+                                created_at: crate::provider::now_ms(),
+                            },
+                        })
+                        .await;
+                }
+                Command::FinishTurn {
+                    turn_id: turn,
+                    status,
+                }
+            }
+        };
+        if let Err(e) = self.dispatch(command).await {
+            tracing::debug!(error = %e, "dropped a subagent update");
+        }
+    }
+
+    /// The parent's turn ended: its subagents still open end too, stopped with an interrupted
+    /// parent, else failed.
+    pub(crate) async fn close_provider_subagents(&self, parent: &ThreadId, status: &TurnStatus) {
+        let open: Vec<ochre_core::TurnId> = self.read(|s| {
+            s.threads
+                .values()
+                .filter(|t| {
+                    t.provider_subagent
+                        .as_ref()
+                        .is_some_and(|p| &p.parent_thread_id == parent)
+                })
+                .filter_map(|t| s.open_turn(&t.id).map(|turn| turn.id.clone()))
+                .collect()
+        });
+        for turn_id in open {
+            let status = match status {
+                TurnStatus::Interrupted => TurnStatus::Interrupted,
+                _ => TurnStatus::Failed {
+                    message: "The subagent did not finish before its parent's turn ended.".into(),
+                },
+            };
+            let _ = self.dispatch(Command::FinishTurn { turn_id, status }).await;
+        }
+    }
+}
+
 /// Wakes parents as their tasks settle or ask. A task a `wait` call left behind before Ochre
 /// stopped wakes its parent now.
 pub(crate) async fn run(ochre: Ochre) {

@@ -181,4 +181,9 @@ children under their parent in the sidebar and show the parent's subagent rows.
 `OpenSecretRequest` / `CloseSecretRequest`; `ochre-engine` `secret_requests.rs`; the UI card in
 `secret_card.rs`. The fake Claude's `ask-secret` prompt calls the real tool, for end-to-end checks
 (`sc1.json`-style scripts tap `secret-input-` and `secret-save`).
-3.6 (subagent view) is next.
+
+**3.6 (subagent view) is done**: core `Thread.provider_subagent` and `StartProviderSubagent`;
+Claude's translator emits `SessionOutput::Subagent` (keyed by the `Agent` tool use id) and
+`delegation.rs` turns it into the child thread; UI `sidebar::parent_of` / `listed`, the parent
+link, subagent rows and the provider subagent bar in `view.rs`. The fake Claude's `subagent` and
+`delegate:<task>` prompts drive both kinds. 3.7 is next.

@@ -293,6 +293,10 @@ pub struct Thread {
     /// A delegated task's child thread: the thread that asked for it (T3's subagent lineage).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegated_from: Option<Delegation>,
+    /// A provider's own subagent (Claude's `Agent` tool): read-only, fed by its parent's
+    /// session (T3's provider-subagent thread).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_subagent: Option<ProviderSubagent>,
     pub archived: bool,
     pub created_at: Millis,
     pub updated_at: Millis,
@@ -330,6 +334,14 @@ pub struct Shelf {
     /// T3's "Auto-settle behavior: Never": a week without activity leaves it where it is.
     #[serde(default)]
     pub never_auto_settle: bool,
+}
+
+/// Which parent tool call a provider's subagent thread belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSubagent {
+    pub parent_thread_id: ThreadId,
+    /// The parent's `Agent` tool call.
+    pub tool_use_id: String,
 }
 
 /// Where a delegated task's result goes (T3's delegated completion delivery).

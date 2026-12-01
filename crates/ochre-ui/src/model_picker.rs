@@ -25,7 +25,7 @@ pub(crate) fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
 }
 
 /// "Claude Opus 5.5" reads "Opus 5.5" next to the Claude mark.
-fn short_name(name: &str) -> &str {
+pub(crate) fn short_name(name: &str) -> &str {
     name.strip_prefix("Claude ").unwrap_or(name)
 }
 

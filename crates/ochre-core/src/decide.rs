@@ -218,6 +218,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     shelf: Default::default(),
                     tool_overrides: Default::default(),
                     delegated_from: delegated_from.clone(),
+                    provider_subagent: None,
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -284,6 +285,81 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             if &t.shelf != shelf {
                 t.shelf = shelf.clone();
                 d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
+        Command::StartProviderSubagent {
+            parent_thread_id,
+            child_thread_id,
+            tool_use_id,
+            title,
+            turn_id,
+            item_id,
+            prompt,
+        } => {
+            let parent = thread(state, parent_thread_id)?;
+            if state.open_turn(child_thread_id).is_some() {
+                return Ok(d);
+            }
+            let child = match state.threads.get(child_thread_id) {
+                Some(c) => c.clone(),
+                None => {
+                    let mut c = parent.clone();
+                    c.id = child_thread_id.clone();
+                    c.title = if title.trim().is_empty() {
+                        format!("{} subagent", parent.title)
+                    } else {
+                        title.trim().to_owned()
+                    };
+                    c.provider_session_id = None;
+                    c.provider_resume_at = None;
+                    c.provider_fork = false;
+                    c.forked_from = None;
+                    c.context = None;
+                    c.usage_limit = None;
+                    c.shelf = Default::default();
+                    c.tool_overrides = Default::default();
+                    c.delegated_from = None;
+                    c.archived = false;
+                    c.created_at = now;
+                    c.provider_subagent = Some(ProviderSubagent {
+                        parent_thread_id: parent_thread_id.clone(),
+                        tool_use_id: tool_use_id.clone(),
+                    });
+                    c
+                }
+            };
+            let mut child = child;
+            child.updated_at = now;
+            d.events.push(Event::ThreadUpserted { thread: child });
+            d.events.push(Event::TurnUpserted {
+                turn: Turn {
+                    id: turn_id.clone(),
+                    thread_id: child_thread_id.clone(),
+                    status: TurnStatus::Running,
+                    created_at: now,
+                    started_at: Some(now),
+                    ended_at: None,
+                    checkpoint_before: None,
+                    checkpoint_after: None,
+                    provider_cursor: None,
+                    continuation: false,
+                    waiting: false,
+                    held: false,
+                    idle_compaction: None,
+                },
+            });
+            if !prompt.trim().is_empty() {
+                d.events.push(Event::ItemUpserted {
+                    item: Item {
+                        id: item_id.clone(),
+                        thread_id: child_thread_id.clone(),
+                        turn_id: turn_id.clone(),
+                        kind: ItemKind::UserMessage {
+                            text: prompt.clone(),
+                        },
+                        created_at: now,
+                    },
+                });
             }
         }
         Command::OpenSecretRequest { item } => {
@@ -396,6 +472,11 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             text,
         } => {
             let mut t = thread(state, thread_id)?.clone();
+            if t.provider_subagent.is_some() {
+                return Err(CommandError::Invalid(
+                    "A provider's subagent runs on its own and takes no messages.".into(),
+                ));
+            }
             if text.trim().is_empty() {
                 return Err(CommandError::Invalid("message is empty".into()));
             }
@@ -932,6 +1013,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     shelf: Default::default(),
                     tool_overrides: src.tool_overrides.clone(),
                     delegated_from: None,
+                    provider_subagent: None,
                     archived: false,
                     created_at: now,
                     updated_at: now,

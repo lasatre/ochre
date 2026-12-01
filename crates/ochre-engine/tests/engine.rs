@@ -746,6 +746,61 @@ async fn secret_cards_hand_over_one_use_refs_and_files_never_the_value() {
 }
 
 #[tokio::test]
+async fn claudes_own_subagents_become_read_only_child_threads() {
+    let e = env().await;
+    let (parent, _) = e.launch("subagent").await;
+    let (child, title, turns) = e.ochre.read(|s| {
+        let c = s
+            .threads
+            .values()
+            .find(|t| {
+                t.provider_subagent
+                    .as_ref()
+                    .is_some_and(|p| p.parent_thread_id == parent)
+            })
+            .expect("a child thread");
+        (
+            c.id.clone(),
+            c.title.clone(),
+            s.turns_of(&c.id)
+                .map(|t| t.status.clone())
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(title, "Look around");
+    assert_eq!(turns, [TurnStatus::Completed]);
+    let kinds: Vec<String> = e.ochre.read(|s| {
+        s.items
+            .values()
+            .filter(|i| i.thread_id == child)
+            .map(|i| match &i.kind {
+                ItemKind::UserMessage { text } => format!("user:{text}"),
+                ItemKind::AssistantText { text } => format!("assistant:{text}"),
+                ItemKind::ToolCall { name, output, .. } => {
+                    format!("tool:{name}:{}", output.clone().unwrap_or_default())
+                }
+                other => format!("{other:?}"),
+            })
+            .collect()
+    });
+    assert_eq!(
+        kinds,
+        [
+            "user:Find the config file",
+            "assistant:Looking for it",
+            "tool:Read:key = 1",
+            "assistant:Found config.toml"
+        ]
+    );
+    // The parent keeps only its own items; the subagent's stay in the child.
+    assert!(e.last_text(&parent).starts_with("the subagent found it"));
+    assert!(
+        e.ochre.send(&child, "hi").await.is_err(),
+        "a provider subagent takes no messages"
+    );
+}
+
+#[tokio::test]
 async fn an_approval_and_a_finished_turn_are_milestones() {
     use ochre_engine::milestones::{Filter, FollowItem};
     let e = env().await;

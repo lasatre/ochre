@@ -361,9 +361,15 @@ fn derive(ochre: &Ochre, e: &Event, since: i64) -> Vec<Value> {
                 "occurredAt": iso(at),
                 "projectId": t.project_id,
                 "threadId": t.id,
-                "parentThreadId": t.forked_from,
+                "parentThreadId": t
+                    .delegated_from
+                    .as_ref()
+                    .map(|d| d.parent_thread_id.clone())
+                    .or_else(|| t.provider_subagent.as_ref().map(|p| p.parent_thread_id.clone()))
+                    .or_else(|| t.forked_from.clone()),
                 "actor": actor,
-                "isSubagentChild": false,
+                // Muted unless asked for, as T3's subagent children.
+                "isSubagentChild": t.delegated_from.is_some() || t.provider_subagent.is_some(),
             }))
         })
     };

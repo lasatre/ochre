@@ -670,7 +670,14 @@ impl Ochre {
                     thread_id: thread_id.clone(),
                     ttl_ms,
                 },
+                SessionOutput::Subagent { tool_use_id, event } => {
+                    self.on_provider_subagent(&thread_id, &tool_use_id, event)
+                        .await;
+                    continue;
+                }
                 SessionOutput::TurnFinished { turn_id, status } => {
+                    // A subagent still open when its parent's turn ends ends with it (T3).
+                    self.close_provider_subagents(&thread_id, &status).await;
                     let completed = status == TurnStatus::Completed;
                     let command = Command::FinishTurn { turn_id, status };
                     if let Err(e) = self.dispatch(command).await {

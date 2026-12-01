@@ -98,6 +98,17 @@ pub enum Command {
         item_id: ItemId,
         status: SecretStatus,
     },
+    /// A provider's subagent started work: its thread (made on first sight) gets a running turn
+    /// with the subagent's prompt, and no session of its own.
+    StartProviderSubagent {
+        parent_thread_id: ThreadId,
+        child_thread_id: ThreadId,
+        tool_use_id: String,
+        title: String,
+        turn_id: TurnId,
+        item_id: ItemId,
+        prompt: String,
+    },
     /// A delegated task's wake policy or delivery changed.
     SetDelegation {
         thread_id: ThreadId,

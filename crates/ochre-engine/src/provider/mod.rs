@@ -133,6 +133,33 @@ pub enum SessionOutput {
         turn_id: TurnId,
         cursor: String,
     },
+    /// A provider's own subagent, by the parent tool call that runs it (T3's provider-native
+    /// subagent).
+    Subagent {
+        tool_use_id: String,
+        event: SubagentEvent,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SubagentEvent {
+    /// `prompt_item` is minted here, so the prompt sorts before the subagent's own items.
+    Started {
+        title: String,
+        prompt: String,
+        prompt_item: ItemId,
+    },
+    /// One of its items, recorded again as it changes (a tool call gets its result).
+    Item {
+        id: ItemId,
+        kind: ochre_core::ItemKind,
+        created_at: ochre_core::Millis,
+    },
+    Finished {
+        status: TurnStatus,
+        /// The final answer the parent's tool call got.
+        result: Option<String>,
+    },
 }
 
 /// Every adapter captures a [`CheckpointPhase::Before`] snapshot right before it hands a turn to

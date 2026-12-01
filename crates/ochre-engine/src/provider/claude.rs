@@ -151,6 +151,18 @@ pub struct Translator {
     compaction: Option<ItemId>,
     /// Skills from the session's `init`, for `$skill` rewriting.
     pub skills: Vec<String>,
+    /// The turn's `Agent` calls by tool use id, with their input (description, prompt).
+    agent_calls: HashMap<String, Value>,
+    /// Subagents seen started, by their parent tool use id; `task_id` to that id.
+    subagents: std::collections::HashSet<String>,
+    task_calls: HashMap<String, String>,
+    /// Subagents' own open tool calls: call id to (item, parent tool use id, name, input, time).
+    subagent_tools: HashMap<String, (ItemId, String, String, Value, Millis)>,
+}
+
+/// Claude Code's subagent tool (`Agent`, `Task` in older versions).
+fn is_agent_tool(name: &str) -> bool {
+    matches!(name, "Agent" | "Task")
 }
 
 /// T3's skill dispatch: `$name` of a known skill becomes `/name`. Claude Code expands only a
@@ -231,7 +243,61 @@ impl Translator {
             limit: None,
             compaction: None,
             skills: Vec::new(),
+            agent_calls: HashMap::new(),
+            subagents: Default::default(),
+            task_calls: HashMap::new(),
+            subagent_tools: HashMap::new(),
         }
+    }
+
+    fn subagent(&self, tool_use_id: &str, event: super::SubagentEvent) -> Action {
+        Action::Out(SessionOutput::Subagent {
+            tool_use_id: tool_use_id.to_owned(),
+            event,
+        })
+    }
+
+    /// The subagent of `tool_use_id` has started: said once, from `task_started` or, without
+    /// one, from its first message and the `Agent` call's input.
+    fn start_subagent(
+        &mut self,
+        tool_use_id: &str,
+        title: Option<&str>,
+        prompt: Option<&str>,
+        out: &mut Vec<Action>,
+    ) {
+        if !self.subagents.insert(tool_use_id.to_owned()) {
+            return;
+        }
+        let input = self.agent_calls.get(tool_use_id);
+        let pick = |given: Option<&str>, key: &str| {
+            given
+                .map(str::to_owned)
+                .or_else(|| input.and_then(|i| i[key].as_str()).map(str::to_owned))
+                .unwrap_or_default()
+        };
+        let event = super::SubagentEvent::Started {
+            title: pick(title, "description"),
+            prompt: pick(prompt, "prompt"),
+            prompt_item: ItemId::new(),
+        };
+        out.push(self.subagent(tool_use_id, event));
+    }
+
+    fn finish_subagent(
+        &mut self,
+        tool_use_id: &str,
+        status: TurnStatus,
+        result: Option<String>,
+        out: &mut Vec<Action>,
+    ) {
+        if !self.subagents.remove(tool_use_id) {
+            return;
+        }
+        out.push(self.subagent(
+            tool_use_id,
+            super::SubagentEvent::Finished { status, result },
+        ));
     }
 
     /// Records a usage report and says how full the context is now.
@@ -331,6 +397,133 @@ impl Translator {
             return out;
         };
         match v["type"].as_str().unwrap_or_default() {
+            // T3: a subagent's thread starts with `task_started`; its outcome comes with
+            // `task_notification` or its `Agent` call's result.
+            "system" if v["subtype"] == "task_started" => {
+                if let Some(call) = v["tool_use_id"].as_str() {
+                    if let Some(task) = v["task_id"].as_str() {
+                        self.task_calls.insert(task.to_owned(), call.to_owned());
+                    }
+                    self.start_subagent(
+                        call,
+                        v["description"].as_str(),
+                        v["prompt"].as_str(),
+                        &mut out,
+                    );
+                }
+            }
+            "system" if v["subtype"] == "task_notification" => {
+                if let Some(call) = v["task_id"]
+                    .as_str()
+                    .and_then(|t| self.task_calls.get(t))
+                    .cloned()
+                {
+                    let status = match v["status"].as_str() {
+                        Some("completed") => TurnStatus::Completed,
+                        Some("stopped") => TurnStatus::Interrupted,
+                        _ => TurnStatus::Failed {
+                            message: v["summary"]
+                                .as_str()
+                                .unwrap_or("The subagent failed.")
+                                .to_owned(),
+                        },
+                    };
+                    let summary = v["summary"].as_str().map(str::to_owned);
+                    self.finish_subagent(&call, status, summary, &mut out);
+                }
+            }
+            "assistant" if v["parent_tool_use_id"].is_string() => {
+                let parent = v["parent_tool_use_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.start_subagent(&parent, None, None, &mut out);
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    let kind = match block["type"].as_str().unwrap_or_default() {
+                        "text" => {
+                            let text = block["text"].as_str().unwrap_or_default();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            ItemKind::AssistantText {
+                                text: text.to_owned(),
+                            }
+                        }
+                        "thinking" => {
+                            let text = block["thinking"].as_str().unwrap_or_default();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            ItemKind::Reasoning {
+                                text: text.to_owned(),
+                            }
+                        }
+                        "tool_use" => {
+                            let call_id = block["id"].as_str().unwrap_or_default().to_owned();
+                            let name = block["name"].as_str().unwrap_or_default().to_owned();
+                            let input = block["input"].clone();
+                            let id = ItemId::new();
+                            self.subagent_tools.insert(
+                                call_id.clone(),
+                                (id.clone(), parent.clone(), name.clone(), input.clone(), now),
+                            );
+                            let kind = ItemKind::ToolCall {
+                                call_id,
+                                name,
+                                input,
+                                output: None,
+                                is_error: false,
+                            };
+                            out.push(self.subagent(
+                                &parent,
+                                super::SubagentEvent::Item {
+                                    id,
+                                    kind,
+                                    created_at: now,
+                                },
+                            ));
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    out.push(self.subagent(
+                        &parent,
+                        super::SubagentEvent::Item {
+                            id: ItemId::new(),
+                            kind,
+                            created_at: now,
+                        },
+                    ));
+                }
+            }
+            "user" if v["parent_tool_use_id"].is_string() => {
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] != "tool_result" {
+                        continue;
+                    }
+                    let call_id = block["tool_use_id"].as_str().unwrap_or_default();
+                    let Some((id, parent, name, input, created)) =
+                        self.subagent_tools.remove(call_id)
+                    else {
+                        continue;
+                    };
+                    let kind = ItemKind::ToolCall {
+                        call_id: call_id.to_owned(),
+                        name,
+                        input,
+                        output: Some(tool_result_text(&block["content"])),
+                        is_error: block["is_error"].as_bool().unwrap_or(false),
+                    };
+                    out.push(self.subagent(
+                        &parent,
+                        super::SubagentEvent::Item {
+                            id,
+                            kind,
+                            created_at: created,
+                        },
+                    ));
+                }
+            }
             // T3's compaction row: "Compacting context", then "Context compacted 968K → 21.9K".
             "system" if v["subtype"] == "status" && v["status"] == "compacting" => {
                 let id = self.compaction.get_or_insert_with(ItemId::new).clone();
@@ -474,6 +667,9 @@ impl Translator {
                             let name = block["name"].as_str().unwrap_or_default().to_owned();
                             let input = block["input"].clone();
                             let id = ItemId::new();
+                            if is_agent_tool(&name) {
+                                self.agent_calls.insert(call_id.clone(), input.clone());
+                            }
                             self.tools.insert(
                                 call_id.clone(),
                                 (id.clone(), name.clone(), input.clone(), now),
@@ -507,6 +703,19 @@ impl Translator {
                     let Some((id, name, input, created)) = self.tools.remove(call_id) else {
                         continue;
                     };
+                    // The `Agent` call's result is its subagent's final answer.
+                    if is_agent_tool(&name) {
+                        let failed = block["is_error"].as_bool().unwrap_or(false);
+                        let text = tool_result_text(&block["content"]);
+                        let status = if failed {
+                            TurnStatus::Failed {
+                                message: text.clone(),
+                            }
+                        } else {
+                            TurnStatus::Completed
+                        };
+                        self.finish_subagent(call_id, status, Some(text), &mut out);
+                    }
                     out.push(Action::Out(SessionOutput::Item(Item {
                         id,
                         thread_id: self.thread_id.clone(),
