@@ -43,10 +43,57 @@ pub enum Action {
     Write(Value),
 }
 
+/// An agent whose ways T3 knows (its registry flavors): how it asks questions, signals the end
+/// of a turn, or reports what failed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Flavor {
+    #[default]
+    Generic,
+    /// GitHub Copilot CLI: its session events say when it is idle (it holds a prompt open while
+    /// a background shell runs), and some prompt errors need a fresh process.
+    Copilot,
+    /// Devin: groups streamed messages by its own ids and names tools in `_meta`.
+    Devin,
+    /// Factory Droid's question forms.
+    Droid,
+    /// oh-my-pi's question forms.
+    Omp,
+    /// Kimi Code: a failed turn still ends with `end_turn`; its log says what happened.
+    Kimi,
+}
+
+/// The flavor of a registry agent id or a local command's file name (T3's `adapter.ts`).
+pub fn flavor_of(name: &str) -> Flavor {
+    let n = name.to_lowercase();
+    let n = n.trim_end_matches(".exe").trim_end_matches(".cmd");
+    match n {
+        "github-copilot-cli" | "copilot" => Flavor::Copilot,
+        "devin" => Flavor::Devin,
+        "factory-droid" | "droid" => Flavor::Droid,
+        "omp" => Flavor::Omp,
+        "kimi-code" | "kimi" => Flavor::Kimi,
+        _ => Flavor::Generic,
+    }
+}
+
+/// Copilot's session events T3 subscribes to.
+const COPILOT_EVENTS: [&str; 9] = [
+    "subagent.started",
+    "subagent.completed",
+    "subagent.failed",
+    "assistant.message_delta",
+    "assistant.reasoning_delta",
+    "session.compaction_complete",
+    "assistant.turn_start",
+    "assistant.idle",
+    "tool.execution_start",
+];
+
 /// What one ACP agent needs beyond the protocol: how it is launched and set up (T3's per-driver
 /// `acpSupport.ts`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Profile {
+    pub flavor: Flavor,
     pub args: Vec<String>,
     /// `_meta` on `initialize`.
     pub initialize_meta: Option<Value>,
@@ -68,6 +115,12 @@ enum Pending {
     NewSession,
     Configure(&'static str),
     Prompt(TurnId),
+}
+
+/// An open form elicitation, answered from a question card.
+struct Form {
+    id: Value,
+    questions: Vec<super::acp_forms::FormQuestion>,
 }
 
 /// One streaming message: ACP chunks sharing a `messageId` form one message, which becomes one
@@ -129,6 +182,9 @@ pub struct Translator {
     /// An open session whose options are still being set; prompts wait for it.
     opening: Option<String>,
     configuring: usize,
+    forms: HashMap<String, Form>,
+    /// The process should start fresh before the next turn (Copilot's lost sessions).
+    restart: bool,
 }
 
 impl Translator {
@@ -156,7 +212,13 @@ impl Translator {
             mcp: vec![],
             opening: None,
             configuring: 0,
+            forms: HashMap::new(),
+            restart: false,
         }
+    }
+
+    pub fn take_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restart)
     }
 
     /// The `initialize` request that opens every connection. No fs, terminal or elicitation
@@ -169,10 +231,22 @@ impl Translator {
             "method": "initialize",
             "params": {
                 "protocolVersion": 1,
-                "clientCapabilities": {},
+                // Questions come as forms (T3 advertises `elicitation.form`).
+                "clientCapabilities": { "elicitation": { "form": {} } },
                 "clientInfo": { "name": "ochre", "version": env!("CARGO_PKG_VERSION") },
             },
         });
+        match self.profile.flavor {
+            Flavor::Copilot => {
+                v["params"]["clientCapabilities"]["_meta"] =
+                    json!({ "github.com/copilot": { "events": COPILOT_EVENTS } });
+            }
+            Flavor::Devin => {
+                v["params"]["clientCapabilities"]["_meta"] =
+                    json!({ "cognition.ai/messageGrouping": true });
+            }
+            _ => {}
+        }
         if let Some(meta) = &self.profile.initialize_meta {
             v["params"]["_meta"] = meta.clone();
         }
@@ -191,6 +265,7 @@ impl Translator {
         self.mcp.clear();
         self.opening = None;
         self.configuring = 0;
+        self.forms.clear();
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -238,6 +313,22 @@ impl Translator {
 
     /// A user decision on an open permission request; picks one of the agent's own options.
     pub fn answer(&mut self, native_id: &str, decision: &RequestDecision) -> Vec<Action> {
+        if let Some(form) = self.forms.remove(native_id) {
+            let flavor = self.form_flavor();
+            let result = match decision {
+                RequestDecision::Answer { answers } => {
+                    match super::acp_forms::content(&form.questions, answers, flavor) {
+                        Some(content) => json!({ "action": "accept", "content": content }),
+                        None => json!({ "action": "cancel" }),
+                    }
+                }
+                RequestDecision::Allow => json!({ "action": "accept", "content": {} }),
+                RequestDecision::Deny { .. } => json!({ "action": "cancel" }),
+            };
+            return vec![Action::Write(
+                json!({ "jsonrpc": "2.0", "id": form.id, "result": result }),
+            )];
+        }
         let Some(p) = self.permissions.remove(native_id) else {
             // The turn ended or it was already answered; nothing to write.
             return vec![];
@@ -320,6 +411,24 @@ impl Translator {
     }
 
     fn on_notification(&mut self, method: &str, params: &Value, now: Millis) -> Vec<Action> {
+        // Copilot holds a prompt open while a background shell runs; its idle event ends the
+        // turn (T3's `assistant.idle`).
+        if method == "github.com/copilot/sessionEvent" {
+            let mut out = vec![];
+            if params["type"] == "assistant.idle"
+                && params["agentId"].is_null()
+                && params["data"]["aborted"] != true
+                && let Some(turn_id) = self.turn.clone()
+            {
+                self.end_turn(
+                    &turn_id,
+                    &json!({ "result": { "stopReason": "end_turn" } }),
+                    now,
+                    &mut out,
+                );
+            }
+            return out;
+        }
         if method != "session/update" {
             tracing::debug!(method, "acp: ignored notification");
             return vec![];
@@ -352,7 +461,12 @@ impl Translator {
         let Some(chunk) = update["content"]["text"].as_str() else {
             return; // only text blocks stream
         };
-        let message_id = update["messageId"].as_str().unwrap_or_default().to_owned();
+        // Devin names a streamed message in `_meta`.
+        let message_id = update["messageId"]
+            .as_str()
+            .or_else(|| update["_meta"]["cognition.ai/streamingMessageId"].as_str())
+            .unwrap_or_default()
+            .to_owned();
         let same = if thought {
             self.thought
                 .as_ref()
@@ -441,7 +555,10 @@ impl Translator {
         if let Some(name) = update["name"].as_str().filter(|s| !s.is_empty()) {
             tool.name = name.to_owned();
         } else if tool.name.is_empty()
-            && let Some(title) = update["title"].as_str()
+            && let Some(title) = update["title"]
+                .as_str()
+                .filter(|t| !t.is_empty() && *t != "Tool")
+                .or_else(|| update["_meta"]["cognition.ai/inferenceToolName"].as_str())
         {
             tool.name = title.to_owned();
         }
@@ -471,7 +588,50 @@ impl Translator {
         })));
     }
 
+    fn form_flavor(&self) -> super::acp_forms::FormFlavor {
+        match self.profile.flavor {
+            Flavor::Droid => super::acp_forms::FormFlavor::Droid,
+            Flavor::Omp => super::acp_forms::FormFlavor::Omp,
+            _ => super::acp_forms::FormFlavor::Generic,
+        }
+    }
+
+    /// A form the agent asks the user to fill (T3's elicitation forms) becomes a question card.
+    fn on_form(&mut self, id: Value, params: &Value, now: Millis) -> Vec<Action> {
+        let decline = |id: &Value| {
+            vec![Action::Write(
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } }),
+            )]
+        };
+        let (Some(turn_id), true) = (self.turn.clone(), params["mode"] != "url") else {
+            return decline(&id);
+        };
+        let Some(questions) = super::acp_forms::parse(params, self.form_flavor()) else {
+            return decline(&id);
+        };
+        let native_id = id_key(&id);
+        let request = Request {
+            id: RequestId::new(),
+            thread_id: self.thread_id.clone(),
+            turn_id,
+            native_id: native_id.clone(),
+            kind: RequestKind::Questions {
+                questions: questions.iter().map(|q| q.question.clone()).collect(),
+            },
+            decision: None,
+            created_at: now,
+        };
+        self.forms.insert(native_id, Form { id, questions });
+        vec![Action::Out(SessionOutput::Request(request))]
+    }
+
     fn on_request(&mut self, method: &str, id: Value, params: &Value, now: Millis) -> Vec<Action> {
+        if matches!(
+            method,
+            "elicitation/create" | "session/elicitation" | "_session/elicitation"
+        ) {
+            return self.on_form(id, params, now);
+        }
         if method != "session/request_permission" {
             // We advertise no fs, terminal, elicitation or other client capabilities, so every
             // other client method answers "method not found".
@@ -498,6 +658,8 @@ impl Translator {
                     o["kind"].as_str().unwrap_or_default().to_owned(),
                 ))
             })
+            // Devin's plan bypass is never an answer T3 gives.
+            .filter(|(option_id, kind)| option_id != "plan_bypass" && kind != "plan_bypass")
             .collect();
         let tool = &params["toolCall"];
         self.permissions.insert(
@@ -638,7 +800,11 @@ impl Translator {
                     None => self.fatal = Some("The agent did not return a session id.".into()),
                 }
             }
-            Pending::Prompt(turn_id) => self.end_turn(&turn_id, v, now, &mut out),
+            // A turn an idle event already ended keeps its outcome.
+            Pending::Prompt(turn_id) if self.turn.as_ref() == Some(&turn_id) => {
+                self.end_turn(&turn_id, v, now, &mut out)
+            }
+            Pending::Prompt(_) => {}
         }
         out
     }
@@ -813,6 +979,19 @@ impl Translator {
         self.turn = None;
         self.tools.clear();
         self.permissions.clear();
+        self.forms.clear();
+        // Copilot loses its session in these failures; the next turn needs a fresh process.
+        if self.profile.flavor == Flavor::Copilot && v["error"]["code"] == -32603 {
+            let text = format!(
+                "{} {}",
+                v["error"]["message"], v["error"]["data"]["details"]
+            );
+            if text.contains("session event delivery failed: session not found: ")
+                || text.contains("session lock unavailable during is_session_generation_current: acquisition timed out")
+            {
+                self.restart = true;
+            }
+        }
         let status = if let Some(message) = v["error"]["message"].as_str() {
             TurnStatus::Failed {
                 message: message.to_owned(),
@@ -840,6 +1019,71 @@ impl Translator {
             status,
         }));
     }
+}
+
+/// Kimi Code's log of a session's main agent (T3's `kimiAcp.ts`).
+fn kimi_log(config: &SessionConfig, session: Option<&str>) -> Option<std::path::PathBuf> {
+    let session = session.filter(|s| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    })?;
+    let home = config
+        .env
+        .iter()
+        .find(|(k, _)| k == "KIMI_CODE_HOME")
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .or_else(|| std::env::var_os("KIMI_CODE_HOME").map(Into::into))
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|h| std::path::PathBuf::from(h).join(".kimi-code"))
+        })?;
+    std::fs::read_dir(home.join("sessions"))
+        .ok()?
+        .flatten()
+        .map(|w| {
+            w.path()
+                .join(session)
+                .join("agents")
+                .join("main")
+                .join("wire.jsonl")
+        })
+        .find(|p| p.is_file())
+}
+
+/// Kimi answers a failed prompt with `end_turn`; the turn's `turn.ended` line in its log says
+/// whether it failed. Read after the prompt's offset, polling briefly as Kimi writes it late.
+async fn kimi_outcome(
+    config: &SessionConfig,
+    session: Option<&str>,
+    before: Option<(std::path::PathBuf, u64)>,
+) -> Option<TurnStatus> {
+    let (path, offset) = match before {
+        Some(b) => b,
+        None => (kimi_log(config, session)?, 0),
+    };
+    for _ in 0..40 {
+        if let Ok(bytes) = tokio::fs::read(&path).await {
+            let tail = String::from_utf8_lossy(bytes.get(offset as usize..).unwrap_or_default())
+                .into_owned();
+            for line in tail.lines() {
+                let Ok(v) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if v["type"] == "turn.ended" && v["agentId"] == "main" {
+                    return (v["reason"] == "failed").then(|| TurnStatus::Failed {
+                        message: v["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Kimi stopped this turn because of an error.")
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    None
 }
 
 /// The canonical key for a JSON-RPC id: numbers plain, strings raw.
@@ -955,6 +1199,7 @@ async fn run(
     };
     let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
     let mut tr = Translator::new(&config);
+    let mut kimi_offset: Option<(std::path::PathBuf, u64)> = None;
     let args = profile.args.clone();
     tr.profile = profile;
     let mut proc: Option<Proc> = None;
@@ -1014,6 +1259,10 @@ async fn run(
             }
             // ACP gets text only: attachments arrive as their saved paths.
             let text = super::attachments::expand(&text, &config.attachments, false).text;
+            if tr.profile.flavor == Flavor::Kimi {
+                kimi_offset = kimi_log(&config, tr.session_id())
+                    .and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
+            }
             match tr.prompt(turn_id.clone(), &text) {
                 Some(msg) => {
                     if let Err(e) = write(&mut p.stdin, &msg).await {
@@ -1074,6 +1323,13 @@ async fn run(
                     for action in tr.on_line(&line, now_ms()) {
                         match action {
                             Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
+                                let status = if tr.profile.flavor == Flavor::Kimi
+                                    && status == TurnStatus::Completed
+                                {
+                                    kimi_outcome(&config, tr.session_id(), kimi_offset.take()).await.unwrap_or(status)
+                                } else {
+                                    status
+                                };
                                 send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
                                 if let Some(checkpoint) =
                                     capture(&config.cwd, &thread_id, &turn_id, CheckpointPhase::After).await
@@ -1096,6 +1352,10 @@ async fn run(
                     if let Some(message) = tr.take_fatal() {
                         proc = None;
                         fail_all(&mut queue, &mut tr, message);
+                    }
+                    if tr.take_restart() {
+                        proc = None;
+                        tr.reset_session();
                     }
                 }
                 Ok(None) | Err(_) => {
@@ -1187,6 +1447,8 @@ mod tests {
     fn strip_client_info(mut v: Value) -> Value {
         if let Some(params) = v.get_mut("params").and_then(Value::as_object_mut) {
             params.remove("clientInfo");
+            // The recording advertised none; Ochre now takes question forms.
+            params.remove("clientCapabilities");
         }
         v
     }
@@ -1487,7 +1749,6 @@ mod tests {
             ("fs/read_text_file", json!(4)),
             ("fs/write_text_file", json!(5)),
             ("terminal/create", json!("term-1")),
-            ("elicitation/create", json!(6)),
         ] {
             let line = format!(
                 r#"{{"jsonrpc":"2.0","id":{},"method":"{method}","params":{{}}}}"#,
@@ -1500,6 +1761,95 @@ mod tests {
             assert_eq!(v["error"]["code"], -32601, "{method} is method-not-found");
             assert_eq!(v["id"], id, "{method} echoes the id unchanged");
         }
+    }
+
+    #[test]
+    fn forms_become_question_cards_and_their_answers_go_back() {
+        let mut tr = Translator::new(&config(None));
+        // Outside a turn a form cannot reach anyone, so it is declined.
+        let form = json!({ "jsonrpc": "2.0", "id": 6, "method": "elicitation/create", "params": {
+            "mode": "form", "message": "Pick", "requestedSchema": { "properties": {
+                "q1": { "type": "string", "title": "DB", "description": "Which database?",
+                        "oneOf": [{ "const": "pg", "title": "Postgres" }] } }, "required": ["q1"] } } });
+        let actions = tr.on_line(&form.to_string(), 1);
+        let [Action::Write(v)] = &actions[..] else {
+            panic!("{actions:?}")
+        };
+        assert_eq!(v["result"]["action"], "decline");
+        tr.turn = Some(TurnId::new());
+        let actions = tr.on_line(&form.to_string(), 1);
+        let [Action::Out(SessionOutput::Request(r))] = &actions[..] else {
+            panic!("{actions:?}")
+        };
+        let RequestKind::Questions { questions } = &r.kind else {
+            panic!()
+        };
+        assert_eq!(questions[0].question, "Which database?");
+        let answers = [("Which database?".to_owned(), "Postgres".to_owned())].into();
+        let actions = tr.answer(&r.native_id, &RequestDecision::Answer { answers });
+        let [Action::Write(v)] = &actions[..] else {
+            panic!("{actions:?}")
+        };
+        assert_eq!(
+            v["result"],
+            json!({ "action": "accept", "content": { "q1": "pg" } })
+        );
+    }
+
+    #[test]
+    fn copilot_idle_ends_the_turn_and_the_late_answer_is_ignored() {
+        let mut tr = Translator::new(&config(None));
+        tr.profile.flavor = Flavor::Copilot;
+        assert_eq!(
+            tr.begin()["params"]["clientCapabilities"]["_meta"]["github.com/copilot"]["events"][7],
+            "assistant.idle"
+        );
+        tr.session_id = Some("s".into());
+        let turn = TurnId::new();
+        let prompt = tr.prompt(turn.clone(), "hi").unwrap();
+        let idle = json!({ "jsonrpc": "2.0", "method": "github.com/copilot/sessionEvent",
+            "params": { "sessionId": "s", "type": "assistant.idle", "data": {} } });
+        let actions = tr.on_line(&idle.to_string(), 1);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::TurnFinished {
+                status: TurnStatus::Completed,
+                ..
+            })
+        )));
+        let late =
+            json!({ "jsonrpc": "2.0", "id": prompt["id"], "result": { "stopReason": "end_turn" } });
+        assert!(tr.on_line(&late.to_string(), 1).is_empty());
+    }
+
+    #[tokio::test]
+    async fn kimi_failures_are_read_from_its_log() {
+        let home = std::env::temp_dir().join(format!("ochre-kimi-{}", uuid::Uuid::new_v4()));
+        let log = home
+            .join("sessions")
+            .join("ws1")
+            .join("sess-1")
+            .join("agents")
+            .join("main");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(
+            log.join("wire.jsonl"),
+            "{\"type\":\"turn.started\"}
+{\"type\":\"turn.ended\",\"agentId\":\"main\",\"reason\":\"failed\",\"error\":{\"code\":\"provider.rate_limit\",\"message\":\"Rate limited\"}}
+",
+        )
+        .unwrap();
+        let mut c = config(None);
+        c.env
+            .push(("KIMI_CODE_HOME".into(), home.display().to_string()));
+        let status = kimi_outcome(&c, Some("sess-1"), None).await;
+        assert_eq!(
+            status,
+            Some(TurnStatus::Failed {
+                message: "Rate limited".into()
+            })
+        );
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

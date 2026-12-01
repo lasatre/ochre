@@ -640,6 +640,22 @@ impl Ochre {
             ));
         }
         let auth_method = launch.auth_method.clone();
+        // An added agent's ways, by its registry id or its command's name.
+        let flavor = match self
+            .acp_agent(thread.provider_instance.as_deref().unwrap_or_default())
+            .map(|a| a.source)
+        {
+            Some(crate::settings::AcpSource::Registry { agent_id, .. }) => {
+                provider::acp::flavor_of(&agent_id)
+            }
+            Some(crate::settings::AcpSource::Local { command }) => provider::acp::flavor_of(
+                &command
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
+            None => provider::acp::Flavor::Generic,
+        };
         let mut env: Vec<(String, String)> = launch.env;
         // As T3's 65-minute timeout for its own server: `request_secret` waits up to an hour.
         if thread.provider == ProviderKind::ClaudeCode
@@ -660,6 +676,7 @@ impl Ochre {
         provider::spawn_with(
             thread.provider,
             auth_method,
+            flavor,
             SessionConfig {
                 thread_id: thread_id.clone(),
                 cwd: root.into(),

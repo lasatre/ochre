@@ -3,6 +3,7 @@
 //! beyond picking the adapter (docs/internals/03_providers.md).
 
 pub mod acp;
+pub mod acp_forms;
 pub mod attachments;
 pub mod claude;
 
@@ -183,13 +184,14 @@ pub fn spawn(
     config: SessionConfig,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
-    spawn_with(kind, None, config, out)
+    spawn_with(kind, None, acp::Flavor::Generic, config, out)
 }
 
 /// [`spawn`], with an added ACP agent's auth method.
 pub fn spawn_with(
     kind: ProviderKind,
     auth_method: Option<String>,
+    flavor: acp::Flavor,
     config: SessionConfig,
     out: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
 ) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
@@ -205,6 +207,7 @@ pub fn spawn_with(
             if auth_method.is_some() {
                 profile.auth_method = auth_method;
             }
+            profile.flavor = flavor;
             Ok(acp::spawn(config, profile, out))
         }
         ProviderKind::Codex => Err("Codex is not supported yet in Ochre.".into()),
