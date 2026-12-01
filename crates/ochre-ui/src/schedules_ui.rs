@@ -1,0 +1,1596 @@
+//! Settings → Scheduled tasks (T3's `ScheduledTasksSettings.tsx`): the task list, the New task /
+//! Edit task dialog, webhook deliveries, and the "Automation" row a scheduled run leaves in its
+//! thread.
+
+use ochre_core::{Millis, ProjectId, ProviderKind, ThreadId};
+use ochre_engine::scheduled_tasks::{
+    RunStatus, Schedule, ScheduledTask, TaskInput, ThreadMode, Workspace,
+};
+use ochre_engine::scheduled_webhooks::{
+    DEFAULT_PROMPT, Dedupe, Filter, FilterOp, Signature, SignatureEncoding, WebhookConfig,
+};
+use rune::{El, TextEdit, Tx, col, row, text};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextArea, TextInput,
+};
+
+use crate::app::AppState;
+use crate::icons;
+use crate::view::glyph;
+
+const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// Shown Monday first, as T3's toggles.
+const SHOWN_DAYS: [usize; 7] = [1, 2, 3, 4, 5, 6, 0];
+const FILTER_OPS: [&str; 5] = ["is", "is not", "starts with", "is one of", "exists"];
+
+fn edit(text: &str) -> TextEdit {
+    let mut e = TextEdit::default();
+    e.replace_text(text);
+    e
+}
+
+fn now_ms() -> Millis {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as Millis)
+}
+
+fn local(at: Millis) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_millis_opt(at).single()
+}
+
+/// This machine's zone as an offset, e.g. "UTC-5".
+fn zone() -> String {
+    let secs = chrono::Local::now().offset().local_minus_utc();
+    let (h, m) = (secs / 3600, (secs.abs() % 3600) / 60);
+    if m == 0 {
+        format!("UTC{h:+}")
+    } else {
+        format!("UTC{h:+}:{m:02}")
+    }
+}
+
+fn clock(time_of_day: &str) -> String {
+    ochre_engine::scheduled_tasks::parse_time_of_day(time_of_day)
+        .and_then(|(h, m)| chrono::NaiveTime::from_hms_opt(h, m, 0))
+        .map_or_else(
+            || time_of_day.to_owned(),
+            |t| t.format("%-I:%M %p").to_string(),
+        )
+}
+
+/// T3's schedule labels.
+pub(crate) fn schedule_label(schedule: &Schedule) -> String {
+    match schedule {
+        Schedule::Webhook(_) => "On webhook".into(),
+        Schedule::Once { run_at } => chrono::DateTime::parse_from_rfc3339(run_at)
+            .ok()
+            .and_then(|t| local(t.timestamp_millis()))
+            .map_or_else(
+                || format!("Once, {run_at}"),
+                |t| format!("Once, {}", t.format("%b %-d, %-I:%M %p")),
+            ),
+        Schedule::Interval { every_ms } => format!("Every {} min", every_ms / 60_000),
+        Schedule::FixedTime {
+            time_of_day,
+            weekdays,
+        } => {
+            let at = format!("{} {}", clock(time_of_day), zone());
+            let mut days = weekdays.clone();
+            days.sort_unstable();
+            days.dedup();
+            if days.is_empty() || days.len() == 7 {
+                format!("Daily at {at}")
+            } else if days == [1, 2, 3, 4, 5] {
+                format!("Weekdays at {at}")
+            } else {
+                let names: Vec<&str> = SHOWN_DAYS
+                    .iter()
+                    .filter(|d| days.contains(&(**d as u8)))
+                    .map(|d| DAYS[*d])
+                    .collect();
+                format!("{} at {at}", names.join(", "))
+            }
+        }
+    }
+}
+
+fn until(at: Millis, now: Millis) -> String {
+    let minutes = ((at - now).max(0) + 59_999) / 60_000;
+    match minutes {
+        0..=1 => "in a minute".into(),
+        2..=59 => format!("in {minutes}m"),
+        60..=1439 => format!("in {}h", minutes / 60),
+        _ => format!("in {}d", minutes / 1440),
+    }
+}
+
+/// The New task / Edit task dialog's fields.
+pub(crate) struct ScheduleEditor {
+    id: Option<String>,
+    name: TextEdit,
+    prompt: TextEdit,
+    project: Option<ProjectId>,
+    /// 0 new worktree, 1 project checkout, 2 a specific checkout.
+    workspace: usize,
+    base_ref: TextEdit,
+    checkout: TextEdit,
+    /// 0 a new thread each run, 1 one thread, 2 one thread with fresh sessions.
+    destination: usize,
+    bound: Option<ThreadId>,
+    provider: ProviderKind,
+    model: Option<String>,
+    /// 0 at a time, 1 once, 2 every interval, 3 on webhook.
+    kind: usize,
+    time: TextEdit,
+    days: [bool; 7],
+    once: TextEdit,
+    minutes: TextEdit,
+    max_age: TextEdit,
+    replay: TextEdit,
+    coalesce: TextEdit,
+    window: TextEdit,
+    sign: bool,
+    header: TextEdit,
+    prefix: TextEdit,
+    hex: bool,
+    secret: TextEdit,
+    has_secret: bool,
+    filters: Vec<(TextEdit, usize, TextEdit)>,
+    enabled: bool,
+    error: Option<String>,
+    copied: bool,
+}
+
+impl ScheduleEditor {
+    fn new(state: &AppState) -> Self {
+        let project = state.settings_project.clone().or_else(|| {
+            state
+                .projects
+                .iter()
+                .find(|p| p.archived_at.is_none())
+                .map(|p| p.id.clone())
+        });
+        let settings = state.ochre.settings();
+        let next_hour = local(now_ms() + 3_600_000)
+            .map(|t| t.format("%Y-%m-%d %H:00").to_string())
+            .unwrap_or_default();
+        ScheduleEditor {
+            id: None,
+            name: TextEdit::default(),
+            prompt: TextEdit::default(),
+            project,
+            workspace: 0,
+            base_ref: TextEdit::default(),
+            checkout: TextEdit::default(),
+            destination: 0,
+            bound: None,
+            provider: settings.default_provider,
+            model: settings.default_model.clone(),
+            kind: 0,
+            time: edit("09:00"),
+            days: [true; 7],
+            once: edit(&next_hour),
+            minutes: edit("60"),
+            max_age: TextEdit::default(),
+            replay: TextEdit::default(),
+            coalesce: TextEdit::default(),
+            window: TextEdit::default(),
+            sign: false,
+            header: edit("X-Hub-Signature-256"),
+            prefix: edit("sha256="),
+            hex: true,
+            secret: TextEdit::default(),
+            has_secret: false,
+            filters: vec![],
+            enabled: true,
+            error: None,
+            copied: false,
+        }
+    }
+
+    fn from_task(state: &AppState, t: &ScheduledTask) -> Self {
+        let mut e = Self::new(state);
+        e.id = Some(t.id.clone());
+        e.name = edit(&t.title);
+        e.prompt = edit(&t.prompt);
+        e.project = Some(t.project_id.clone());
+        match &t.workspace {
+            Workspace::Worktree { base_ref, .. } => {
+                e.workspace = 0;
+                e.base_ref = edit(base_ref.as_deref().unwrap_or_default());
+            }
+            Workspace::Root => e.workspace = 1,
+            Workspace::ExistingWorktree { path } => {
+                e.workspace = 2;
+                e.checkout = edit(path);
+            }
+        }
+        e.destination = match t.thread_mode {
+            ThreadMode::NewThread => 0,
+            ThreadMode::Continue => 1,
+            ThreadMode::FreshSession => 2,
+        };
+        e.bound = t.thread_id.clone();
+        e.provider = t.provider;
+        e.model = t.model.clone();
+        e.enabled = t.enabled;
+        match &t.schedule {
+            Schedule::FixedTime {
+                time_of_day,
+                weekdays,
+            } => {
+                e.kind = 0;
+                e.time = edit(time_of_day);
+                e.days =
+                    std::array::from_fn(|d| weekdays.is_empty() || weekdays.contains(&(d as u8)));
+            }
+            Schedule::Once { run_at } => {
+                e.kind = 1;
+                if let Some(t) = chrono::DateTime::parse_from_rfc3339(run_at)
+                    .ok()
+                    .and_then(|t| local(t.timestamp_millis()))
+                {
+                    e.once = edit(&t.format("%Y-%m-%d %H:%M").to_string());
+                }
+            }
+            Schedule::Interval { every_ms } => {
+                e.kind = 2;
+                e.minutes = edit(&(every_ms / 60_000).max(1).to_string());
+            }
+            Schedule::Webhook(c) => {
+                e.kind = 3;
+                e.max_age = edit(
+                    &c.max_delivery_age_minutes
+                        .map(|m| m.to_string())
+                        .unwrap_or_default(),
+                );
+                if let Some(d) = &c.dedupe {
+                    e.replay = edit(d.replay_key.as_deref().unwrap_or_default());
+                    e.coalesce = edit(d.coalesce_key.as_deref().unwrap_or_default());
+                    e.window = edit(
+                        &d.coalesce_window_seconds
+                            .map(|w| w.to_string())
+                            .unwrap_or_default(),
+                    );
+                }
+                if let Some(s) = &c.signature {
+                    e.sign = true;
+                    e.header = edit(&s.header);
+                    e.prefix = edit(&s.prefix);
+                    e.hex = s.encoding == SignatureEncoding::Hex;
+                }
+                e.has_secret = state.ochre.webhook_has_secret(&t.id);
+                e.filters = c
+                    .filters
+                    .iter()
+                    .map(|f| {
+                        let op = match f.op {
+                            FilterOp::Equals => 0,
+                            FilterOp::NotEquals => 1,
+                            FilterOp::StartsWith => 2,
+                            FilterOp::In => 3,
+                            FilterOp::Exists => 4,
+                        };
+                        let value = match &f.value {
+                            Some(serde_json::Value::Array(a)) => a
+                                .iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            Some(v) => v.as_str().unwrap_or_default().to_owned(),
+                            None => String::new(),
+                        };
+                        (edit(&f.path), op, edit(&value))
+                    })
+                    .collect();
+            }
+        }
+        e
+    }
+
+    /// The task the fields describe, or T3's message for what is missing.
+    fn input(&self) -> Result<TaskInput, String> {
+        let prompt = self.prompt.text.trim();
+        let Some(project) = self.project.clone() else {
+            return Err("Add a title, prompt, project, and model.".into());
+        };
+        if prompt.is_empty() {
+            return Err("Add a title, prompt, project, and model.".into());
+        }
+        let schedule = match self.kind {
+            0 => Schedule::FixedTime {
+                time_of_day: self.time.text.trim().to_owned(),
+                weekdays: if self.days.iter().all(|d| *d) {
+                    vec![]
+                } else {
+                    (0..7u8).filter(|d| self.days[*d as usize]).collect()
+                },
+            },
+            1 => {
+                use chrono::TimeZone;
+                let at =
+                    chrono::NaiveDateTime::parse_from_str(self.once.text.trim(), "%Y-%m-%d %H:%M")
+                        .map_err(|_| "Enter the run time as YYYY-MM-DD HH:MM.".to_owned())?;
+                let at = chrono::Local
+                    .from_local_datetime(&at)
+                    .earliest()
+                    .ok_or("That time does not exist here.")?;
+                Schedule::Once {
+                    run_at: at.to_rfc3339(),
+                }
+            }
+            2 => {
+                let minutes: u64 = self
+                    .minutes
+                    .text
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|m| *m >= 1)
+                    .ok_or("Enter an interval of at least one minute.")?;
+                Schedule::Interval {
+                    every_ms: minutes * 60_000,
+                }
+            }
+            _ => {
+                let number = |e: &TextEdit| e.text.trim().parse::<u32>().ok();
+                let key = |e: &TextEdit| Some(e.text.trim().to_owned()).filter(|k| !k.is_empty());
+                let dedupe = Dedupe {
+                    replay_key: key(&self.replay),
+                    coalesce_key: key(&self.coalesce),
+                    coalesce_window_seconds: number(&self.window),
+                };
+                let mut filters = vec![];
+                for (path, op, value) in &self.filters {
+                    let path = path.text.trim();
+                    if path.is_empty() {
+                        continue;
+                    }
+                    let (op, value) = match op {
+                        0 => (FilterOp::Equals, Some(serde_json::json!(value.text.trim()))),
+                        1 => (
+                            FilterOp::NotEquals,
+                            Some(serde_json::json!(value.text.trim())),
+                        ),
+                        2 => (
+                            FilterOp::StartsWith,
+                            Some(serde_json::json!(value.text.trim())),
+                        ),
+                        3 => (
+                            FilterOp::In,
+                            Some(serde_json::json!(
+                                value
+                                    .text
+                                    .split(',')
+                                    .map(str::trim)
+                                    .filter(|v| !v.is_empty())
+                                    .collect::<Vec<_>>()
+                            )),
+                        ),
+                        _ => (FilterOp::Exists, None),
+                    };
+                    filters.push(Filter {
+                        path: path.to_owned(),
+                        op,
+                        value,
+                    });
+                }
+                let signature = self.sign.then(|| Signature {
+                    header: self.header.text.trim().to_owned(),
+                    encoding: if self.hex {
+                        SignatureEncoding::Hex
+                    } else {
+                        SignatureEncoding::Base64
+                    },
+                    prefix: self.prefix.text.trim().to_owned(),
+                });
+                if self.sign
+                    && (self.header.text.trim().is_empty()
+                        || (!self.has_secret && self.secret.text.trim().is_empty()))
+                {
+                    return Err("Enter the signature header and secret.".into());
+                }
+                Schedule::Webhook(WebhookConfig {
+                    signature,
+                    max_delivery_age_minutes: number(&self.max_age),
+                    dedupe: (dedupe != Dedupe::default()).then_some(dedupe),
+                    filters,
+                })
+            }
+        };
+        let workspace = match self.workspace {
+            0 => Workspace::Worktree {
+                base_ref: Some(self.base_ref.text.trim().to_owned()).filter(|b| !b.is_empty()),
+                start_from_origin: false,
+            },
+            1 => Workspace::Root,
+            _ => {
+                let path = self.checkout.text.trim();
+                if path.is_empty() {
+                    return Err("Enter the path of the checkout to run in.".into());
+                }
+                Workspace::ExistingWorktree {
+                    path: path.to_owned(),
+                }
+            }
+        };
+        let (mode, thread) = match self.destination {
+            0 => (ThreadMode::NewThread, None),
+            1 => (ThreadMode::Continue, self.bound.clone()),
+            _ => (ThreadMode::FreshSession, self.bound.clone()),
+        };
+        Ok(TaskInput {
+            id: self.id.clone(),
+            title: Some(self.name.text.trim().to_owned()),
+            prompt: Some(prompt.to_owned()),
+            enabled: Some(self.enabled),
+            schedule: Some(schedule),
+            project_id: Some(project),
+            thread_id: Some(thread),
+            thread_mode: Some(mode),
+            workspace: Some(workspace),
+            provider: Some(self.provider),
+            model: Some(self.model.clone()),
+            permission_mode: None,
+            webhook_secret: Some(self.secret.text.trim().to_owned())
+                .filter(|s| self.sign && !s.is_empty()),
+            ..Default::default()
+        })
+    }
+}
+
+fn editor(state: &mut AppState) -> &mut ScheduleEditor {
+    let fresh = ScheduleEditor::new(state);
+    state.schedule_editor.get_or_insert(fresh)
+}
+
+/// The Scheduled tasks page.
+pub(crate) fn schedules_page(
+    state: &AppState,
+    kit: &Kit,
+    section: impl Fn(&Kit, &str, &str, Vec<El>) -> El,
+) -> El {
+    let now = now_ms();
+    let project = state.settings_project.clone();
+    let tasks: Vec<ScheduledTask> = state
+        .ochre
+        .scheduled_tasks()
+        .into_iter()
+        .filter(|t| project.as_ref().is_none_or(|p| &t.project_id == p))
+        .collect();
+    let mut rows = vec![];
+    for t in &tasks {
+        rows.push(task_row(state, t, now, kit));
+    }
+    if rows.is_empty() {
+        rows.push(
+            col()
+                .w_full()
+                .padding(16.0)
+                .gap(4.0)
+                .child(
+                    text("No scheduled tasks")
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    text("No tasks match this project selection.")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                ),
+        );
+    }
+    rows.push(
+        row().w_full().px(16.0).py(10.0).child(
+            Button::new("New task")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(|state: &mut AppState| {
+                    state.schedule_editor = Some(ScheduleEditor::new(state))
+                })
+                .build(kit)
+                .key("schedule-new"),
+        ),
+    );
+    section(
+        kit,
+        "Scheduled tasks",
+        "Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called.",
+        rows,
+    )
+}
+
+fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
+    let when = if !t.enabled {
+        "Paused".to_owned()
+    } else if matches!(t.schedule, Schedule::Webhook(_)) {
+        "Listening".to_owned()
+    } else {
+        t.next_run_at.map_or_else(
+            || "Not scheduled".to_owned(),
+            |at| format!("Next run {}", until(at, now)),
+        )
+    };
+    let badge = match t.last_run_status {
+        RunStatus::Never => None,
+        RunStatus::Running => Some(("Running", kit.c.info.fg)),
+        RunStatus::Succeeded => Some(("Succeeded", kit.c.success.fg)),
+        RunStatus::Failed => Some(("Failed", kit.c.danger.fg)),
+    };
+    let (id, on) = (t.id.clone(), t.enabled);
+    let menu_id = t.id.clone();
+    let webhook = matches!(t.schedule, Schedule::Webhook(_));
+    let thread = t.thread_id.as_ref().and_then(|id| {
+        state
+            .ochre
+            .read(|s| s.threads.get(id).map(|th| (id.clone(), th.title.clone())))
+    });
+    col()
+        .key(format!("schedule-{}", t.id))
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(3.0)
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    text(t.title.clone())
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    Switch::new(on)
+                        .web()
+                        .label(format!("Enable {}", t.title))
+                        .hide_label()
+                        .on_toggle(move |state: &mut AppState| state.toggle_schedule(&id, !on))
+                        .build(kit)
+                        .key(format!("schedule-switch-{}", t.id)),
+                )
+                .child(
+                    row()
+                        .key(format!("schedule-actions-{}", t.id))
+                        .role("button")
+                        .label(format!("Actions for {}", t.title))
+                        .focusable(true)
+                        .padding(4.0)
+                        .radius(kit.radius.sm)
+                        .hover(kit.c.hover)
+                        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                            let id = menu_id.clone();
+                            let menu = rune::PopupMenu::new()
+                                .item(rune::PopupItem::new("edit", "Edit"))
+                                .item(if webhook {
+                                    rune::PopupItem::new("deliveries", "Deliveries")
+                                } else {
+                                    rune::PopupItem::new("run", "Run now")
+                                })
+                                .separator()
+                                .item(rune::PopupItem::new("delete", "Delete"));
+                            tx.popup_menu(
+                                menu,
+                                format!("schedule-actions-{id}"),
+                                move |state: &mut AppState, picked, _| {
+                                    state.schedule_menu_pick(&id, picked);
+                                },
+                            );
+                        })
+                        .child(glyph(&icons::ELLIPSIS, 14.0, kit.c.icon_muted)),
+                ),
+        )
+        .child(
+            text(t.prompt.lines().take(2).collect::<Vec<_>>().join(" "))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .truncate(),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(format!("{} \u{b7} {when}", schedule_label(&t.schedule)))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint),
+                )
+                .children(badge.map(|(b, c)| text(b).font(kit.ty.small_medium).color(c)))
+                .children(thread.map(|(id, title)| {
+                    row()
+                        .key(format!("schedule-thread-{}", t.id))
+                        .role("link")
+                        .focusable(true)
+                        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                            state.close_settings();
+                            state.select_thread(id.clone(), tx);
+                        })
+                        .child(
+                            text(format!("\u{b7} {title}"))
+                                .font(kit.ty.small)
+                                .color(kit.c.info.fg),
+                        )
+                })),
+        )
+        .children(
+            t.last_run_error
+                .clone()
+                .map(|e| text(e).font(kit.ty.small).color(kit.c.danger.fg).wrap()),
+        )
+}
+
+fn field(label: &str, kit: &Kit) -> El {
+    text(label.to_owned())
+        .font(kit.ty.small_medium)
+        .color(kit.c.text_base)
+}
+
+fn help(t: &str, kit: &Kit) -> El {
+    text(t.to_owned())
+        .font(kit.ty.small)
+        .color(kit.c.text_muted)
+        .wrap()
+}
+
+/// T3's `ScheduledTaskEditorDialog`.
+pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(e) = &state.schedule_editor else {
+        return;
+    };
+    let input = |edit: &TextEdit,
+                 label: &str,
+                 placeholder: &str,
+                 key: &str,
+                 get: fn(&mut ScheduleEditor) -> &mut TextEdit| {
+        TextInput::new(edit)
+            .label(label.to_owned())
+            .placeholder(placeholder.to_owned())
+            .width(None)
+            .on_edit(move |state: &mut AppState| get(editor(state)))
+            .build(kit)
+            .key(key.to_owned())
+    };
+    let project_name = e
+        .project
+        .as_ref()
+        .and_then(|p| state.projects.iter().find(|x| &x.id == p))
+        .map_or_else(|| "Select a project".to_owned(), |p| p.name.clone());
+    let projects: Vec<(String, String)> = state
+        .projects
+        .iter()
+        .filter(|p| p.archived_at.is_none())
+        .map(|p| (p.id.to_string(), p.name.clone()))
+        .collect();
+    let current = e
+        .project
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let project_picker = row()
+        .key("schedule-project")
+        .role("button")
+        .label("Project")
+        .focusable(true)
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            let items: Vec<(String, String)> = projects.clone();
+            tx.popup_menu(
+                rune::PopupMenu::picker(items, &current),
+                "schedule-project",
+                |state: &mut AppState, picked, _| {
+                    if let Some(id) = picked {
+                        let e = editor(state);
+                        e.project = Some(ProjectId::from(id));
+                        e.bound = None;
+                    }
+                },
+            );
+        })
+        .child(text(project_name).font(kit.ty.ui).color(kit.c.text_base))
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+    let model_name = e.model.clone().map_or_else(
+        || "Default model".to_owned(),
+        |slug| {
+            ochre_engine::models::catalog(e.provider)
+                .into_iter()
+                .find(|m| m.slug == slug)
+                .map_or(slug, |m| m.name)
+        },
+    );
+    let provider = e.provider;
+    let model_picker = row()
+        .key("schedule-model")
+        .role("button")
+        .label("Model")
+        .focusable(true)
+        .h(30.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            let mut items: Vec<(String, String)> = vec![("default".into(), "Default model".into())];
+            for kind in ProviderKind::SUPPORTED {
+                for m in ochre_engine::models::catalog(kind)
+                    .into_iter()
+                    .filter(|m| m.current)
+                {
+                    items.push((
+                        format!(
+                            "{}|{}",
+                            serde_json::to_value(kind)
+                                .ok()
+                                .and_then(|v| v.as_str().map(str::to_owned))
+                                .unwrap_or_default(),
+                            m.slug
+                        ),
+                        m.name,
+                    ));
+                }
+            }
+            let _ = provider;
+            tx.popup_menu(
+                rune::PopupMenu::picker(items, ""),
+                "schedule-model",
+                |state: &mut AppState, picked, _| {
+                    let Some(picked) = picked else { return };
+                    let e = editor(state);
+                    if picked == "default" {
+                        e.model = None;
+                    } else if let Some((kind, slug)) = picked.split_once('|')
+                        && let Ok(kind) = serde_json::from_value(serde_json::json!(kind))
+                    {
+                        e.provider = kind;
+                        e.model = Some(slug.to_owned());
+                    }
+                },
+            );
+        })
+        .child(
+            rune::icon(crate::model_picker::provider_icon(e.provider).0, 14.0)
+                .color(crate::model_picker::provider_icon(e.provider).1),
+        )
+        .child(text(model_name).font(kit.ty.ui).color(kit.c.text_base))
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+
+    let mut body = col().w_full().px(16.0).gap(8.0);
+    body = body
+        .child(field("Name", kit))
+        .child(input(
+            &e.name,
+            "Name",
+            "e.g. Check for Sentry issues",
+            "schedule-name",
+            |e| &mut e.name,
+        ))
+        .child(field("Project", kit))
+        .child(project_picker)
+        .child(field("Workspace", kit))
+        .child(
+            SegmentedControl::new(
+                &[
+                    "Create a new worktree",
+                    "Use the project checkout",
+                    "Use a specific checkout",
+                ],
+                Some(e.workspace),
+            )
+            .label("Workspace")
+            .fit()
+            .on_pick(|state: &mut AppState, i, _| editor(state).workspace = i)
+            .build(kit),
+        );
+    if e.workspace == 0 {
+        body = body.child(field("Base branch", kit)).child(input(
+            &e.base_ref,
+            "Base branch",
+            "main",
+            "schedule-base",
+            |e| &mut e.base_ref,
+        ));
+    } else if e.workspace == 2 {
+        body = body.child(field("Checkout path", kit)).child(input(
+            &e.checkout,
+            "Checkout path",
+            "/path/to/checkout",
+            "schedule-checkout",
+            |e| &mut e.checkout,
+        ));
+    }
+    let bound_title = e.bound.as_ref().and_then(|b| {
+        state
+            .ochre
+            .read(|s| s.threads.get(b).map(|t| t.title.clone()))
+    });
+    let destination_help = match (e.destination, &bound_title) {
+        (0, _) => "Each run starts a new thread with the workspace and model below.".to_owned(),
+        (1, None) => "The first run starts a thread with the workspace and model below. Later runs continue that conversation.".into(),
+        (1, Some(t)) => format!("Each run continues \u{201c}{t}\u{201d}, in its workspace and with its current model."),
+        (_, None) => "The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context.".into(),
+        (_, Some(t)) => format!("Each run starts a fresh session in \u{201c}{t}\u{201d}, without earlier runs' context."),
+    };
+    body = body
+        .child(field("Destination", kit))
+        .child(
+            SegmentedControl::new(
+                &[
+                    "New thread each run",
+                    "One thread",
+                    "One thread, fresh sessions",
+                ],
+                Some(e.destination),
+            )
+            .label("Destination")
+            .fit()
+            .on_pick(|state: &mut AppState, i, _| editor(state).destination = i)
+            .build(kit),
+        )
+        .child(help(&destination_help, kit))
+        .children(
+            (e.destination != 0).then(|| help("Deleting the thread also deletes this task.", kit)),
+        )
+        .child(field("Prompt", kit))
+        .child(
+            TextArea::new(&e.prompt)
+                .label("Prompt")
+                .placeholder("What should the agent do each time this runs?")
+                .width(None)
+                .auto_grow(3, 8)
+                .on_edit(|state: &mut AppState| &mut editor(state).prompt)
+                .build(kit)
+                .key("schedule-prompt"),
+        )
+        .child(field("Model", kit))
+        .child(model_picker)
+        .child(field("Schedule", kit))
+        .child(
+            SegmentedControl::new(
+                &["At a time", "Once", "Every interval", "On webhook"],
+                Some(e.kind),
+            )
+            .label("Schedule type")
+            .fit()
+            .on_pick(|state: &mut AppState, i, _| {
+                let e = editor(state);
+                e.kind = i;
+                if i == 3 && e.prompt.text.trim().is_empty() {
+                    e.prompt = edit(DEFAULT_PROMPT);
+                }
+            })
+            .build(kit),
+        );
+    match e.kind {
+        0 => {
+            let mut days = row()
+                .gap(4.0)
+                .center_y()
+                .child(text("on").font(kit.ty.small).color(kit.c.text_muted));
+            for d in SHOWN_DAYS {
+                let on = e.days[d];
+                let day = Button::new(DAYS[d]).control_size(ControlSize::Small);
+                let day = if on {
+                    day
+                } else {
+                    day.variant(ButtonVariant::Outline)
+                };
+                days = days.child(
+                    day.on_press(move |state: &mut AppState| {
+                        let e = editor(state);
+                        // At least one day stays picked.
+                        if !e.days[d] || e.days.iter().filter(|x| **x).count() > 1 {
+                            e.days[d] = !e.days[d];
+                        }
+                    })
+                    .build(kit)
+                    .key(format!("schedule-day-{d}")),
+                );
+            }
+            body = body
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(field("Run at", kit))
+                        .child(text(zone()).font(kit.ty.small).color(kit.c.text_muted)),
+                )
+                .child(input(&e.time, "Run at", "09:00", "schedule-time", |e| {
+                    &mut e.time
+                }))
+                .child(days);
+        }
+        1 => {
+            body = body.child(field("Run on", kit)).child(input(
+                &e.once,
+                "Run on",
+                "2026-12-01 09:00",
+                "schedule-once",
+                |e| &mut e.once,
+            ));
+        }
+        2 => {
+            body = body.child(field("Run every", kit)).child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .child(input(
+                        &e.minutes,
+                        "Run every",
+                        "60",
+                        "schedule-minutes",
+                        |e| &mut e.minutes,
+                    ))
+                    .child(text("minutes").font(kit.ty.small).color(kit.c.text_muted)),
+            );
+        }
+        _ => body = webhook_fields(state, e, body, kit),
+    }
+    body = body
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .child(field("Enabled", kit))
+                        .child(help("Disabled tasks stay saved but do not run.", kit)),
+                )
+                .child(
+                    Switch::new(e.enabled)
+                        .web()
+                        .label("Enabled")
+                        .hide_label()
+                        .on_toggle(|state: &mut AppState| {
+                            let e = editor(state);
+                            e.enabled = !e.enabled;
+                        })
+                        .build(kit)
+                        .key("schedule-enabled"),
+                ),
+        )
+        .children(e.error.clone().map(|error| {
+            text(error)
+                .key("schedule-error")
+                .font(kit.ty.small)
+                .color(kit.c.danger.fg)
+                .wrap()
+        }));
+    let footer = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.schedule_editor = None)
+                .build(kit),
+        )
+        .child(
+            Button::new(if e.id.is_some() {
+                "Save task"
+            } else {
+                "Create task"
+            })
+            .on_press(|state: &mut AppState| state.save_schedule())
+            .build(kit)
+            .key("schedule-save"),
+        );
+    Dialog::new("schedule-editor", if e.id.is_some() { "Edit task" } else { "New task" })
+        .description("Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called.")
+        .width(660.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.schedule_editor = None)
+        .child(col().w_full().max_h(560.0).scroll(rune::ScrollSpec::default()).child(body))
+        .child(footer)
+        .build(kit, overlays);
+}
+
+fn webhook_fields(state: &AppState, e: &ScheduleEditor, mut body: El, kit: &Kit) -> El {
+    let input = |edit: &TextEdit,
+                 label: &str,
+                 placeholder: &str,
+                 key: &str,
+                 get: fn(&mut ScheduleEditor) -> &mut TextEdit| {
+        TextInput::new(edit)
+            .label(label.to_owned())
+            .placeholder(placeholder.to_owned())
+            .width(None)
+            .on_edit(move |state: &mut AppState| get(editor(state)))
+            .build(kit)
+            .key(key.to_owned())
+    };
+    let path =
+        e.id.as_ref()
+            .and_then(|id| state.ochre.scheduled_task(id))
+            .and_then(|t| {
+                t.webhook_token
+                    .map(|tok| format!("/api/hooks/{}/{tok}", t.id))
+            });
+    body = body.child(field("Webhook URL", kit));
+    body = match path {
+        None => body.child(help("The URL appears after you save.", kit)),
+        Some(path) => {
+            let port = state.ochre.config().mcp_port;
+            let url = format!("http://127.0.0.1:{port}{path}");
+            let (copy, id) = (url.clone(), e.id.clone().unwrap_or_default());
+            body.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(url).font(kit.ty.mono).color(kit.c.text_base).grow(1.0).shrink().min_w(0.0).truncate())
+                    .child(
+                        Button::new(if e.copied { "Copied" } else { "Copy" })
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                                tx.copy(copy.clone());
+                                editor(state).copied = true;
+                            })
+                            .build(kit)
+                            .key("schedule-copy-url"),
+                    )
+                    .child(
+                        Button::new("Rotate")
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |state: &mut AppState| state.schedule_confirm = Some(("rotate".into(), id.clone())))
+                            .build(kit)
+                            .key("schedule-rotate"),
+                    ),
+            )
+            .child(help("Ochre listens on this machine only; reach it from elsewhere through a tunnel you run.", kit))
+        }
+    };
+    body = body
+        .child(help("Each request runs the prompt. Use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}} or {{request}} in the prompt; only what it names reaches the agent.", kit))
+        .child(field("Skip requests older than", kit))
+        .child(input(&e.max_age, "Skip requests older than", "Run every request", "schedule-max-age", |e| &mut e.max_age))
+        .child(help("minutes, optional", kit))
+        .child(field("Duplicate request key", kit))
+        .child(input(&e.replay, "Duplicate request key", "{{headers.delivery-id}}", "schedule-replay", |e| &mut e.replay))
+        .child(help("Requests with the same key run only once within 7 days.", kit))
+        .child(field("Coalesce key", kit))
+        .child(input(&e.coalesce, "Coalesce key", "{{body.id}}", "schedule-coalesce", |e| &mut e.coalesce))
+        .child(field("Coalesce window", kit))
+        .child(input(&e.window, "Coalesce window", "120", "schedule-window", |e| &mut e.window))
+        .child(help("Coalescing runs the latest payload once when the window from the first delivery closes. Empty keys run normally.", kit))
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(col().grow(1.0).child(field("Require signature", kit)).child(help("Reject requests without a valid HMAC-SHA256 signature of the body.", kit)))
+                .child(
+                    Switch::new(e.sign)
+                        .web()
+                        .label("Require signature")
+                        .hide_label()
+                        .on_toggle(|state: &mut AppState| {
+                            let e = editor(state);
+                            e.sign = !e.sign;
+                        })
+                        .build(kit)
+                        .key("schedule-sign"),
+                ),
+        );
+    if e.sign {
+        body = body
+            .child(field("Header", kit))
+            .child(input(
+                &e.header,
+                "Header",
+                "X-Hub-Signature-256",
+                "schedule-header",
+                |e| &mut e.header,
+            ))
+            .child(field("Prefix", kit))
+            .child(input(&e.prefix, "Prefix", "None", "schedule-prefix", |e| {
+                &mut e.prefix
+            }))
+            .child(field("Encoding", kit))
+            .child(
+                SegmentedControl::new(&["Hex", "Base64"], Some(usize::from(!e.hex)))
+                    .label("Encoding")
+                    .fit()
+                    .on_pick(|state: &mut AppState, i, _| editor(state).hex = i == 0)
+                    .build(kit),
+            )
+            .child(field("Secret", kit))
+            .child(
+                TextInput::new(&e.secret)
+                    .label("Secret")
+                    .placeholder(if e.has_secret {
+                        "Unchanged"
+                    } else {
+                        "Shared secret"
+                    })
+                    .width(None)
+                    .secure()
+                    .on_edit(|state: &mut AppState| &mut editor(state).secret)
+                    .build(kit)
+                    .key("schedule-secret"),
+            );
+    }
+    body = body
+        .child(field("Filters", kit))
+        .child(help("Run only when every filter matches. Other requests are logged as filtered. Separate \u{201c}is one of\u{201d} values with commas; a value can't contain a comma.", kit));
+    for (i, (path, op, value)) in e.filters.iter().enumerate() {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    TextInput::new(path)
+                        .label("Filter path")
+                        .placeholder("body.action")
+                        .width(Some(160.0))
+                        .on_edit(move |state: &mut AppState| &mut editor(state).filters[i].0)
+                        .build(kit),
+                )
+                .child(
+                    SegmentedControl::new(&FILTER_OPS, Some(*op))
+                        .label("Test")
+                        .fit()
+                        .on_pick(move |state: &mut AppState, o, _| editor(state).filters[i].1 = o)
+                        .build(kit),
+                )
+                .children((*op != 4).then(|| {
+                    TextInput::new(value)
+                        .label("Filter value")
+                        .placeholder(if *op == 3 {
+                            "opened, reopened"
+                        } else {
+                            "opened"
+                        })
+                        .width(Some(140.0))
+                        .on_edit(move |state: &mut AppState| &mut editor(state).filters[i].2)
+                        .build(kit)
+                }))
+                .child(
+                    Button::new("Remove")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |state: &mut AppState| {
+                            editor(state).filters.remove(i);
+                        })
+                        .build(kit),
+                ),
+        );
+    }
+    body.child(
+        row().child(
+            Button::new("Add filter")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(|state: &mut AppState| {
+                    editor(state)
+                        .filters
+                        .push((TextEdit::default(), 0, TextEdit::default()))
+                })
+                .build(kit)
+                .key("schedule-add-filter"),
+        ),
+    )
+}
+
+/// T3's delete and rotate confirmations, and the Deliveries dialog.
+pub(crate) fn other_dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    if let Some((what, id)) = &state.schedule_confirm {
+        let title = state
+            .ochre
+            .scheduled_task(id)
+            .map(|t| t.title)
+            .unwrap_or_default();
+        let (heading, detail, button) = if what == "rotate" {
+            (
+                "Rotate this webhook URL?".to_owned(),
+                "The current URL stops working.",
+                "Rotate",
+            )
+        } else {
+            (
+                format!("Delete \u{201c}{title}\u{201d}?"),
+                "This cannot be undone.",
+                "Delete",
+            )
+        };
+        let (what, id) = (what.clone(), id.clone());
+        Dialog::new("schedule-confirm", heading)
+            .description(detail)
+            .width(420.0)
+            .fit()
+            .open(true)
+            .on_close(|state: &mut AppState| state.schedule_confirm = None)
+            .child(
+                row()
+                    .w_full()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .justify_end()
+                    .child(
+                        Button::new("Cancel")
+                            .variant(ButtonVariant::Outline)
+                            .on_press(|state: &mut AppState| state.schedule_confirm = None)
+                            .build(kit),
+                    )
+                    .child(
+                        Button::new(button)
+                            .variant(ButtonVariant::Danger)
+                            .on_press(move |state: &mut AppState| {
+                                state.confirm_schedule(&what, &id)
+                            })
+                            .build(kit)
+                            .key("schedule-confirm"),
+                    ),
+            )
+            .build(kit, overlays);
+    }
+    let Some((task, picked)) = &state.schedule_deliveries else {
+        return;
+    };
+    let title = state
+        .ochre
+        .scheduled_task(task)
+        .map(|t| t.title)
+        .unwrap_or_default();
+    let deliveries = state.ochre.webhook_deliveries(task);
+    let now = now_ms();
+    let label = |o: &str| {
+        match o {
+            "accepted" => "Ran",
+            "dispatch_failed" => "Run failed",
+            "duplicate" => "Duplicate",
+            "coalesced" => "Coalesced",
+            "filtered" => "Filtered",
+            "rejected_signature" => "Bad signature",
+            "disabled" => "Task paused",
+            "rate_limited" => "Rate limited",
+            "expired" => "Too old",
+            other => other,
+        }
+        .to_owned()
+    };
+    let mut body = col().w_full().px(16.0).gap(6.0);
+    match picked
+        .as_ref()
+        .and_then(|p| deliveries.iter().find(|d| &d.id == p))
+    {
+        Some(d) => {
+            let block = |heading: &str, content: String| {
+                col().w_full().gap(4.0).child(field(heading, kit)).child(
+                    text(content)
+                        .font(kit.ty.mono)
+                        .color(kit.c.text_base)
+                        .wrap(),
+                )
+            };
+            body = body
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(
+                            text(label(&d.outcome))
+                                .font(kit.ty.small_medium)
+                                .color(kit.c.text_base),
+                        )
+                        .child(
+                            text(format!(
+                                "{} \u{b7} {}",
+                                d.method,
+                                crate::diff_sources::relative_ms(d.received_at, now)
+                            ))
+                            .font(kit.ty.small)
+                            .color(kit.c.text_muted),
+                        ),
+                )
+                .child(match &d.prompt {
+                    Some(p) => block("Prompt sent to the agent", p.clone()),
+                    None => help("No run was started.", kit),
+                })
+                .children((!d.missing_fields.is_empty()).then(|| {
+                    help(
+                        &format!("Empty placeholders: {}", d.missing_fields.join(", ")),
+                        kit,
+                    )
+                }))
+                .child(block(
+                    "Headers",
+                    serde_json::to_string_pretty(&d.headers).unwrap_or_default(),
+                ))
+                .child(block(
+                    "Query",
+                    serde_json::to_string_pretty(&d.query).unwrap_or_default(),
+                ))
+                .child(block(
+                    if d.truncated {
+                        "Body (truncated)"
+                    } else {
+                        "Body"
+                    },
+                    if d.body.is_empty() {
+                        "(empty)".into()
+                    } else {
+                        d.body.clone()
+                    },
+                ))
+                .children(
+                    d.signature_verified
+                        .then(|| help("Signature verified", kit)),
+                );
+        }
+        None if deliveries.is_empty() => body = body.child(help("No requests yet.", kit)),
+        None => {
+            for d in &deliveries {
+                let (task_id, id) = (task.clone(), d.id.clone());
+                body = body.child(
+                    row()
+                        .key(format!("delivery-{}", d.id))
+                        .role("button")
+                        .focusable(true)
+                        .w_full()
+                        .py(4.0)
+                        .gap(8.0)
+                        .center_y()
+                        .hover(kit.c.hover)
+                        .on_press(move |state: &mut AppState| {
+                            state.schedule_deliveries = Some((task_id.clone(), Some(id.clone())))
+                        })
+                        .child(
+                            text(label(&d.outcome))
+                                .font(kit.ty.small_medium)
+                                .color(kit.c.text_base),
+                        )
+                        .child(
+                            text(d.method.clone())
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                        )
+                        .child(
+                            text(crate::diff_sources::relative_ms(d.received_at, now))
+                                .font(kit.ty.small)
+                                .color(kit.c.text_faint),
+                        )
+                        .children(d.error.clone().map(|e| {
+                            text(e)
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted)
+                                .truncate()
+                        })),
+                );
+            }
+        }
+    }
+    let back = task.clone();
+    let footer = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .children(picked.is_some().then(|| {
+            Button::new("Back")
+                .variant(ButtonVariant::Outline)
+                .on_press(move |state: &mut AppState| {
+                    state.schedule_deliveries = Some((back.clone(), None))
+                })
+                .build(kit)
+        }))
+        .child(
+            Button::new("Done")
+                .on_press(|state: &mut AppState| state.schedule_deliveries = None)
+                .build(kit)
+                .key("deliveries-done"),
+        );
+    Dialog::new("schedule-deliveries", format!("Deliveries \u{b7} {title}"))
+        .description("Recent requests to this task's webhook URL.")
+        .width(560.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.schedule_deliveries = None)
+        .child(
+            col()
+                .w_full()
+                .max_h(480.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(body),
+        )
+        .child(footer)
+        .build(kit, overlays);
+}
+
+/// T3's "Automation" row: a scheduled run's message, folded, named after its task.
+pub(crate) fn automation_row(
+    item_id: &str,
+    prompt: &str,
+    task_id: &str,
+    state: &AppState,
+    kit: &Kit,
+) -> El {
+    let key = format!("automation-{item_id}");
+    let open = state.expanded.contains(&key);
+    let title = state
+        .ochre
+        .scheduled_task(task_id)
+        .map(|t| t.title)
+        .unwrap_or_else(|| prompt.lines().next().unwrap_or_default().to_owned());
+    let toggle = key.clone();
+    let task = task_id.to_owned();
+    col()
+        .key(item_id.to_owned())
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .key(format!("automation-toggle-{item_id}"))
+                .role("button")
+                .label("Automation")
+                .focusable(true)
+                .gap(6.0)
+                .center_y()
+                .on_press(move |state: &mut AppState| {
+                    if !state.expanded.remove(&toggle) {
+                        state.expanded.insert(toggle.clone());
+                    }
+                })
+                .child(glyph(&icons::CLOCK, 13.0, kit.c.icon_muted))
+                .child(
+                    text("Automation")
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_muted),
+                )
+                .child(
+                    text(title)
+                        .font(kit.ty.small)
+                        .color(kit.c.text_base)
+                        .truncate(),
+                )
+                .child(glyph(
+                    if open {
+                        &icons::CHEVRON_DOWN
+                    } else {
+                        &icons::CHEVRON_RIGHT
+                    },
+                    12.0,
+                    kit.c.icon_faint,
+                )),
+        )
+        .children(open.then(|| {
+            col()
+                .w_full()
+                .gap(6.0)
+                .padding(10.0)
+                .radius(kit.radius.md)
+                .fill(kit.c.layer_01.alpha(0.7))
+                .child(
+                    col()
+                        .w_full()
+                        .max_h(96.0)
+                        .scroll(rune::ScrollSpec::default())
+                        .child(
+                            text(prompt.to_owned())
+                                .font(kit.ty.small)
+                                .color(kit.c.text_base)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    row()
+                        .key(format!("automation-open-{item_id}"))
+                        .role("link")
+                        .focusable(true)
+                        .on_press(move |state: &mut AppState| state.open_automation(&task))
+                        .child(
+                            text("Open automation")
+                                .font(kit.ty.small)
+                                .color(kit.c.info.fg),
+                        ),
+                )
+        }))
+}
+
+impl AppState {
+    pub(crate) fn toggle_schedule(&mut self, id: &str, on: bool) {
+        if let Err(e) = self.ochre.set_scheduled_task_enabled(id, on) {
+            self.toast(
+                "Could not update scheduled task",
+                Some(e.to_string()),
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
+    }
+
+    pub(crate) fn schedule_menu_pick(&mut self, id: &str, picked: Option<&str>) {
+        match picked {
+            Some("edit") => {
+                if let Some(t) = self.ochre.scheduled_task(id) {
+                    self.schedule_editor = Some(ScheduleEditor::from_task(self, &t));
+                }
+            }
+            Some("deliveries") => self.schedule_deliveries = Some((id.to_owned(), None)),
+            Some("run") => {
+                let (ochre, id) = (self.ochre.clone(), id.to_owned());
+                self.spawn_message(async move {
+                    match ochre.run_scheduled_task_now(&id).await {
+                        Ok(_) => crate::app::Incoming::Done,
+                        Err(e) => crate::app::Incoming::Toast {
+                            title: "Could not update scheduled task".into(),
+                            description: Some(e.to_string()),
+                        },
+                    }
+                });
+            }
+            Some("delete") => self.schedule_confirm = Some(("delete".into(), id.to_owned())),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn confirm_schedule(&mut self, what: &str, id: &str) {
+        self.schedule_confirm = None;
+        let result = if what == "rotate" {
+            self.ochre.rotate_webhook_token(id).map(|_| ())
+        } else {
+            self.ochre.delete_scheduled_task(id)
+        };
+        if let Err(e) = result {
+            self.toast(
+                "Could not update scheduled task",
+                Some(e.to_string()),
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
+    }
+
+    pub(crate) fn save_schedule(&mut self) {
+        let Some(e) = &self.schedule_editor else {
+            return;
+        };
+        let result = e.input().and_then(|input| {
+            self.ochre
+                .upsert_scheduled_task(input)
+                .map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(_) => self.schedule_editor = None,
+            Err(error) => {
+                if let Some(e) = &mut self.schedule_editor {
+                    e.error = Some(error);
+                }
+            }
+        }
+    }
+
+    /// "Open automation": the task's editor on the Scheduled tasks page.
+    pub(crate) fn open_automation(&mut self, task: &str) {
+        if let Some(i) = crate::settings_view::PAGES
+            .iter()
+            .position(|p| *p == "Scheduled tasks")
+        {
+            self.open_settings();
+            self.settings_page = i;
+        }
+        if let Some(t) = self.ochre.scheduled_task(task) {
+            self.schedule_editor = Some(ScheduleEditor::from_task(self, &t));
+        }
+    }
+}

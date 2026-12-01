@@ -22,6 +22,7 @@ mod plan_card;
 mod projects;
 mod review;
 mod review_ui;
+mod schedules_ui;
 mod search;
 mod secret_card;
 mod settings_view;

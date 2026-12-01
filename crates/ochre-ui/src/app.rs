@@ -389,6 +389,11 @@ pub(crate) struct AppState {
     pub(crate) favicon_picker: Option<crate::projects::FaviconPicker>,
     pub(crate) remove_project_confirm: Option<ProjectId>,
     pub(crate) server_editor: Option<crate::tools_ui::ServerEditor>,
+    /// Scheduled tasks: the New/Edit dialog, the deliveries dialog (task, delivery opened) and
+    /// a delete or rotate waiting for its yes (what, task).
+    pub(crate) schedule_editor: Option<crate::schedules_ui::ScheduleEditor>,
+    pub(crate) schedule_deliveries: Option<(String, Option<String>)>,
+    pub(crate) schedule_confirm: Option<(String, String)>,
     /// The thread whose "Tools" dialog is open.
     pub(crate) thread_tools: Option<ThreadId>,
     pub(crate) cleanup_advanced_open: bool,
@@ -561,6 +566,9 @@ impl AppState {
             favicon_picker: None,
             remove_project_confirm: None,
             server_editor: None,
+            schedule_editor: None,
+            schedule_deliveries: None,
+            schedule_confirm: None,
             thread_tools: None,
             cleanup_advanced_open: false,
             cleanup_last_run_open: false,

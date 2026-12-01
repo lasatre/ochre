@@ -186,4 +186,9 @@ children under their parent in the sidebar and show the parent's subagent rows.
 Claude's translator emits `SessionOutput::Subagent` (keyed by the `Agent` tool use id) and
 `delegation.rs` turns it into the child thread; UI `sidebar::parent_of` / `listed`, the parent
 link, subagent rows and the provider subagent bar in `view.rs`. The fake Claude's `subagent` and
-`delegate:<task>` prompts drive both kinds. 3.7 is next.
+`delegate:<task>` prompts drive both kinds.
+
+**3.7 (scheduled tasks) is done**: `ochre-engine` `scheduled_tasks.rs` (tasks, schedule math, the
+tick, runs) and `scheduled_webhooks.rs` (the request pipeline, templates, filters, dedupe, log);
+core `Turn.scheduled_task_id` / `SendMessage.scheduled_task_id`; `ochre-mcp` `post_hook` and the
+tools; UI `schedules_ui.rs`. 3.8 (PR watch) is next.

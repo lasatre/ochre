@@ -53,6 +53,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "Source control" => source_control_section(state, kit, overlays),
         "Worktrees" => worktrees_page(state, kit),
         "Tools" => crate::tools_ui::tools_page(state, kit, section, plain_row),
+        "Scheduled tasks" => crate::schedules_ui::schedules_page(state, kit, section),
         "Projects" => crate::projects::projects_page(state, kit, section, settings_row),
         "Maintenance" => col()
             .w_full()
@@ -131,7 +132,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 13] = [
+pub(crate) const PAGES: [&str; 14] = [
     "General",
     "Threads",
     "Projects",
@@ -140,6 +141,7 @@ pub(crate) const PAGES: [&str; 13] = [
     "Source control",
     "Worktrees",
     "Tools",
+    "Scheduled tasks",
     "Providers",
     "Notifications",
     "Connections",

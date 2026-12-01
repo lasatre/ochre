@@ -59,6 +59,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::projects::remove_project_dialog(state, &kit, &mut overlays);
     crate::tools_ui::server_dialog(state, &kit, &mut overlays);
     crate::tools_ui::thread_tools_dialog(state, &kit, &mut overlays);
+    crate::schedules_ui::editor_dialog(state, &kit, &mut overlays);
+    crate::schedules_ui::other_dialogs(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
@@ -916,6 +918,17 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
+        // T3's "Automation" row: the message a scheduled run sent, folded under its task.
+        ItemKind::UserMessage { text: source }
+            if let Some(task) = state.thread.as_ref().and_then(|t| {
+                t.turns
+                    .iter()
+                    .find(|turn| turn.id == item.turn_id)
+                    .and_then(|turn| turn.scheduled_task_id.clone())
+            }) =>
+        {
+            crate::schedules_ui::automation_row(item.id.as_str(), source, &task, state, kit)
+        }
         ItemKind::UserMessage { text: source } => {
             let (body, refs) = inline_refs(source);
             let attachments = state.ochre.attachments_dir();
