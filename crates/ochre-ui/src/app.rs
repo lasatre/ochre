@@ -756,6 +756,7 @@ impl AppState {
                     self.acp_added(agent_id, result);
                     changed = true;
                 }
+                Incoming::Update(Update::UsageLimits) => changed = true,
                 Incoming::Update(Update::Antigravity) => {
                     self.antigravity_install = self.ochre.antigravity_install();
                     if !self.antigravity_install.installing() {

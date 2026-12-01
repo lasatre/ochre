@@ -63,6 +63,25 @@ pub struct Settings {
     pub disabled_skills: Vec<String>,
     /// T3's `projectSettingsOverrides`: per project id, the settings it sets for itself.
     pub project_overrides: BTreeMap<String, ProjectOverrides>,
+    /// T3's `usageHistoryRetentionDays`: usage older than this is forgotten (`None`: never).
+    #[serde(default = "retention_default")]
+    pub usage_retention_days: Option<u32>,
+    /// T3's `usagePriceOverrides`: the user's own price per model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub usage_price_overrides: BTreeMap<String, crate::usage::pricing::PriceOverride>,
+    /// T3's `usageModelAliases`: a model's usage counts as another's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub usage_model_aliases: BTreeMap<String, String>,
+    /// T3's `usageModelFilter` (edited in settings.json).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_model_filter: Option<crate::usage::ModelFilter>,
+    /// T3's per-agent `usageAccess`: `allowed` or `denied`, by usage provider; unset is unasked.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub usage_access: BTreeMap<String, String>,
+}
+
+fn retention_default() -> Option<u32> {
+    Some(92)
 }
 
 /// The settings a project can set for itself (T3's `ProjectSettingsOverrides`, the keys Ochre
@@ -535,6 +554,11 @@ impl Default for Settings {
             project_overrides: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             disabled_skills: Vec::new(),
+            usage_retention_days: retention_default(),
+            usage_price_overrides: BTreeMap::new(),
+            usage_model_aliases: BTreeMap::new(),
+            usage_model_filter: None,
+            usage_access: BTreeMap::new(),
         }
     }
 }

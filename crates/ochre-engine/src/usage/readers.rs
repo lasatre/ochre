@@ -1,0 +1,700 @@
+//! What each CLI's own logs say it used (T3's per-provider usage readers): one parser per
+//! JSONL format, fed a line at a time with the state it carries through a file, so a file that
+//! grew is read on from where it was left.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{Provider, Record, Speed, Totals};
+
+/// What a reader carries from one line of a file to the next.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ParserState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<CodexState>,
+}
+
+fn count(v: &Value) -> u64 {
+    v.as_f64()
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .map_or(0, |n| n as u64)
+}
+
+fn timestamp(v: &Value) -> Option<i64> {
+    let s = v.as_str()?;
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+/// Bytes a line must contain to carry usage, checked before parsing it.
+pub fn marker(provider: Provider) -> &'static [&'static [u8]] {
+    match provider {
+        Provider::Claude => &[b"\"usage\""],
+        Provider::Codex => &[
+            b"\"session_meta\"",
+            b"\"turn_context\"",
+            b"\"token_count\"",
+            b"\"token_usage_record\"",
+            b"\"thread_settings_applied\"",
+        ],
+        Provider::Grok => &[b"\"turn_completed\""],
+        Provider::Opencode => &[],
+    }
+}
+
+/// One line of a provider's log; records it carries go to `out`, a line that contradicts the
+/// ones before it counts as malformed.
+pub fn parse_line(
+    provider: Provider,
+    state: &mut ParserState,
+    line: &[u8],
+    out: &mut Vec<Record>,
+    malformed: &mut u32,
+) {
+    if !marker(provider)
+        .iter()
+        .any(|m| line.windows(m.len()).any(|w| w == *m))
+    {
+        return;
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    match provider {
+        Provider::Claude => claude(&v, out),
+        Provider::Codex => codex(
+            state.codex.get_or_insert_with(Default::default),
+            &v,
+            out,
+            malformed,
+        ),
+        Provider::Grok => grok(&v, out),
+        Provider::Opencode => {}
+    }
+}
+
+/// Claude Code: an assistant message's `usage` (and its advisor iterations). Every content block
+/// of a message repeats it under one key.
+fn claude(v: &Value, out: &mut Vec<Record>) {
+    if v["type"] != "assistant" {
+        return;
+    }
+    let m = &v["message"];
+    let usage = &m["usage"];
+    let (Some(ts), true) = (timestamp(&v["timestamp"]), usage.is_object()) else {
+        return;
+    };
+    let Some(model) = m["model"]
+        .as_str()
+        .filter(|s| !s.is_empty() && *s != "<synthetic>")
+    else {
+        return;
+    };
+    let id = m["id"].as_str();
+    let request = v["requestId"].as_str();
+    let key = (id.is_some() || request.is_some())
+        .then(|| format!("{}:{}", id.unwrap_or_default(), request.unwrap_or_default()));
+    let speed = if usage["speed"] == "fast" {
+        Speed::Fast
+    } else {
+        Speed::Standard
+    };
+    let session = v["sessionId"].as_str().unwrap_or_default().to_owned();
+    let totals = |u: &Value| Totals {
+        uncached_input: count(&u["input_tokens"]),
+        cached_input: count(&u["cache_read_input_tokens"]),
+        cache_creation: count(&u["cache_creation_input_tokens"]),
+        output: count(&u["output_tokens"]),
+        reasoning: 0,
+    };
+    out.push(Record {
+        provider: Provider::Claude,
+        ts,
+        model: model.to_owned(),
+        rate_model: None,
+        session: session.clone(),
+        totals: totals(usage),
+        cache_1h: count(&usage["cache_creation"]["ephemeral_1h_input_tokens"]),
+        reported_cost: v["costUSD"].as_f64().filter(|c| c.is_finite()),
+        speed,
+        model_calls: 1,
+        dedupe: key.clone(),
+    });
+    for (i, it) in usage["iterations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let Some(advisor) = it["model"]
+            .as_str()
+            .filter(|s| it["type"] == "advisor_message" && !s.is_empty() && *s != "<synthetic>")
+        else {
+            continue;
+        };
+        out.push(Record {
+            provider: Provider::Claude,
+            ts,
+            model: advisor.to_owned(),
+            rate_model: None,
+            session: session.clone(),
+            totals: totals(it),
+            cache_1h: 0,
+            reported_cost: None,
+            speed,
+            model_calls: 1,
+            dedupe: key.as_ref().map(|k| format!("{k}:advisor:{i}")),
+        });
+    }
+}
+
+/// Codex's token counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tok {
+    input: u64,
+    cached: u64,
+    cache_write: u64,
+    output: u64,
+    reasoning: u64,
+    total: u64,
+}
+
+impl Tok {
+    fn parse(v: &Value) -> Option<Tok> {
+        if !v.is_object() {
+            return None;
+        }
+        let n = |k: &str| v[k].as_u64();
+        let input = n("input_tokens")?;
+        let output = n("output_tokens")?;
+        Some(Tok {
+            input,
+            cached: n("cached_input_tokens").unwrap_or(0),
+            cache_write: n("cache_write_input_tokens").unwrap_or(0),
+            output,
+            reasoning: n("reasoning_output_tokens").unwrap_or(0),
+            total: n("total_tokens").unwrap_or(input + output),
+        })
+    }
+
+    fn valid(&self) -> bool {
+        self.cached + self.cache_write <= self.input
+            && self.reasoning <= self.output
+            && self.total >= self.input + self.output
+    }
+
+    fn minus(&self, o: &Tok) -> Option<Tok> {
+        Some(Tok {
+            input: self.input.checked_sub(o.input)?,
+            cached: self.cached.checked_sub(o.cached)?,
+            cache_write: self.cache_write.checked_sub(o.cache_write)?,
+            output: self.output.checked_sub(o.output)?,
+            reasoning: self.reasoning.checked_sub(o.reasoning)?,
+            total: self.total.checked_sub(o.total)?,
+        })
+    }
+
+    fn plus(&self, o: &Tok) -> Tok {
+        Tok {
+            input: self.input + o.input,
+            cached: self.cached + o.cached,
+            cache_write: self.cache_write + o.cache_write,
+            output: self.output + o.output,
+            reasoning: self.reasoning + o.reasoning,
+            total: self.total + o.total,
+        }
+    }
+
+    /// Codex's input includes its cached part.
+    fn totals(&self) -> Totals {
+        Totals {
+            uncached_input: self.input.saturating_sub(self.cached + self.cache_write),
+            cached_input: self.cached,
+            cache_creation: self.cache_write,
+            output: self.output,
+            reasoning: self.reasoning,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CodexState {
+    session: String,
+    model: String,
+    speed: Speed,
+    started: bool,
+    /// A fork's copy of its parent's history leads the file: usage lines less than a second
+    /// apart from the session's start are copies.
+    forked: bool,
+    fork_last: Option<i64>,
+    fork_done: bool,
+    last_cumulative: Option<Tok>,
+    last_signature: Option<Tok>,
+    /// `token_usage_record`s with response ids are the requests; snapshots only rebase.
+    ledger: bool,
+    /// Requests without response ids, billed when a snapshot's delta accounts for them.
+    unreported: Vec<(i64, Tok)>,
+}
+
+fn codex(s: &mut CodexState, v: &Value, out: &mut Vec<Record>, malformed: &mut u32) {
+    let p = &v["payload"];
+    let ts = timestamp(&v["timestamp"]);
+    let emit = |s: &CodexState, out: &mut Vec<Record>, ts: i64, t: &Tok, key: Option<String>| {
+        out.push(Record {
+            provider: Provider::Codex,
+            ts,
+            model: s.model.clone(),
+            rate_model: None,
+            session: s.session.clone(),
+            totals: t.totals(),
+            cache_1h: 0,
+            reported_cost: None,
+            speed: s.speed,
+            model_calls: 1,
+            dedupe: key,
+        });
+    };
+    match v["type"].as_str().unwrap_or_default() {
+        "session_meta" if !s.started => {
+            s.started = true;
+            s.session = p["id"]
+                .as_str()
+                .or(p["session_id"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            s.forked = p["forked_from_id"].is_string()
+                || p["source"]["subagent"]["thread_spawn"]["parent_thread_id"].is_string();
+        }
+        "turn_context" => {
+            if let Some(m) = p["model"].as_str().filter(|m| !m.is_empty()) {
+                s.model = m.to_owned();
+            }
+            s.ledger = false;
+            s.unreported.clear();
+        }
+        "token_usage_record" => {
+            let (Some(ts), Some(t)) = (ts, Tok::parse(&p["usage"])) else {
+                return;
+            };
+            if s.model.is_empty() {
+                return;
+            }
+            if !t.valid() {
+                *malformed += 1;
+                return;
+            }
+            match p["response_id"].as_str().filter(|r| !r.is_empty()) {
+                Some(id) => {
+                    s.ledger = true;
+                    let key = serde_json::json!(["codex", s.session, id]).to_string();
+                    emit(s, out, ts, &t, Some(key));
+                }
+                None => s.unreported.push((ts, t)),
+            }
+        }
+        "event_msg" => match p["type"].as_str().unwrap_or_default() {
+            "thread_settings_applied" => {
+                s.speed = match p["thread_settings"]["service_tier"].as_str() {
+                    Some("priority" | "fast") => Speed::Fast,
+                    Some("ultrafast") => Speed::Ultrafast,
+                    _ => Speed::Standard,
+                };
+            }
+            "token_count" => {
+                let Some(ts) = ts else { return };
+                if s.model.is_empty() {
+                    return;
+                }
+                let last = Tok::parse(&p["info"]["last_token_usage"]);
+                let total = Tok::parse(&p["info"]["total_token_usage"]);
+                if last.is_some_and(|l| !l.valid()) || total.is_some_and(|t| !t.valid()) {
+                    *malformed += 1;
+                    return;
+                }
+                if s.forked && !s.fork_done {
+                    if s.fork_last.is_none_or(|prev| ts - prev < 1000) {
+                        s.fork_last = Some(ts);
+                        if let Some(t) = total {
+                            s.last_cumulative = Some(t);
+                        }
+                        return;
+                    }
+                    s.fork_done = true;
+                }
+                if s.ledger {
+                    if let Some(t) = total {
+                        s.last_cumulative = Some(t);
+                    }
+                    return;
+                }
+                let Some(last) = last else {
+                    if let Some(t) = total {
+                        s.last_cumulative = Some(t);
+                    }
+                    return;
+                };
+                if last.input + last.output == 0 {
+                    return;
+                }
+                match total {
+                    Some(total) => {
+                        let previous = s.last_cumulative;
+                        s.last_cumulative = Some(total);
+                        if previous == Some(total) {
+                            return;
+                        }
+                        let pending = s
+                            .unreported
+                            .iter()
+                            .fold(Tok::default(), |a, (_, t)| a.plus(t));
+                        match previous.and_then(|p| total.minus(&p)) {
+                            Some(delta) if delta == last => emit(s, out, ts, &last, None),
+                            Some(delta)
+                                if !s.unreported.is_empty() && delta == last.plus(&pending) =>
+                            {
+                                for (at, t) in std::mem::take(&mut s.unreported) {
+                                    emit(s, out, at, &t, None);
+                                }
+                                emit(s, out, ts, &last, None);
+                            }
+                            // Counters started over, or went back: this request still counts.
+                            None => emit(s, out, ts, &last, None),
+                            Some(_) if total == last => emit(s, out, ts, &last, None),
+                            Some(_) => *malformed += 1,
+                        }
+                        s.unreported.clear();
+                    }
+                    None => {
+                        if s.last_signature == Some(last) {
+                            return;
+                        }
+                        s.last_signature = Some(last);
+                        emit(s, out, ts, &last, None);
+                    }
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// Grok's turns: per-model totals, cost in ticks (10^10 per dollar).
+fn grok(v: &Value, out: &mut Vec<Record>) {
+    let u = &v["params"]["update"];
+    if u["sessionUpdate"] != "turn_completed" || !u["usage"].is_object() {
+        return;
+    }
+    let Some(session) = v["params"]["sessionId"].as_str() else {
+        return;
+    };
+    let ts = v["params"]["_meta"]["agentTimestampMs"]
+        .as_f64()
+        .or_else(|| {
+            v["timestamp"]
+                .as_f64()
+                .map(|t| if t > 1e12 { t } else { t * 1000.0 })
+        });
+    let Some(ts) = ts.map(|t| t as i64) else {
+        return;
+    };
+    let prompt = u["prompt_id"].as_str();
+    let usage = &u["usage"];
+    let totals = |t: &Value| {
+        let input = count(&t["inputTokens"]);
+        let read = count(&t["cachedReadTokens"]);
+        let write = count(&t["cacheCreationTokens"]);
+        let output = count(&t["outputTokens"]);
+        Totals {
+            uncached_input: input.saturating_sub(read + write),
+            cached_input: read,
+            cache_creation: write,
+            output,
+            reasoning: output.min(count(&t["reasoningTokens"])),
+        }
+    };
+    let ticks = |t: &Value| t["costUsdTicks"].as_f64().filter(|n| n.is_finite());
+    let mut entries: Vec<(String, &Value)> = usage["modelUsage"]
+        .as_object()
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v)).collect())
+        .unwrap_or_default();
+    entries.retain(|(_, t)| totals(t).sum() > 0);
+    let single = entries.len() == 1;
+    if entries.is_empty() {
+        if totals(usage).sum() == 0 {
+            return;
+        }
+        entries.push(("grok".into(), usage));
+    }
+    // Entries without their own ticks share what the turn's total leaves, by tokens.
+    let top = ticks(usage).unwrap_or(0.0);
+    let ticked: f64 = entries.iter().filter_map(|(_, t)| ticks(t)).sum();
+    let untagged: u64 = entries
+        .iter()
+        .filter(|(_, t)| ticks(t).is_none())
+        .map(|(_, t)| totals(t).sum())
+        .sum();
+    for (model, t) in &entries {
+        let tot = totals(t);
+        let cost_ticks = ticks(t).or_else(|| {
+            (untagged > 0 && top > ticked)
+                .then(|| (top - ticked) * tot.sum() as f64 / untagged as f64)
+        });
+        let calls = count(&t["modelCalls"]).max(if single {
+            count(&usage["modelCalls"])
+        } else {
+            0
+        });
+        out.push(Record {
+            provider: Provider::Grok,
+            ts,
+            model: model.clone(),
+            rate_model: None,
+            session: session.to_owned(),
+            totals: tot,
+            cache_1h: 0,
+            reported_cost: cost_ticks.map(|c| c / 1e10),
+            speed: Speed::Standard,
+            model_calls: calls.max(1) as u32,
+            dedupe: prompt.map(|p| format!("{session}:{p}:{ts}:{model}")),
+        });
+    }
+}
+
+/// OpenCode's databases: `message` rows, and OpenCode 2's `session_message` assistant and
+/// compaction rows. A fork's copies of its parent's messages count as the originals.
+pub fn opencode_db(path: &std::path::Path, since_ms: i64) -> Result<Vec<Record>, String> {
+    let db = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    let _ = db.busy_timeout(std::time::Duration::from_millis(100));
+    let tables: Vec<String> = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .map_err(|e| e.to_string())?;
+    let has = |t: &str| tables.iter().any(|n| n == t);
+    let columns = |t: &str| -> Vec<String> {
+        db.prepare(&format!("PRAGMA table_info({t})"))
+            .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(1))?.collect())
+            .unwrap_or_default()
+    };
+    // fork id -> (parent, last copied seq, created)
+    let mut forks: std::collections::HashMap<String, (String, i64, i64)> = Default::default();
+    if has("session_v2")
+        && has("session_message")
+        && columns("session_message").iter().any(|c| c == "seq")
+        && columns("session_v2").iter().any(|c| c == "fork_boundary")
+        && let Ok(mut q) = db.prepare(
+            "SELECT fork.id, fork.fork_session_id, fork.time_created,
+               (SELECT MAX(copied.seq) FROM session_message AS copied
+                WHERE copied.session_id = fork.fork_session_id
+                  AND CASE json_extract(fork.fork_boundary, '$.type')
+                    WHEN 'through' THEN copied.seq <= boundary.seq
+                    WHEN 'before' THEN copied.seq < boundary.seq
+                  END)
+             FROM session_v2 AS fork
+             JOIN session_message AS boundary
+               ON boundary.session_id = fork.fork_session_id
+              AND boundary.id = json_extract(fork.fork_boundary, '$.messageID')
+             WHERE fork.fork_session_id IS NOT NULL AND json_valid(fork.fork_boundary)",
+        )
+    {
+        let rows = q.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+            ))
+        });
+        for (id, parent, created, last) in rows.into_iter().flatten().flatten() {
+            if let (Some(created), Some(last)) = (created, last) {
+                forks.insert(id, (parent, last, created));
+            }
+        }
+    }
+    let original = |session: &str, seq: i64, created: i64| {
+        let mut s = session.to_owned();
+        let mut seen = std::collections::HashSet::new();
+        while let Some((parent, last, fork_created)) = forks.get(&s) {
+            if seq > *last || created >= *fork_created || !seen.insert(s.clone()) {
+                break;
+            }
+            s = parent.clone();
+        }
+        format!("{s}:{seq}")
+    };
+    let mut out = vec![];
+    for table in ["message", "session_message"] {
+        if !has(table) {
+            continue;
+        }
+        let cols = columns(table);
+        let col = |c: &str| cols.iter().any(|n| n == c);
+        let filter = if table == "session_message" {
+            "type IN ('assistant', 'compaction') AND "
+        } else {
+            ""
+        };
+        let created_col = if col("time_created") {
+            "time_created"
+        } else {
+            "NULL"
+        };
+        let seq_col = if table == "session_message" && !forks.is_empty() && col("seq") {
+            "seq"
+        } else {
+            "NULL"
+        };
+        let sql = format!(
+            "SELECT id, session_id, data, {seq_col} FROM {table} WHERE {filter}({created_col} IS NULL OR {created_col} >= ?1)"
+        );
+        let mut q = db.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map([since_ms], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for (id, session, data, seq) in rows.flatten() {
+            let Ok(d) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
+            if !d["role"].is_null() && d["role"] != "assistant" {
+                continue;
+            }
+            let session = session
+                .or_else(|| d["sessionID"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let tokens = &d["tokens"];
+            let reasoning = count(&tokens["reasoning"]);
+            let totals = Totals {
+                uncached_input: count(&tokens["input"]),
+                cached_input: count(&tokens["cache"]["read"]),
+                cache_creation: count(&tokens["cache"]["write"]),
+                output: count(&tokens["output"]) + reasoning,
+                reasoning,
+            };
+            let model = d["model"]["id"]
+                .as_str()
+                .or(d["model"]["modelID"].as_str())
+                .or(d["modelID"].as_str());
+            let provider_id = d["model"]["providerID"]
+                .as_str()
+                .or(d["providerID"].as_str())
+                .unwrap_or_default();
+            let Some(ts) = d["time"]["created"].as_f64().map(|t| t as i64) else {
+                continue;
+            };
+            let Some(model) = model.filter(|m| !m.is_empty()) else {
+                continue;
+            };
+            if totals.sum() == 0 {
+                continue;
+            }
+            let cost = d["cost"].as_f64().filter(|c| c.is_finite());
+            let gateway = matches!(provider_id, "opencode" | "opencode-go");
+            let reported = match cost {
+                Some(c) if c > 0.0 => Some(c),
+                Some(c) if c == 0.0 && gateway && model.ends_with("-free") => Some(0.0),
+                _ => None,
+            };
+            let key = match (seq, created_col) {
+                (Some(seq), _) => original(&session, seq, ts),
+                _ => id.clone(),
+            };
+            out.push(Record {
+                provider: Provider::Opencode,
+                ts,
+                model: model.to_owned(),
+                rate_model: (provider_id == "opencode-go" && !model.contains('/'))
+                    .then(|| format!("opencode_go/{model}")),
+                session,
+                totals,
+                cache_1h: 0,
+                reported_cost: reported,
+                speed: Speed::Standard,
+                model_calls: 1,
+                dedupe: Some(format!("opencode:{key}")),
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    fn run(provider: Provider, lines: &[&str]) -> (Vec<Record>, u32) {
+        let mut state = ParserState::default();
+        let (mut out, mut bad) = (vec![], 0);
+        for l in lines {
+            parse_line(provider, &mut state, l.as_bytes(), &mut out, &mut bad);
+        }
+        (out, bad)
+    }
+
+    #[test]
+    fn claude_messages_and_advisors() {
+        let line = r#"{"type":"assistant","timestamp":"2026-11-17T07:27:58.032Z","sessionId":"s1","requestId":"req_1","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":15085,"cache_read_input_tokens":31825,"output_tokens":71,"cache_creation":{"ephemeral_1h_input_tokens":15085},"speed":"standard","iterations":[{"type":"advisor_message","model":"claude-fable-5-2","input_tokens":5,"output_tokens":6}]}}}"#;
+        let (recs, _) = run(Provider::Claude, &[line, r#"{"type":"user"}"#]);
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0].dedupe.as_deref(), Some("msg_1:req_1"));
+        assert_eq!(recs[0].totals.cached_input, 31825);
+        assert_eq!(recs[0].cache_1h, 15085);
+        assert_eq!(recs[1].model, "claude-fable-5-2");
+        assert_eq!(recs[1].dedupe.as_deref(), Some("msg_1:req_1:advisor:0"));
+    }
+
+    #[test]
+    fn codex_counts_each_request_once() {
+        let tc = |ts: &str, last: (u64, u64, u64), total: (u64, u64, u64)| {
+            format!(
+                r#"{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":{},"cached_input_tokens":{},"output_tokens":{}}},"total_token_usage":{{"input_tokens":{},"cached_input_tokens":{},"output_tokens":{}}}}}}}}}"#,
+                last.0, last.1, last.2, total.0, total.1, total.2
+            )
+        };
+        let lines = [
+            r#"{"timestamp":"2026-11-17T07:00:00Z","type":"session_meta","payload":{"id":"sess"}}"#.to_owned(),
+            r#"{"timestamp":"2026-11-17T07:00:01Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#.to_owned(),
+            tc("2026-11-17T07:00:02Z", (100, 40, 10), (100, 40, 10)),
+            // The same snapshot again.
+            tc("2026-11-17T07:00:03Z", (100, 40, 10), (100, 40, 10)),
+            tc("2026-11-17T07:00:04Z", (50, 0, 5), (150, 40, 15)),
+            // Does not add up.
+            tc("2026-11-17T07:00:05Z", (50, 0, 5), (999, 40, 15)),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let (recs, bad) = run(Provider::Codex, &refs);
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0].totals.uncached_input, 60);
+        assert_eq!(recs[0].totals.cached_input, 40);
+        assert_eq!(recs[0].session, "sess");
+        assert_eq!(bad, 1);
+    }
+
+    #[test]
+    fn grok_turns_split_cost_by_model() {
+        let line = r#"{"params":{"sessionId":"g1","_meta":{"agentTimestampMs":1793044805624},"update":{"sessionUpdate":"turn_completed","prompt_id":"p1","usage":{"inputTokens":300,"outputTokens":30,"costUsdTicks":30000000000,"modelUsage":{"grok-4":{"inputTokens":200,"outputTokens":20},"grok-mini":{"inputTokens":100,"outputTokens":10,"costUsdTicks":10000000000}}}}}}"#;
+        let (recs, _) = run(Provider::Grok, &[line]);
+        assert_eq!(recs.len(), 2);
+        let cost = |m: &str| {
+            recs.iter()
+                .find(|r| r.model == m)
+                .unwrap()
+                .reported_cost
+                .unwrap()
+        };
+        assert!((cost("grok-mini") - 1.0).abs() < 1e-9);
+        assert!((cost("grok-4") - 2.0).abs() < 1e-9);
+    }
+}

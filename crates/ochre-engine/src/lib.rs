@@ -20,6 +20,7 @@ pub mod terminals;
 pub mod textgen;
 pub mod thread_search;
 pub mod tools;
+pub mod usage;
 pub mod workspace;
 
 pub use ochre::acp_auth;

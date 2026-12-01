@@ -3315,3 +3315,86 @@ async fn antigravity_signs_in_with_a_google_code_a_key_or_enterprise() {
     .unwrap();
     assert!(written.contains("\"oauth-business\"") && written.contains("\"proj\""));
 }
+
+/// Sums this computer's real agent logs (read only; the cache goes to a throwaway home):
+/// `cargo test -p ochre-engine --release --test engine live_usage -- --ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "reads this computer's agent logs"]
+async fn live_usage_summary() {
+    let home = tempfile::tempdir().unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: None,
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let asked: Vec<_> = ochre
+        .usage_access_requests()
+        .into_iter()
+        .map(|(p, _)| (p, true))
+        .collect();
+    ochre.answer_usage_access(&asked).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    for pass in 0..2 {
+        let t = std::time::Instant::now();
+        let s = ochre
+            .usage_summary(ochre_engine::usage::Window::days(30, now))
+            .await
+            .unwrap();
+        let v = ochre_engine::usage::View::new(&s, &[], None);
+        eprintln!(
+            "pass {pass}: {:?} buckets={} cost=${:.2} tokens={} records={} sessions={} pricing={:?}/{}",
+            t.elapsed(),
+            s.buckets.len(),
+            v.cost_usd,
+            v.total_tokens,
+            v.records,
+            v.sessions,
+            s.pricing.status,
+            s.pricing.known_models
+        );
+        for p in &v.providers {
+            eprintln!(
+                "  {:?} ${:.2} {} tokens",
+                p.provider, p.cost_usd, p.total_tokens
+            );
+        }
+        for m in v.models.iter().take(6) {
+            eprintln!(
+                "  {} ${:.2} unknown={}",
+                m.model,
+                m.cost_usd,
+                m.cost_unknown()
+            );
+        }
+        for src in &s.sources {
+            eprintln!(
+                "  {} {:?} files={} {:?}",
+                src.dir, src.status, src.scanned_files, src.message
+            );
+        }
+    }
+}
+
+/// Reads this computer's Claude limit windows with Claude Code's sign-in:
+/// `cargo test -p ochre-engine --test engine live_claude_limits -- --ignored --nocapture`.
+#[test]
+#[ignore = "asks Anthropic for this account's limits"]
+fn live_claude_limits() {
+    let l = ochre_engine::usage::limits::claude(None, chrono::Utc::now().timestamp_millis());
+    for w in &l.windows {
+        eprintln!(
+            "{} {:?} used={} resets={:?} mins={:?}",
+            w.label, w.kind, w.used_percent, w.resets_at, w.window_duration_mins
+        );
+    }
+    eprintln!(
+        "plan={:?} unavailable={:?} email set={}",
+        l.plan,
+        l.unavailable,
+        l.email.is_some()
+    );
+}

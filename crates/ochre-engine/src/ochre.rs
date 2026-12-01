@@ -38,6 +38,8 @@ mod settle;
 pub mod source_control;
 #[path = "thread_mcp.rs"]
 pub mod thread_mcp;
+#[path = "usage_service.rs"]
+mod usage_service;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OchreError {
@@ -139,6 +141,8 @@ pub enum Update {
     AcpAuth(String),
     /// Antigravity's runtime installation changed; read it with [`Ochre::antigravity_install`].
     Antigravity,
+    /// Subscription limit windows were read; see [`Ochre::usage_limits`].
+    UsageLimits,
 }
 
 struct LaunchSpec {
@@ -371,6 +375,9 @@ struct Inner {
     acp_catalogs: Mutex<HashMap<String, std::sync::Arc<crate::models::AcpCatalog>>>,
     acp_probing: Mutex<std::collections::HashSet<String>>,
     antigravity: Mutex<antigravity::Runtime>,
+    usage: Mutex<usage_service::UsageState>,
+    usage_scan: tokio::sync::Mutex<()>,
+    usage_limits: Mutex<usage_service::LimitsState>,
     /// The runtime the engine was opened on, for work started from a UI thread.
     runtime: tokio::runtime::Handle,
     /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
@@ -432,6 +439,9 @@ impl Ochre {
                 acp_catalogs: Mutex::new(HashMap::new()),
                 acp_probing: Mutex::new(std::collections::HashSet::new()),
                 antigravity: Default::default(),
+                usage: Default::default(),
+                usage_scan: tokio::sync::Mutex::new(()),
+                usage_limits: Default::default(),
                 runtime: tokio::runtime::Handle::current(),
                 cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
                 cleanup_running: tokio::sync::Mutex::new(()),
@@ -463,6 +473,7 @@ impl Ochre {
         ochre.start_cleanup_schedule();
         ochre.start_settle_schedule();
         ochre.start_acp_updates();
+        ochre.start_usage_limits();
         Ok(ochre)
     }
 
