@@ -60,6 +60,8 @@ pub enum Flavor {
     Omp,
     /// Kimi Code: a failed turn still ends with `end_turn`; its log says what happened.
     Kimi,
+    /// Google Antigravity (`agy acp`, T3's `AntigravityAdapterV2`).
+    Antigravity,
 }
 
 /// The flavor of a registry agent id or a local command's file name (T3's `adapter.ts`).
@@ -107,6 +109,8 @@ pub struct Profile {
     pub config: Vec<(String, Value)>,
     /// The auth method to `authenticate` with before the session, when the agent offers it.
     pub auth_method: Option<String>,
+    /// Cleared from the inherited environment before the launch's own applies.
+    pub env_remove: Vec<String>,
 }
 
 /// A client request whose response is still outstanding.
@@ -1142,8 +1146,11 @@ struct Proc {
     stderr_tail: std::sync::Arc<std::sync::Mutex<VecDeque<String>>>,
 }
 
-fn start(config: &SessionConfig, args: &[String]) -> std::io::Result<Proc> {
+fn start(config: &SessionConfig, args: &[String], remove: &[String]) -> std::io::Result<Proc> {
     let mut cmd = Command::new(&config.binary);
+    for k in remove {
+        cmd.env_remove(k);
+    }
     cmd.args(args)
         .args(&config.extra_args)
         .envs(config.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -1205,6 +1212,7 @@ async fn run(
     let mut tr = Translator::new(&config);
     let mut kimi_offset: Option<(std::path::PathBuf, u64)> = None;
     let args = profile.args.clone();
+    let env_remove = profile.env_remove.clone();
     tr.profile = profile;
     let mut proc: Option<Proc> = None;
     let fail_all =
@@ -1224,7 +1232,7 @@ async fn run(
     loop {
         // Start the process (and the handshake) once a turn needs it.
         if tr.current_turn().is_none() && !queue.is_empty() && proc.is_none() {
-            match start(&config, &args) {
+            match start(&config, &args, &env_remove) {
                 Ok(p) => {
                     proc = Some(p);
                     tr.reset_session();

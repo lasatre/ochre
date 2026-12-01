@@ -26,6 +26,8 @@ pub struct Settings {
     /// ACP agents added from the ACP Registry or as local commands (T3's `acpRegistry`
     /// provider instances).
     pub acp_agents: Vec<AcpAgent>,
+    /// How Antigravity signs in (T3's `AntigravitySettings`); its API key is a secret.
+    pub antigravity: AntigravitySettings,
     /// Name new threads with a short generated title (one cheap Claude call per thread).
     pub auto_titles: bool,
     /// How the desktop app looks (T3's Appearance settings).
@@ -343,6 +345,28 @@ pub struct AcpAgent {
     pub custom_models: Vec<String>,
 }
 
+/// Antigravity's sign-in method and Google Cloud project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AntigravitySettings {
+    /// `oauth-personal`, `oauth-business`, `gemini-api-key` or `agent-platform`.
+    pub auth_method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gcp_project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gcp_location: Option<String>,
+}
+
+impl Default for AntigravitySettings {
+    fn default() -> Self {
+        Self {
+            auth_method: "oauth-personal".into(),
+            gcp_project: None,
+            gcp_location: None,
+        }
+    }
+}
+
 fn enabled_default() -> bool {
     true
 }
@@ -492,6 +516,7 @@ impl Default for Settings {
             webhook: None,
             providers: BTreeMap::new(),
             acp_agents: Vec::new(),
+            antigravity: AntigravitySettings::default(),
             auto_titles: true,
             appearance: Appearance::default(),
             tool_calls: ToolCalls::ShowAll,

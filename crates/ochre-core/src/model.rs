@@ -61,6 +61,8 @@ pub enum ProviderKind {
     Grok,
     /// fx over ACP (`fx acp`).
     Fx,
+    /// Google Antigravity's CLI over ACP (`agy acp`).
+    Antigravity,
     /// An ACP agent added in Settings, from the ACP Registry or a local command; the thread's
     /// `provider_instance` names which.
     Acp,
@@ -68,9 +70,10 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     /// Providers Ochre can run today, in picker order.
-    pub const SUPPORTED: [ProviderKind; 5] = [
+    pub const SUPPORTED: [ProviderKind; 6] = [
         ProviderKind::ClaudeCode,
         ProviderKind::OpenCode,
+        ProviderKind::Antigravity,
         ProviderKind::Kiro,
         ProviderKind::Grok,
         ProviderKind::Fx,
@@ -84,6 +87,7 @@ impl ProviderKind {
             ProviderKind::Kiro => "Kiro",
             ProviderKind::Grok => "Grok",
             ProviderKind::Fx => "fx",
+            ProviderKind::Antigravity => "Antigravity",
             ProviderKind::Acp => "ACP agent",
         }
     }
@@ -92,7 +96,7 @@ impl ProviderKind {
     pub fn enabled_by_default(self) -> bool {
         !matches!(
             self,
-            ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx
+            ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx | ProviderKind::Antigravity
         )
     }
 }

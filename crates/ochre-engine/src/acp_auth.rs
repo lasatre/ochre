@@ -228,6 +228,7 @@ pub(crate) struct Conn {
     next: i64,
     /// Notifications that came in while a request was out (a `session/load` replay).
     notes: Vec<Value>,
+    stderr: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
 
 /// What the agent asked of the client while a request was out.
@@ -243,13 +244,27 @@ impl Conn {
         env: &[(String, String)],
         cwd: &Path,
     ) -> Result<Conn, String> {
+        Self::spawn_clean(binary, args, env, &[], cwd)
+    }
+
+    /// [`Conn::spawn`] with `remove` cleared from the inherited environment first.
+    pub(crate) fn spawn_clean(
+        binary: &Path,
+        args: &[String],
+        env: &[(String, String)],
+        remove: &[String],
+        cwd: &Path,
+    ) -> Result<Conn, String> {
         let mut cmd = tokio::process::Command::new(binary);
+        for k in remove {
+            cmd.env_remove(k);
+        }
         cmd.args(args)
             .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .current_dir(cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
@@ -258,12 +273,28 @@ impl Conn {
             .map_err(|e| format!("Could not start the agent ({}): {e}", binary.display()))?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stderr = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        if let Some(err) = child.stderr.take() {
+            let tail = stderr.clone();
+            tokio::spawn(async move {
+                let mut lines = tokio::io::BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Ok(mut t) = tail.lock() {
+                        if t.len() == 40 {
+                            t.pop_front();
+                        }
+                        t.push_back(line);
+                    }
+                }
+            });
+        }
         Ok(Conn {
             child,
             stdin,
             lines: tokio::io::BufReader::new(stdout).lines(),
             next: 1,
             notes: vec![],
+            stderr,
         })
     }
 
@@ -359,6 +390,14 @@ impl Conn {
             |_| async { json!({ "action": "decline" }) },
         )
         .await
+    }
+
+    /// The last lines the agent wrote to stderr.
+    pub(crate) fn stderr_tail(&self) -> String {
+        self.stderr
+            .lock()
+            .map(|t| t.iter().cloned().collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default()
     }
 
     pub(crate) fn take_notes(&mut self) -> Vec<Value> {
@@ -755,8 +794,14 @@ impl Ochre {
                 Some(m) => Err(Some(m)),
             };
         }
-        let mut conn = Conn::spawn(&spec.binary, &spec.args, &spec.env, &self.inner.config.home)
-            .map_err(Some)?;
+        let mut conn = Conn::spawn_clean(
+            &spec.binary,
+            &spec.args,
+            &spec.env,
+            &spec.env_remove,
+            &self.inner.config.home,
+        )
+        .map_err(Some)?;
         let init = conn.initialize().await.map_err(|(_, m)| Some(m))?;
         if let Some(method) = method {
             self.set_auth(&key, |e| {
@@ -842,8 +887,13 @@ impl Ochre {
                 return Err(CommandError::Invalid(e).into());
             }
             let result = async {
-                let mut conn =
-                    Conn::spawn(&spec.binary, &spec.args, &spec.env, &self.inner.config.home)?;
+                let mut conn = Conn::spawn_clean(
+                    &spec.binary,
+                    &spec.args,
+                    &spec.env,
+                    &spec.env_remove,
+                    &self.inner.config.home,
+                )?;
                 let init = conn.initialize().await.map_err(|(_, m)| m)?;
                 if init["agentCapabilities"]["auth"]["logout"].is_null() {
                     return Err(

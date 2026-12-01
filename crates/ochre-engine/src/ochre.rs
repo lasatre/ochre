@@ -16,6 +16,8 @@ pub mod acp_registry;
 pub mod acp_sessions;
 #[path = "agent_tools.rs"]
 pub mod agent_tools;
+#[path = "antigravity.rs"]
+pub mod antigravity;
 #[path = "cleanup.rs"]
 pub mod cleanup;
 #[path = "delegation.rs"]
@@ -135,6 +137,8 @@ pub enum Update {
     /// A provider's sign-in changed, or its login terminal printed; read it with
     /// [`Ochre::auth_state`] (the key is [`acp_auth::Target::key`]).
     AcpAuth(String),
+    /// Antigravity's runtime installation changed; read it with [`Ochre::antigravity_install`].
+    Antigravity,
 }
 
 struct LaunchSpec {
@@ -146,6 +150,8 @@ struct LaunchSpec {
     error: Option<String>,
     /// An added ACP agent's sign-in method.
     auth_method: Option<String>,
+    /// Cleared from the inherited environment before `env` applies.
+    env_remove: Vec<String>,
 }
 
 /// A provider CLI's health, from [`Ochre::provider_status`].
@@ -364,6 +370,7 @@ struct Inner {
     /// Keyed by provider, or `acp:<instance>` for an added agent.
     acp_catalogs: Mutex<HashMap<String, std::sync::Arc<crate::models::AcpCatalog>>>,
     acp_probing: Mutex<std::collections::HashSet<String>>,
+    antigravity: Mutex<antigravity::Runtime>,
     /// The runtime the engine was opened on, for work started from a UI thread.
     runtime: tokio::runtime::Handle,
     /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
@@ -424,6 +431,7 @@ impl Ochre {
                 acp_auth: Default::default(),
                 acp_catalogs: Mutex::new(HashMap::new()),
                 acp_probing: Mutex::new(std::collections::HashSet::new()),
+                antigravity: Default::default(),
                 runtime: tokio::runtime::Handle::current(),
                 cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
                 cleanup_running: tokio::sync::Mutex::new(()),
@@ -663,6 +671,9 @@ impl Ochre {
             ),
             None => provider::acp::Flavor::Generic,
         };
+        if thread.provider == ProviderKind::Antigravity {
+            self.prepare_antigravity();
+        }
         let mut env: Vec<(String, String)> = launch.env;
         // As T3's 65-minute timeout for its own server: `request_secret` waits up to an hour.
         if thread.provider == ProviderKind::ClaudeCode
@@ -1583,6 +1594,9 @@ impl Ochre {
                 }
                 let mut env = spec.env.clone();
                 env.extend(provider::acp_env(kind));
+                if kind == ProviderKind::Antigravity {
+                    ochre.prepare_antigravity();
+                }
                 let catalog = if spec.error.is_some() {
                     None
                 } else {
@@ -1928,6 +1942,10 @@ impl Ochre {
             tokio::time::sleep(Duration::from_secs(5)).await;
             loop {
                 ochre.update_acp_agents().await;
+                // Google's current Antigravity release, at most hourly, so setup offers updates.
+                if ochre.settings().provider(ProviderKind::Antigravity).enabled {
+                    ochre.check_antigravity_release(false).await;
+                }
                 tokio::time::sleep(Duration::from_secs(15 * 60)).await;
             }
         });
@@ -2838,6 +2856,7 @@ impl Ochre {
                 env: vec![],
                 error: Some(error),
                 auth_method: None,
+                env_remove: vec![],
             };
             let Some(agent) = instance.and_then(|id| self.acp_agent(id)) else {
                 return failed(format!(
@@ -2890,6 +2909,7 @@ impl Ochre {
                 env,
                 error: None,
                 auth_method: agent.auth_method.clone(),
+                env_remove: vec![],
             };
         }
         let p = self.settings().provider(kind);
@@ -2900,6 +2920,7 @@ impl Ochre {
             ProviderKind::Kiro => bin_override("OCHRE_KIRO_BIN"),
             ProviderKind::Grok => bin_override("OCHRE_GROK_BIN"),
             ProviderKind::Fx => bin_override("OCHRE_FX_BIN"),
+            ProviderKind::Antigravity => return self.antigravity_launch(),
             ProviderKind::Acp => None,
         };
         let name = provider::binary_name(kind);
@@ -2912,6 +2933,53 @@ impl Ochre {
             env: p.env.into_iter().collect(),
             error: None,
             auth_method: None,
+            env_remove: vec![],
+        }
+    }
+
+    /// Antigravity's launch: the resolved runtime with its profile, and the sign-in method's
+    /// settings; a runtime that is missing, too old or misconfigured cannot launch.
+    fn antigravity_launch(&self) -> LaunchSpec {
+        let p = self.settings().provider(ProviderKind::Antigravity);
+        let s = self.settings().antigravity;
+        let home = &self.inner.config.home;
+        let profile = antigravity::profile_dir(home);
+        let key = self.antigravity_api_key();
+        let custom = p
+            .binary
+            .clone()
+            .or_else(|| bin_override("OCHRE_ANTIGRAVITY_BIN"));
+        let (binary, error) = match antigravity::resolve(home, custom.as_deref()) {
+            Ok(r) => {
+                let gate = r.version.as_deref().and_then(|v| {
+                    antigravity::version_gate(
+                        v,
+                        r.source == antigravity::RuntimeSource::Managed,
+                        &r.exe,
+                    )
+                });
+                (r.exe, gate)
+            }
+            Err(e) => (custom.unwrap_or_else(|| "agy".into()), Some(e)),
+        };
+        let error = error.or_else(|| {
+            antigravity::config_issue(
+                &s.auth_method,
+                key.as_deref(),
+                s.gcp_project.as_deref(),
+                s.gcp_location.as_deref(),
+            )
+        });
+        let mut args = antigravity::launch_args(&profile);
+        args.extend(p.args);
+        LaunchSpec {
+            enabled: p.enabled,
+            binary,
+            args,
+            env: antigravity::launch_env(&p.env, &profile, &s.auth_method, key.as_deref()),
+            error,
+            auth_method: Some(s.auth_method),
+            env_remove: antigravity::env_remove(),
         }
     }
 
@@ -2936,6 +3004,9 @@ impl Ochre {
                 .remove(&Self::catalog_key(kind, None));
         }
         let spec = self.launch_spec(kind);
+        if kind == ProviderKind::Antigravity {
+            return self.antigravity_status(spec);
+        }
         let mut status = ProviderStatus {
             provider: kind,
             enabled: spec.enabled,
@@ -3006,6 +3077,61 @@ impl Ochre {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(kind, status.clone());
+        status
+    }
+
+    /// Antigravity's health without running it (each start unpacks about 1 GB): the runtime
+    /// is found and its settings can launch; it is signed in once a sign-in or session proved it.
+    fn antigravity_status(&self, spec: LaunchSpec) -> ProviderStatus {
+        let s = self.settings().antigravity;
+        let resolved = antigravity::resolve(
+            &self.inner.config.home,
+            self.settings()
+                .provider(ProviderKind::Antigravity)
+                .binary
+                .or_else(|| bin_override("OCHRE_ANTIGRAVITY_BIN"))
+                .as_deref(),
+        );
+        let mut status = ProviderStatus {
+            provider: ProviderKind::Antigravity,
+            enabled: spec.enabled,
+            supported: true,
+            installed: resolved.is_ok(),
+            version: resolved.as_ref().ok().and_then(|r| r.version.clone()),
+            binary: spec.binary.display().to_string(),
+            message: None,
+            needs_sign_in: false,
+            checked_at: provider::now_ms(),
+        };
+        let signed_in =
+            self.auth_confirmed(&crate::acp_auth::Target::Builtin(ProviderKind::Antigravity));
+        status.message = match (&resolved, spec.error) {
+            (Err(_), _) => Some(
+                "Antigravity ACP runtime is not installed or its executable could not be found."
+                    .into(),
+            ),
+            (Ok(_), Some(e)) => Some(e),
+            (Ok(_), None) if !signed_in => {
+                status.needs_sign_in = true;
+                Some(if antigravity::browser_method(&s.auth_method) {
+                    "Sign in with Google to use Antigravity.".into()
+                } else {
+                    format!(
+                        "Connect with {} to use Antigravity and load models.",
+                        antigravity::auth_label(&s.auth_method)
+                    )
+                })
+            }
+            (Ok(_), None) => None,
+        };
+        if !status.enabled {
+            status.message = Some("Antigravity is disabled in Ochre settings.".into());
+        }
+        self.inner
+            .provider_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(ProviderKind::Antigravity, status.clone());
         status
     }
 

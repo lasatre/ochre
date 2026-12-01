@@ -2737,3 +2737,175 @@ async fn agent_sessions_list_import_with_history_and_delete() {
     }
     assert_eq!(models.last().map(|m| m.slug.as_str()), Some("my-model"));
 }
+
+/// A release of the fake `agy` as Google's manifest would list it: (manifest path, sha512).
+fn fake_agy_release(dir: &Path, version: &str, sha_override: Option<&str>) -> PathBuf {
+    use sha2::Digest as _;
+    let stage = dir.join("agy-stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    let asset = if cfg!(windows) {
+        let a = dir.join("cli_windows_x64.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-agy"), &a).unwrap();
+        a
+    } else {
+        std::fs::copy(
+            env!("CARGO_BIN_EXE_ochre-fake-agy"),
+            stage.join("antigravity"),
+        )
+        .unwrap();
+        let a = dir.join("cli.tar.gz");
+        assert!(
+            std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&a)
+                .arg("-C")
+                .arg(&stage)
+                .arg("antigravity")
+                .status()
+                .unwrap()
+                .success()
+        );
+        a
+    };
+    let sha = sha2::Sha512::digest(std::fs::read(&asset).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let url = format!(
+        "file:///{}",
+        asset
+            .display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+            .trim_start_matches('/')
+    );
+    let manifest = dir.join(format!("manifest-{version}.json"));
+    std::fs::write(
+        &manifest,
+        serde_json::json!({ "version": version, "url": url, "sha512": sha_override.unwrap_or(&sha) })
+            .to_string(),
+    )
+    .unwrap();
+    manifest
+}
+
+async fn antigravity_installed(ochre: &Ochre) -> ochre_engine::antigravity::InstallState {
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        let s = ochre.antigravity_install();
+        if !s.installing() || std::time::Instant::now() > deadline {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravitys_runtime_installs_checked_and_comes_off() {
+    use ochre_engine::antigravity::InstallPhase;
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let mut settings = ochre.settings();
+    settings.providers.insert(
+        ProviderKind::Antigravity,
+        ochre_engine::settings::ProviderSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    );
+    ochre.update_settings(settings).unwrap();
+    let status = ochre.provider_status(ProviderKind::Antigravity, true).await;
+    assert!(!status.installed, "{status:?}");
+
+    // A download that fails its checksum installs nothing.
+    let bad = fake_agy_release(dir.path(), "1.5.21", Some(&"0".repeat(128)));
+    ochre.use_antigravity_manifest(bad.to_str().unwrap());
+    ochre.install_antigravity().unwrap();
+    let s = antigravity_installed(&ochre).await;
+    assert_eq!(s.phase, InstallPhase::Failed, "{s:?}");
+    assert_eq!(
+        s.message.as_deref(),
+        Some("The Antigravity download failed its size or checksum check. Nothing was installed.")
+    );
+    assert_eq!(s.installed_version, None);
+
+    // A runtime that is not the release it claims to be is refused.
+    let wrong = fake_agy_release(dir.path(), "1.5.30", None);
+    ochre.use_antigravity_manifest(wrong.to_str().unwrap());
+    ochre.install_antigravity().unwrap();
+    let s = antigravity_installed(&ochre).await;
+    assert_eq!(s.phase, InstallPhase::Failed, "{s:?}");
+    assert_eq!(
+        s.message.as_deref(),
+        Some("The downloaded runtime did not identify as the expected Google Antigravity release.")
+    );
+
+    let good = fake_agy_release(dir.path(), "1.5.21", None);
+    ochre.use_antigravity_manifest(good.to_str().unwrap());
+    ochre.install_antigravity().unwrap();
+    let s = antigravity_installed(&ochre).await;
+    assert_eq!(s.phase, InstallPhase::Succeeded, "{s:?}");
+    assert_eq!(s.installed_version.as_deref(), Some("1.5.21"));
+    assert!(s.can_remove);
+    let status = ochre.provider_status(ProviderKind::Antigravity, true).await;
+    assert!(status.installed, "{status:?}");
+    assert_eq!(status.version.as_deref(), Some("1.5.21"));
+    assert!(status.needs_sign_in);
+    assert_eq!(
+        status.message.as_deref(),
+        Some("Sign in with Google to use Antigravity.")
+    );
+
+    ochre.remove_antigravity_runtime().await.unwrap();
+    let s = ochre.antigravity_install();
+    assert_eq!(s.installed_version, None);
+    assert!(!s.can_remove);
+    assert!(
+        !ochre
+            .provider_status(ProviderKind::Antigravity, true)
+            .await
+            .installed
+    );
+}
+
+/// Installs Google's real current release into a throwaway home (network; about 1 GB unpacked
+/// on its handshake): `cargo test -p ochre-engine --test engine live_antigravity -- --ignored`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads Google's Antigravity runtime"]
+async fn live_antigravity_install() {
+    use ochre_engine::antigravity::InstallPhase;
+    let home = tempfile::tempdir().unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: None,
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let release = ochre.check_antigravity_release(true).await.unwrap();
+    eprintln!("release {release:?}");
+    ochre.install_antigravity().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(1800);
+    let s = loop {
+        let s = ochre.antigravity_install();
+        if !s.installing() || std::time::Instant::now() > deadline {
+            break s;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
+    eprintln!("install {s:?}");
+    assert_eq!(s.phase, InstallPhase::Succeeded, "{s:?}");
+    assert_eq!(s.installed_version, Some(release.version));
+    ochre.remove_antigravity_runtime().await.unwrap();
+}

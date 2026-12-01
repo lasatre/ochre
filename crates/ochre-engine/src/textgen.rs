@@ -500,6 +500,9 @@ pub async fn probe_acp_models(
 ) -> Result<crate::models::AcpCatalog, Option<(i64, String)>> {
     use tokio::io::AsyncBufReadExt;
     let mut cmd = tokio::process::Command::new(binary);
+    for k in &profile.env_remove {
+        cmd.env_remove(k);
+    }
     cmd.args(&profile.args)
         .args(extra_args)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))

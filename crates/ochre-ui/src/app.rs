@@ -746,6 +746,7 @@ impl AppState {
                     self.acp_added(agent_id, result);
                     changed = true;
                 }
+                Incoming::Update(Update::Antigravity) => changed = true,
                 Incoming::Update(Update::AcpAuth(key)) => {
                     self.refresh_auth(&key);
                     changed = true;

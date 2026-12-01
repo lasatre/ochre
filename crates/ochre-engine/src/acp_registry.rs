@@ -223,10 +223,11 @@ impl Source {
 }
 
 /// Download access: https only, except the local files a development registry points at.
-fn fetch_url(
+pub(crate) fn fetch_url(
     source: &Source,
     url: &str,
     limit: u64,
+    timeout: std::time::Duration,
     mut sink: impl std::io::Write,
 ) -> Result<u64, String> {
     let local = url
@@ -243,7 +244,7 @@ fn fetch_url(
         return Err(format!("{url} is not an https URL."));
     }
     let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(20 * 60)))
+        .timeout_global(Some(timeout))
         .build()
         .new_agent();
     let mut response = agent
@@ -269,7 +270,14 @@ pub fn fetch(home: &Path, source: &Source) -> Result<Vec<RegistryAgent>, String>
             .map(|b| body = b)
             .map_err(|e| e.to_string())
     } else {
-        fetch_url(source, url, MAX_REGISTRY_BYTES, &mut body).map(|_| ())
+        fetch_url(
+            source,
+            url,
+            MAX_REGISTRY_BYTES,
+            std::time::Duration::from_secs(20 * 60),
+            &mut body,
+        )
+        .map(|_| ())
     };
     let body = match fetched {
         Ok(()) if body.len() as u64 <= MAX_REGISTRY_BYTES => {
@@ -370,7 +378,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Windows' own bsdtar reads zip as well as tar archives; Git's GNU tar on PATH does not.
-fn tar() -> PathBuf {
+pub(crate) fn tar() -> PathBuf {
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {
         let p = PathBuf::from(root).join("System32").join("tar.exe");
@@ -381,7 +389,7 @@ fn tar() -> PathBuf {
     PathBuf::from("tar")
 }
 
-fn run(cmd: &mut std::process::Command) -> Result<String, String> {
+pub(crate) fn run(cmd: &mut std::process::Command) -> Result<String, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
@@ -436,6 +444,7 @@ fn install_binary(home: &Path, source: &Source, agent: &RegistryAgent) -> Result
             source,
             &target.archive,
             MAX_ARCHIVE_BYTES,
+            std::time::Duration::from_secs(20 * 60),
             Tee(&mut file, &mut hasher),
         )
         .map_err(|e| format!("The download of {} failed: {e}", agent.name))?;

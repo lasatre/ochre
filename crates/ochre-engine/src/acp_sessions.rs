@@ -77,7 +77,9 @@ impl Ochre {
         if let Some(e) = spec.error {
             return Err(invalid(e));
         }
-        let mut conn = Conn::spawn(&spec.binary, &spec.args, &spec.env, cwd).map_err(invalid)?;
+        let mut conn =
+            Conn::spawn_clean(&spec.binary, &spec.args, &spec.env, &spec.env_remove, cwd)
+                .map_err(invalid)?;
         let init = conn.initialize().await.map_err(|(_, m)| invalid(m))?;
         if let Some(method) = spec.auth_method
             && init["authMethods"]

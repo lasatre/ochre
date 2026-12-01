@@ -40,6 +40,17 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
             permission_modes: &[PermissionMode::Supervised, PermissionMode::FullAccess],
             ..acp::CAPABILITIES
         },
+        // Antigravity always asks; Ochre answers from the thread's mode (T3's policy). A
+        // message sent during a turn joins it (agy 1.5's second prompt).
+        ProviderKind::Antigravity => Capabilities {
+            permission_modes: &[
+                PermissionMode::Supervised,
+                PermissionMode::AcceptEdits,
+                PermissionMode::FullAccess,
+            ],
+            steer: true,
+            ..acp::CAPABILITIES
+        },
         ProviderKind::Codex => Capabilities {
             permission_modes: &[PermissionMode::Supervised],
             interrupt: false,
@@ -208,13 +219,16 @@ pub fn spawn_with(
         | ProviderKind::Kiro
         | ProviderKind::Grok
         | ProviderKind::Fx
+        | ProviderKind::Antigravity
         | ProviderKind::Acp => {
             let mut profile =
                 acp_profile(kind, config.permission_mode, &config.env).unwrap_or_default();
             if extras.auth_method.is_some() {
                 profile.auth_method = extras.auth_method;
             }
-            profile.flavor = extras.flavor;
+            if kind != ProviderKind::Antigravity {
+                profile.flavor = extras.flavor;
+            }
             profile.custom_models = extras.custom_models;
             Ok(acp::spawn(config, profile, out))
         }
@@ -231,6 +245,7 @@ pub fn binary_name(kind: ProviderKind) -> &'static str {
         ProviderKind::Kiro => "kiro-cli",
         ProviderKind::Grok => "grok",
         ProviderKind::Fx => "fx",
+        ProviderKind::Antigravity => "agy",
         ProviderKind::Acp => "",
     }
 }
@@ -294,6 +309,15 @@ pub fn acp_profile(
             args: vec!["acp".into()],
             session_meta: Some(serde_json::json!({ "fx": { "profileMcpServers": true } })),
             mode: Some(if full { "full-access" } else { "ask" }.into()),
+            ..Default::default()
+        },
+        // The launch (`agy acp` with its profile) comes with the launch spec; agy rejects its
+        // own auto-approving modes, so it always asks and Ochre answers.
+        ProviderKind::Antigravity => acp::Profile {
+            flavor: acp::Flavor::Antigravity,
+            mode: Some("default".into()),
+            auth_method: Some(crate::ochre::antigravity::DEFAULT_AUTH_METHOD.into()),
+            env_remove: crate::ochre::antigravity::env_remove(),
             ..Default::default()
         },
         // The install's own arguments come with its launch.
