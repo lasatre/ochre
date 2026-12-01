@@ -538,16 +538,24 @@ pub async fn probe_acp_models(
             init["params"]["_meta"] = meta.clone();
         }
         let init = ask(init).await?;
+        let antigravity = profile.flavor == crate::provider::acp::Flavor::Antigravity;
         if let Some(method) = &profile.auth_method
-            && init["result"]["authMethods"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|a| a["id"].as_str() == Some(method.as_str()))
+            && (antigravity
+                || init["result"]["authMethods"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|a| a["id"].as_str() == Some(method.as_str())))
         {
-            ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "authenticate",
+            let answer = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "authenticate",
                     "params": { "methodId": method } }))
             .await?;
+            if antigravity && let Some(e) = answer.get("error").filter(|e| !e.is_null()) {
+                return Some(Err((
+                    e["code"].as_i64().unwrap_or(0),
+                    e["message"].as_str().unwrap_or_default().to_owned(),
+                )));
+            }
         }
         let mut new = json!({ "jsonrpc": "2.0", "id": 3, "method": "session/new",
                 "params": { "cwd": cwd, "mcpServers": [] } });
@@ -565,7 +573,37 @@ pub async fn probe_acp_models(
         if !result.is_object() {
             return None;
         }
-        Some(Ok(crate::models::acp_catalog(&result)))
+        let mut catalog = crate::models::acp_catalog(&result);
+        // Antigravity reports thinking levels for the current model only: each model is
+        // selected in turn to read its own (T3's catalog probe).
+        if antigravity && let Some(session) = result["sessionId"].as_str() {
+            if let Some(current) = catalog.current_model.clone() {
+                catalog.per_model.insert(current, catalog.options.clone());
+            }
+            let models: Vec<String> = catalog.models.iter().map(|(m, _)| m.clone()).collect();
+            for (n, model) in models.iter().enumerate() {
+                if catalog.per_model.contains_key(model) {
+                    continue;
+                }
+                let set = ask(
+                    json!({ "jsonrpc": "2.0", "id": 10 + n, "method": "session/set_config_option",
+                    "params": { "sessionId": session, "configId": "model", "value": model } }),
+                )
+                .await?;
+                if set["result"]["configOptions"].is_array() {
+                    let options = crate::models::acp_catalog(&set["result"]).options;
+                    catalog.per_model.insert(model.clone(), options);
+                }
+            }
+            // Two models of one name are told apart by their ids.
+            let names: Vec<String> = catalog.models.iter().map(|(_, n)| n.clone()).collect();
+            for (id, name) in &mut catalog.models {
+                if names.iter().filter(|n| *n == name).count() > 1 {
+                    *name = format!("{name} ({id})");
+                }
+            }
+        }
+        Some(Ok(catalog))
     };
     match tokio::time::timeout(TIMEOUT, run).await {
         Ok(Some(Ok(c))) => Ok(c),

@@ -745,10 +745,14 @@ impl Ochre {
                     });
                     continue;
                 }
-                SessionOutput::SessionId(session_id) => Command::RecordProviderSession {
-                    thread_id,
-                    session_id,
-                },
+                SessionOutput::SessionId(session_id) => {
+                    self.note_session_opened(&thread_id);
+                    Command::RecordProviderSession {
+                        thread_id,
+                        session_id,
+                    }
+                }
+                SessionOutput::ResetSession => Command::ResetProviderSession { thread_id },
                 SessionOutput::TurnStarted(turn_id) => Command::MarkTurnStarted { turn_id },
                 SessionOutput::Catalog(catalog) => {
                     *self.inner.catalog.lock().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
@@ -785,6 +789,11 @@ impl Ochre {
                     continue;
                 }
                 SessionOutput::TurnFinished { turn_id, status } => {
+                    if let TurnStatus::Failed { message } = &status
+                        && message == antigravity::SIGN_IN_REQUIRED
+                    {
+                        self.note_antigravity_signed_out();
+                    }
                     // A subagent still open when its parent's turn ends ends with it (T3).
                     self.close_provider_subagents(&thread_id, &status).await;
                     let completed = status == TurnStatus::Completed;
@@ -1566,13 +1575,29 @@ impl Ochre {
     ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
         provider::acp_profile(kind, PermissionMode::Supervised, &[])?;
         let key = Self::catalog_key(kind, instance);
-        let known = self
+        let mut known = self
             .inner
             .acp_catalogs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
             .cloned();
+        // Antigravity unpacks about 1 GB per start: its last catalog is kept on disk until a
+        // refresh or a sign-in reads it again.
+        if known.is_none()
+            && kind == ProviderKind::Antigravity
+            && let Some(saved) = std::fs::read(self.antigravity_catalog_path())
+                .ok()
+                .and_then(|b| serde_json::from_slice::<crate::models::AcpCatalog>(&b).ok())
+        {
+            let saved = std::sync::Arc::new(saved);
+            self.inner
+                .acp_catalogs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone(), saved.clone());
+            known = Some(saved);
+        }
         if known.is_none()
             && self
                 .inner
@@ -1609,10 +1634,24 @@ impl Ochre {
                     )
                     .await
                     {
-                        Ok(c) => Some(c),
+                        Ok(c) => {
+                            if kind == ProviderKind::Antigravity {
+                                ochre.note_antigravity_signed_in();
+                                if let Ok(text) = serde_json::to_vec(&c) {
+                                    let _ = std::fs::write(ochre.antigravity_catalog_path(), text);
+                                }
+                            }
+                            Some(c)
+                        }
                         Err(Some((code, message))) => {
                             if let Some(id) = &instance {
                                 ochre.note_probe_auth(id, code, &message);
+                            }
+                            if kind == ProviderKind::Antigravity
+                                && (code == -32000
+                                    || message.starts_with("No browser is available here"))
+                            {
+                                ochre.note_antigravity_signed_out();
                             }
                             None
                         }
@@ -1672,7 +1711,7 @@ impl Ochre {
                     slug: slug.clone(),
                     current: true,
                     default: catalog.current_model.as_deref() == Some(slug.as_str()),
-                    options: catalog.options.clone(),
+                    options: catalog.options_for(slug),
                 })
                 .collect()
         };

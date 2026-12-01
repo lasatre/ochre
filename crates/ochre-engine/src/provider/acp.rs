@@ -129,6 +129,9 @@ struct Form {
     questions: Vec<super::acp_forms::FormQuestion>,
 }
 
+/// An open native question: (request id, [(option id, label)], question).
+type Choice = (Value, Vec<(String, String)>, String);
+
 /// One streaming message: ACP chunks sharing a `messageId` form one message, which becomes one
 /// item when it ends.
 struct Stream {
@@ -191,6 +194,20 @@ pub struct Translator {
     forms: HashMap<String, Form>,
     /// The process should start fresh before the next turn (Copilot's lost sessions).
     restart: bool,
+    permission_mode: PermissionMode,
+    binary: std::path::PathBuf,
+    /// Antigravity resumes through `session/resume` (never `session/load`, which replays).
+    resume_method: bool,
+    /// Antigravity takes Ochre's instructions as an appended system prompt.
+    append_prompt: bool,
+    /// The open prompt's request id; a steer supersedes it.
+    prompt_id: Option<i64>,
+    superseded: std::collections::HashSet<i64>,
+    /// Antigravity's native questions: (request id, [(option id, label)], question).
+    choices: HashMap<String, Choice>,
+    /// The session's answer, kept while its model is set first (Antigravity's options follow
+    /// the model).
+    deferred: Option<Value>,
 }
 
 impl Translator {
@@ -220,7 +237,25 @@ impl Translator {
             configuring: 0,
             forms: HashMap::new(),
             restart: false,
+            permission_mode: config.permission_mode,
+            binary: config.binary.clone(),
+            resume_method: false,
+            append_prompt: false,
+            prompt_id: None,
+            superseded: Default::default(),
+            choices: HashMap::new(),
+            deferred: None,
         }
+    }
+
+    /// The stored session is unusable; the next process opens a new one.
+    pub fn forget_resume(&mut self) {
+        self.resume = None;
+    }
+
+    /// A request waits on the user (an inactivity watch pauses for it).
+    pub fn waiting_on_user(&self) -> bool {
+        !self.permissions.is_empty() || !self.forms.is_empty() || !self.choices.is_empty()
     }
 
     pub fn take_restart(&mut self) -> bool {
@@ -251,6 +286,15 @@ impl Translator {
                 v["params"]["clientCapabilities"]["_meta"] =
                     json!({ "cognition.ai/messageGrouping": true });
             }
+            // agy reads and edits files itself: a client that writes files would get whole-file
+            // edits instead of its diffs.
+            Flavor::Antigravity => {
+                v["params"]["clientCapabilities"] = json!({
+                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "terminal": false,
+                    "elicitation": { "form": {} },
+                });
+            }
             _ => {}
         }
         if let Some(meta) = &self.profile.initialize_meta {
@@ -272,6 +316,12 @@ impl Translator {
         self.opening = None;
         self.configuring = 0;
         self.forms.clear();
+        self.resume_method = false;
+        self.append_prompt = false;
+        self.prompt_id = None;
+        self.superseded.clear();
+        self.choices.clear();
+        self.deferred = None;
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -293,6 +343,7 @@ impl Translator {
         self.text = None;
         self.thought = None;
         let id = self.register(Pending::Prompt(turn_id));
+        self.prompt_id = Some(id);
         // ACP has no system prompt, so the instructions go with the session's first prompt, as
         // T3's `t3AcpPromptWithInstructions` does; a slash command goes as typed.
         let wrapped;
@@ -317,8 +368,47 @@ impl Translator {
         }))
     }
 
+    /// A message for the running turn (Antigravity 1.5): a second prompt takes the turn over,
+    /// and the first one's `end_turn` does not end it.
+    pub fn steer(&mut self, text: &str) -> Option<Value> {
+        let session_id = self.session_id.clone()?;
+        let turn_id = self.turn.clone()?;
+        if let Some(old) = self.prompt_id.take() {
+            self.superseded.insert(old);
+        }
+        let id = self.register(Pending::Prompt(turn_id));
+        self.prompt_id = Some(id);
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": { "sessionId": session_id, "prompt": [{ "type": "text", "text": text }] },
+        }))
+    }
+
     /// A user decision on an open permission request; picks one of the agent's own options.
     pub fn answer(&mut self, native_id: &str, decision: &RequestDecision) -> Vec<Action> {
+        if let Some((id, options, question)) = self.choices.remove(native_id) {
+            // The option id, else the one option with that label.
+            let picked = match decision {
+                RequestDecision::Answer { answers } => answers.get(&question).and_then(|a| {
+                    let a = a.trim();
+                    options
+                        .iter()
+                        .find(|(o, _)| o == a)
+                        .or_else(|| {
+                            let same: Vec<_> = options.iter().filter(|(_, l)| l == a).collect();
+                            (same.len() == 1).then(|| same[0])
+                        })
+                        .map(|(o, _)| o.clone())
+                }),
+                _ => None,
+            };
+            return vec![Action::Write(match picked {
+                Some(o) => selected(&id, &o),
+                None => cancelled(&id),
+            })];
+        }
         if let Some(form) = self.forms.remove(native_id) {
             let flavor = self.form_flavor();
             let result = match decision {
@@ -383,6 +473,12 @@ impl Translator {
 
     pub fn on_line(&mut self, line: &str, now: Millis) -> Vec<Action> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
+            // A thread cannot sign in: Antigravity's sign-in link means Settings must.
+            if self.profile.flavor == Flavor::Antigravity
+                && line.starts_with("Open the following link to authenticate the ACP server:")
+            {
+                self.fatal = Some(crate::ochre::antigravity::SIGN_IN_REQUIRED.into());
+            }
             tracing::debug!(line, "acp: non-JSON stdout line");
             return vec![];
         };
@@ -579,6 +675,9 @@ impl Translator {
         if update["content"].is_array() {
             tool.output = Some(content_text(&update["content"]));
         }
+        if self.profile.flavor == Flavor::Antigravity {
+            antigravity_tool(tool, update);
+        }
         out.push(Action::Out(SessionOutput::Item(Item {
             id: tool.item.clone(),
             thread_id: self.thread_id.clone(),
@@ -598,6 +697,7 @@ impl Translator {
         match self.profile.flavor {
             Flavor::Droid => super::acp_forms::FormFlavor::Droid,
             Flavor::Omp => super::acp_forms::FormFlavor::Omp,
+            Flavor::Antigravity => super::acp_forms::FormFlavor::Antigravity,
             _ => super::acp_forms::FormFlavor::Generic,
         }
     }
@@ -653,6 +753,29 @@ impl Translator {
             tracing::debug!("acp: permission request outside a turn");
             return vec![Action::Write(cancelled(&id))];
         };
+        if self.profile.flavor == Flavor::Antigravity {
+            let tool = &params["toolCall"];
+            if tool["toolCallId"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("interaction_"))
+            {
+                return self.on_choice(id, params, turn_id, now);
+            }
+            if self.antigravity_allows(tool) {
+                let pick = ["allow_once", "allow_always"].iter().find_map(|kind| {
+                    params["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|o| o["kind"] == *kind)
+                        .and_then(|o| o["optionId"].as_str())
+                        .filter(|o| !o.trim().is_empty())
+                });
+                if let Some(option_id) = pick {
+                    return vec![Action::Write(selected(&id, option_id))];
+                }
+            }
+        }
         let options = params["options"]
             .as_array()
             .into_iter()
@@ -697,6 +820,93 @@ impl Translator {
         }))]
     }
 
+    /// Antigravity's single-choice question, asked through the permission method.
+    fn on_choice(
+        &mut self,
+        id: Value,
+        params: &Value,
+        turn_id: TurnId,
+        now: Millis,
+    ) -> Vec<Action> {
+        let cap = |s: &str, n: usize| {
+            if s.chars().count() > n {
+                format!("{}...", s.chars().take(n - 3).collect::<String>())
+            } else {
+                s.to_owned()
+            }
+        };
+        let options: Vec<(String, String)> = params["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| {
+                let option_id = o["optionId"].as_str().unwrap_or_default().trim().to_owned();
+                let name = o["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
+                let label = cap(name.unwrap_or(&option_id), 512);
+                (option_id, label)
+            })
+            .collect();
+        let unique = options
+            .iter()
+            .map(|(o, _)| o)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == options.len();
+        if options.is_empty() || !unique || options.iter().any(|(o, _)| o.is_empty()) {
+            return vec![Action::Write(cancelled(&id))];
+        }
+        let question = params["toolCall"]["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map_or_else(|| "Choose an option.".to_owned(), |t| cap(t, 8000));
+        let native_id = id_key(&id);
+        let request = Request {
+            id: RequestId::new(),
+            thread_id: self.thread_id.clone(),
+            turn_id,
+            native_id: native_id.clone(),
+            kind: RequestKind::Questions {
+                questions: vec![Question {
+                    question: question.clone(),
+                    header: "Question".into(),
+                    options: options
+                        .iter()
+                        .map(|(_, label)| QuestionOption {
+                            label: label.clone(),
+                            description: String::new(),
+                        })
+                        .collect(),
+                    multi_select: false,
+                }],
+            },
+            decision: None,
+            created_at: now,
+        };
+        self.choices.insert(native_id, (id, options, question));
+        vec![Action::Out(SessionOutput::Request(request))]
+    }
+
+    /// T3's ACP policy for agy, which always asks: reads never ask, full access allows all,
+    /// auto-accept-edits allows edits inside the thread's folder and Ochre's own tools.
+    fn antigravity_allows(&self, tool: &Value) -> bool {
+        let kind = tool["kind"].as_str().unwrap_or("other");
+        if matches!(kind, "read" | "search" | "think") {
+            return true;
+        }
+        match self.permission_mode {
+            PermissionMode::FullAccess => true,
+            PermissionMode::AcceptEdits => {
+                own_mcp_tool(tool)
+                    || (matches!(kind, "edit" | "delete" | "move")
+                        && changed_paths(tool).is_some_and(|paths| {
+                            !paths.is_empty() && paths.iter().all(|p| inside(&self.cwd, p))
+                        }))
+            }
+            _ => false,
+        }
+    }
+
     fn on_response(&mut self, v: &Value, now: Millis) -> Vec<Action> {
         // Our request ids are integers, but an agent may echo them as strings.
         let id = v["id"]
@@ -726,6 +936,27 @@ impl Translator {
                 self.load_session = v["result"]["agentCapabilities"]["loadSession"]
                     .as_bool()
                     .unwrap_or(false);
+                if self.profile.flavor == Flavor::Antigravity {
+                    let caps = &v["result"]["agentCapabilities"];
+                    let managed = self
+                        .binary
+                        .components()
+                        .any(|c| c.as_os_str() == "antigravity-acp");
+                    if let Some(message) =
+                        v["result"]["agentInfo"]["version"]
+                            .as_str()
+                            .and_then(|ver| {
+                                crate::ochre::antigravity::version_gate(ver, managed, &self.binary)
+                            })
+                    {
+                        self.fatal = Some(message);
+                        return out;
+                    }
+                    self.resume_method = !caps["sessionCapabilities"]["resume"].is_null()
+                        && caps["sessionCapabilities"]["resume"] != false;
+                    self.append_prompt =
+                        caps["_meta"]["antigravity"]["systemPrompt"]["append"] == true;
+                }
                 // http servers only for an agent that says it takes them.
                 let http = v["result"]["agentCapabilities"]["mcpCapabilities"]["http"]
                     .as_bool()
@@ -746,12 +977,16 @@ impl Translator {
                 }
                 self.mcp = mcp;
                 // An agent that offers the profile's auth method signs in with it first.
+                // Antigravity signs in first with the configured method, listed or not (its key
+                // methods are not).
+                let eager = self.profile.flavor == Flavor::Antigravity;
                 let offered = self.profile.auth_method.as_ref().filter(|m| {
-                    v["result"]["authMethods"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|a| a["id"].as_str() == Some(m.as_str()))
+                    eager
+                        || v["result"]["authMethods"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|a| a["id"].as_str() == Some(m.as_str()))
                 });
                 if let Some(method) = offered.cloned() {
                     let request_id = self.register(Pending::Authenticate);
@@ -767,7 +1002,24 @@ impl Translator {
             }
             Pending::Authenticate => {
                 if let Some(message) = v["error"]["message"].as_str() {
-                    self.fatal = Some(format!("The agent could not sign in: {message}"));
+                    let code = v["error"]["code"].as_i64().unwrap_or(0);
+                    self.fatal = Some(if self.profile.flavor != Flavor::Antigravity {
+                        format!("The agent could not sign in: {message}")
+                    } else if antigravity_sign_in_required(code, message) {
+                        crate::ochre::antigravity::SIGN_IN_REQUIRED.into()
+                    } else if message.contains("SUBSCRIPTION_REQUIRED") {
+                        "Google requires an eligible Antigravity subscription for this account."
+                            .into()
+                    } else if code == -32602
+                        && !crate::ochre::antigravity::browser_method(
+                            self.profile.auth_method.as_deref().unwrap_or_default(),
+                        )
+                    {
+                        "Antigravity rejected the configured credentials. Check the provider settings."
+                            .into()
+                    } else {
+                        format!("Antigravity could not sign in: {message}")
+                    });
                     return out;
                 }
                 out.push(Action::Write(self.open_session()));
@@ -777,13 +1029,44 @@ impl Translator {
                     tracing::warn!(what, message, "acp: the agent refused a session setting");
                 }
                 self.configuring = self.configuring.saturating_sub(1);
+                // The model is set: its own options (thinking levels) can be set now.
+                if what == "model"
+                    && let Some(mut result) = self.deferred.take()
+                    && let Some(session_id) = self.opening.clone()
+                {
+                    if v["result"]["configOptions"].is_array() {
+                        result["configOptions"] = v["result"]["configOptions"].clone();
+                    } else if let (Some(model), Some(options)) =
+                        (self.model.clone(), result["configOptions"].as_array_mut())
+                    {
+                        // No new options came back: the model is what was asked for.
+                        for o in options
+                            .iter_mut()
+                            .filter(|o| o["category"] == "model" || o["id"] == "model")
+                        {
+                            o["currentValue"] = json!(model);
+                        }
+                    }
+                    let writes = self.configure(&session_id, &result);
+                    self.configuring += writes.len();
+                    out.extend(writes.into_iter().map(Action::Write));
+                }
                 if self.configuring == 0 {
                     self.session_id = self.opening.take();
                 }
             }
             Pending::NewSession => {
                 if let Some(message) = v["error"]["message"].as_str() {
-                    self.fatal = Some(format!("The agent refused to open a session: {message}"));
+                    let code = v["error"]["code"].as_i64().unwrap_or(0);
+                    self.fatal = Some(
+                        if self.profile.flavor == Flavor::Antigravity
+                            && antigravity_sign_in_required(code, message)
+                        {
+                            crate::ochre::antigravity::SIGN_IN_REQUIRED.into()
+                        } else {
+                            format!("The agent refused to open a session: {message}")
+                        },
+                    );
                     return out;
                 }
                 // `session/load` may answer with an empty result; the id we sent still stands.
@@ -806,6 +1089,8 @@ impl Translator {
                     None => self.fatal = Some("The agent did not return a session id.".into()),
                 }
             }
+            // A prompt a steer took over: its `end_turn` is not the turn's end.
+            Pending::Prompt(_) if self.superseded.remove(&id) => {}
             // A turn an idle event already ended keeps its outcome.
             Pending::Prompt(turn_id) if self.turn.as_ref() == Some(&turn_id) => {
                 self.end_turn(&turn_id, v, now, &mut out)
@@ -819,7 +1104,15 @@ impl Translator {
     fn open_session(&mut self) -> Value {
         let request_id = self.register(Pending::NewSession);
         let mcp = std::mem::take(&mut self.mcp);
-        let (method, mut params) = if self.load_session
+        let (method, mut params) = if self.profile.flavor == Flavor::Antigravity {
+            match self.resume.clone().filter(|_| self.resume_method) {
+                Some(session) => (
+                    "session/resume",
+                    json!({ "sessionId": session, "cwd": self.cwd, "mcpServers": mcp }),
+                ),
+                None => ("session/new", json!({ "cwd": self.cwd, "mcpServers": mcp })),
+            }
+        } else if self.load_session
             && let Some(session) = self.resume.clone()
         {
             (
@@ -831,6 +1124,12 @@ impl Translator {
         };
         if let Some(meta) = &self.profile.session_meta {
             params["_meta"] = meta.clone();
+        }
+        // Antigravity takes Ochre's instructions as part of its system prompt.
+        if self.append_prompt && self.ochre.is_some() {
+            params["_meta"]["antigravity"]["systemPrompt"]["append"] =
+                json!(crate::thread_mcp::instructions(false));
+            self.instructed = true;
         }
         json!({
             "jsonrpc": "2.0",
@@ -875,7 +1174,31 @@ impl Translator {
             }
         }
         if let Some(model) = self.model.clone() {
-            if let Some(o) = acp_model_option(config) {
+            if self.profile.flavor == Flavor::Antigravity
+                && let Some(o) = acp_model_option(config)
+            {
+                let choices = acp_choices(o);
+                // An older id carries its thinking level (`gemini-3-flash-high`): agy takes it.
+                let known = choices.iter().any(|(v, _)| *v == model)
+                    || choices
+                        .iter()
+                        .any(|(v, _)| model.starts_with(&format!("{v}-")));
+                if !known {
+                    self.fatal = Some(format!(
+                        "Antigravity model '{model}' is unavailable for this Google account. Select an available model."
+                    ));
+                    return vec![];
+                }
+                if o["currentValue"].as_str() != Some(model.as_str()) {
+                    let config_id = o["id"].as_str().unwrap_or("model").trim().to_owned();
+                    self.deferred = Some(result.clone());
+                    let request = self.register(Pending::Configure("model"));
+                    return vec![
+                        json!({ "jsonrpc": "2.0", "id": request, "method": "session/set_config_option",
+                        "params": { "sessionId": session_id, "configId": config_id, "value": model } }),
+                    ];
+                }
+            } else if let Some(o) = acp_model_option(config) {
                 let offered = acp_choices(o).iter().any(|(v, _)| *v == model)
                     || self.profile.custom_models.contains(&model);
                 if offered && o["currentValue"].as_str() != Some(model.as_str()) {
@@ -940,6 +1263,13 @@ impl Translator {
                     set_option(id, json!(value)),
                 ));
             }
+        }
+        // agy refuses its own auto-approving modes; Ochre answers its requests instead.
+        if self.profile.flavor == Flavor::Antigravity {
+            mode = mode.map(|m| match m.as_str() {
+                "yolo" | "auto_edit" => "default".to_owned(),
+                _ => m,
+            });
         }
         // The mode: the mode config option, else ACP v1's `session/set_mode`.
         if let Some(mode) = mode {
@@ -1008,6 +1338,10 @@ impl Translator {
             match v["result"]["stopReason"].as_str().unwrap_or_default() {
                 "end_turn" => TurnStatus::Completed,
                 "cancelled" => TurnStatus::Interrupted,
+                // agy's quota stop.
+                "refusal" if self.profile.flavor == Flavor::Antigravity => TurnStatus::Failed {
+                    message: super::antigravity_outcome::QUOTA_MESSAGE.into(),
+                },
                 "refusal" => TurnStatus::Failed {
                     message: "The agent refused to continue the turn.".into(),
                 },
@@ -1118,6 +1452,168 @@ fn cancelled(id: &Value) -> Value {
     })
 }
 
+/// Antigravity's "sign in first": -32000, or the 1.5 CLI's browserless -32603.
+fn antigravity_sign_in_required(code: i64, message: &str) -> bool {
+    code == -32000 || (code == -32603 && message.starts_with("No browser is available here"))
+}
+
+/// Ochre's own MCP tools as agy names them: `Run mcp_ochre_<tool>?`, or through its MCP proxy
+/// `MCP Tool <tool>` with the server named.
+fn own_mcp_tool(tool: &Value) -> bool {
+    let server = crate::thread_mcp::SERVER_NAME;
+    let title = tool["title"].as_str().unwrap_or_default();
+    let title = title.strip_suffix('?').unwrap_or(title);
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if let Some(name) = title.strip_prefix(&format!("Run mcp_{server}_")) {
+        return word(name) && !tool["rawInput"]["CommandLine"].is_string();
+    }
+    if let Some(name) = title.strip_prefix("MCP Tool ") {
+        return word(name)
+            && tool["rawInput"]["ServerName"] == server
+            && tool["rawInput"]["ToolName"] == name;
+    }
+    false
+}
+
+/// The paths a tool call changes; `None` when one cannot be told.
+fn changed_paths(tool: &Value) -> Option<Vec<String>> {
+    let mut paths = vec![];
+    match &tool["locations"] {
+        Value::Array(locations) => {
+            for l in locations {
+                paths.push(l["path"].as_str().filter(|p| !p.is_empty())?.to_owned());
+            }
+        }
+        Value::Null => {}
+        _ => return None,
+    }
+    if let Value::Array(content) = &tool["content"] {
+        for c in content {
+            match c["type"].as_str() {
+                Some("content" | "terminal") => {}
+                Some("diff") => {
+                    paths.push(c["path"].as_str().filter(|p| !p.is_empty())?.to_owned())
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some(paths)
+}
+
+/// `path` (absolute, or relative to `root`) lies inside `root`, judged on its components.
+fn inside(root: &str, path: &str) -> bool {
+    fn normal(p: &std::path::Path) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for c in p.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(if cfg!(windows) {
+                    other.as_os_str().to_string_lossy().to_lowercase()
+                } else {
+                    other.as_os_str().to_string_lossy().into_owned()
+                }),
+            }
+        }
+        out
+    }
+    let root_path = std::path::Path::new(root);
+    let p = std::path::Path::new(path);
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root_path.join(p)
+    };
+    let (r, f) = (normal(root_path), normal(&full));
+    f.len() >= r.len() && f[..r.len()] == r[..]
+}
+
+fn tail_text(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_owned();
+    }
+    format!(
+        "[Earlier output truncated]\n\n{}",
+        s.chars().skip(n - max).collect::<String>()
+    )
+}
+
+/// agy's tool calls in Ochre's terms (T3's `normalizeAntigravityToolCall`): a command with its
+/// working folder and output, a read or edit with its file, names without "Run …?" around
+/// them, and outputs kept to a size the timeline can hold.
+fn antigravity_tool(tool: &mut ToolState, update: &Value) {
+    let raw_in = &update["rawInput"];
+    let raw_out = &update["rawOutput"];
+    let first = |v: &Value, keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| v[*k].as_str().filter(|s| !s.is_empty()))
+            .map(str::to_owned)
+    };
+    let name = tool.name.trim();
+    let name = name.strip_suffix('?').unwrap_or(name);
+    let name = name
+        .strip_prefix("Running ")
+        .or_else(|| name.strip_prefix("Run "))
+        .unwrap_or(name);
+    tool.name = name.chars().take(8000).collect();
+    let kind = update["kind"].as_str();
+    let command = first(
+        raw_in,
+        &["CommandLine", "command_line", "commandLine", "command"],
+    )
+    .or_else(|| first(raw_out, &["commandLine", "command_line"]));
+    if let Some(command) =
+        command.filter(|_| matches!(kind, None | Some("execute")) || tool.name == "command")
+    {
+        let cwd = first(
+            raw_in,
+            &[
+                "Cwd",
+                "WorkingDirectory",
+                "working_dir",
+                "workingDir",
+                "cwd",
+            ],
+        )
+        .or_else(|| first(raw_out, &["workingDir", "working_dir"]))
+        .or_else(|| tool.input["cwd"].as_str().map(str::to_owned));
+        tool.name = "command".into();
+        tool.input = match cwd {
+            Some(cwd) => json!({ "command": command, "cwd": cwd }),
+            None => json!({ "command": command }),
+        };
+    } else if matches!(kind, Some("read" | "edit"))
+        && let Some(path) = update["locations"][0]["path"].as_str()
+    {
+        tool.name = if kind == Some("read") { "Read" } else { "Edit" }.into();
+        if !tool.input.is_object() {
+            tool.input = json!({});
+        }
+        tool.input["file_path"] = json!(path);
+    }
+    if let Some(output) = first(raw_out, &["combinedOutput", "combined_output"]) {
+        tool.output = Some(output);
+    }
+    if let Some(code) = raw_out["exitCode"]
+        .as_i64()
+        .or(raw_out["exit_code"].as_i64())
+        && code != 0
+    {
+        tool.is_error = true;
+    }
+    // A finished call shows as finished even with nothing to show.
+    if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+        tool.output.get_or_insert_with(String::new);
+    }
+    if let Some(o) = tool.output.as_mut() {
+        *o = tail_text(o, 64_000);
+    }
+}
+
 /// Output text of a tool call: the text blocks of its content, in order.
 fn content_text(content: &Value) -> String {
     content
@@ -1211,6 +1707,10 @@ async fn run(
     let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
     let mut tr = Translator::new(&config);
     let mut kimi_offset: Option<(std::path::PathBuf, u64)> = None;
+    // Antigravity: the session log and its last step before the prompt; turns retried once.
+    let mut ag_log: Option<(std::path::PathBuf, i64)> = None;
+    let mut ag_retried: std::collections::HashSet<TurnId> = Default::default();
+    let mut last_progress = tokio::time::Instant::now();
     let args = profile.args.clone();
     let env_remove = profile.env_remove.clone();
     tr.profile = profile;
@@ -1275,6 +1775,14 @@ async fn run(
                 kimi_offset = kimi_log(&config, tr.session_id())
                     .and_then(|p| std::fs::metadata(&p).ok().map(|m| (p, m.len())));
             }
+            if tr.profile.flavor == Flavor::Antigravity {
+                ag_log =
+                    super::antigravity_outcome::log_path(&config.env, tr.session_id()).map(|p| {
+                        let start = super::antigravity_outcome::start_index(&p);
+                        (p, start)
+                    });
+                last_progress = tokio::time::Instant::now();
+            }
             match tr.prompt(turn_id.clone(), &text) {
                 Some(msg) => {
                     if let Err(e) = write(&mut p.stdin, &msg).await {
@@ -1299,7 +1807,32 @@ async fn run(
                 None => std::future::pending().await,
             }
         };
+        // Antigravity: a prompt with no word for 15 minutes (not waiting on the user) is stuck.
+        let watching = tr.profile.flavor == Flavor::Antigravity
+            && tr.current_turn().is_some()
+            && !tr.waiting_on_user();
+        let deadline = last_progress + std::time::Duration::from_secs(15 * 60);
+        let inactive = async {
+            if watching {
+                tokio::time::sleep_until(deadline).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::select! {
+            () = inactive => {
+                if let Some(turn_id) = tr.current_turn().cloned() {
+                    send(SessionOutput::TurnFinished {
+                        turn_id,
+                        status: TurnStatus::Failed {
+                            message: "Antigravity sent nothing for 15 minutes, so Ochre stopped the turn and restarted the agent. Send a message to continue.".into(),
+                        },
+                    });
+                }
+                tr.turn = None;
+                proc = None;
+                tr.reset_session();
+            }
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
                 Some(SessionInput::Turn { turn_id, text }) => queue.push_back((turn_id, text)),
@@ -1317,9 +1850,21 @@ async fn run(
                         }
                     }
                 }
-                // CAPABILITIES says no steering, so the engine never sends one.
-                Some(SessionInput::Steer { .. }) => {}
+                // Only Antigravity steers (its CAPABILITIES); others never get one.
+                Some(SessionInput::Steer { turn_id, text }) => {
+                    if tr.current_turn() == Some(&turn_id) {
+                        let text = super::attachments::expand(&text, &config.attachments, false).text;
+                        if let Some(msg) = tr.steer(&text)
+                            && let Some(p) = proc.as_mut()
+                            && write(&mut p.stdin, &msg).await.is_err()
+                        {
+                            proc = None;
+                        }
+                        last_progress = tokio::time::Instant::now();
+                    }
+                }
                 Some(SessionInput::Answer { native_id, decision }) => {
+                    last_progress = tokio::time::Instant::now();
                     for action in tr.answer(&native_id, &decision) {
                         if let Action::Write(v) = action
                             && let Some(p) = proc.as_mut()
@@ -1332,16 +1877,55 @@ async fn run(
             },
             line = line => match line {
                 Ok(Some(line)) => {
+                    last_progress = tokio::time::Instant::now();
                     for action in tr.on_line(&line, now_ms()) {
                         match action {
                             Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
-                                let status = if tr.profile.flavor == Flavor::Kimi
+                                let mut status = if tr.profile.flavor == Flavor::Kimi
                                     && status == TurnStatus::Completed
                                 {
                                     kimi_outcome(&config, tr.session_id(), kimi_offset.take()).await.unwrap_or(status)
                                 } else {
                                     status
                                 };
+                                // agy reports upstream failures only in its session log.
+                                let quota = TurnStatus::Failed {
+                                    message: super::antigravity_outcome::QUOTA_MESSAGE.into(),
+                                };
+                                if tr.profile.flavor == Flavor::Antigravity
+                                    && (status == TurnStatus::Completed || status == quota)
+                                {
+                                    let refusal = status == quota;
+                                    let outcome = match ag_log.take() {
+                                        Some((path, start)) => super::antigravity_outcome::outcome(&path, start, refusal, now_ms()),
+                                        None => super::antigravity_outcome::classify(refusal, None, false, now_ms()),
+                                    };
+                                    if let Some(o) = outcome {
+                                        // A transient "not found" after the model answered goes on once.
+                                        if o.retry
+                                            && ag_retried.insert(turn_id.clone())
+                                            && let Some(msg) = tr.prompt(turn_id.clone(), "continue")
+                                            && let Some(p) = proc.as_mut()
+                                            && write(&mut p.stdin, &msg).await.is_ok()
+                                        {
+                                            ag_log = super::antigravity_outcome::log_path(&config.env, tr.session_id())
+                                                .map(|p| {
+                                                    let start = super::antigravity_outcome::start_index(&p);
+                                                    (p, start)
+                                                });
+                                            continue;
+                                        }
+                                        if let Some(reset_at) = o.usage_limit {
+                                            send(SessionOutput::UsageLimit { reset_at, label: "Antigravity".into() });
+                                        }
+                                        if o.fresh {
+                                            send(SessionOutput::ResetSession);
+                                            tr.forget_resume();
+                                            tr.restart = true;
+                                        }
+                                        status = o.status;
+                                    }
+                                }
                                 send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
                                 if let Some(checkpoint) =
                                     capture(&config.cwd, &thread_id, &turn_id, CheckpointPhase::After).await

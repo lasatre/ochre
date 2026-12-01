@@ -1299,6 +1299,53 @@ impl Ochre {
         }
     }
 
+    /// A session opened: for an Antigravity thread that proves its sign-in (T3 counts any real
+    /// session).
+    pub(crate) fn note_session_opened(&self, thread_id: &ThreadId) {
+        let antigravity = self.read(|s| s.threads.get(thread_id).map(|t| t.provider))
+            == Some(ProviderKind::Antigravity);
+        if antigravity {
+            self.note_antigravity_signed_in();
+        }
+    }
+
+    pub(crate) fn note_antigravity_signed_in(&self) {
+        let target = crate::acp_auth::Target::Builtin(ProviderKind::Antigravity);
+        if !self.auth_confirmed(&target) {
+            self.set_confirmed(&target, true);
+            self.set_auth(&target.key(), |_| {});
+            let ochre = self.clone();
+            self.inner.runtime.spawn(async move {
+                ochre.provider_status(ProviderKind::Antigravity, true).await;
+            });
+        }
+    }
+
+    /// Antigravity refused a session for want of a sign-in.
+    pub(crate) fn note_antigravity_signed_out(&self) {
+        let target = crate::acp_auth::Target::Builtin(ProviderKind::Antigravity);
+        self.forget_sign_in(&target, None);
+        let ochre = self.clone();
+        self.inner.runtime.spawn(async move {
+            ochre.provider_status(ProviderKind::Antigravity, true).await;
+        });
+    }
+
+    pub(crate) fn antigravity_catalog_path(&self) -> PathBuf {
+        profile_dir(&self.inner.config.home).join("ochre-models.json")
+    }
+
+    /// Forgets Antigravity's models; the next look reads them from a session again.
+    pub fn forget_antigravity_catalog(&self) {
+        let _ = std::fs::remove_file(self.antigravity_catalog_path());
+        self.inner
+            .acp_catalogs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&format!("{:?}", ProviderKind::Antigravity));
+        let _ = self.inner.updates.send(Update::Catalog);
+    }
+
     /// The API key the Gemini API key and Agent Platform methods use.
     pub fn antigravity_api_key(&self) -> Option<String> {
         self.secrets()

@@ -56,7 +56,7 @@ pub struct ModelInfo {
 }
 
 /// A per-model setting, e.g. Reasoning (select) or Fast Mode (boolean).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelOption {
     pub id: String,
     pub label: String,
@@ -78,12 +78,25 @@ const MAX_OPTION_CHOICES: usize = 64;
 
 /// What an ACP agent's `session/new` answer offers: its models, the current one, and its other
 /// session options as picker descriptors (T3's `acpProviderOptionDescriptors`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AcpCatalog {
     /// (id, name), in the agent's order.
     pub models: Vec<(String, String)>,
     pub current_model: Option<String>,
     pub options: Vec<ModelOption>,
+    /// A model's own options where they differ by model (Antigravity's thinking levels).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub per_model: std::collections::BTreeMap<String, Vec<ModelOption>>,
+}
+
+impl AcpCatalog {
+    pub fn options_for(&self, model: &str) -> Vec<ModelOption> {
+        self.per_model
+            .get(model)
+            .cloned()
+            .unwrap_or_else(|| self.options.clone())
+    }
 }
 
 /// A select option's choices, groups flattened: (value, name).

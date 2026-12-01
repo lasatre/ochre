@@ -425,7 +425,7 @@ impl Ochre {
         let _ = self.inner.updates.send(Update::AcpAuth(key.to_owned()));
     }
 
-    fn set_auth(&self, key: &str, f: impl FnOnce(&mut Entry)) {
+    pub(crate) fn set_auth(&self, key: &str, f: impl FnOnce(&mut Entry)) {
         f(self.flows().entry(key.to_owned()).or_default());
         self.auth_changed(key);
     }
@@ -465,7 +465,7 @@ impl Ochre {
             })
     }
 
-    fn set_confirmed(&self, target: &Target, authenticated: bool) {
+    pub(crate) fn set_confirmed(&self, target: &Target, authenticated: bool) {
         let path = self.confirmation_path(target);
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -925,6 +925,17 @@ impl Ochre {
             e.state.message = None;
         });
         Ok(())
+    }
+
+    /// The target turned out to be signed out (a session was refused for want of a sign-in).
+    pub(crate) fn forget_sign_in(&self, target: &Target, message: Option<String>) {
+        self.set_confirmed(target, false);
+        self.set_auth(&target.key(), |e| {
+            e.state.signed_in = false;
+            if message.is_some() {
+                e.state.message = message;
+            }
+        });
     }
 
     /// Records what a probe session said about the sign-in: a refusal for want of one forgets

@@ -4,6 +4,7 @@
 
 pub mod acp;
 pub mod acp_forms;
+pub mod antigravity_outcome;
 pub mod attachments;
 pub mod claude;
 
@@ -155,6 +156,9 @@ pub enum SessionOutput {
         turn_id: TurnId,
         cursor: String,
     },
+    /// The provider's saved conversation cannot go on: the thread's next message starts a fresh
+    /// provider session.
+    ResetSession,
     /// A provider's own subagent, by the parent tool call that runs it (T3's provider-native
     /// subagent).
     Subagent {

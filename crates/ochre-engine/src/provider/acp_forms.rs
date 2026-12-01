@@ -16,6 +16,9 @@ pub enum FormFlavor {
     Droid,
     /// `qN` with its question in `title`, its header in `description`, and `qN__other`.
     Omp,
+    /// Antigravity's `ask_question`: `qN` with its question in `title` and `qN_other` for typed
+    /// answers, multi-select included.
+    Antigravity,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +30,7 @@ enum Field {
     },
     Multi {
         options: Vec<(String, Value)>,
+        other: Option<String>,
     },
     Text,
     Bool,
@@ -133,7 +137,10 @@ pub fn parse(params: &Value, flavor: FormFlavor) -> Option<Vec<FormQuestion>> {
                 if options.is_empty() {
                     return None;
                 }
-                Field::Multi { options }
+                Field::Multi {
+                    options,
+                    other: companion(key).filter(|_| flavor == FormFlavor::Antigravity),
+                }
             }
             Some("boolean") => Field::Bool,
             Some("number") => Field::Number { integer: false },
@@ -147,13 +154,17 @@ pub fn parse(params: &Value, flavor: FormFlavor) -> Option<Vec<FormQuestion>> {
                 description.map_or_else(|| format!("Question {}", n + 1), str::to_owned),
                 title.unwrap_or(message).to_owned(),
             ),
+            FormFlavor::Antigravity => (
+                format!("Question {}", out.len() + 1),
+                title.unwrap_or(message).to_owned(),
+            ),
             _ => (
                 title.map_or_else(|| format!("Question {}", n + 1), str::to_owned),
                 description.or(title).unwrap_or(message).to_owned(),
             ),
         };
         let options = match &kind {
-            Field::Choice { options, .. } | Field::Multi { options } => options
+            Field::Choice { options, .. } | Field::Multi { options, .. } => options
                 .iter()
                 .map(|(label, _)| QuestionOption {
                     label: label.clone(),
@@ -218,17 +229,35 @@ pub fn content(
                     }
                 }
             }
-            Field::Multi { options } => {
-                let picked: Vec<Value> = answer
-                    .split(", ")
-                    .filter_map(|a| {
-                        options
-                            .iter()
-                            .find(|(label, _)| label == a)
-                            .map(|(_, v)| v.clone())
-                    })
-                    .collect();
-                content.insert(q.field.clone(), Value::Array(picked));
+            Field::Multi { options, other } => {
+                let mut picked: Vec<Value> = vec![];
+                let mut typed: Vec<&str> = vec![];
+                for a in answer.split(", ") {
+                    match options.iter().find(|(label, _)| label == a) {
+                        Some((_, v)) => picked.push(v.clone()),
+                        None => typed.push(a),
+                    }
+                }
+                match other {
+                    // Typed answers go to the text field; the choices stay.
+                    Some(other) => {
+                        if !picked.is_empty() {
+                            content.insert(q.field.clone(), Value::Array(picked));
+                        }
+                        if !typed.is_empty() {
+                            content.insert(
+                                other.clone(),
+                                json!(typed.join(
+                                    "
+"
+                                )),
+                            );
+                        }
+                    }
+                    None => {
+                        content.insert(q.field.clone(), Value::Array(picked));
+                    }
+                }
             }
             Field::Text => {
                 content.insert(q.field.clone(), json!(answer));
@@ -245,6 +274,10 @@ pub fn content(
                 content.insert(q.field.clone(), v);
             }
         }
+    }
+    // Antigravity takes no answers at all as cancelling.
+    if flavor == FormFlavor::Antigravity && content.is_empty() {
+        return None;
     }
     Some(Value::Object(content))
 }
@@ -283,6 +316,46 @@ mod tests {
             Some(json!({ "q1_custom": "MySQL" }))
         );
         assert_eq!(content(&qs, &BTreeMap::new(), FormFlavor::Generic), None);
+    }
+
+    #[test]
+    fn antigravity_forms_in_number_order_with_typed_answers() {
+        let form = json!({ "mode": "form", "message": "The agent has 3 questions.", "requestedSchema": { "properties": {
+            "q1": { "type": "string", "title": "Which target?", "oneOf": [{ "const": "1", "title": "staging" }, { "const": "2", "title": "production" }] },
+            "q1_other": { "type": "string", "title": "Other", "description": "Optional free-form answer" },
+            "q10": { "type": "string", "title": "Ship it?", "oneOf": [{ "const": "1", "title": "Yes" }] },
+            "q10_other": { "type": "string", "title": "Other" },
+            "q2": { "type": "array", "title": "Which stages?", "items": { "anyOf": [{ "const": "1", "title": "Types" }, { "const": "2", "title": "Tests" }] } },
+            "q2_other": { "type": "string", "title": "Other" }
+        } } });
+        let qs = parse(&form, FormFlavor::Antigravity).unwrap();
+        let shown: Vec<_> = qs
+            .iter()
+            .map(|q| (q.question.header.as_str(), q.question.question.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Question 1", "Which target?"),
+                ("Question 2", "Which stages?"),
+                ("Question 3", "Ship it?")
+            ]
+        );
+        let answers = BTreeMap::from([
+            ("Which target?".to_owned(), "Use canary".to_owned()),
+            ("Which stages?".to_owned(), "Types, Tests, Lint".to_owned()),
+            ("Ship it?".to_owned(), "Yes".to_owned()),
+        ]);
+        assert_eq!(
+            content(&qs, &answers, FormFlavor::Antigravity),
+            Some(
+                json!({ "q1_other": "Use canary", "q2": ["1", "2"], "q2_other": "Lint", "q10": "1" })
+            )
+        );
+        assert_eq!(
+            content(&qs, &BTreeMap::new(), FormFlavor::Antigravity),
+            None
+        );
     }
 
     #[test]

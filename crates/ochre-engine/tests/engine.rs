@@ -2909,3 +2909,308 @@ async fn live_antigravity_install() {
     assert_eq!(s.installed_version, Some(release.version));
     ochre.remove_antigravity_runtime().await.unwrap();
 }
+
+struct Agy {
+    ochre: Ochre,
+    project: ProjectId,
+    _home: tempfile::TempDir,
+    _repo: tempfile::TempDir,
+    _bin: tempfile::TempDir,
+}
+
+impl Agy {
+    async fn new() -> Agy {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]);
+        // A custom runtime must be named as the CLI is.
+        let agy = bin
+            .path()
+            .join(if cfg!(windows) { "agy.exe" } else { "agy" });
+        std::fs::copy(env!("CARGO_BIN_EXE_ochre-fake-agy"), &agy).unwrap();
+        let ochre = Ochre::open(Config {
+            home: home.path().to_path_buf(),
+            claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+            opencode_binary: None,
+            gh_binary: None,
+            mcp_port: 0,
+        })
+        .await
+        .unwrap();
+        let mut settings = ochre.settings();
+        settings.providers.insert(
+            ProviderKind::Antigravity,
+            ochre_engine::settings::ProviderSettings {
+                enabled: true,
+                binary: Some(agy),
+                ..Default::default()
+            },
+        );
+        ochre.update_settings(settings).unwrap();
+        let project = ochre
+            .create_project("", repo.path().to_str().unwrap())
+            .await
+            .unwrap();
+        Agy {
+            ochre,
+            project,
+            _home: home,
+            _repo: repo,
+            _bin: bin,
+        }
+    }
+
+    fn sign_in(&self) {
+        let data = ochre_engine::antigravity::profile_dir(&self.ochre.config().home)
+            .join("antigravity-acp");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("acp_token.json"), "{}").unwrap();
+    }
+
+    async fn start(
+        &self,
+        prompt: &str,
+        mode: PermissionMode,
+        model: Option<&str>,
+        options: &[(&str, &str)],
+    ) -> ThreadId {
+        let (thread, _) = self
+            .ochre
+            .launch_thread(LaunchThread {
+                project_id: self.project.clone(),
+                title: String::new(),
+                provider: ProviderKind::Antigravity,
+                provider_instance: None,
+                model: model.map(str::to_owned),
+                model_options: options
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+                permission_mode: mode,
+                prompt: Some(prompt.into()),
+                delegated_from: None,
+            })
+            .await
+            .unwrap();
+        thread
+    }
+
+    async fn launch(
+        &self,
+        prompt: &str,
+        mode: PermissionMode,
+        model: Option<&str>,
+        options: &[(&str, &str)],
+    ) -> (ThreadId, ThreadActivity) {
+        let thread = self.start(prompt, mode, model, options).await;
+        let activity = self.ochre.wait(&thread, WAIT).await.unwrap();
+        (thread, activity)
+    }
+
+    fn texts(&self, thread: &ThreadId) -> Vec<String> {
+        self.ochre.read(|s| {
+            s.items_of(thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::AssistantText { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn last_text(&self, thread: &ThreadId) -> String {
+        self.texts(thread).last().cloned().unwrap_or_default()
+    }
+
+    fn last_status(&self, thread: &ThreadId) -> TurnStatus {
+        self.ochre
+            .read(|s| s.turns_of(thread).last().map(|t| t.status.clone()))
+            .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_threads_sign_in_choose_models_and_ask() {
+    let a = Agy::new().await;
+    // Not signed in: the thread says to sign in in Settings.
+    let (thread, _) = a.launch("hi", PermissionMode::Supervised, None, &[]).await;
+    assert_eq!(
+        a.last_status(&thread),
+        TurnStatus::Failed {
+            message: ochre_engine::antigravity::SIGN_IN_REQUIRED.into()
+        }
+    );
+    assert!(
+        a.ochre
+            .provider_status(ProviderKind::Antigravity, true)
+            .await
+            .needs_sign_in
+    );
+
+    a.sign_in();
+    // The model first, then its own thinking level; agy's mode stays `default`.
+    let (thread, activity) = a
+        .launch(
+            "hi",
+            PermissionMode::Supervised,
+            Some("gemini-3-pro"),
+            &[("thinking", "high")],
+        )
+        .await;
+    assert_eq!(
+        activity,
+        ThreadActivity::Idle,
+        "{:?}",
+        a.last_status(&thread)
+    );
+    assert_eq!(
+        a.last_text(&thread),
+        "echo: hi [model=gemini-3-pro thinking=high mode=default auth=oauth-personal]"
+    );
+    // A session that opened proves the sign-in.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !a.ochre
+            .provider_status(ProviderKind::Antigravity, true)
+            .await
+            .needs_sign_in
+    );
+
+    // A model the account does not have.
+    let (thread, _) = a
+        .launch("hi", PermissionMode::Supervised, Some("gpt-9"), &[])
+        .await;
+    assert_eq!(
+        a.last_status(&thread),
+        TurnStatus::Failed {
+            message: "Antigravity model 'gpt-9' is unavailable for this Google account. Select an available model.".into()
+        }
+    );
+
+    // Supervised: the command asks; it runs as a command with its output.
+    let (thread, activity) = a
+        .launch("run it", PermissionMode::Supervised, None, &[])
+        .await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = a.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    a.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    a.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(a.last_text(&thread), "permission: run-this-time");
+    let tool = a.ochre.read(|s| {
+        s.items_of(&thread).find_map(|i| match &i.kind {
+            ItemKind::ToolCall {
+                name,
+                input,
+                output,
+                ..
+            } => Some((name.clone(), input.clone(), output.clone())),
+            _ => None,
+        })
+    });
+    assert_eq!(
+        tool,
+        Some((
+            "command".into(),
+            serde_json::json!({ "command": "cat probe.txt", "cwd": "/workspace" }),
+            Some("after\n".into())
+        ))
+    );
+
+    // Full access: Ochre answers agy's request itself.
+    let (thread, activity) = a
+        .launch("run it", PermissionMode::FullAccess, None, &[])
+        .await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    assert_eq!(a.last_text(&thread), "permission: run-this-time");
+
+    // agy's own question, through the permission method.
+    let (thread, activity) = a
+        .launch("question", PermissionMode::Supervised, None, &[])
+        .await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = a.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let RequestKind::Questions { questions } = &request.kind else {
+        panic!("expected a question, got {:?}", request.kind);
+    };
+    assert_eq!(questions[0].question, "Which color?");
+    let answers = [("Which color?".to_owned(), "Blue".to_owned())]
+        .into_iter()
+        .collect();
+    a.ochre
+        .respond(&request.id, RequestDecision::Answer { answers })
+        .await
+        .unwrap();
+    a.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(a.last_text(&thread), "picked 2");
+
+    // `ask_question`: in number order, typed answers in `qN_other`.
+    let (thread, activity) = a.launch("ask", PermissionMode::Supervised, None, &[]).await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = a.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let answers = [
+        ("Which target?".to_owned(), "staging".to_owned()),
+        ("Which stages?".to_owned(), "Tests".to_owned()),
+        ("Ship it?".to_owned(), "Later".to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    a.ochre
+        .respond(&request.id, RequestDecision::Answer { answers })
+        .await
+        .unwrap();
+    a.ochre.wait(&thread, WAIT).await.unwrap();
+    let said = a.last_text(&thread);
+    let content: serde_json::Value =
+        serde_json::from_str(said.strip_prefix("form: ").unwrap()).unwrap();
+    assert_eq!(
+        content,
+        serde_json::json!({ "action": "accept", "content": { "q1": "1", "q2": ["2"], "q10_other": "Later" } })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_reads_quota_failures_from_its_log_and_takes_steering() {
+    let a = Agy::new().await;
+    a.sign_in();
+    let (thread, _) = a
+        .launch("quota", PermissionMode::Supervised, None, &[])
+        .await;
+    assert_eq!(
+        a.last_status(&thread),
+        TurnStatus::Failed {
+            message: "You have reached your Antigravity quota for this period.".into()
+        }
+    );
+    let limit = a
+        .ochre
+        .read(|s| s.threads.get(&thread).and_then(|t| t.usage_limit.clone()));
+    assert!(limit.is_some(), "the thread is marked limited");
+
+    // A message during the turn joins it.
+    let thread = a.start("slow", PermissionMode::Supervised, None, &[]).await;
+    let deadline = std::time::Instant::now() + WAIT;
+    // Running, and agy has started answering ("working").
+    while !a
+        .ochre
+        .read(|s| s.turns_of(&thread).any(|t| t.status == TurnStatus::Running))
+    {
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    a.ochre.steer(&thread, "go").await.unwrap();
+    assert_eq!(
+        a.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(a.last_status(&thread), TurnStatus::Completed);
+    assert!(
+        a.last_text(&thread).ends_with("then steered: go"),
+        "{:?}",
+        a.texts(&thread)
+    );
+}
