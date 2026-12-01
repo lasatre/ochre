@@ -204,7 +204,12 @@ apart from what its rows defer.
 sessions set the model, the agent's options and its mode (`acp.rs` `configure`, per-agent
 `acp::Profile`), and the picker reads each agent's probed catalog (`models::acp_catalog`,
 `Ochre::models`); (b) done: Kiro, Grok and fx (`provider::acp_profile`, `sign_in_check`), off by
-default; (c) next: provider instances and the ACP Registry (search, binary/npx/uvx installs with
-sha256, Add provider dialog), which brings Copilot and the rest; (d) Antigravity (managed
-runtime, Google sign-in). Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
+default; (c) done: provider instances and the ACP Registry (`acp_registry.rs`: fetch, search,
+binary installs checked against SHA-256, npm/uv installs at pinned versions, receipts;
+`ProviderKind::Acp` + `Thread.provider_instance`; `Settings.acp_agents`; UI `acp_ui.rs`), verified
+live with GitHub Copilot; still missing from T3's registry driver: in-app sign-in (terminal and
+URL auth methods), its per-agent flavors (Devin, Copilot events, Kimi wire logs, elicitation
+forms), session list/import, custom models and background updates; (d) next: Antigravity
+(managed runtime, Google sign-in). `OCHRE_ACP_REGISTRY_URL` (or `Ochre::use_acp_registry`) points
+at a development registry whose `file://` downloads are allowed. Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
 the test agent (echoes model, effort, mode, auth and launch args).
