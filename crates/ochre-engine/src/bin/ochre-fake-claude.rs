@@ -185,6 +185,15 @@ impl Fake {
                 "status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets
             } }));
             self.result(Some("You've hit your limit"));
+        } else if prompt.trim() == "show-args" {
+            // What the session was started with, for tests of agent tools.
+            let shown = json!({
+                "mcp_config": arg("--mcp-config"),
+                "allowed_tools": arg("--allowedTools"),
+                "instructed": arg("--append-system-prompt").is_some(),
+            });
+            self.text(&shown.to_string());
+            self.result(None);
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
         } else if prompt.trim() == "hang" {

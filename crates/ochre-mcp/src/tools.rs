@@ -496,6 +496,179 @@ pub fn definitions() -> Vec<Value> {
     ]
 }
 
+/// Who calls a tool: an outside client with the owner's token, or an agent running inside a
+/// thread with that session's token (T3's invocation scope).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Caller {
+    Outside,
+    Thread(ThreadId),
+}
+
+fn rank(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::Plan => 0,
+        PermissionMode::Supervised => 1,
+        PermissionMode::AcceptEdits => 2,
+        PermissionMode::FullAccess => 3,
+    }
+}
+
+fn mode_name(mode: PermissionMode) -> String {
+    serde_json::to_value(mode)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+// Tools whose `project_id` means "this thread's project" when a thread agent leaves it out.
+const PROJECT_DEFAULTS: [&str; 5] = [
+    "thread_list",
+    "thread_search",
+    "thread_launch",
+    "project_read",
+    "project_scripts",
+];
+// Tools that change projects or settings, which only a full-access thread may call (T3's
+// `writesEnvironment`).
+const ENVIRONMENT_WRITES: [&str; 8] = [
+    "project_create",
+    "project_new",
+    "project_clone",
+    "project_update",
+    "project_delete",
+    "project_set_scripts",
+    "mcp_server_update",
+    "import_t3",
+];
+
+fn schema_of(name: &str) -> Option<Value> {
+    static DEFS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    DEFS.get_or_init(definitions)
+        .iter()
+        .find(|d| d["name"] == name)
+        .cloned()
+}
+
+/// A tool call with the caller's defaults and limits: a thread agent acts on its own thread when
+/// it names none, changes only threads within its permission mode, and writes only while its own
+/// turn runs (T3's `McpToolAccess`).
+pub async fn call_as(
+    ochre: &Ochre,
+    name: &str,
+    args: &Value,
+    caller: &Caller,
+) -> Result<Value, ToolError> {
+    let Caller::Thread(me) = caller else {
+        return call(ochre, name, args).await;
+    };
+    let Some(def) = schema_of(name) else {
+        return Err(ToolError(format!("unknown tool {name}")));
+    };
+    let (my_mode, my_project, live) = ochre
+        .read(|s| {
+            s.threads.get(me).map(|t| {
+                (
+                    t.permission_mode,
+                    t.project_id.clone(),
+                    !t.archived && s.open_turn(me).is_some(),
+                )
+            })
+        })
+        .ok_or_else(|| ToolError("The calling thread was not found.".into()))?;
+    let mut args = if args.is_object() {
+        args.clone()
+    } else {
+        json!({})
+    };
+    let props = &def["inputSchema"]["properties"];
+    if props.get("thread_id").is_some() && args["thread_id"].is_null() {
+        args["thread_id"] = json!(me);
+    }
+    if PROJECT_DEFAULTS.contains(&name) && args["project_id"].is_null() {
+        args["project_id"] = json!(my_project);
+    }
+    if def["annotations"]["readOnlyHint"] == true {
+        return call(ochre, name, &args).await;
+    }
+    if !live {
+        return Err(ToolError(
+            "The calling provider no longer owns an active thread run.".into(),
+        ));
+    }
+    if ENVIRONMENT_WRITES.contains(&name) && my_mode != PermissionMode::FullAccess {
+        return Err(ToolError(
+            "Changing projects or environment settings needs a live full-access calling thread."
+                .into(),
+        ));
+    }
+    // The thread a write lands on: the one named, or the one a request belongs to.
+    let target = match name {
+        "request_respond" => {
+            let request: RequestId = str_arg(&args, "request_id")?.into();
+            let (thread, approval) = ochre
+                .read(|s| {
+                    s.requests.get(&request).map(|r| {
+                        (
+                            r.thread_id.clone(),
+                            matches!(r.kind, RequestKind::ToolApproval { .. }),
+                        )
+                    })
+                })
+                .ok_or_else(|| ToolError("The pending request was not found.".into()))?;
+            // As T3's `t3_pending_request`: agents answer questions, never approvals.
+            if approval {
+                return Err(ToolError(
+                    "An agent cannot answer a tool approval; the user does.".into(),
+                ));
+            }
+            Some(thread)
+        }
+        "thread_launch" => None,
+        _ => args["thread_id"].as_str().map(ThreadId::from),
+    };
+    if let Some(target) = target.filter(|t| t != me)
+        && let Some(mode) = ochre.read(|s| s.threads.get(&target).map(|t| t.permission_mode))
+        && rank(mode) > rank(my_mode)
+    {
+        return Err(ToolError(format!(
+            "Thread \"{target}\" runs in {}, above this caller's {} limit. This call does not create an approval request. Have the user act directly in the target thread.",
+            mode_name(mode),
+            mode_name(my_mode)
+        )));
+    }
+    // A thread it starts runs within its own mode: an explicit broader one is refused, the
+    // default one steps down.
+    if name == "thread_launch" {
+        match args.get("permission_mode").filter(|v| !v.is_null()) {
+            Some(v) => {
+                let wanted: PermissionMode = serde_json::from_value(v.clone())
+                    .map_err(|e| ToolError(format!("`permission_mode`: {e}")))?;
+                if rank(wanted) > rank(my_mode) {
+                    return Err(ToolError(format!(
+                        "Permission mode {} is broader than this thread's {}.",
+                        mode_name(wanted),
+                        mode_name(my_mode)
+                    )));
+                }
+            }
+            None => {
+                let project = args["project_id"].as_str().map(ProjectId::from);
+                let default = project
+                    .map(|p| ochre.settings_for(&p))
+                    .unwrap_or_else(|| ochre.settings())
+                    .default_permission_mode;
+                let mode = if rank(default) > rank(my_mode) {
+                    my_mode
+                } else {
+                    default
+                };
+                args["permission_mode"] = json!(mode);
+            }
+        }
+    }
+    call(ochre, name, &args).await
+}
+
 /// The folder a git tool works in: the thread's, else the project's.
 fn folder(ochre: &Ochre, args: &Value) -> Result<std::path::PathBuf, ToolError> {
     let thread = args["thread_id"].as_str().map(ThreadId::from);

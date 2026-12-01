@@ -99,10 +99,31 @@ pub fn tool_args(config: &SessionConfig) -> Vec<String> {
     {
         out.extend(["--settings".into(), settings]);
     }
-    if !tools.servers.is_empty() {
+    let mut servers = tools.servers.clone();
+    if let Some(ochre) = &tools.ochre {
+        servers.push((
+            crate::thread_mcp::SERVER_NAME.to_owned(),
+            crate::tools::McpTransport::Http {
+                url: ochre.url.clone(),
+                headers: vec![crate::tools::McpVar {
+                    name: "Authorization".into(),
+                    value: ochre.authorization.clone(),
+                    ..Default::default()
+                }],
+            },
+        ));
+        // As T3: Ochre's own tools never ask for approval; they check the thread's mode.
+        out.extend([
+            "--allowedTools".into(),
+            format!("mcp__{}", crate::thread_mcp::SERVER_NAME),
+            "--append-system-prompt".into(),
+            crate::thread_mcp::INSTRUCTIONS.into(),
+        ]);
+    }
+    if !servers.is_empty() {
         out.extend([
             "--mcp-config".into(),
-            crate::tools::claude_mcp_config(&tools.servers).to_string(),
+            crate::tools::claude_mcp_config(&servers).to_string(),
         ]);
     }
     out
@@ -1409,6 +1430,7 @@ mod tests {
                     },
                 )],
                 disabled_skills: vec!["deploy".into()],
+                ochre: None,
             },
         };
         let a = tool_args(&c);

@@ -126,7 +126,17 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
 pub async fn stdio_bridge() -> anyhow::Result<()> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
-    let endpoint = Arc::new(connect().await?);
+    // An agent inside a thread gets the owner's endpoint with its session's own token
+    // (`OCHRE_MCP_TOKEN`); the token, not the binaries, says who it is.
+    let endpoint = match std::env::var("OCHRE_MCP_TOKEN") {
+        Ok(token) => {
+            let mut e = read_endpoint().context("Ochre is not running")?;
+            e.token = token;
+            e
+        }
+        Err(_) => connect().await?,
+    };
+    let endpoint = Arc::new(endpoint);
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     // Requests run side by side, so a long `thread_wait` or an event stream blocks nothing.
     let (out, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();

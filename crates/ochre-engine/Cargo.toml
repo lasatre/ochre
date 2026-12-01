@@ -24,6 +24,8 @@ which = "8"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 ureq = "3"
 unicode-normalization.workspace = true
+sha2 = "0.10"
+getrandom = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"

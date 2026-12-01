@@ -397,6 +397,57 @@ async fn a_turn_streams_completes_and_records_the_session() {
 }
 
 #[tokio::test]
+async fn sessions_get_expanded_servers_stored_secrets_and_ochre_with_the_threads_token() {
+    let e = env().await;
+    e.ochre
+        .mcp_server_save(
+            None,
+            None,
+            "docs",
+            Some(&serde_json::json!({ "command": "docs-mcp", "env": { "P": "${PATH}", "TOKEN": { "secret": "s3" } } })),
+            true,
+        )
+        .unwrap();
+    e.ochre.set_mcp_port(4321);
+    let (thread, _) = e.launch("show-args").await;
+    let shown: serde_json::Value = serde_json::from_str(&e.last_text(&thread)).unwrap();
+    let config: serde_json::Value =
+        serde_json::from_str(shown["mcp_config"].as_str().unwrap()).unwrap();
+    let docs = &config["mcpServers"]["docs"]["env"];
+    assert_eq!(docs["TOKEN"], "s3", "the stored secret is filled in");
+    assert!(
+        !docs["P"].as_str().unwrap().contains("${"),
+        "${{PATH}} is expanded from the environment"
+    );
+    let ochre = &config["mcpServers"]["ochre"];
+    assert_eq!(ochre["url"], "http://127.0.0.1:4321/mcp");
+    let token = ochre["headers"]["Authorization"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap()
+        .to_owned();
+    assert_eq!(e.ochre.thread_for_token(&token), Some(thread.clone()));
+    assert_eq!(shown["allowed_tools"], "mcp__ochre");
+    assert_eq!(shown["instructed"], true);
+    // Ending the session (a tools change detaches it) revokes it.
+    let mut overrides = ToolOverrides::default();
+    overrides.mcp_servers.insert("docs".into(), false);
+    e.ochre
+        .set_thread_tool_overrides(&thread, overrides)
+        .await
+        .unwrap();
+    // The stop runs as an effect, after the command returns.
+    tokio::time::timeout(WAIT, async {
+        while e.ochre.thread_for_token(&token).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the token is revoked when the session stops");
+}
+
+#[tokio::test]
 async fn an_approval_and_a_finished_turn_are_milestones() {
     use ochre_engine::milestones::{Filter, FollowItem};
     let e = env().await;

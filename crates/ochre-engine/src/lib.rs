@@ -24,6 +24,7 @@ pub mod workspace;
 
 pub use ochre::cleanup;
 pub use ochre::source_control;
+pub use ochre::thread_mcp;
 pub use ochre::{
     Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, ProviderStatus,
     RESUME_PROMPT, RefSelection, ShelfAction, ThreadSummary, ThreadView, Update,

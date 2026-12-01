@@ -82,6 +82,10 @@ pub struct Translator {
     cwd: String,
     /// The user's MCP servers, given to every session (T3's agent tools).
     servers: Vec<(String, crate::tools::McpTransport)>,
+    /// Ochre's own server for this thread.
+    ochre: Option<crate::thread_mcp::OchreServer>,
+    /// The instructions went with this session's first prompt.
+    instructed: bool,
     /// The provider conversation id to `session/load`, when the agent advertises it.
     resume: Option<String>,
     /// Set by the agent's `initialize` response.
@@ -104,6 +108,8 @@ impl Translator {
             thread_id: config.thread_id.clone(),
             cwd: config.cwd.display().to_string(),
             servers: config.tools.servers.clone(),
+            ochre: config.tools.ochre.clone(),
+            instructed: false,
             resume: config.resume.clone(),
             load_session: false,
             session_id: None,
@@ -142,6 +148,7 @@ impl Translator {
         self.pending.clear();
         self.permissions.clear();
         self.fatal = None;
+        self.instructed = false;
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -163,6 +170,19 @@ impl Translator {
         self.text = None;
         self.thought = None;
         let id = self.register(Pending::Prompt(turn_id));
+        // ACP has no system prompt, so the instructions go with the session's first prompt, as
+        // T3's `t3AcpPromptWithInstructions` does; a slash command goes as typed.
+        let wrapped;
+        let text = if self.ochre.is_some() && !self.instructed && !text.starts_with('/') {
+            self.instructed = true;
+            wrapped = format!(
+                "<ochre_instructions>\n{}\n</ochre_instructions>\n\n<user_request>\n{text}\n</user_request>",
+                crate::thread_mcp::INSTRUCTIONS
+            );
+            wrapped.as_str()
+        } else {
+            text
+        };
         Some(json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -500,7 +520,20 @@ impl Translator {
                 let http = v["result"]["agentCapabilities"]["mcpCapabilities"]["http"]
                     .as_bool()
                     .unwrap_or(false);
-                let mcp = crate::tools::acp_mcp_servers(&self.servers, http);
+                let mut mcp = crate::tools::acp_mcp_servers(&self.servers, http);
+                // Ochre's own server over http, else through `ochre mcp` (T3's ACP bridge).
+                if let Some(o) = &self.ochre {
+                    let name = crate::thread_mcp::SERVER_NAME;
+                    if http {
+                        mcp.push(json!({ "type": "http", "name": name, "url": o.url, "headers": [{ "name": "Authorization", "value": o.authorization }] }));
+                    } else if let Some((exe, env)) = &o.bridge {
+                        let env: Vec<Value> = env
+                            .iter()
+                            .map(|(k, v)| json!({ "name": k, "value": v }))
+                            .collect();
+                        mcp.push(json!({ "name": name, "command": exe.display().to_string(), "args": ["mcp"], "env": env }));
+                    }
+                }
                 let request_id = self.register(Pending::NewSession);
                 let (method, params) = if self.load_session
                     && let Some(session) = self.resume.clone()
@@ -1157,6 +1190,42 @@ mod tests {
             panic!("no session/new");
         };
         assert_eq!(session_new["method"], "session/new");
+    }
+
+    #[test]
+    fn ochres_server_goes_over_http_or_the_bridge_and_instructions_lead_the_first_prompt() {
+        let mut c = config(None);
+        c.tools.ochre = Some(crate::thread_mcp::OchreServer {
+            url: "http://127.0.0.1:9/mcp".into(),
+            authorization: "Bearer t".into(),
+            bridge: Some((
+                "ochre.exe".into(),
+                vec![("OCHRE_MCP_TOKEN".into(), "t".into())],
+            )),
+        });
+        for (http, want) in [(false, "command"), (true, "url")] {
+            let mut tr = Translator::new(&c);
+            tr.begin();
+            let init = json!({
+                "jsonrpc": "2.0", "id": 1,
+                "result": { "protocolVersion": 1, "agentCapabilities": { "mcpCapabilities": { "http": http } } }
+            });
+            let [Action::Write(new)] = &tr.on_line(&init.to_string(), 1)[..] else {
+                panic!("no session/new");
+            };
+            let ochre = &new["params"]["mcpServers"][0];
+            assert_eq!(ochre["name"], "ochre");
+            assert!(ochre.get(want).is_some(), "{ochre}");
+        }
+        let mut tr = Translator::new(&c);
+        tr.session_id = Some("s".into());
+        let first = tr.prompt(TurnId::new(), "hi").unwrap_or_default();
+        let text = first["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(text.starts_with("<ochre_instructions>") && text.ends_with("hi\n</user_request>"));
+        let second = tr.prompt(TurnId::new(), "again").unwrap_or_default();
+        assert_eq!(second["params"]["prompt"][0]["text"], "again");
     }
 
     #[test]

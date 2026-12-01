@@ -49,8 +49,13 @@ impl Endpoint {
     }
 }
 
-/// Handles one JSON-RPC message. Returns `None` for notifications.
+/// Handles one JSON-RPC message from an outside client. Returns `None` for notifications.
 pub async fn handle(ochre: &Ochre, msg: &Value) -> Option<Value> {
+    handle_as(ochre, msg, &tools::Caller::Outside).await
+}
+
+/// Handles one JSON-RPC message from `caller`. Events are for outside clients only, as T3's.
+pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Option<Value> {
     let id = msg.get("id").cloned()?;
     let method = msg["method"].as_str().unwrap_or_default();
     let result = match method {
@@ -64,6 +69,9 @@ pub async fn handle(ochre: &Ochre, msg: &Value) -> Option<Value> {
             "instructions": INSTRUCTIONS,
         })),
         "ping" => Ok(json!({})),
+        m if m.starts_with("events/") && caller != &tools::Caller::Outside => {
+            Err(json!({ "code": -32601, "message": format!("method not found: {m}") }))
+        }
         "events/list" => Ok(events::list()),
         "events/poll" => events::poll(ochre, &msg["params"]),
         "events/subscribe" => webhooks::subscribe(ochre, &msg["params"]).await,
@@ -79,7 +87,7 @@ pub async fn handle(ochre: &Ochre, msg: &Value) -> Option<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            Ok(match tools::call(ochre, name, &args).await {
+            Ok(match tools::call_as(ochre, name, &args, caller).await {
                 Ok(v) => json!({
                     "content": [{ "type": "text", "text": v.to_string() }],
                     "structuredContent": v,
@@ -103,14 +111,21 @@ struct Ctx {
 }
 
 async fn post_mcp(AxState(ctx): AxState<Ctx>, headers: HeaderMap, body: String) -> Response {
-    let authorized = headers
+    let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| constant_time_eq(t.as_bytes(), ctx.token.as_bytes()));
-    if !authorized {
-        return (StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response();
-    }
+        .and_then(|v| v.strip_prefix("Bearer "));
+    // The owner's token is an outside client; a session's token is the agent of that thread.
+    let caller = match bearer {
+        Some(t) if constant_time_eq(t.as_bytes(), ctx.token.as_bytes()) => tools::Caller::Outside,
+        Some(t) => match ctx.ochre.thread_for_token(t) {
+            Some(thread) => tools::Caller::Thread(thread),
+            None => {
+                return (StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response();
+            }
+        },
+        None => return (StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response(),
+    };
     // Browsers attach an Origin; local agents don't. Refuse cross-site pages (DNS rebinding).
     if headers.contains_key(header::ORIGIN) {
         return (StatusCode::FORBIDDEN, "browser origins are not allowed").into_response();
@@ -119,6 +134,7 @@ async fn post_mcp(AxState(ctx): AxState<Ctx>, headers: HeaderMap, body: String) 
         return (StatusCode::BAD_REQUEST, "body is not JSON").into_response();
     };
     if msg["method"] == "events/stream"
+        && caller == tools::Caller::Outside
         && let Some(id) = msg.get("id").cloned()
     {
         return match events::target(&msg["params"]) {
@@ -133,11 +149,11 @@ async fn post_mcp(AxState(ctx): AxState<Ctx>, headers: HeaderMap, body: String) 
     let reply = if let Some(batch) = msg.as_array() {
         let mut out = vec![];
         for m in batch {
-            out.extend(handle(&ctx.ochre, m).await);
+            out.extend(handle_as(&ctx.ochre, m, &caller).await);
         }
         (!out.is_empty()).then_some(Value::Array(out))
     } else {
-        handle(&ctx.ochre, &msg).await
+        handle_as(&ctx.ochre, &msg, &caller).await
     };
     match reply {
         Some(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
@@ -189,6 +205,7 @@ pub async fn serve(ochre: Ochre, port: u16) -> std::io::Result<Endpoint> {
         opencode_bin: ochre.config().opencode_binary.clone(),
     };
     std::fs::write(Endpoint::path(&home), serde_json::to_vec_pretty(&endpoint)?)?;
+    ochre.set_mcp_port(endpoint.port);
     let app = axum::Router::new()
         .route("/mcp", post(post_mcp))
         .with_state(Ctx { ochre, token });

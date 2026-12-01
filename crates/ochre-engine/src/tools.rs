@@ -102,6 +102,8 @@ pub struct ListedServer {
 pub struct AgentTools {
     pub servers: Vec<(String, McpTransport)>,
     pub disabled_skills: Vec<String>,
+    /// Ochre's own server for this thread, when one runs.
+    pub ochre: Option<crate::thread_mcp::OchreServer>,
 }
 
 /// T3's `McpServerName`: lowercase letters, digits, `-` and `_`, starting with a letter, 48 at
@@ -246,6 +248,7 @@ pub fn resolve(
     AgentTools {
         servers,
         disabled_skills: disabled.into_values().collect(),
+        ochre: None,
     }
 }
 

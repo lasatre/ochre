@@ -18,6 +18,8 @@ mod scripts;
 mod settle;
 #[path = "source_control.rs"]
 pub mod source_control;
+#[path = "thread_mcp.rs"]
+pub mod thread_mcp;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OchreError {
@@ -271,6 +273,8 @@ pub struct Ochre {
 
 struct Inner {
     config: Config,
+    mcp_port: std::sync::atomic::AtomicU16,
+    thread_tokens: Mutex<thread_mcp::ThreadTokens>,
     milestones: Arc<crate::milestones::Hub>,
     state: RwLock<State>,
     store: tokio::sync::Mutex<Store>,
@@ -327,6 +331,8 @@ impl Ochre {
         let ochre = Self {
             inner: Arc::new(Inner {
                 config,
+                mcp_port: Default::default(),
+                thread_tokens: Default::default(),
                 milestones: Arc::new(crate::milestones::Hub::new(provider::now_ms())),
                 settings: RwLock::new(settings),
                 state: RwLock::new(state),
@@ -480,6 +486,7 @@ impl Ochre {
                 if let Some(tx) = sessions.remove(&thread_id) {
                     let _ = tx.send(SessionInput::Stop);
                 }
+                self.revoke_thread_token(&thread_id);
                 let (gone, archived) = self.read(|s| match s.threads.get(&thread_id) {
                     None => (true, false),
                     Some(t) => (false, t.archived),
@@ -570,13 +577,17 @@ impl Ochre {
                 binary: launch.binary,
                 attachments: self.attachments_dir(),
                 skills: self.catalog().map(|c| c.skills).unwrap_or_default(),
-                tools: crate::tools::resolve(
-                    &self.settings(),
-                    thread.project_id.as_str(),
-                    &thread.tool_overrides,
-                    &|n| self.secrets().get(n).ok().flatten(),
-                    &|name| std::env::var(name).ok(),
-                ),
+                tools: {
+                    let mut tools = crate::tools::resolve(
+                        &self.settings(),
+                        thread.project_id.as_str(),
+                        &thread.tool_overrides,
+                        &|name| std::env::var(name).ok(),
+                        &|n| self.secrets().get(n).ok().flatten(),
+                    );
+                    tools.ochre = self.thread_server(thread_id);
+                    tools
+                },
             },
             self.inner.outputs.clone(),
         )

@@ -166,3 +166,8 @@ SSRF guard); `ochre mcp`'s bridge is concurrent now. When 3.8 adds PR watches, p
 **3.4 (outside-agent tools) is done**: `ochre-engine` `thread_search.rs`; the rest are handlers
 in `ochre-mcp` `tools.rs` over existing engine calls, plus `ochre_git::clone_into` and
 `paths::expand_home`. The ROADMAP row lists what still waits on missing features.
+
+**3.5 step 1 (in-thread MCP) is done**: `ochre-engine` `thread_mcp.rs` (tokens, instructions,
+`OchreServer` in `AgentTools`), provider injection in `claude.rs` / `acp.rs`, and `ochre-mcp`
+`tools::call_as` (T3's caller rules). The fake Claude's `show-args` prompt echoes what a session
+got. Step 2 is delegated subagents, step 3 `request_secret`.
