@@ -80,7 +80,13 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
         "events/stream" => Err(
             json!({ "code": -32600, "message": "events/stream must be sent alone in a POST that accepts text/event-stream" }),
         ),
-        "tools/list" => Ok(json!({ "tools": tools::definitions() })),
+        "tools/list" => {
+            let mut defs = tools::definitions();
+            if caller == &tools::Caller::Outside {
+                defs.retain(|d| !tools::THREAD_ONLY.iter().any(|n| d["name"] == *n));
+            }
+            Ok(json!({ "tools": defs }))
+        }
         "tools/call" => {
             let name = msg["params"]["name"].as_str().unwrap_or_default();
             let args = msg["params"]

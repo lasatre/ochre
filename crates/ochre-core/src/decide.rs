@@ -188,6 +188,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             permission_mode,
             worktree,
             model_options,
+            delegated_from,
         } => {
             project(state, project_id)?;
             if state.threads.contains_key(thread_id) {
@@ -216,6 +217,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     usage_limit: None,
                     shelf: Default::default(),
                     tool_overrides: Default::default(),
+                    delegated_from: delegated_from.clone(),
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -281,6 +283,16 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             let mut t = thread(state, thread_id)?.clone();
             if &t.shelf != shelf {
                 t.shelf = shelf.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
+        Command::SetDelegation {
+            thread_id,
+            delegation,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if t.delegated_from.as_ref() != Some(delegation) {
+                t.delegated_from = Some(delegation.clone());
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
@@ -880,6 +892,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     usage_limit: None,
                     shelf: Default::default(),
                     tool_overrides: src.tool_overrides.clone(),
+                    delegated_from: None,
                     archived: false,
                     created_at: now,
                     updated_at: now,

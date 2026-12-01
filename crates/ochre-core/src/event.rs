@@ -86,6 +86,13 @@ pub enum Command {
         worktree: Option<WorktreeRef>,
         #[serde(default)]
         model_options: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        delegated_from: Option<Delegation>,
+    },
+    /// A delegated task's wake policy or delivery changed.
+    SetDelegation {
+        thread_id: ThreadId,
+        delegation: Delegation,
     },
     RenameThread {
         thread_id: ThreadId,

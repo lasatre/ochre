@@ -290,6 +290,9 @@ pub struct Thread {
     /// `toolOverrides`).
     #[serde(default, skip_serializing_if = "ToolOverrides::is_empty")]
     pub tool_overrides: ToolOverrides,
+    /// A delegated task's child thread: the thread that asked for it (T3's subagent lineage).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegated_from: Option<Delegation>,
     pub archived: bool,
     pub created_at: Millis,
     pub updated_at: Millis,
@@ -327,6 +330,22 @@ pub struct Shelf {
     /// T3's "Auto-settle behavior: Never": a week without activity leaves it where it is.
     #[serde(default)]
     pub never_auto_settle: bool,
+}
+
+/// Where a delegated task's result goes (T3's delegated completion delivery).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delegation {
+    pub parent_thread_id: ThreadId,
+    /// `false` while a `wait` call is to hand the result over itself.
+    #[serde(default = "yes")]
+    pub wake: bool,
+    /// The result reached the parent, by a wake or by reading it.
+    #[serde(default)]
+    pub delivered: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -33,6 +33,7 @@ fn setup() -> (State, ThreadId) {
             permission_mode: PermissionMode::Supervised,
             worktree: None,
             model_options: Default::default(),
+            delegated_from: None,
         },
     );
     (s, t)
@@ -410,6 +411,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             usage_limit: None,
             shelf: Default::default(),
             tool_overrides: Default::default(),
+            delegated_from: None,
             archived: false,
             created_at: 7,
             updated_at: 9,
@@ -745,6 +747,7 @@ fn worktree_branch_follows_renames_and_needs_a_worktree() {
                 base_ref: "main".into(),
             }),
             model_options: Default::default(),
+            delegated_from: None,
         },
     );
     let d = run(&mut s, set(&t, "ochre/fix-login"));

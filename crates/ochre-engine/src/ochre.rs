@@ -12,6 +12,8 @@ use tokio::sync::{broadcast, mpsc};
 pub mod agent_tools;
 #[path = "cleanup.rs"]
 pub mod cleanup;
+#[path = "delegation.rs"]
+pub mod delegation;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "settle.rs"]
@@ -224,6 +226,9 @@ pub struct LaunchThread {
     /// First message; the thread starts idle when `None`.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// A delegated task's child: the thread that asked for it.
+    #[serde(default)]
+    pub delegated_from: Option<Delegation>,
 }
 
 /// What [`Ochre::import_t3`] added. Counts only.
@@ -371,6 +376,7 @@ impl Ochre {
         }
         tokio::spawn(crate::notify::run(ochre.clone()));
         tokio::spawn(crate::milestones::run(ochre.clone()));
+        tokio::spawn(delegation::run(ochre.clone()));
         ochre.start_cleanup_schedule();
         ochre.start_settle_schedule();
         Ok(ochre)
@@ -911,6 +917,7 @@ impl Ochre {
             permission_mode: args.permission_mode,
             worktree,
             model_options: args.model_options,
+            delegated_from: args.delegated_from,
         })
         .await?;
         // T3's setup script: the action marked "Run automatically on worktree creation" runs in

@@ -164,6 +164,7 @@ pub fn definitions() -> Vec<Value> {
                 "title_contains": { "type": "string", "maxLength": 256 },
                 "settled": { "type": "boolean" },
                 "snoozed": { "type": "boolean" },
+                "include_subagents": { "type": "boolean", "default": true, "description": "false leaves out delegated tasks' child threads" },
                 "cursor": { "type": "integer", "minimum": 0 },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
             }),
@@ -487,6 +488,51 @@ pub fn definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "orchestrator_capabilities",
+            "List providers, models, options, and permission modes for `delegate_task`. `search` matches model ids and names.",
+            true,
+            json!({ "search": { "type": "string", "maxLength": 200, "description": "Match model ids and labels." } }),
+            &[],
+        ),
+        tool(
+            "delegate_task",
+            "Start one child agent with only `task`. No parent history. Separate checkout or PR per child: `isolation:'worktree'`. Keep `task_id` for `task_status` and `task_cancel`. No secrets in `task`.",
+            false,
+            json!({
+                "task": { "type": "string", "maxLength": 120000 },
+                "target": {
+                    "type": "object",
+                    "properties": {
+                        "provider": { "type": "string", "enum": ["claude-code", "open-code"], "description": "From `orchestrator_capabilities`. Default: yours." },
+                        "model": { "type": "string" },
+                        "options": { "type": "object", "description": "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. {} clears." }
+                    }
+                },
+                "title": { "type": "string", "maxLength": 512 },
+                "role": { "type": "string", "enum": ["implementation", "research", "review", "design", "test", "general"] },
+                "isolation": { "type": "string", "enum": ["shared", "worktree"], "description": "'shared' (default): parent checkout. 'worktree': new checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out." },
+                "mode": { "type": "string", "enum": ["async", "wait"], "description": "Default 'async'. 'wait' only if this turn needs the result. A question or approval ends the wait." },
+                "timeout_ms": { "type": "integer", "minimum": 0, "maximum": 45000, "description": "Mode 'wait' only. At most 45 s. A timeout does not cancel the child." },
+                "permission_mode": { "type": "string", "enum": ["plan", "supervised", "accept-edits", "full-access"], "description": "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected." },
+                "client_request_id": { "type": "string", "maxLength": 256, "description": "Reuse it to retry the same call. A new call gets a new key." }
+            }),
+            &["task"],
+        ),
+        tool(
+            "task_status",
+            "Read one delegated task you started. Do not call it on a running task before its completion wakes you. `work_state`: working, result_available. `summary`: final result. Reading it marks it delivered.",
+            true,
+            json!({ "task_id": { "type": "string" } }),
+            &["task_id"],
+        ),
+        tool(
+            "task_cancel",
+            "Stop one delegated task by `task_id`. Stops its running and queued turns. A finished task keeps its result.",
+            false,
+            json!({ "task_id": { "type": "string" } }),
+            &["task_id"],
+        ),
+        tool(
             "thread_delete",
             "Delete a thread and its history. Cannot be undone; ask the user first.",
             false,
@@ -519,6 +565,9 @@ fn mode_name(mode: PermissionMode) -> String {
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
+
+/// Tools only an agent inside a thread sees (T3's `hiddenFromOutsideClients`).
+pub const THREAD_ONLY: [&str; 3] = ["delegate_task", "task_status", "task_cancel"];
 
 // Tools whose `project_id` means "this thread's project" when a thread agent leaves it out.
 const PROJECT_DEFAULTS: [&str; 5] = [
@@ -586,6 +635,10 @@ pub async fn call_as(
     }
     if PROJECT_DEFAULTS.contains(&name) && args["project_id"].is_null() {
         args["project_id"] = json!(my_project);
+    }
+    if name == "task_status" {
+        let view = ochre.task_view(me, &str_arg(&args, "task_id")?.into(), true)?;
+        return Ok(serde_json::to_value(view)?);
     }
     if def["annotations"]["readOnlyHint"] == true {
         return call(ochre, name, &args).await;
@@ -665,6 +718,67 @@ pub async fn call_as(
                 args["permission_mode"] = json!(mode);
             }
         }
+    }
+    // The calling thread's own tasks.
+    match name {
+        "delegate_task" => {
+            let target = &args["target"];
+            let options = target["options"].as_object().map(|o| {
+                o.iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            v.as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| v.to_string()),
+                        )
+                    })
+                    .collect()
+            });
+            let provider = match target.get("provider").filter(|v| !v.is_null()) {
+                Some(v) => Some(
+                    serde_json::from_value(v.clone())
+                        .map_err(|e| ToolError(format!("`target.provider`: {e}")))?,
+                ),
+                None => None,
+            };
+            let permission_mode = match args.get("permission_mode").filter(|v| !v.is_null()) {
+                Some(v) => Some(
+                    serde_json::from_value(v.clone())
+                        .map_err(|e| ToolError(format!("`permission_mode`: {e}")))?,
+                ),
+                None => None,
+            };
+            let wait = args["mode"].as_str() == Some("wait");
+            let view = ochre
+                .delegate_task(
+                    me,
+                    ochre_engine::delegation::DelegateTask {
+                        task: str_arg(&args, "task")?.to_owned(),
+                        title: args["title"].as_str().map(str::to_owned),
+                        role: args["role"].as_str().map(str::to_owned),
+                        provider,
+                        model: target["model"].as_str().map(str::to_owned),
+                        model_options: options,
+                        worktree: args["isolation"].as_str() == Some("worktree"),
+                        permission_mode,
+                        wait_ms: wait.then(|| {
+                            args["timeout_ms"]
+                                .as_u64()
+                                .unwrap_or(ochre_engine::delegation::MAX_WAIT_MS)
+                        }),
+                        client_request_id: args["client_request_id"].as_str().map(str::to_owned),
+                    },
+                )
+                .await?;
+            return Ok(serde_json::to_value(view)?);
+        }
+        "task_cancel" => {
+            return Ok(ochre
+                .task_cancel(me, &str_arg(&args, "task_id")?.into())
+                .await?);
+        }
+        _ => {}
     }
     call(ochre, name, &args).await
 }
@@ -921,6 +1035,10 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .is_none_or(|q| t.thread.title.to_lowercase().contains(q))
                 })
                 .filter(|t| {
+                    args["include_subagents"].as_bool() != Some(false)
+                        || t.thread.delegated_from.is_none()
+                })
+                .filter(|t| {
                     args["settled"]
                         .as_bool()
                         .is_none_or(|want| t.thread.shelf.settled_at.is_some() == want)
@@ -989,6 +1107,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     .unwrap_or_default(),
                 permission_mode,
                 prompt: args["prompt"].as_str().map(str::to_owned),
+                delegated_from: None,
             };
             let worktree =
                 args["worktree"]
@@ -1560,6 +1679,38 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     }
                 }
             })
+        }
+        "orchestrator_capabilities" => {
+            let search = args["search"].as_str().map(str::to_lowercase);
+            let providers: Vec<Value> = ProviderKind::SUPPORTED
+                .iter()
+                .filter(|k| ochre.settings().provider(**k).enabled)
+                .map(|k| {
+                    let models: Vec<Value> = ochre_engine::models::catalog(*k)
+                        .into_iter()
+                        .filter(|m| m.current || search.is_some())
+                        .filter(|m| {
+                            search.as_ref().is_none_or(|q| {
+                                m.slug.to_lowercase().contains(q) || m.name.to_lowercase().contains(q)
+                            })
+                        })
+                        .map(|m| json!({ "id": m.slug, "label": m.name, "options": m.options, "default": m.default }))
+                        .collect();
+                    json!({
+                        "provider": k,
+                        "display_name": k.label(),
+                        "models": models,
+                        "permission_modes": ochre_engine::provider::capabilities(*k).permission_modes,
+                        "can_run_child_task": true,
+                    })
+                })
+                .collect();
+            json!({ "providers": providers })
+        }
+        "delegate_task" | "task_status" | "task_cancel" => {
+            return Err(ToolError(format!(
+                "`{name}` acts as the calling thread, so it needs an agent running inside Ochre. This MCP client is not running inside a thread."
+            )));
         }
         "thread_delete" => {
             ochre

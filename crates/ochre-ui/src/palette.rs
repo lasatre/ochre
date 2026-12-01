@@ -976,6 +976,7 @@ mod tests {
                 usage_limit: None,
                 shelf: Default::default(),
                 tool_overrides: Default::default(),
+                delegated_from: None,
                 archived: false,
                 created_at: 0,
                 updated_at: at,

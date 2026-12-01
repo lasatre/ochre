@@ -177,7 +177,7 @@ impl Translator {
             self.instructed = true;
             wrapped = format!(
                 "<ochre_instructions>\n{}\n</ochre_instructions>\n\n<user_request>\n{text}\n</user_request>",
-                crate::thread_mcp::INSTRUCTIONS
+                crate::thread_mcp::instructions(false)
             );
             wrapped.as_str()
         } else {

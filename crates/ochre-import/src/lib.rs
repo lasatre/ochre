@@ -342,6 +342,7 @@ impl Import<'_> {
                         skills: serde_json::from_value(v["skills"].clone()).unwrap_or_default(),
                     })
                     .unwrap_or_default(),
+                delegated_from: None,
                 archived: archived_at.is_some(),
                 created_at: parse_millis(&created_at).unwrap_or_default(),
                 updated_at: parse_millis(&updated_at).unwrap_or_default(),

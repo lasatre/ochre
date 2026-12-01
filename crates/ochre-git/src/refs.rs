@@ -111,3 +111,17 @@ pub fn is_repo(path: &Path) -> bool {
     .map(|out| out.code == 0 && out.text() == "true")
     .unwrap_or(false)
 }
+
+/// The commit `HEAD` names in `dir`, when it has one.
+pub fn head_commit(dir: &std::path::Path) -> Option<String> {
+    let out = crate::process::git(
+        dir,
+        &crate::process::os_args(&["rev-parse", "--verify", "-q", "HEAD"]),
+        &[],
+        None,
+        true,
+    )
+    .ok()?;
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.code == 0 && !sha.is_empty()).then_some(sha)
+}

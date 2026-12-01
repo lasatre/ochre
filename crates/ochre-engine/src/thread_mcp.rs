@@ -15,12 +15,27 @@ use crate::Ochre;
 pub const SERVER_NAME: &str = "ochre";
 
 /// What agents are told about Ochre's tools (T3's `T3_CODE_ORCHESTRATION_INSTRUCTIONS`, for the
-/// tools Ochre has).
-pub const INSTRUCTIONS: &str = "## Ochre
+/// tools Ochre has). `native_subagents`: the agent has its own subagent tool (Claude's `Agent`).
+pub fn instructions(native_subagents: bool) -> String {
+    let subagents = if native_subagents {
+        "- Subagents: use your native tool when the child uses your provider, a model it offers and no settings beyond yours (Claude `Agent`, `run_in_background:false`). Use `delegate_task` for another provider's model, user-asked settings, or a separate checkout (`isolation:\"worktree\"`). Background agent: `delegate_task`, never a background `Agent`."
+    } else {
+        "- Use `delegate_task` for subagents, including when the child uses your provider and model. Set `isolation:\"worktree\"` for a separate checkout."
+    };
+    format!("{HEAD}\n{subagents}\n{DELEGATES}\n{REST}")
+}
+
+const HEAD: &str = "## Ochre
 
 Ordinary coding tasks need no Ochre tools.
+";
 
-- Ochre's tools act on this thread when you omit `thread_id`, and on this thread's project when you omit `project_id`.
+const DELEGATES: &str = "- Call `orchestrator_capabilities` once per thread, before the first `delegate_task`. Again only after an error or a user-named provider change. Settings go in `target.options`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools or CLIs. Never make a child's checkout in the shell or in `task`.
+- Every new delegate review or re-check is a new `delegate_task` (brief, findings, objections), never a `thread_send`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, `task_cancel` the extras. Start no replacement.
+- Follow a running delegate's `next`. Don't poll it (`task_status`, `sleep`, watchers). Stop a delegate run you replace or no longer need with `task_cancel`, never `thread_interrupt` on a child thread.
+- As a subagent or child, do the work yourself. Start no subagents unless your task says to.";
+
+const REST: &str = "- Ochre's tools act on this thread when you omit `thread_id`, and on this thread's project when you omit `project_id`.
 - `thread_launch` makes a new top-level thread, only when the user asks for a new thread. \"Subagent\", \"delegate\", and \"parallel\" never mean one.
 - Given a thread id, `thread_read` it before you answer about it. Asked to settle a thread, this one too: `thread_shelve`.
 - Adding or changing an MCP server for Ochre's agents: `mcp_server_update`, never settings.json.

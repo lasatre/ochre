@@ -117,7 +117,7 @@ pub fn tool_args(config: &SessionConfig) -> Vec<String> {
             "--allowedTools".into(),
             format!("mcp__{}", crate::thread_mcp::SERVER_NAME),
             "--append-system-prompt".into(),
-            crate::thread_mcp::INSTRUCTIONS.into(),
+            crate::thread_mcp::instructions(true),
         ]);
     }
     if !servers.is_empty() {

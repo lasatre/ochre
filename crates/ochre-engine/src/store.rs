@@ -233,6 +233,7 @@ mod tests {
                 permission_mode: PermissionMode::Supervised,
                 worktree: None,
                 model_options: Default::default(),
+                delegated_from: None,
             },
             Command::SendMessage {
                 thread_id: t.clone(),

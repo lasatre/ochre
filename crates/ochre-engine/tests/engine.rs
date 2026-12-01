@@ -67,6 +67,7 @@ impl Env {
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 prompt: Some(prompt.into()),
+                delegated_from: None,
             })
             .await
             .unwrap();
@@ -186,6 +187,7 @@ async fn a_proposed_plan_waits_and_implement_builds_it() {
             model_options: Default::default(),
             permission_mode: PermissionMode::Plan,
             prompt: Some("plan".into()),
+            delegated_from: None,
         })
         .await
         .unwrap();
@@ -245,6 +247,7 @@ async fn a_steer_joins_the_running_turn() {
             model_options: Default::default(),
             permission_mode: PermissionMode::FullAccess,
             prompt: Some("slow".into()),
+            delegated_from: None,
         })
         .await
         .unwrap();
@@ -273,6 +276,7 @@ async fn stop_holds_follow_ups_and_resume_runs_them() {
             model_options: Default::default(),
             permission_mode: PermissionMode::FullAccess,
             prompt: Some("hang".into()),
+            delegated_from: None,
         })
         .await
         .unwrap();
@@ -448,6 +452,126 @@ async fn sessions_get_expanded_servers_stored_secrets_and_ochre_with_the_threads
 }
 
 #[tokio::test]
+async fn delegated_tasks_wake_their_parent_or_hand_the_result_to_a_wait() {
+    use ochre_engine::delegation::DelegateTask;
+    let e = env().await;
+    let (parent, _) = e.launch("hello").await;
+
+    // Mode async: the child's result comes back to the parent as a message.
+    let view = e
+        .ochre
+        .delegate_task(
+            &parent,
+            DelegateTask {
+                task: "child work".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.title, "child work");
+    assert_eq!(view.next, Some(ochre_engine::delegation::RUNNING_TASK_NEXT));
+    let child = view.task_id.clone();
+    e.ochre.wait(&child, WAIT).await.unwrap();
+    let woke = tokio::time::timeout(WAIT, async {
+        loop {
+            let text = e.ochre.read(|s| {
+                s.items
+                    .values()
+                    .filter(|i| i.thread_id == parent)
+                    .filter_map(|i| match &i.kind {
+                        ItemKind::UserMessage { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .find(|t| t.starts_with("Delegated task"))
+            });
+            if let Some(t) = text {
+                break t;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the parent is woken");
+    assert!(woke.contains(&format!(
+        "in child thread {child} [completed]:\necho: child work"
+    )));
+    let done = e.ochre.task_view(&parent, &child, true).unwrap();
+    assert_eq!(done.work_state, "result_available");
+    assert!(done.summary.unwrap().starts_with("echo: child work"));
+    e.ochre.wait(&parent, WAIT).await.unwrap();
+
+    // Mode wait: the result comes back to the call, and no wake repeats it.
+    let before = e.ochre.read(|s| s.turns_of(&parent).count());
+    let view = e
+        .ochre
+        .delegate_task(
+            &parent,
+            DelegateTask {
+                task: "quick".into(),
+                wait_ms: Some(20_000),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(view.status, "completed");
+    assert!(view.summary.unwrap().starts_with("echo: quick"));
+    assert_eq!(e.ochre.read(|s| s.turns_of(&parent).count()), before);
+
+    // A child never runs in a broader mode than its parent.
+    let err = e
+        .ochre
+        .delegate_task(
+            &parent,
+            DelegateTask {
+                task: "x".into(),
+                permission_mode: Some(PermissionMode::FullAccess),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("broader than parent mode supervised")
+    );
+
+    // Isolation worktree: its own checkout; a question it asks reaches the parent.
+    let view = e
+        .ochre
+        .delegate_task(
+            &parent,
+            DelegateTask {
+                task: "ask".into(),
+                worktree: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let child = view.task_id;
+    let worktree = e
+        .ochre
+        .read(|s| s.threads.get(&child).and_then(|t| t.worktree.clone()))
+        .expect("the child works in its own worktree");
+    assert!(std::path::Path::new(&worktree.path).is_dir());
+    tokio::time::timeout(WAIT, async {
+        while !e.ochre.read(|s| {
+            s.items.values().any(|i| {
+                i.thread_id == parent
+                    && matches!(&i.kind, ItemKind::UserMessage { text, .. } if text.contains("is blocked on a question"))
+            })
+        }) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the parent hears of the question");
+    e.ochre.task_cancel(&parent, &child).await.unwrap();
+}
+
+#[tokio::test]
 async fn an_approval_and_a_finished_turn_are_milestones() {
     use ochre_engine::milestones::{Filter, FollowItem};
     let e = env().await;
@@ -607,6 +731,7 @@ async fn interrupt_stops_a_running_turn() {
             model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
             prompt: Some("hang".into()),
+            delegated_from: None,
         })
         .await
         .unwrap();
@@ -693,6 +818,7 @@ async fn a_restart_resumes_the_cut_short_turn() {
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 prompt: Some("write:x.txt".into()),
+                delegated_from: None,
             })
             .await
             .unwrap();
@@ -750,6 +876,7 @@ async fn titles_are_generated_and_regenerated_but_never_over_a_rename() {
             model_options: Default::default(),
             permission_mode: PermissionMode::Supervised,
             prompt: Some("another task".into()),
+            delegated_from: None,
         })
         .await
         .unwrap();
@@ -776,6 +903,7 @@ async fn a_new_worktree_branch_is_named_from_the_first_message() {
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 prompt: Some("fix the login timeout".into()),
+                delegated_from: None,
             },
             Some(ochre_engine::NewWorktree::default()),
         )
@@ -959,6 +1087,7 @@ async fn project_actions_run_in_a_terminal_and_the_setup_one_on_a_new_worktree()
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 prompt: None,
+                delegated_from: None,
             },
             Some(ochre_engine::NewWorktree::default()),
         )
@@ -1137,6 +1266,7 @@ async fn worktree_thread(e: &Env) -> (ThreadId, String) {
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 prompt: None,
+                delegated_from: None,
             },
             Some(ochre_engine::NewWorktree::default()),
         )
@@ -1422,6 +1552,7 @@ async fn a_waited_setup_that_fails_stops_the_start_and_settling_runs_the_settle_
                 model_options: Default::default(),
                 permission_mode: PermissionMode::Supervised,
                 prompt: Some("hello".into()),
+                delegated_from: None,
             },
             Some(ochre_engine::NewWorktree::default()),
         )

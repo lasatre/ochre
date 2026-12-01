@@ -2038,6 +2038,7 @@ impl AppState {
                         model_options: options,
                         permission_mode,
                         prompt: Some(prompt.clone()),
+                        delegated_from: None,
                     },
                     worktree,
                 )
