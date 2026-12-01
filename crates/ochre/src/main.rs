@@ -56,6 +56,52 @@ enum Cmd {
     Git(GitCmd),
     /// This Ochre's version, platform and preferences.
     Environment,
+    #[command(subcommand)]
+    Schedule(ScheduleCmd),
+}
+
+/// Scheduled tasks: a prompt that runs on an interval, at a time, once, or on a webhook.
+#[derive(Subcommand)]
+enum ScheduleCmd {
+    List {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Add a task: `--every-minutes N`, `--at HH:MM [--days 1,3,5]` (0 is Sunday),
+    /// `--once 2026-12-01T09:00:00-05:00`, or `--webhook`.
+    Add {
+        prompt: String,
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        every_minutes: Option<u64>,
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        days: Vec<u8>,
+        #[arg(long)]
+        once: Option<String>,
+        #[arg(long)]
+        webhook: bool,
+    },
+    Run {
+        task: String,
+    },
+    Pause {
+        task: String,
+    },
+    Resume {
+        task: String,
+    },
+    Delete {
+        task: String,
+    },
+    /// A webhook task's recent requests.
+    Deliveries {
+        task: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -631,6 +677,52 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::Environment => (call("environment_read", json!({})).await?, None),
+        Cmd::Schedule(cmd) => {
+            let v = match cmd {
+                ScheduleCmd::List { project } => {
+                    call("list_scheduled_tasks", json!({ "project_id": project })).await?
+                }
+                ScheduleCmd::Add {
+                    prompt,
+                    project,
+                    title,
+                    every_minutes,
+                    at,
+                    days,
+                    once,
+                    webhook,
+                } => {
+                    let schedule = match (every_minutes, at, once, webhook) {
+                        (Some(m), None, None, false) => json!({ "type": "interval", "every_ms": m * 60_000 }),
+                        (None, Some(at), None, false) => json!({ "type": "fixed_time", "time_of_day": at, "weekdays": days }),
+                        (None, None, Some(once), false) => json!({ "type": "once", "run_at": once }),
+                        (None, None, None, true) => json!({ "type": "webhook" }),
+                        _ => anyhow::bail!("give one of --every-minutes, --at, --once or --webhook"),
+                    };
+                    call(
+                        "schedule_task",
+                        json!({ "project_id": project, "prompt": prompt, "title": title, "schedule": schedule }),
+                    )
+                    .await?
+                }
+                ScheduleCmd::Run { task } => {
+                    call("run_scheduled_task_now", json!({ "task_id": task })).await?
+                }
+                ScheduleCmd::Pause { task } => {
+                    call("schedule_task", json!({ "scheduled_task_id": task, "enabled": false })).await?
+                }
+                ScheduleCmd::Resume { task } => {
+                    call("schedule_task", json!({ "scheduled_task_id": task, "enabled": true })).await?
+                }
+                ScheduleCmd::Delete { task } => {
+                    call("delete_scheduled_task", json!({ "scheduled_task_id": task })).await?
+                }
+                ScheduleCmd::Deliveries { task } => {
+                    call("scheduled_task_deliveries", json!({ "scheduled_task_id": task })).await?
+                }
+            };
+            (v, None)
+        }
         Cmd::Thread(ThreadCmd::Launch {
             project,
             prompt,

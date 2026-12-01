@@ -193,6 +193,72 @@ fn event_stream(
         .into_response()
 }
 
+/// A scheduled task's webhook (T3's `/api/hooks/:hookId/:token`): the token in the URL is the
+/// credential, so no bearer token is asked for.
+async fn post_hook(
+    AxState(ctx): AxState<Ctx>,
+    axum::extract::Path((id, token)): axum::extract::Path<(String, String)>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    use axum::http::Method;
+    if !matches!(
+        method,
+        Method::POST | Method::PUT | Method::PATCH | Method::GET
+    ) {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "GET, POST, PUT, PATCH")],
+        )
+            .into_response();
+    }
+    let query = uri
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (k.to_owned(), v.to_owned())
+        })
+        .collect();
+    let headers = headers
+        .iter()
+        .filter(|(k, _)| *k != header::COOKIE)
+        .map(|(k, v)| {
+            (
+                k.as_str().to_owned(),
+                v.to_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let request = ochre_engine::scheduled_webhooks::WebhookRequest {
+        method: method.as_str().to_owned(),
+        path: uri.path().to_owned(),
+        query,
+        headers,
+        body: body.to_vec(),
+        received_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+    };
+    let answer = ctx.ochre.trigger_webhook(&id, &token, request).await;
+    (
+        StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        [
+            (header::CONTENT_TYPE, "application/json".to_owned()),
+            (
+                header::HeaderName::from_static("x-ochre-hook-outcome"),
+                answer.outcome.to_owned(),
+            ),
+        ],
+        answer.body.to_string(),
+    )
+        .into_response()
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
@@ -225,6 +291,9 @@ pub async fn serve_on(
     ochre.set_mcp_port(endpoint.port);
     let app = axum::Router::new()
         .route("/mcp", post(post_mcp))
+        .route("/api/hooks/{id}/{token}", axum::routing::any(post_hook))
+        // A webhook body may be up to 1 MiB; one byte more is how a larger one is told apart.
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .with_state(Ctx { ochre, token });
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
