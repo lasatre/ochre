@@ -493,13 +493,15 @@ pub async fn probe_catalog(
 /// in its `model` config option. No prompt is sent, so no model runs.
 pub async fn probe_acp_models(
     binary: &Path,
-    args: &[String],
+    profile: &crate::provider::acp::Profile,
+    extra_args: &[String],
     env: &[(String, String)],
     cwd: &Path,
 ) -> Option<crate::models::AcpCatalog> {
     use tokio::io::AsyncBufReadExt;
     let mut cmd = tokio::process::Command::new(binary);
-    cmd.args(args)
+    cmd.args(&profile.args)
+        .args(extra_args)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -512,14 +514,7 @@ pub async fn probe_acp_models(
         let mut child = cmd.spawn().ok()?;
         let mut stdin = child.stdin.take()?;
         let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
-        let requests = [
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                    "params": { "protocolVersion": 1, "clientCapabilities": {} } }),
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new",
-                    "params": { "cwd": cwd, "mcpServers": [] } }),
-        ];
-        let mut result = Value::Null;
-        for request in requests {
+        let mut ask = async |request: Value| -> Option<Value> {
             stdin
                 .write_all(format!("{request}\n").as_bytes())
                 .await
@@ -530,11 +525,33 @@ pub async fn probe_acp_models(
                     continue;
                 };
                 if v["id"] == request["id"] {
-                    result = v["result"].clone();
-                    break;
+                    return Some(v);
                 }
             }
+        };
+        let mut init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "protocolVersion": 1, "clientCapabilities": {} } });
+        if let Some(meta) = &profile.initialize_meta {
+            init["params"]["_meta"] = meta.clone();
         }
+        let init = ask(init).await?;
+        if let Some(method) = &profile.auth_method
+            && init["result"]["authMethods"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|a| a["id"].as_str() == Some(method.as_str()))
+        {
+            ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "authenticate",
+                    "params": { "methodId": method } }))
+            .await?;
+        }
+        let mut new = json!({ "jsonrpc": "2.0", "id": 3, "method": "session/new",
+                "params": { "cwd": cwd, "mcpServers": [] } });
+        if let Some(meta) = &profile.session_meta {
+            new["params"]["_meta"] = meta.clone();
+        }
+        let result = ask(new).await?["result"].clone();
         result
             .is_object()
             .then(|| crate::models::acp_catalog(&result))

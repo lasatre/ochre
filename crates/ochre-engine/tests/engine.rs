@@ -2306,6 +2306,89 @@ async fn acp_sessions_get_the_threads_model_reasoning_and_mode() {
     });
     assert_eq!(
         said.as_deref(),
-        Some("echo: hi [model=big effort=high mode=auto args=acp]")
+        Some("echo: hi [model=big effort=high mode=auto auth=none args=acp]")
     );
+}
+
+#[tokio::test]
+async fn kiro_grok_and_fx_launch_with_t3s_flags() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let project = ochre
+        .create_project("", repo.path().to_str().unwrap())
+        .await
+        .unwrap();
+    // Off until turned on, as in T3.
+    assert!(!ochre.settings().provider(ProviderKind::Kiro).enabled);
+    let mut settings = ochre.settings();
+    for kind in [ProviderKind::Kiro, ProviderKind::Grok, ProviderKind::Fx] {
+        let mut p = settings.provider(kind);
+        p.enabled = true;
+        p.binary = Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-acp")));
+        p.env
+            .insert("OCHRE_FAKE_ACP_AUTH".into(), "cached_token".into());
+        settings.providers.insert(kind, p);
+    }
+    ochre.update_settings(settings).unwrap();
+    for (kind, mode, expected) in [
+        (
+            ProviderKind::Kiro,
+            PermissionMode::FullAccess,
+            "mode=ask auth=none args=acp --agent-engine=v3 --auth-method=cli",
+        ),
+        (
+            ProviderKind::Grok,
+            PermissionMode::Supervised,
+            "mode=ask auth=cached_token args=--permission-mode default agent stdio",
+        ),
+        (
+            ProviderKind::Grok,
+            PermissionMode::FullAccess,
+            "mode=ask auth=cached_token args=agent --always-approve stdio",
+        ),
+        (
+            ProviderKind::Fx,
+            PermissionMode::Supervised,
+            "mode=ask auth=none args=acp",
+        ),
+    ] {
+        let (thread, _) = ochre
+            .launch_thread(LaunchThread {
+                project_id: project.clone(),
+                title: String::new(),
+                provider: kind,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: mode,
+                prompt: Some("hi".into()),
+                delegated_from: None,
+            })
+            .await
+            .unwrap();
+        ochre.wait(&thread, WAIT).await.unwrap();
+        let said = ochre.read(|s| {
+            s.items_of(&thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::AssistantText { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .last()
+        });
+        assert!(
+            said.as_deref()
+                .unwrap_or_default()
+                .ends_with(&format!("{expected}]")),
+            "{kind:?}: {said:?}"
+        );
+    }
 }

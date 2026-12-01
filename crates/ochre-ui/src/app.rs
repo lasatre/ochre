@@ -3262,6 +3262,22 @@ impl AppState {
         }
         // T3's default keybindings (packages/shared/src/keybindings.ts), registered only where
         // Ochre has the feature.
+        if self.picker_open
+            && (event.mods.ctrl || event.mods.cmd)
+            && event.mods.shift
+            && matches!(event.key, RuneKey::Up | RuneKey::Down)
+        {
+            let step = if matches!(event.key, RuneKey::Up) {
+                -1
+            } else {
+                1
+            };
+            if let Some(kind) = crate::model_picker::adjacent_provider(self, step) {
+                self.picker_tab = Some(kind);
+                self.picker_query = Default::default();
+            }
+            return true;
+        }
         if self.picker_open && (event.mods.ctrl || event.mods.cmd) {
             let digit = match &event.key {
                 RuneKey::Text(text) => text.chars().next().and_then(|c| c.to_digit(10)),

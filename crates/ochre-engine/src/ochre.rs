@@ -121,6 +121,8 @@ pub struct ProviderStatus {
     pub binary: String,
     /// Why it is not ready, when it is not.
     pub message: Option<String>,
+    /// Installed, but its CLI is signed out (T3's "Not authenticated").
+    pub needs_sign_in: bool,
     pub checked_at: Millis,
 }
 
@@ -602,6 +604,7 @@ impl Ochre {
         if thread.provider == ProviderKind::OpenCode {
             env.extend(provider::opencode_permission_env(permission_mode));
         }
+        env.extend(provider::acp_env(thread.provider));
         provider::spawn(
             thread.provider,
             SessionConfig {
@@ -1453,7 +1456,7 @@ impl Ochre {
         &self,
         kind: ProviderKind,
     ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
-        let profile = provider::acp_profile(kind, PermissionMode::Supervised)?;
+        provider::acp_profile(kind, PermissionMode::Supervised, &[])?;
         let known = self
             .inner
             .acp_catalogs
@@ -1473,10 +1476,18 @@ impl Ochre {
             self.inner.runtime.spawn(async move {
                 let spec = ochre.launch_spec(kind);
                 let cwd = ochre.config().home.clone();
-                let mut args = profile.args.clone();
-                args.extend(spec.args.iter().cloned());
-                let catalog =
-                    crate::textgen::probe_acp_models(&spec.binary, &args, &spec.env, &cwd).await;
+                let profile = provider::acp_profile(kind, PermissionMode::Supervised, &spec.env)
+                    .unwrap_or_default();
+                let mut env = spec.env.clone();
+                env.extend(provider::acp_env(kind));
+                let catalog = crate::textgen::probe_acp_models(
+                    &spec.binary,
+                    &profile,
+                    &spec.args,
+                    &env,
+                    &cwd,
+                )
+                .await;
                 ochre
                     .inner
                     .acp_probing
@@ -2367,12 +2378,11 @@ impl Ochre {
             ProviderKind::ClaudeCode => self.inner.config.claude_binary.clone(),
             ProviderKind::OpenCode => self.inner.config.opencode_binary.clone(),
             ProviderKind::Codex => None,
+            ProviderKind::Kiro => bin_override("OCHRE_KIRO_BIN"),
+            ProviderKind::Grok => bin_override("OCHRE_GROK_BIN"),
+            ProviderKind::Fx => bin_override("OCHRE_FX_BIN"),
         };
-        let name = match kind {
-            ProviderKind::ClaudeCode => "claude",
-            ProviderKind::OpenCode => "opencode",
-            ProviderKind::Codex => "codex",
-        };
+        let name = provider::binary_name(kind);
         let binary = p.binary.or(fallback).unwrap_or_else(|| name.into());
         let binary = which::which(&binary).unwrap_or(binary);
         LaunchSpec {
@@ -2412,11 +2422,12 @@ impl Ochre {
             version: None,
             binary: spec.binary.display().to_string(),
             message: None,
+            needs_sign_in: false,
             checked_at: provider::now_ms(),
         };
         let mut cmd = tokio::process::Command::new(&spec.binary);
         cmd.arg("--version")
-            .envs(spec.env)
+            .envs(spec.env.clone())
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         #[cfg(windows)]
@@ -2427,10 +2438,19 @@ impl Ochre {
                 status.message = Some("It is installed but `--version` timed out.".into());
             }
             Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                status.message = Some(format!(
-                    "`{}` was not found. Install it or set its path.",
-                    status.binary
-                ));
+                status.message = Some(match kind {
+                    ProviderKind::Kiro => {
+                        "Kiro CLI (`kiro-cli`) is not installed or not on PATH.".into()
+                    }
+                    ProviderKind::Grok => {
+                        "Grok CLI (`grok`) is not installed or not on PATH.".into()
+                    }
+                    ProviderKind::Fx => "fx is not installed or not on PATH.".into(),
+                    _ => format!(
+                        "`{}` was not found. Install it or set its path.",
+                        status.binary
+                    ),
+                });
             }
             Ok(Err(e)) => status.message = Some(format!("It could not be started: {e}")),
             Ok(Ok(out)) => {
@@ -2447,6 +2467,12 @@ impl Ochre {
                     status.message = Some(format!("`--version` failed: {}", err.trim()));
                 }
             }
+        }
+        if status.version.is_some()
+            && let Some(message) = provider::sign_in_check(kind, &spec.binary, &spec.env).await
+        {
+            status.needs_sign_in = true;
+            status.message = Some(message);
         }
         if !status.enabled {
             status

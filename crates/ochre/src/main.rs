@@ -333,7 +333,7 @@ enum ThreadCmd {
         prompt: Option<String>,
         #[arg(long)]
         title: Option<String>,
-        /// claude-code or open-code; defaults to your setting.
+        /// claude-code, open-code, kiro, grok or fx; defaults to your setting.
         #[arg(long)]
         provider: Option<String>,
         #[arg(long)]

@@ -429,6 +429,9 @@ fn derive(ochre: &Ochre, e: &Event, since: i64) -> Vec<Value> {
                         ochre_core::ProviderKind::ClaudeCode => "claudeAgent",
                         ochre_core::ProviderKind::OpenCode => "opencode",
                         ochre_core::ProviderKind::Codex => "codex",
+                        ochre_core::ProviderKind::Kiro => "kiro",
+                        ochre_core::ProviderKind::Grok => "grok",
+                        ochre_core::ProviderKind::Fx => "fx",
                     })
             });
             let actor = match provider {

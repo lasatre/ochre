@@ -342,7 +342,13 @@ impl Default for ProviderSettings {
 
 impl Settings {
     pub fn provider(&self, kind: ProviderKind) -> ProviderSettings {
-        self.providers.get(&kind).cloned().unwrap_or_default()
+        self.providers
+            .get(&kind)
+            .cloned()
+            .unwrap_or_else(|| ProviderSettings {
+                enabled: kind.enabled_by_default(),
+                ..Default::default()
+            })
     }
 
     /// T3's `resolveIdleCompaction`: the provider's override, else the default.

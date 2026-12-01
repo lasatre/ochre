@@ -29,6 +29,11 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
     match kind {
         ProviderKind::ClaudeCode => claude::CAPABILITIES,
         ProviderKind::OpenCode => acp::CAPABILITIES,
+        // T3's Kiro, Grok and fx drivers offer approval-required and full access only.
+        ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx => Capabilities {
+            permission_modes: &[PermissionMode::Supervised, PermissionMode::FullAccess],
+            ..acp::CAPABILITIES
+        },
         ProviderKind::Codex => Capabilities {
             permission_modes: &[PermissionMode::Supervised],
             interrupt: false,
@@ -175,23 +180,147 @@ pub fn spawn(
 ) -> Result<mpsc::UnboundedSender<SessionInput>, String> {
     match kind {
         ProviderKind::ClaudeCode => Ok(claude::spawn(config, out)),
-        ProviderKind::OpenCode => {
-            let profile = acp_profile(kind, config.permission_mode).unwrap_or_default();
+        ProviderKind::OpenCode | ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx => {
+            let profile =
+                acp_profile(kind, config.permission_mode, &config.env).unwrap_or_default();
             Ok(acp::spawn(config, profile, out))
         }
         ProviderKind::Codex => Err("Codex is not supported yet in Ochre.".into()),
     }
 }
 
-/// How an ACP agent is launched and set up for a permission mode; `None` for providers that are
-/// not ACP agents.
-pub fn acp_profile(kind: ProviderKind, _mode: PermissionMode) -> Option<acp::Profile> {
+/// The executable a provider is found by on PATH.
+pub fn binary_name(kind: ProviderKind) -> &'static str {
     match kind {
-        ProviderKind::OpenCode => Some(acp::Profile {
+        ProviderKind::ClaudeCode => "claude",
+        ProviderKind::OpenCode => "opencode",
+        ProviderKind::Codex => "codex",
+        ProviderKind::Kiro => "kiro-cli",
+        ProviderKind::Grok => "grok",
+        ProviderKind::Fx => "fx",
+    }
+}
+
+/// How an ACP agent is launched and set up for a permission mode (T3's per-driver
+/// `acpSupport.ts`); `None` for providers that are not ACP agents. `env` is the launch
+/// environment's additions, which pick Grok's sign-in.
+pub fn acp_profile(
+    kind: ProviderKind,
+    mode: PermissionMode,
+    env: &[(String, String)],
+) -> Option<acp::Profile> {
+    let full = mode == PermissionMode::FullAccess;
+    Some(match kind {
+        ProviderKind::OpenCode => acp::Profile {
             args: vec!["acp".into()],
             ..Default::default()
-        }),
-        ProviderKind::ClaudeCode | ProviderKind::Codex => None,
+        },
+        // Kiro's v3 engine takes its mode and model per session; `autopilot` runs tools
+        // without asking.
+        ProviderKind::Kiro => acp::Profile {
+            args: vec![
+                "acp".into(),
+                "--agent-engine=v3".into(),
+                "--auth-method=cli".into(),
+            ],
+            config: vec![(
+                "autopilot".into(),
+                serde_json::json!(if full { "on" } else { "off" }),
+            )],
+            ..Default::default()
+        },
+        ProviderKind::Grok => {
+            let api_key = env.iter().any(|(k, v)| k == "XAI_API_KEY" && !v.is_empty())
+                || std::env::var_os("XAI_API_KEY").is_some_and(|v| !v.is_empty());
+            acp::Profile {
+                args: if full {
+                    vec!["agent".into(), "--always-approve".into(), "stdio".into()]
+                } else {
+                    vec![
+                        "--permission-mode".into(),
+                        "default".into(),
+                        "agent".into(),
+                        "stdio".into(),
+                    ]
+                },
+                initialize_meta: Some(serde_json::json!({ "clientType": "extension" })),
+                auth_method: Some(
+                    if api_key {
+                        "xai.api_key"
+                    } else {
+                        "cached_token"
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            }
+        }
+        // fx reads its own MCP servers too, and takes the mode as a session option.
+        ProviderKind::Fx => acp::Profile {
+            args: vec!["acp".into()],
+            session_meta: Some(serde_json::json!({ "fx": { "profileMcpServers": true } })),
+            mode: Some(if full { "full-access" } else { "ask" }.into()),
+            ..Default::default()
+        },
+        ProviderKind::ClaudeCode | ProviderKind::Codex => return None,
+    })
+}
+
+/// Whether an installed CLI is signed out, from its own status command (T3's driver `status.ts`
+/// probes); the message says how to sign in. `None` when signed in or when it cannot tell.
+pub async fn sign_in_check(
+    kind: ProviderKind,
+    binary: &std::path::Path,
+    env: &[(String, String)],
+) -> Option<String> {
+    let args: &[&str] = match kind {
+        ProviderKind::Kiro => &["whoami", "--format", "json"],
+        ProviderKind::Grok => &["models"],
+        ProviderKind::Fx => &["status", "--json"],
+        _ => return None,
+    };
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.args(args)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    match kind {
+        // Signed out: exit 1 with `"account": null`.
+        ProviderKind::Kiro => {
+            let account_null = serde_json::from_str::<serde_json::Value>(&stdout)
+                .is_ok_and(|v| v["account"].is_null());
+            (!out.status.success() && (account_null || stdout.trim().is_empty())).then(|| {
+                "Kiro CLI is installed but not signed in. Run `kiro-cli login`.".to_owned()
+            })
+        }
+        // `grok models` always exits 0 and says whether you are logged in.
+        ProviderKind::Grok => {
+            let text = format!("{stdout}\n{stderr}");
+            (!text.contains("you are logged in")
+                && (text.contains("not authenticated") || text.contains("not logged in")))
+            .then(|| "Grok CLI is installed but not logged in. Run `grok login`.".to_owned())
+        }
+        ProviderKind::Fx => serde_json::from_str::<serde_json::Value>(&stdout)
+            .ok()
+            .filter(|v| v["auth"] == "missing")
+            .map(|_| "Run `fx login` to sign in.".to_owned()),
+        _ => None,
+    }
+}
+
+/// Environment an ACP agent's launch adds (T3's driver spawn env).
+pub fn acp_env(kind: ProviderKind) -> Vec<(String, String)> {
+    match kind {
+        ProviderKind::Grok => vec![("GROK_OAUTH2_REFERRER".into(), "ochre".into())],
+        _ => vec![],
     }
 }
 

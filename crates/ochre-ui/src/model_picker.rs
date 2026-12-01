@@ -20,6 +20,10 @@ const NOT_LEVELS: [&str; 2] = ["ultracode", "ultrathink"];
 pub(crate) fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
     match kind {
         ProviderKind::ClaudeCode => (&icons::CLAUDE, crate::theme::color("#d97757")),
+        // The Kiro mark carries its own colours.
+        ProviderKind::Kiro => (&icons::KIRO, crate::theme::color("#ffffff")),
+        ProviderKind::Grok => (&icons::BOLT, crate::theme::color("#e5e5e5")),
+        ProviderKind::Fx => (&icons::CODE, crate::theme::color("#a3a3a3")),
         _ => (&icons::OPENCODE, crate::theme::color("#a3a3a3")),
     }
 }
@@ -209,8 +213,11 @@ fn rail(state: &AppState, kit: &Kit) -> El {
     for kind in ProviderKind::SUPPORTED {
         let (icon, tint) = provider_icon(kind);
         let selected = kind == tab;
-        let usable = !locked || kind == state.picker_provider();
-        let label = if usable {
+        let enabled = state.settings.provider(kind).enabled;
+        let usable = enabled && (!locked || kind == state.picker_provider());
+        let label = if !enabled {
+            format!("{}: Disabled in settings.", kind.label())
+        } else if usable {
             kind.label().to_owned()
         } else {
             format!(
@@ -730,6 +737,28 @@ fn permissions_card(state: &AppState, kit: &Kit) -> El {
                 .color(kit.c.text_muted)
                 .wrap(),
         )
+}
+
+/// T3's `modelPicker.previousProvider` / `nextProvider`: the next provider tab the picker can
+/// show, skipping disabled ones and, in a thread, the ones it cannot switch to.
+pub(crate) fn adjacent_provider(state: &AppState, step: isize) -> Option<ProviderKind> {
+    let locked = state.thread.is_some();
+    let usable: Vec<ProviderKind> = ProviderKind::SUPPORTED
+        .into_iter()
+        .filter(|k| state.settings.provider(*k).enabled)
+        .filter(|k| !locked || *k == state.picker_provider())
+        .collect();
+    if usable.is_empty() {
+        return None;
+    }
+    let at = usable
+        .iter()
+        .position(|k| *k == state.picker_tab())
+        .unwrap_or(0) as isize;
+    let n = usable.len() as isize;
+    usable
+        .get(((at + step) % n + n) as usize % usable.len())
+        .copied()
 }
 
 /// Ctrl+1..9 while the picker is open: the numbered current models of the shown provider.

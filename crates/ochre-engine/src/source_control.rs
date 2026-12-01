@@ -481,14 +481,7 @@ impl Ochre {
                 .map(|t| {
                     vec![Producer {
                         model: t.model.clone().unwrap_or_else(|| "default".into()),
-                        harness: Some(
-                            match t.provider {
-                                ProviderKind::ClaudeCode => "Claude Code",
-                                ProviderKind::OpenCode => "OpenCode",
-                                ProviderKind::Codex => "Codex",
-                            }
-                            .into(),
-                        ),
+                        harness: Some(t.provider.label().into()),
                     }]
                 })
                 .unwrap_or_default()

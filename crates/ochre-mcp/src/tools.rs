@@ -183,7 +183,7 @@ pub fn definitions() -> Vec<Value> {
                 "project_id": { "type": "string" },
                 "prompt": { "type": "string" },
                 "title": { "type": "string" },
-                "provider": { "type": "string", "enum": ["claude-code", "open-code"], "description": "Defaults to the user's default provider" },
+                "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx"], "description": "Defaults to the user's default provider" },
                 "model": { "type": "string" },
                 "model_options": { "type": "object", "description": "Per-model options from provider_models, e.g. {\"effort\": \"high\"}" },
                 "worktree": { "type": "boolean", "description": "Work in a new git worktree instead of the project checkout" },
@@ -426,7 +426,7 @@ pub fn definitions() -> Vec<Value> {
             "provider_models",
             "Models a provider offers, with their options (e.g. effort), for thread_launch.",
             true,
-            json!({ "provider": { "type": "string", "enum": ["claude-code", "open-code"] } }),
+            json!({ "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx"] } }),
             &["provider"],
         ),
         tool(
@@ -508,7 +508,7 @@ pub fn definitions() -> Vec<Value> {
                 "target": {
                     "type": "object",
                     "properties": {
-                        "provider": { "type": "string", "enum": ["claude-code", "open-code"], "description": "From `orchestrator_capabilities`. Default: yours." },
+                        "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx"], "description": "From `orchestrator_capabilities`. Default: yours." },
                         "model": { "type": "string" },
                         "options": { "type": "object", "description": "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. {} clears." }
                     }

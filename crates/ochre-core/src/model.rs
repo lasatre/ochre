@@ -55,18 +55,41 @@ pub enum ProviderKind {
     Codex,
     /// OpenCode over the Agent Client Protocol (`opencode acp`).
     OpenCode,
+    /// Kiro CLI over ACP (`kiro-cli acp`).
+    Kiro,
+    /// xAI's Grok CLI over ACP (`grok agent stdio`).
+    Grok,
+    /// fx over ACP (`fx acp`).
+    Fx,
 }
 
 impl ProviderKind {
     /// Providers Ochre can run today, in picker order.
-    pub const SUPPORTED: [ProviderKind; 2] = [ProviderKind::ClaudeCode, ProviderKind::OpenCode];
+    pub const SUPPORTED: [ProviderKind; 5] = [
+        ProviderKind::ClaudeCode,
+        ProviderKind::OpenCode,
+        ProviderKind::Kiro,
+        ProviderKind::Grok,
+        ProviderKind::Fx,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::ClaudeCode => "Claude Code",
             ProviderKind::Codex => "Codex",
             ProviderKind::OpenCode => "OpenCode",
+            ProviderKind::Kiro => "Kiro",
+            ProviderKind::Grok => "Grok",
+            ProviderKind::Fx => "fx",
         }
+    }
+
+    /// T3 ships these turned off until the user turns them on.
+    pub fn enabled_by_default(self) -> bool {
+        !matches!(
+            self,
+            ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx
+        )
     }
 }
 

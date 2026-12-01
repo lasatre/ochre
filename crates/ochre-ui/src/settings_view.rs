@@ -826,6 +826,13 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
         let (dot, line) = match status {
             None => (kit.c.text_faint, "Checking…".to_owned()),
             Some(s) if !s.enabled => (kit.c.text_faint, "Turned off".to_owned()),
+            Some(s) if s.needs_sign_in => (
+                kit.c.warning.fg,
+                format!(
+                    "Not authenticated · {}",
+                    s.message.clone().unwrap_or_default()
+                ),
+            ),
             Some(s) => match (&s.version, &s.message) {
                 (Some(v), None) => (kit.c.success.fg, format!("{v} · {}", s.binary)),
                 (_, Some(m)) => (kit.c.danger.fg, m.clone()),

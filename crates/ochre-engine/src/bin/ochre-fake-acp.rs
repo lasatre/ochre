@@ -19,6 +19,7 @@ fn main() {
     let mut model = "small".to_owned();
     let mut effort = "low".to_owned();
     let mut mode = "ask".to_owned();
+    let mut authed = "none".to_owned();
     let auth = std::env::var("OCHRE_FAKE_ACP_AUTH").ok();
     let config = |model: &str, effort: &str| {
         json!([
@@ -44,7 +45,10 @@ fn main() {
                 "agentCapabilities": { "loadSession": false },
                 "authMethods": auth.iter().map(|a| json!({ "id": a, "name": a })).collect::<Vec<_>>(),
             } })),
-            "authenticate" => send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} })),
+            "authenticate" => {
+                authed = p["methodId"].as_str().unwrap_or_default().to_owned();
+                send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
             "session/new" => send(&json!({ "jsonrpc": "2.0", "id": id, "result": {
                 "sessionId": "fake-session",
                 "configOptions": config(&model, &effort),
@@ -80,7 +84,7 @@ fn main() {
                     "sessionId": "fake-session",
                     "update": { "sessionUpdate": "agent_message_chunk", "messageId": "m1",
                         "content": { "type": "text",
-                            "text": format!("echo: {said} [model={model} effort={effort} mode={mode} args={}]", args.join(" ")) } },
+                            "text": format!("echo: {said} [model={model} effort={effort} mode={mode} auth={authed} args={}]", args.join(" ")) } },
                 } }),
                 );
                 send(
