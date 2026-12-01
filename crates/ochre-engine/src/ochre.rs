@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
+#[path = "acp_auth.rs"]
+pub mod acp_auth;
 #[path = "acp_registry.rs"]
 pub mod acp_registry;
 #[path = "agent_tools.rs"]
@@ -128,6 +130,9 @@ pub enum Update {
     Cleanup,
     /// The scheduled tasks changed; read them with [`Ochre::scheduled_tasks`].
     ScheduledTasks,
+    /// A provider's sign-in changed, or its login terminal printed; read it with
+    /// [`Ochre::auth_state`] (the key is [`acp_auth::Target::key`]).
+    AcpAuth(String),
 }
 
 struct LaunchSpec {
@@ -350,6 +355,8 @@ struct Inner {
     catalog_probing: std::sync::atomic::AtomicBool,
     /// OpenCode's model display names, once probed.
     /// What each ACP agent's `session/new` offered: its models and session options.
+    /// Provider sign-ins in progress or finished, by target key.
+    acp_auth: crate::acp_auth::Flows,
     /// Where the ACP Registry is read from.
     acp_registry: Mutex<crate::acp_registry::Source>,
     /// Keyed by provider, or `acp:<instance>` for an added agent.
@@ -412,6 +419,7 @@ impl Ochre {
                 catalog: Mutex::new(None),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
                 acp_registry: Mutex::new(crate::acp_registry::Source::from_env()),
+                acp_auth: Default::default(),
                 acp_catalogs: Mutex::new(HashMap::new()),
                 acp_probing: Mutex::new(std::collections::HashSet::new()),
                 runtime: tokio::runtime::Handle::current(),
@@ -1551,8 +1559,24 @@ impl Ochre {
                 let catalog = if spec.error.is_some() {
                     None
                 } else {
-                    crate::textgen::probe_acp_models(&spec.binary, &profile, &spec.args, &env, &cwd)
-                        .await
+                    match crate::textgen::probe_acp_models(
+                        &spec.binary,
+                        &profile,
+                        &spec.args,
+                        &env,
+                        &cwd,
+                    )
+                    .await
+                    {
+                        Ok(c) => Some(c),
+                        Err(Some((code, message))) => {
+                            if let Some(id) = &instance {
+                                ochre.note_probe_auth(id, code, &message);
+                            }
+                            None
+                        }
+                        Err(None) => None,
+                    }
                 };
                 ochre
                     .inner

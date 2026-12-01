@@ -4,6 +4,7 @@ mod acp_ui;
 mod actions;
 mod app;
 mod attachments;
+mod auth_ui;
 mod branches;
 mod commands;
 mod composer_memory;

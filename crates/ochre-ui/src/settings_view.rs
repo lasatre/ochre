@@ -963,6 +963,24 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
             ]
             .into_iter()
             .chain(compaction_row)
+            .chain(
+                matches!(
+                    kind,
+                    ProviderKind::ClaudeCode
+                        | ProviderKind::Kiro
+                        | ProviderKind::Grok
+                        | ProviderKind::Fx
+                )
+                .then(|| {
+                    crate::auth_ui::account_rows(
+                        state,
+                        kit,
+                        &ochre_engine::acp_auth::Target::Builtin(kind),
+                    )
+                })
+                .into_iter()
+                .flatten(),
+            )
             .collect(),
         ));
     }

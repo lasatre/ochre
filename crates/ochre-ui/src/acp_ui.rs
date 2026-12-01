@@ -24,6 +24,8 @@ pub(crate) struct AcpAdd {
     pub(crate) local_command: TextEdit,
     pub(crate) local_args: TextEdit,
     pub(crate) local_error: Option<String>,
+    /// The agent just added, on the Sign in step (T3's "Continue to sign-in").
+    pub(crate) signing_in: Option<String>,
 }
 
 /// Per added agent: executable override, extra arguments, environment, auth method.
@@ -103,7 +105,7 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
         let toggle_id = a.id.clone();
         let remove_id = a.id.clone();
         let env_id = a.id.clone();
-        let rows = vec![
+        let mut rows = vec![
             row()
                 .w_full()
                 .px(16.0)
@@ -120,7 +122,8 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
                         .child(
                             text(source_line(a))
                                 .font(kit.ty.small)
-                                .color(kit.c.text_faint),
+                                .color(kit.c.text_faint)
+                                .truncate(),
                         ),
                 )
                 .child(
@@ -178,6 +181,15 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
                     .build(kit),
             ),
         ];
+        // The Account row goes right under the status.
+        let account = crate::auth_ui::account_rows(
+            state,
+            kit,
+            &ochre_engine::acp_auth::Target::Agent(a.id.clone()),
+        );
+        for (i, r) in account.into_iter().enumerate() {
+            rows.insert(1 + i, r);
+        }
         list = list.child(crate::settings_view::section(kit, &a.label, "", rows));
     }
     col().w_full().gap(16.0).child(list).child(
@@ -271,6 +283,50 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let Some(add) = &state.acp_add else {
         return;
     };
+    if let Some(id) = &add.signing_in {
+        let target = ochre_engine::acp_auth::Target::Agent(id.clone());
+        let s = state
+            .auth_states
+            .get(&target.key())
+            .cloned()
+            .unwrap_or_default();
+        let label = state
+            .settings
+            .acp_agents
+            .iter()
+            .find(|a| &a.id == id)
+            .map_or_else(|| id.clone(), |a| a.label.clone());
+        let mut done = Button::new(if s.signed_in { "Done" } else { "Skip for now" })
+            .control_size(ControlSize::Small)
+            .variant(if s.signed_in {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Outline
+            });
+        if !s.active() {
+            done = done.on_press(|state: &mut AppState| state.acp_add = None);
+        }
+        Dialog::new("acp-add", "Add provider")
+            .description(format!("Sign in to {label}."))
+            .width(560.0)
+            .fit()
+            .open(true)
+            .on_close(|state: &mut AppState| state.acp_add = None)
+            .child(
+                col()
+                    .w_full()
+                    .children(crate::auth_ui::account_rows(state, kit, &target)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .padding(16.0)
+                    .justify_end()
+                    .child(done.build(kit).key("acp-sign-in-done")),
+            )
+            .build(kit, overlays);
+        return;
+    }
     let search = TextInput::new(&add.query)
         .label("Search ACP Registry")
         .placeholder("Search agents…")
@@ -490,16 +546,14 @@ impl AppState {
         self.reload_acp_agents();
         match result {
             Ok(agent) => {
+                // T3 goes on to the Sign in step instead of a toast.
                 if let Some(add) = self.acp_add.as_mut() {
                     add.busy.remove(&agent_id);
                     add.added.push(agent_id);
+                    add.signing_in = Some(agent.id.clone());
                 }
-                self.toast(
-                    "Provider instance added",
-                    Some(format!("ACP agent '{}' was added.", agent.label)),
-                    false,
-                    ochre_engine::source_control::Cta::None,
-                );
+                self.ochre.discover_auth(&agent.id, true);
+                self.refresh_auth(&ochre_engine::acp_auth::Target::Agent(agent.id).key());
             }
             Err(e) => {
                 if let Some(add) = self.acp_add.as_mut() {

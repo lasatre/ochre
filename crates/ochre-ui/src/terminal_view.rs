@@ -440,7 +440,7 @@ fn resize_terminal_drawer(state: &mut AppState, drag: &mut Drag) {
     }
 }
 
-fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) -> El {
+pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) -> El {
     let Some(screen) = state.terminal_panes.screens.get(terminal_id) else {
         // Holds the pane's focus key until the shell draws, so a new terminal has focus (and its
         // shortcuts) at once.

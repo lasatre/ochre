@@ -497,7 +497,7 @@ pub async fn probe_acp_models(
     extra_args: &[String],
     env: &[(String, String)],
     cwd: &Path,
-) -> Option<crate::models::AcpCatalog> {
+) -> Result<crate::models::AcpCatalog, Option<(i64, String)>> {
     use tokio::io::AsyncBufReadExt;
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args(&profile.args)
@@ -551,12 +551,24 @@ pub async fn probe_acp_models(
         if let Some(meta) = &profile.session_meta {
             new["params"]["_meta"] = meta.clone();
         }
-        let result = ask(new).await?["result"].clone();
-        result
-            .is_object()
-            .then(|| crate::models::acp_catalog(&result))
+        let answer = ask(new).await?;
+        if let Some(e) = answer.get("error").filter(|e| !e.is_null()) {
+            return Some(Err((
+                e["code"].as_i64().unwrap_or(0),
+                e["message"].as_str().unwrap_or_default().to_owned(),
+            )));
+        }
+        let result = answer["result"].clone();
+        if !result.is_object() {
+            return None;
+        }
+        Some(Ok(crate::models::acp_catalog(&result)))
     };
-    tokio::time::timeout(TIMEOUT, run).await.ok().flatten()
+    match tokio::time::timeout(TIMEOUT, run).await {
+        Ok(Some(Ok(c))) => Ok(c),
+        Ok(Some(Err(e))) => Err(Some(e)),
+        _ => Err(None),
+    }
 }
 
 #[cfg(test)]

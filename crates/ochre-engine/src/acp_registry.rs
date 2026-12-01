@@ -365,6 +365,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&sha2::Sha256::digest(bytes))
+}
+
 /// Windows' own bsdtar reads zip as well as tar archives; Git's GNU tar on PATH does not.
 fn tar() -> PathBuf {
     #[cfg(windows)]

@@ -2550,3 +2550,88 @@ async fn registry_agents_install_checked_and_run_as_instances() {
     ochre.remove_acp_agent("fake-agent").await.unwrap();
     assert!(!home.path().join("tools").join("fake-agent").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_sign_in_through_a_browser_link_or_a_login_terminal() {
+    use ochre_engine::acp_auth::{Interaction, Phase, Target};
+    let home = tempfile::tempdir().unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let marker = home.path().join("signed-in");
+    let mut agent = ochre
+        .add_local_acp_agent(
+            "Fake",
+            env!("CARGO_BIN_EXE_ochre-fake-acp"),
+            vec!["acp".into()],
+        )
+        .unwrap();
+    agent.env.insert(
+        "OCHRE_FAKE_ACP_SIGNED_IN".into(),
+        marker.display().to_string(),
+    );
+    ochre.update_acp_agent(agent.clone()).unwrap();
+    let target = Target::Agent(agent.id.clone());
+    let wait_for = |what: &'static str, ok: &dyn Fn(&ochre_engine::acp_auth::AuthState) -> bool| {
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            let s = ochre.auth_state(&target);
+            if ok(&s) {
+                return s;
+            }
+            assert!(std::time::Instant::now() < deadline, "{what}: {s:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    ochre.discover_auth(&agent.id, false);
+    let s = wait_for("methods", &|s| {
+        s.methods.as_ref().is_some_and(|m| !m.is_empty())
+    });
+    let ids: Vec<_> = s.methods.unwrap().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["browser", "terminal"]);
+    assert!(!s.signed_in);
+
+    // The agent hands over a link; opening it signs in, and a session proves it.
+    ochre
+        .start_sign_in(target.clone(), Some("browser".into()))
+        .unwrap();
+    let s = wait_for("link", &|s| {
+        matches!(s.interaction, Interaction::Browser { .. })
+    });
+    assert!(
+        matches!(&s.interaction, Interaction::Browser { url, .. } if url == "https://example.com/fake-sign-in")
+    );
+    ochre.answer_sign_in_link(&target, true);
+    let s = wait_for("signed in", &|s| s.phase == Phase::Succeeded);
+    assert!(s.signed_in && s.can_logout && marker.exists());
+
+    ochre.sign_out(&target).await.unwrap();
+    assert!(!marker.exists() && !ochre.auth_state(&target).signed_in);
+
+    // The login command runs in a terminal; its exit with 0 and a session finish the sign-in.
+    ochre
+        .start_sign_in(target.clone(), Some("terminal".into()))
+        .unwrap();
+    let s = wait_for("terminal done", &|s| {
+        matches!(s.phase, Phase::Succeeded | Phase::Failed)
+    });
+    assert_eq!(s.phase, Phase::Succeeded, "{:?}", s.message);
+    assert!(marker.exists() && ochre.auth_confirmed(&target));
+
+    // A changed launch forgets the confirmation.
+    let mut changed = agent.clone();
+    changed.args.push("--verbose".into());
+    changed.env.insert(
+        "OCHRE_FAKE_ACP_SIGNED_IN".into(),
+        marker.display().to_string(),
+    );
+    ochre.update_acp_agent(changed).unwrap();
+    assert!(!ochre.auth_confirmed(&target));
+}

@@ -406,6 +406,11 @@ pub(crate) struct AppState {
     pub(crate) acp_edits: BTreeMap<String, [TextEdit; 4]>,
     /// Each added agent's (ready, version, why not), checked with the providers.
     pub(crate) acp_status: BTreeMap<String, (bool, Option<String>, Option<String>)>,
+    /// Each provider's sign-in, by target key; the method picked on its Account row; a sign-out
+    /// waiting for its yes.
+    pub(crate) auth_states: std::collections::HashMap<String, ochre_engine::acp_auth::AuthState>,
+    pub(crate) auth_method_picks: std::collections::HashMap<String, String>,
+    pub(crate) auth_sign_out_confirm: Option<String>,
     /// Scheduled tasks: the New/Edit dialog, the deliveries dialog (task, delivery opened) and
     /// a delete or rotate waiting for its yes (what, task).
     pub(crate) schedule_editor: Option<crate::schedules_ui::ScheduleEditor>,
@@ -589,6 +594,9 @@ impl AppState {
             acp_add: None,
             acp_edits,
             acp_status: BTreeMap::new(),
+            auth_states: Default::default(),
+            auth_method_picks: Default::default(),
+            auth_sign_out_confirm: None,
             schedule_editor: None,
             schedule_deliveries: None,
             schedule_confirm: None,
@@ -725,6 +733,10 @@ impl AppState {
                 }
                 Incoming::AcpAdded { agent_id, result } => {
                     self.acp_added(agent_id, result);
+                    changed = true;
+                }
+                Incoming::Update(Update::AcpAuth(key)) => {
+                    self.refresh_auth(&key);
                     changed = true;
                 }
                 Incoming::AcpRemoved => {
@@ -2474,6 +2486,7 @@ impl AppState {
 
     pub(crate) fn open_settings(&mut self) {
         self.settings_open = true;
+        self.refresh_all_auth();
         self.refresh_endpoint();
         self.check_providers(false);
     }

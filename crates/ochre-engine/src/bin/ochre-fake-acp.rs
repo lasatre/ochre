@@ -3,7 +3,11 @@
 //! and a turn that echoes the message with the session's settings, e.g.
 //! `echo: hi [model=big effort=high mode=auto args=acp]`.
 //!
-//! `OCHRE_FAKE_ACP_AUTH` names the auth method it advertises (none by default).
+//! `OCHRE_FAKE_ACP_AUTH` names the auth method it advertises (none by default). With
+//! `OCHRE_FAKE_ACP_SIGNED_IN` (a file path) it requires a sign-in: `session/new` is refused until
+//! the file exists. It then advertises an agent method `browser` (which asks the client to open a
+//! link, then signs in), a terminal method `terminal` (`<agent> login` signs in and exits 0), and
+//! `logout` (which removes the file).
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -16,6 +20,22 @@ fn send(v: &Value) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let marker = std::env::var_os("OCHRE_FAKE_ACP_SIGNED_IN").map(std::path::PathBuf::from);
+    if args.iter().any(|a| a == "login") {
+        println!("Signing in to the fake agent...");
+        if std::env::var_os("OCHRE_FAKE_ACP_LOGIN_WAIT").is_some() {
+            println!("Press Enter to finish signing in.");
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+        }
+        if let Some(m) = &marker {
+            let _ = std::fs::write(m, "yes");
+        }
+        println!("Signed in.");
+        return;
+    }
+    let signed_in = || marker.as_ref().is_none_or(|m| m.exists());
+    let mut pending_auth: Option<Value> = None;
     let mut model = "small".to_owned();
     let mut effort = "low".to_owned();
     let mut mode = "ask".to_owned();
@@ -40,11 +60,38 @@ fn main() {
         let id = v["id"].clone();
         let p = &v["params"];
         match v["method"].as_str().unwrap_or_default() {
-            "initialize" => send(&json!({ "jsonrpc": "2.0", "id": id, "result": {
-                "protocolVersion": 1,
-                "agentCapabilities": { "loadSession": false },
-                "authMethods": auth.iter().map(|a| json!({ "id": a, "name": a })).collect::<Vec<_>>(),
-            } })),
+            "initialize" => {
+                let mut methods: Vec<Value> =
+                    auth.iter().map(|a| json!({ "id": a, "name": a })).collect();
+                if marker.is_some() {
+                    methods.push(json!({ "id": "browser", "name": "Sign in with the browser" }));
+                    methods.push(json!({ "id": "terminal", "name": "Sign in in a terminal", "type": "terminal", "args": ["login"] }));
+                }
+                send(&json!({ "jsonrpc": "2.0", "id": id, "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": false, "auth": { "logout": {} } },
+                    "authMethods": methods,
+                } }));
+            }
+            "authenticate" if p["methodId"] == "browser" => {
+                // Ask the client to open a link; signed in once it answers.
+                pending_auth = Some(id.clone());
+                send(
+                    &json!({ "jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": {
+                    "mode": "url", "url": "https://example.com/fake-sign-in", "elicitationId": "el1",
+                    "message": "Open the link to sign in."
+                } }),
+                );
+            }
+            "logout" => {
+                if let Some(m) = &marker {
+                    let _ = std::fs::remove_file(m);
+                }
+                send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+            }
+            "session/new" if !signed_in() => send(
+                &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Authentication required" } }),
+            ),
             "authenticate" => {
                 authed = p["methodId"].as_str().unwrap_or_default().to_owned();
                 send(&json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
@@ -92,6 +139,16 @@ fn main() {
                 );
             }
             "session/cancel" => {}
+            "" if v["id"] == "e1" => {
+                if v["result"]["action"] == "accept"
+                    && let Some(m) = &marker
+                {
+                    let _ = std::fs::write(m, "yes");
+                }
+                if let Some(auth_id) = pending_auth.take() {
+                    send(&json!({ "jsonrpc": "2.0", "id": auth_id, "result": {} }));
+                }
+            }
             _ if !id.is_null() => send(
                 &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "method not found" } }),
             ),
