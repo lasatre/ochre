@@ -194,6 +194,15 @@ impl Fake {
             });
             self.text(&shown.to_string());
             self.result(None);
+        } else if let Some(task) = prompt.trim().strip_prefix("delegate:") {
+            // Starts a delegated task through Ochre's tool and reports the call as Claude would.
+            let input = json!({ "task": task });
+            let out = call_ochre("delegate_task", input.clone())
+                .map(|v| v.to_string())
+                .unwrap_or_else(|e| format!("no answer: {e}"));
+            self.tool_round("mcp__ochre__delegate_task", input, &out, false);
+            self.text("delegated it");
+            self.result(None);
         } else if prompt.trim() == "ask-secret" {
             // Calls Ochre's own `request_secret` as a real agent would, then says the answer.
             let answer = ask_secret().unwrap_or_else(|e| format!("no answer: {e}"));
@@ -272,6 +281,15 @@ fn acp() {
 
 /// One `request_secret` call on the `ochre` server from `--mcp-config`, over plain HTTP/1.0.
 fn ask_secret() -> Result<String, String> {
+    call_ochre(
+        "request_secret",
+        json!({ "label": "GitHub token", "reason": "To publish the repository.", "url": "https://github.com/settings/tokens" }),
+    )
+    .map(|v| v.to_string())
+}
+
+/// One tool call on the `ochre` server from `--mcp-config`, over plain HTTP/1.0.
+fn call_ochre(name: &str, arguments: Value) -> Result<Value, String> {
     use std::io::{Read, Write};
     let config: Value = serde_json::from_str(&arg("--mcp-config").ok_or("no --mcp-config")?)
         .map_err(|e| e.to_string())?;
@@ -287,8 +305,8 @@ fn ask_secret() -> Result<String, String> {
         .unwrap_or_default()
         .to_owned();
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "request_secret",
-        "arguments": { "label": "GitHub token", "reason": "To publish the repository.", "url": "https://github.com/settings/tokens" }
+        "name": name,
+        "arguments": arguments
     }})
     .to_string();
     let mut stream = std::net::TcpStream::connect(&addr).map_err(|e| e.to_string())?;
@@ -302,7 +320,7 @@ fn ask_secret() -> Result<String, String> {
     stream.read_to_string(&mut raw).map_err(|e| e.to_string())?;
     let reply: Value = serde_json::from_str(raw.split_once("\r\n\r\n").map_or("", |(_, b)| b))
         .map_err(|e| e.to_string())?;
-    Ok(reply["result"]["structuredContent"].to_string())
+    Ok(reply["result"]["structuredContent"].clone())
 }
 
 fn main() {

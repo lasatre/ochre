@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ochre_core::{
     Item, ItemId, ItemKind, Millis, Project, Request, RequestDecision, RequestKind, ThreadActivity,
-    TurnId,
+    ThreadId, TurnId,
 };
 use ochre_engine::{ThreadSummary, ThreadView};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
@@ -543,6 +543,8 @@ enum TimelineRow {
         turn_id: TurnId,
         failed: Option<String>,
     },
+    /// A subagent's thread opens with the thread it belongs to (T3's "Subagent of" divider).
+    ParentLink(ThreadId),
 }
 
 impl TimelineRow {
@@ -554,6 +556,7 @@ impl TimelineRow {
             Self::Group { items, .. } => format!("group-{}", items[0].id),
             Self::Diff(turn_id) => format!("diff-{turn_id}"),
             Self::Outcome { turn_id, .. } => format!("outcome-{turn_id}"),
+            Self::ParentLink(parent) => format!("parent-{parent}"),
         }
     }
 
@@ -593,6 +596,7 @@ impl TimelineRow {
                         .shrink()
                         .min_w(0.0),
                 ),
+            Self::ParentLink(parent) => render_parent_link(parent, state, kit),
             Self::Outcome { failed: None, .. } => text("Stopped")
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
@@ -697,6 +701,12 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     }
 
     let mode = state.settings.tool_calls;
+    let parent = thread
+        .summary
+        .thread
+        .delegated_from
+        .as_ref()
+        .map(|d| d.parent_thread_id.clone());
     let mut by_turn: BTreeMap<TurnId, Vec<TimelineEntry>> = BTreeMap::new();
     let mut streaming = Vec::new();
     for entry in entries.into_values() {
@@ -710,6 +720,9 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     }
     let now = now_millis();
     let mut rows = Vec::new();
+    if let Some(parent) = parent {
+        rows.push(TimelineRow::ParentLink(parent));
+    }
     // Queued messages show above the composer (T3's queue), not in the timeline.
     for turn in thread.turns.iter().filter(|t| !t.waiting) {
         let mut entries = by_turn.remove(&turn.id).unwrap_or_default();
@@ -771,7 +784,8 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                             | ItemKind::Compaction { .. }
                             | ItemKind::NewSession
                             | ItemKind::SecretRequest { .. }
-                    ) || position == answer
+                    ) || is_subagent(&item)
+                        || position == answer
                     {
                         continue;
                     }
@@ -810,10 +824,11 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
         } else {
             rows.extend(inner_rows);
         }
-        // Secret cards stay in view, never folded into the work log, before the reply.
+        // Subagent rows and secret cards stay in view, never folded into the work log, before
+        // the reply (T3's lifecycle rows).
         for card in items
             .iter()
-            .filter(|i| matches!(i.kind, ItemKind::SecretRequest { .. }))
+            .filter(|i| matches!(i.kind, ItemKind::SecretRequest { .. }) || is_subagent(i))
         {
             rows.push(TimelineRow::Item(card.clone()));
         }
@@ -980,7 +995,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             let marks = crate::find::markdown_highlights(state, &item.id, source, kit);
             assistant_markdown(&item.id, source, false, marks, kit)
         }
-        ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, kit),
+        ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, state, kit),
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => {
             render_work_entry(item, false, expanded.contains(&item.id.to_string()), kit)
         }
@@ -1321,10 +1336,180 @@ fn is_subagent(item: &Item) -> bool {
         &item.kind,
         ItemKind::ToolCall { name, .. }
             if matches!(name.as_str(), "Agent" | "agent" | "delegate_task" | "spawn_agent" | "Task")
+                || name.ends_with("__delegate_task")
     )
 }
 
-fn render_subagent(item: &Item, kit: &Kit) -> El {
+/// "Subagent of {parent}" with a way back to it.
+fn render_parent_link(parent: &ThreadId, state: &AppState, kit: &Kit) -> El {
+    let title = state
+        .ochre
+        .read(|s| s.threads.get(parent).map(|t| t.title.clone()))
+        .unwrap_or_else(|| "Parent thread".into());
+    let open = parent.clone();
+    row()
+        .w_full()
+        .gap(8.0)
+        .py(4.0)
+        .center_y()
+        .child(el().h(1.0).grow(1.0).fill(kit.c.border_base))
+        .child(
+            text("Subagent of")
+                .font(kit.ty.small)
+                .color(kit.c.text_faint),
+        )
+        .child(
+            row()
+                .key("open-parent-thread")
+                .role("button")
+                .label("Open parent thread")
+                .help("Open parent thread")
+                .focusable(true)
+                .gap(4.0)
+                .center_y()
+                .px(6.0)
+                .radius(kit.radius.sm)
+                .hover(kit.c.text_base.alpha(0.06))
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.select_thread(open.clone(), tx)
+                })
+                .child(glyph(&icons::SUBAGENT, 12.0, kit.c.icon_muted))
+                .child(text(title).font(kit.ty.small_medium).color(kit.c.text_base)),
+        )
+        .child(el().h(1.0).grow(1.0).fill(kit.c.border_base))
+}
+
+/// The child thread a `delegate_task` call started, from its result.
+fn delegated_child(item: &Item) -> Option<ThreadId> {
+    let ItemKind::ToolCall { name, output, .. } = &item.kind else {
+        return None;
+    };
+    if !(name == "delegate_task" || name.ends_with("__delegate_task")) {
+        return None;
+    }
+    let output = output.as_deref()?;
+    // A tool result may wrap the JSON in content blocks; read the first object that names one.
+    let start = output.find('{')?;
+    let value: serde_json::Value = serde_json::Deserializer::from_str(&output[start..])
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
+    value["task_id"].as_str().map(ThreadId::from)
+}
+
+/// T3's subagent row labels, and whether the child still works.
+fn subagent_status(state: &AppState, child: &ThreadId) -> (&'static str, bool) {
+    state.ochre.read(|s| {
+        let waiting = s.pending_requests(Some(child)).next().is_some();
+        match (
+            s.open_turn(child),
+            s.turns_of(child).last().map(|t| &t.status),
+        ) {
+            (Some(t), _) if t.status == ochre_core::TurnStatus::Queued => ("Queued", true),
+            (Some(_), _) if waiting => ("Waiting", true),
+            (Some(_), _) => ("Running", true),
+            (None, Some(ochre_core::TurnStatus::Completed)) => ("Completed", false),
+            (None, Some(ochre_core::TurnStatus::Failed { .. })) => ("Failed", false),
+            (None, Some(_)) => ("Stopped", false),
+            (None, None) => ("Queued", true),
+        }
+    })
+}
+
+fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) -> El {
+    let (title, detail) = state
+        .ochre
+        .read(|s| {
+            let t = s.threads.get(child)?;
+            let last = s
+                .items
+                .values()
+                .filter(|i| &i.thread_id == child)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::AssistantText { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .next_back();
+            Some((t.title.clone(), last))
+        })
+        .unwrap_or_else(|| ("Subagent".into(), None));
+    let title = title
+        .strip_prefix("Subagent:")
+        .map(str::trim)
+        .unwrap_or(&title)
+        .to_owned();
+    let (status, live) = subagent_status(state, child);
+    let detail = detail
+        .map(|d| {
+            d.replace(['`', '*'], "")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|d| !d.is_empty());
+    let open = child.clone();
+    let dot = if live {
+        kit.c.info.icon
+    } else if status == "Completed" {
+        kit.c.success.icon
+    } else if status == "Failed" {
+        kit.c.danger.icon
+    } else {
+        kit.c.icon_faint
+    };
+    row()
+        .key(item.id.to_string())
+        .role("button")
+        .label(format!("Open {title}"))
+        .help(status)
+        .focusable(true)
+        .w_full()
+        .px(4.0)
+        .py(5.0)
+        .gap(10.0)
+        .center_y()
+        .radius(kit.radius.sm)
+        .hover(kit.c.text_base.alpha(0.04))
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| state.select_thread(open.clone(), tx))
+        .child(
+            row()
+                .gap(2.0)
+                .center_y()
+                .child(glyph(&icons::SUBAGENT, 18.0, kit.c.icon_muted))
+                .child(el().w(6.0).h(6.0).radius(3.0).fill(dot)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(
+                    text(title)
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(detail.clone().unwrap_or_else(|| status.to_owned()))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .truncate(),
+                ),
+        )
+        .children(
+            detail
+                .is_some()
+                .then(|| text(status).font(kit.ty.small).color(kit.c.text_faint)),
+        )
+        .child(text("\u{203a}").font(kit.ty.small).color(kit.c.text_faint))
+}
+
+/// A subagent row: Claude's own, or a delegated task, which opens its child thread with the
+/// child's live status (T3's `SubagentTimelineLink`).
+fn render_subagent(item: &Item, state: &AppState, kit: &Kit) -> El {
+    if let Some(child) = delegated_child(item) {
+        return render_delegated(item, &child, state, kit);
+    }
     let ItemKind::ToolCall {
         name,
         input,
@@ -1794,6 +1979,37 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                     render_approval(request, state.expanded.contains(&key), kit)
                 }
             });
+        }
+        // T3's child approvals: a delegated task's tool approvals, answered from its parent.
+        let me = &thread.summary.thread.id;
+        let children: Vec<(String, Request)> = state.ochre.read(|s| {
+            s.pending_requests(None)
+                .filter(|r| matches!(r.kind, RequestKind::ToolApproval { .. }))
+                .filter_map(|r| {
+                    let t = s.threads.get(&r.thread_id)?;
+                    (t.delegated_from.as_ref()?.parent_thread_id == *me)
+                        .then(|| (t.title.clone(), r.clone()))
+                })
+                .collect()
+        });
+        for (title, request) in children {
+            let key = format!("approval-details-{}", request.id);
+            panel = panel.child(
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .child(
+                        text(format!("Approval needed from {title}"))
+                            .font(kit.ty.small_medium)
+                            .color(kit.c.text_base)
+                            .px(4.0),
+                    )
+                    .child(render_approval(
+                        &request,
+                        state.expanded.contains(&key),
+                        kit,
+                    )),
+            );
         }
     }
     if state.is_running() {

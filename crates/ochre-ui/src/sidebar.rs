@@ -138,6 +138,45 @@ const ROW_INSET: f32 = 10.0;
 
 /// The threads as the sidebar lists them, top to bottom: pinned, active and working, then the
 /// Snoozed and Settled sections when open (T3's thread.previous / next and Ctrl+1..9).
+/// A thread the lists show: delegated tasks' children live under their parent (T3's
+/// `isListedThreadLineage`).
+pub(crate) fn listed(summary: &ThreadSummary) -> bool {
+    summary.thread.delegated_from.is_none()
+}
+
+/// The thread a subagent belongs to, through any depth; a listed thread is its own.
+pub(crate) fn listed_ancestor(state: &AppState, mut id: ThreadId) -> ThreadId {
+    for _ in 0..16 {
+        let parent = state
+            .threads
+            .iter()
+            .chain(&state.archived)
+            .find(|s| s.thread.id == id)
+            .and_then(|s| s.thread.delegated_from.as_ref())
+            .map(|d| d.parent_thread_id.clone());
+        match parent {
+            Some(p) => id = p,
+            None => break,
+        }
+    }
+    id
+}
+
+/// How many of a thread's delegated tasks are working now.
+pub(crate) fn running_subagents(state: &AppState, parent: &ThreadId) -> usize {
+    state
+        .threads
+        .iter()
+        .filter(|s| {
+            s.thread
+                .delegated_from
+                .as_ref()
+                .is_some_and(|d| &d.parent_thread_id == parent)
+                && s.activity != ThreadActivity::Idle
+        })
+        .count()
+}
+
 pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
     use crate::shelf::Place;
     let now = now_millis();
@@ -150,6 +189,7 @@ pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
     let mut shelves: [Vec<&ThreadSummary>; 5] = Default::default();
     for summary in state.threads.iter().filter(|s| {
         scope.is_none_or(|scope| &s.thread.project_id == scope)
+            && listed(s)
             && state.projects.iter().any(|p| p.id == s.thread.project_id)
     }) {
         let index = match crate::shelf::place(summary, now) {
@@ -199,8 +239,9 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             .iter()
             .any(|p| &p.id == *id && p.archived_at.is_none())
     });
-    let in_scope =
-        |summary: &ThreadSummary| scope.is_none_or(|scope| &summary.thread.project_id == scope);
+    let in_scope = |summary: &ThreadSummary| {
+        scope.is_none_or(|scope| &summary.thread.project_id == scope) && listed(summary)
+    };
     let mut visible = Vec::new();
     for summary in state.threads.iter().filter(|s| in_scope(s)) {
         let Some(project) = state
@@ -349,7 +390,8 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let shifts = drag_shifts(state, &rows, drop);
     let rows = Rc::new(rows);
     let key_rows = rows.clone();
-    let selected = state.selected.clone();
+    // An open subagent highlights the thread it belongs to (T3's listed ancestor).
+    let selected = state.selected.clone().map(|id| listed_ancestor(state, id));
     let expanded = state.expanded.clone();
     let row_look = look.clone();
     let list = col().w_full().growth(GrowthSpec::default()).virtual_rows(
@@ -1045,6 +1087,29 @@ fn thread_row(
                 slot = slot.child(glyph(&icons::CLOCK, 12.0, status_color))
             }
             ThreadActivity::Idle => {}
+        }
+        // T3's running-subagents badge.
+        let running = running_subagents(state, &thread_id);
+        if running > 0 {
+            let said = if running == 1 {
+                "1 subagent running".to_owned()
+            } else {
+                format!("{running} subagents running")
+            };
+            slot = slot.child(
+                row()
+                    .gap(2.0)
+                    .center_y()
+                    .role("img")
+                    .label(said.clone())
+                    .help(said)
+                    .child(glyph(&icons::SUBAGENT, 12.0, look.secondary_label))
+                    .child(
+                        text(running.to_string())
+                            .font(kit.ty.small)
+                            .color(look.secondary_label),
+                    ),
+            );
         }
         if summary.thread.shelf.pin.is_some() && !thread.slim {
             slot = slot.child(
