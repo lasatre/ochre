@@ -35,7 +35,9 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         })
         .children((!state.sidebar_hidden).then(|| crate::sidebar::sidebar(state, &look)));
     let mut overlays = Vec::new();
-    root = if state.settings_open {
+    root = if state.usage_page.open {
+        root.child(crate::usage_page::page(state, &kit, &mut overlays))
+    } else if state.settings_open {
         root.child(crate::settings_view::settings_page(
             state,
             &kit,
@@ -44,7 +46,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         root.child(main_area(state, &kit))
     };
-    if !state.settings_open {
+    if !state.settings_open && !state.usage_page.open {
         if state.right_panel_open() {
             root = root.child(crate::files::right_panel(state, &kit, &mut overlays));
         } else if state.surfaces_open {
@@ -2174,6 +2176,9 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
                 ),
         );
+    }
+    if let Some(panel_el) = crate::usage_page::composer_limits(state, kit) {
+        panel = panel.child(panel_el);
     }
     if let Some(thread) = &state.thread
         && !state.is_running()

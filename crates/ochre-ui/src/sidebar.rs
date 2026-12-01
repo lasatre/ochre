@@ -648,6 +648,12 @@ fn footer(state: &AppState, look: &Look) -> El {
             )
             .key("open-settings"),
         )
+        .child(
+            side_button(&icons::CHART, "Usage", 32.0, 16.0, side, |state, _| {
+                state.toggle_usage()
+            })
+            .key("open-usage"),
+        )
         .children(crate::shelf::notice(state, look))
 }
 

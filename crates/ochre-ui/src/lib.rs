@@ -37,6 +37,7 @@ mod terminals;
 mod theme;
 mod tools_ui;
 mod usage;
+mod usage_page;
 mod view;
 mod work_log;
 

@@ -78,6 +78,28 @@ pub struct Settings {
     /// T3's per-agent `usageAccess`: `allowed` or `denied`, by usage provider; unset is unasked.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub usage_access: BTreeMap<String, String>,
+    /// The Usage page's metric, period and hidden providers (T3's local page preferences).
+    pub usage_page: UsagePagePrefs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsagePagePrefs {
+    /// `cost`, `tokens` or `limits`.
+    pub metric: String,
+    /// 1 (the past 24 hours), 7, 30 or 90.
+    pub window_days: u32,
+    pub hidden_providers: Vec<crate::usage::Provider>,
+}
+
+impl Default for UsagePagePrefs {
+    fn default() -> Self {
+        Self {
+            metric: "limits".into(),
+            window_days: 30,
+            hidden_providers: vec![],
+        }
+    }
 }
 
 fn retention_default() -> Option<u32> {
@@ -559,6 +581,7 @@ impl Default for Settings {
             usage_model_aliases: BTreeMap::new(),
             usage_model_filter: None,
             usage_access: BTreeMap::new(),
+            usage_page: UsagePagePrefs::default(),
         }
     }
 }

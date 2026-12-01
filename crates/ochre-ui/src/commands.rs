@@ -89,6 +89,7 @@ fn describe(command: &str) -> &'static str {
         "security-review" => "Review pending changes for security issues",
         "todos" => "List the current todo items",
         "autocompact" => "Set when the conversation compacts itself",
+        "usage-limits" => "Show this provider's usage limits",
         _ => "Run provider command",
     }
 }

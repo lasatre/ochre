@@ -44,6 +44,13 @@ pub(crate) enum Incoming {
         result: Result<ochre_engine::settings::AcpAgent, String>,
     },
     AcpRemoved,
+    /// `/usage-limits` read the limits it shows.
+    ComposerLimits,
+    /// A usage summary answered (the `seq` of its request).
+    Usage {
+        seq: u64,
+        result: Result<ochre_engine::usage::Summary, String>,
+    },
     /// An agent's sessions were listed (after an import or delete, with its toast).
     AcpSessions {
         agent_id: String,
@@ -423,6 +430,14 @@ pub(crate) struct AppState {
     pub(crate) antigravity_remove_confirm: bool,
     /// The code a Google code sign-in waits for.
     pub(crate) auth_code_edit: TextEdit,
+    /// T3's Usage page.
+    pub(crate) usage_page: crate::usage_page::UsagePage,
+    /// `/usage-limits`'s panel: the provider and its limits when asked.
+    pub(crate) composer_limits: Option<(
+        ochre_engine::usage::Provider,
+        i64,
+        ochre_engine::usage::limits::Limits,
+    )>,
     /// Each added agent's Native sessions row and custom model field.
     pub(crate) acp_sessions: std::collections::HashMap<String, crate::acp_ui::SessionsView>,
     pub(crate) acp_custom_model_edits: std::collections::HashMap<String, TextEdit>,
@@ -616,6 +631,8 @@ impl AppState {
             antigravity_edits: Default::default(),
             antigravity_remove_confirm: false,
             auth_code_edit: TextEdit::default(),
+            usage_page: Default::default(),
+            composer_limits: None,
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
             schedule_editor: None,
@@ -774,6 +791,14 @@ impl AppState {
                     toast,
                 } => {
                     self.acp_sessions_listed(agent_id, result, toast);
+                    changed = true;
+                }
+                Incoming::ComposerLimits => {
+                    self.composer_limits_read();
+                    changed = true;
+                }
+                Incoming::Usage { seq, result } => {
+                    self.usage_loaded(seq, result);
                     changed = true;
                 }
                 Incoming::AcpRemoved => {
@@ -1784,14 +1809,19 @@ impl AppState {
         let at_start = text[..range.start].trim().is_empty();
         let alone = text[range.end..].trim().is_empty() && at_start && self.pending.is_empty();
         let has_messages = self.thread.as_ref().is_some_and(|t| !t.items.is_empty());
-        let entries = crate::commands::entries(
-            &token,
-            at_start,
-            alone,
-            has_messages,
-            &catalog.commands,
-            &skills,
-        );
+        // T3 offers `/usage-limits` for a provider whose limits it has.
+        let mut commands = catalog.commands.clone();
+        if self.composer_usage_provider().is_some_and(|p| {
+            self.ochre
+                .usage_limits()
+                .get(&p)
+                .is_some_and(|l| !l.windows.is_empty())
+        }) && !commands.iter().any(|c| c == "usage-limits")
+        {
+            commands.push("usage-limits".into());
+        }
+        let entries =
+            crate::commands::entries(&token, at_start, alone, has_messages, &commands, &skills);
         Some((range, entries))
     }
 
@@ -2072,6 +2102,13 @@ impl AppState {
         }
         let typed = crate::commands::serialize(&self.composer);
         if (typed.trim().is_empty() && self.pending.is_empty()) || self.launching {
+            return;
+        }
+        // T3's `/usage-limits`: a snapshot of the provider's limits, nothing sent.
+        if typed.trim().eq_ignore_ascii_case("/usage-limits") && self.pending.is_empty() {
+            self.composer.replace_text("");
+            self.composer_changed();
+            self.open_composer_limits();
             return;
         }
         let prompt = crate::attachments::message_with(&typed, &self.pending);
@@ -2522,6 +2559,7 @@ impl AppState {
     // ---- Settings (ADR-007: a UI capability, saved on change as T3's settings route does). ----
 
     pub(crate) fn open_settings(&mut self) {
+        self.close_usage();
         self.settings_open = true;
         self.refresh_all_auth();
         self.refresh_antigravity();
@@ -3345,6 +3383,7 @@ impl AppState {
                 self.toggle_project_search(tx);
             }
             PaletteAction::ToggleSettings => self.toggle_settings(),
+            PaletteAction::OpenUsage => self.open_usage(),
             PaletteAction::ArchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
                     self.archive_thread(thread_id);
@@ -3374,6 +3413,15 @@ impl AppState {
     }
 
     pub(crate) fn handle_global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        let typing = tx.focused().is_some_and(|key| {
+            key.ends_with("composer")
+                || key.ends_with("input")
+                || key.ends_with("search")
+                || key.ends_with("terminal-input")
+        });
+        if !self.palette_open && !self.picker_open && self.usage_key(event, typing) {
+            return true;
+        }
         // T3's digit keys pick the open question's options while nothing has focus.
         if tx.focused().is_none()
             && !(event.mods.ctrl || event.mods.cmd || event.mods.alt)

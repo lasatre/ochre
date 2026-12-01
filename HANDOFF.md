@@ -200,6 +200,23 @@ tools; UI `schedules_ui.rs`.
 pull request's `comments`, `review_comments` and `reviews`, from its state file. Phase 3 is done
 apart from what its rows defer.
 
+**4.2 (usage) is done.** Engine `usage/` (pure: `readers.rs` per CLI log format with the state
+each carries, `pricing.rs` LiteLLM's table parsed with tiers, speeds, bare aliases and the user's
+prices, `mod.rs` the scan cache (`usage-scan-cache.json`: per file size, mtime, records, resume
+offset with an FNV guard and parser state; deleted logs kept for the 92-day retention), dedupe,
+aggregation and the page's merged `View`; `limits.rs` the Claude, ChatGPT, xAI and OpenCode Go
+endpoints) and `usage_service.rs` (rates fetched daily to `usage-model-rates.json`, consent in
+`Settings.usage_access`, limits every five minutes keeping the last good read); UI
+`usage_page.rs` (Ctrl+U, sidebar chart button, palette "Open usage"; `c`/`t`/`l`, Ctrl+Shift+1..4).
+Verified on real logs: Claude's logs and OpenCode's database scan in
+0.9 s (release) and 56 ms cached. Live checks:
+`live_usage_summary`, `live_claude_limits` (ignored by default). Not ported: Pi, Muse and
+Antigravity usage (Ochre has none of those providers' logs readers; Antigravity's are protobuf),
+Cursor limits, the CLIProxyAPI hub and HTTP quota sources, reset-credit redemption, Codex's
+service-tier lookup in T3's database, multi-environment merging and the environment filter (Ochre
+has one environment), provisional cached answers, account pooling across several accounts of one
+provider (Ochre reads one account each), and the chart's screen-reader table.
+
 **4.1 (more ACP agents) is done**, in four steps agreed with the user: (a) done: ACP
 sessions set the model, the agent's options and its mode (`acp.rs` `configure`, per-agent
 `acp::Profile`), and the picker reads each agent's probed catalog (`models::acp_catalog`,

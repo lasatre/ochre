@@ -29,6 +29,7 @@ pub(crate) enum PaletteAction {
     ToggleTerminal,
     ToggleDiff,
     ToggleSettings,
+    OpenUsage,
     ArchiveCurrent,
     UnarchiveCurrent,
     DeleteCurrent,
@@ -191,6 +192,15 @@ fn actions(state: &AppState) -> Vec<Row> {
             Target::Action(PaletteAction::ToggleSettings),
         )
         .keywords("preferences appearance theme providers"),
+    );
+    list.push(
+        row_of(
+            "Open usage",
+            Glyph::Icon(&icons::CHART),
+            Target::Action(PaletteAction::OpenUsage),
+        )
+        .keywords("usage use tokens cost spend limits stats analytics")
+        .shortcut("Ctrl+U"),
     );
     if let Some(project) = current_project(state) {
         list.push(
@@ -1070,7 +1080,8 @@ mod tests {
                 .any(|r| r.target == Target::Thread(ThreadId::from("t3")))
         );
         state.palette_query.replace_text("ocean");
-        assert_eq!(labels(&state), ["Suggestions"]);
+        // Themes come as suggestions ("Open usage" matches loosely too).
+        assert!(labels(&state).contains(&"Suggestions"));
         state.palette_query.replace_text("vault");
         assert!(labels(&state).contains(&"Projects"));
     }
