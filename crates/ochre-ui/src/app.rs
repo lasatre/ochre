@@ -442,6 +442,8 @@ pub(crate) struct AppState {
     /// The Typography family fields (interface, prompt, code, terminal) and the last edit.
     pub(crate) font_edits: [TextEdit; 4],
     pub(crate) font_edit_at: Option<(usize, f64)>,
+    /// A thread details block being dragged: its id and how far.
+    pub(crate) details_drag: Option<(String, f32)>,
     pub(crate) diagram_expanded: Option<String>,
     pub(crate) composer_limits: Option<(
         ochre_engine::usage::Provider,
@@ -648,6 +650,7 @@ impl AppState {
             applied_families: None,
             font_edits: Default::default(),
             font_edit_at: None,
+            details_drag: None,
             diagram_expanded: None,
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),

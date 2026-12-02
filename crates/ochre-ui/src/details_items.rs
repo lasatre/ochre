@@ -1,0 +1,319 @@
+//! What the thread details card shows, and in what order (T3's `threadDetailsItems` and
+//! `threadDetailsOrder`): a checklist in Settings and on the card's right-click, and a grip on
+//! each block to drag it elsewhere.
+
+use ochre_engine::settings::Appearance;
+use rune::{El, Phase, Tx, col, el, row, text};
+use rune_kit::Kit;
+
+use crate::app::AppState;
+use crate::icons;
+
+/// (item id, label, shown by default), in T3's menu order: the items Ochre's card has.
+pub(crate) const ITEMS: [(&str, &str, bool); 6] = [
+    ("environment", "Environment and worktree", true),
+    ("scripts", "Project scripts", true),
+    ("branch", "Branch and pull request", true),
+    ("gitActions", "Git actions", true),
+    ("usage", "Usage limits", false),
+    ("context", "Context window", false),
+];
+
+/// The card's blocks in T3's default order, with their item and group.
+const BLOCKS: [(&str, &str, &str); 6] = [
+    ("environment", "environment", "workspace"),
+    ("scripts", "scripts", "workspace"),
+    ("branch", "branch", "versionControl"),
+    ("git", "gitActions", "versionControl"),
+    ("usage", "usage", ""),
+    ("context", "context", ""),
+];
+
+/// A block's height while dragging, to place it among the others.
+const BLOCK_STEP: f32 = 36.0;
+
+pub(crate) fn visible(a: &Appearance, item: &str) -> bool {
+    a.thread_details_items
+        .get(item)
+        .copied()
+        .unwrap_or_else(|| ITEMS.iter().find(|i| i.0 == item).is_some_and(|i| i.2))
+}
+
+/// The blocks in the user's order: a saved order, with any block it never names placed after
+/// its default predecessor.
+pub(crate) fn ordered(a: &Appearance) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = a
+        .thread_details_order
+        .iter()
+        .filter_map(|id| BLOCKS.iter().find(|b| b.0 == id).map(|b| b.0))
+        .collect();
+    for (i, b) in BLOCKS.iter().enumerate() {
+        if out.contains(&b.0) {
+            continue;
+        }
+        let at = (0..i)
+            .rev()
+            .find_map(|j| out.iter().position(|o| *o == BLOCKS[j].0))
+            .map_or(0, |p| p + 1);
+        out.insert(at, b.0);
+    }
+    out
+}
+
+fn group_of(block: &str) -> &'static str {
+    BLOCKS.iter().find(|b| b.0 == block).map_or("", |b| b.2)
+}
+
+fn item_of(block: &str) -> &'static str {
+    BLOCKS.iter().find(|b| b.0 == block).map_or("", |b| b.1)
+}
+
+fn label_of(block: &str) -> &'static str {
+    let item = item_of(block);
+    ITEMS
+        .iter()
+        .find(|i| i.0 == item)
+        .map_or(block_label(block), |i| i.1)
+}
+
+fn block_label(block: &str) -> &'static str {
+    match block {
+        "git" => "Git actions",
+        _ => "Block",
+    }
+}
+
+pub(crate) fn is_default(a: &Appearance) -> bool {
+    a.thread_details_items.is_empty() && a.thread_details_order.is_empty()
+}
+
+/// The checklist (T3's `ThreadDetailsItemsMenuItems`).
+pub(crate) fn menu(a: &Appearance) -> rune::PopupMenu {
+    let mut m = rune::PopupMenu::new()
+        .item(rune::PopupItem::new("_title", "Show in thread details").enabled(false));
+    for (id, label, _) in ITEMS {
+        m = m.item(rune::PopupItem::new(id, label).checked(visible(a, id)));
+    }
+    m.separator()
+        .item(rune::PopupItem::new("_reset", "Reset to default").enabled(!is_default(a)))
+}
+
+fn pick(state: &mut AppState, picked: Option<&str>) {
+    match picked {
+        Some("_reset") => state.set_appearance(true, |a| {
+            a.thread_details_items.clear();
+            a.thread_details_order.clear();
+        }),
+        Some(id) if ITEMS.iter().any(|i| i.0 == id) => {
+            let id = id.to_owned();
+            state.set_appearance(true, move |a| {
+                let now = !visible(a, &id);
+                let default = ITEMS.iter().find(|i| i.0 == id).is_some_and(|i| i.2);
+                // Stored sparsely: a choice equal to its default is not kept.
+                if now == default {
+                    a.thread_details_items.remove(&id);
+                } else {
+                    a.thread_details_items.insert(id, now);
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn open_menu(state: &AppState, press: rune::PointerPress, tx: &mut Tx) {
+    let menu = menu(&state.settings.appearance);
+    tx.popup_menu(menu, press, |state: &mut AppState, picked, _| {
+        pick(state, picked)
+    });
+}
+
+/// The Settings row's control: "{n} of {total} on", opening the checklist.
+pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
+    let a = &state.settings.appearance;
+    let on = ITEMS.iter().filter(|i| visible(a, i.0)).count();
+    let label = format!("{on} of {} on", ITEMS.len());
+    let menu = menu(a);
+    row()
+        .gap(8.0)
+        .center_y()
+        .children(crate::appearance_ui::reset_button(
+            !is_default(a),
+            "Reset thread details to default",
+            kit,
+            |a| {
+                a.thread_details_items.clear();
+                a.thread_details_order.clear();
+            },
+        ))
+        .child(
+            row()
+                .key("appearance-thread-details")
+                .role("button")
+                .label(format!("Thread details: {label}"))
+                .focusable(true)
+                .w(160.0)
+                .h(28.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .radius(kit.radius.md)
+                .fill(kit.c.layer_01)
+                .border(1.0, kit.c.border_strong)
+                .hover(kit.c.hover)
+                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                    tx.popup_menu(
+                        menu.clone(),
+                        "appearance-thread-details",
+                        |state: &mut AppState, picked, _| pick(state, picked),
+                    );
+                })
+                .child(text(label).font(kit.ty.ui).color(kit.c.text_base).grow(1.0))
+                .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint)),
+        )
+}
+
+/// The card's visible blocks in order, each with its grip; blocks of one group sit together and
+/// groups are set apart by a line. `None` when nothing shows.
+pub(crate) fn compose(
+    state: &AppState,
+    kit: &Kit,
+    block: impl Fn(&str) -> Option<El>,
+) -> Option<El> {
+    let a = &state.settings.appearance;
+    let shown: Vec<(&str, El)> = ordered(a)
+        .into_iter()
+        .filter(|b| visible(a, item_of(b)))
+        .filter_map(|b| block(b).map(|el| (b, el)))
+        .collect();
+    if shown.is_empty() {
+        return None;
+    }
+    let ids: Vec<&str> = shown.iter().map(|(b, _)| *b).collect();
+    // Where a dragged block would land.
+    let drop_at = state.details_drag.as_ref().and_then(|(id, dy)| {
+        let from = ids.iter().position(|b| b == id)?;
+        let to = (from as f32 + dy / BLOCK_STEP)
+            .round()
+            .clamp(0.0, ids.len() as f32 - 1.0) as usize;
+        (to != from).then_some((from, to))
+    });
+    let mut out = col().w_full();
+    let mut last_group: Option<&str> = None;
+    for (i, (b, el_)) in shown.into_iter().enumerate() {
+        let group = group_of(b);
+        if let Some(prev) = last_group
+            && (group.is_empty() || prev != group)
+        {
+            out = out.child(el().w_full().h(1.0).my(4.0).fill(kit.c.border_muted));
+        }
+        last_group = Some(group);
+        if drop_at.is_some_and(|(from, to)| to == i && to < from) {
+            out = out.child(el().w_full().h(2.0).radius(1.0).fill(kit.c.border_focus));
+        }
+        out = out.child(with_grip(b, el_, kit, ids.clone()));
+        if drop_at.is_some_and(|(from, to)| to == i && to > from) {
+            out = out.child(el().w_full().h(2.0).radius(1.0).fill(kit.c.border_focus));
+        }
+    }
+    Some(out)
+}
+
+/// A block with T3's grip in the left gutter (shown on hover), which drags it.
+fn with_grip(block: &'static str, body: El, kit: &Kit, ids: Vec<&'static str>) -> El {
+    let label = label_of(block);
+    let grip = el()
+        .key(format!("details-grip-{block}"))
+        .role("button")
+        .label(format!("Move {label}"))
+        .help(format!("Move {label}"))
+        .absolute(-6.0, 0.0)
+        .w(10.0)
+        .h(32.0)
+        .center()
+        .group_opacity(0.0, 1.0)
+        .on_drag(
+            move |state: &mut AppState, d: &mut rune::Drag, _tx: &mut Tx| match d.phase {
+                Phase::Down => state.details_drag = Some((block.to_owned(), 0.0)),
+                Phase::Move => {
+                    if let Some(drag) = state.details_drag.as_mut() {
+                        drag.1 = d.dy;
+                    }
+                }
+                Phase::Up => {
+                    let drag = state.details_drag.take();
+                    if d.cancelled() {
+                        return;
+                    }
+                    if let Some((id, dy)) = drag
+                        && let Some(from) = ids.iter().position(|b| *b == id)
+                    {
+                        let to = (from as f32 + dy / BLOCK_STEP)
+                            .round()
+                            .clamp(0.0, ids.len() as f32 - 1.0)
+                            as usize;
+                        if to != from {
+                            state.move_details_block(&ids, from, to);
+                        }
+                    }
+                }
+            },
+        )
+        .child(rune::icon(&icons::GRIP, 12.0).color(kit.c.icon_faint));
+    col().w_full().child(body).child(grip)
+}
+
+impl AppState {
+    /// Moves a shown block from one place to another; the order of every block is saved.
+    pub(crate) fn move_details_block(&mut self, shown: &[&str], from: usize, to: usize) {
+        let mut all = ordered(&self.settings.appearance);
+        let (moving, target) = (shown[from], shown[to]);
+        let Some(i) = all.iter().position(|b| *b == moving) else {
+            return;
+        };
+        all.remove(i);
+        let j = all.iter().position(|b| *b == target).unwrap_or(all.len());
+        all.insert(if to > from { j + 1 } else { j }, moving);
+        let default: Vec<&str> = BLOCKS.iter().map(|b| b.0).collect();
+        let order: Vec<String> = if all == default {
+            vec![]
+        } else {
+            all.into_iter().map(str::to_owned).collect()
+        };
+        self.set_appearance(true, move |a| a.thread_details_order = order);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn order_fills_in_and_defaults_hide() {
+        let mut a = Appearance::default();
+        assert_eq!(
+            ordered(&a),
+            [
+                "environment",
+                "scripts",
+                "branch",
+                "git",
+                "usage",
+                "context"
+            ]
+        );
+        a.thread_details_order = vec!["context".into(), "branch".into(), "bogus".into()];
+        assert_eq!(
+            ordered(&a),
+            [
+                "environment",
+                "scripts",
+                "context",
+                "branch",
+                "git",
+                "usage"
+            ]
+        );
+        assert!(!visible(&a, "usage") && visible(&a, "branch"));
+    }
+}

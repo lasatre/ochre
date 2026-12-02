@@ -331,6 +331,12 @@ pub struct Appearance {
     /// T3's Typography settings.
     #[serde(default)]
     pub typography: Typography,
+    /// T3's `threadDetailsItems`: the thread details card's items set apart from their default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thread_details_items: BTreeMap<String, bool>,
+    /// T3's `threadDetailsOrder`: the card's blocks in the user's order (empty: the default).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_details_order: Vec<String>,
 }
 
 /// Fonts and sizes (T3's `fontFamily*` / `fontSize*`, `wordWrap` and "Separate fonts"). An
@@ -400,6 +406,8 @@ impl Default for Appearance {
             panel_animation_ms: 0,
             composer_context: false,
             typography: Typography::default(),
+            thread_details_items: BTreeMap::new(),
+            thread_details_order: Vec::new(),
         }
     }
 }

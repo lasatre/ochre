@@ -637,8 +637,18 @@ fn started_strip(state: &AppState, thread: &ochre_engine::ThreadView, kit: &Kit)
     )
 }
 
-/// The thread details card's Workspace and Version Control rows for a started thread.
-pub(crate) fn details_rows(state: &AppState, kit: &Kit, actions: Option<El>) -> Option<El> {
+/// The thread details card's Environment and worktree block.
+pub(crate) fn details_workspace(state: &AppState, kit: &Kit) -> Option<El> {
+    details_part(state, kit, true)
+}
+
+/// The thread details card's Branch and pull request block.
+pub(crate) fn details_branch(state: &AppState, kit: &Kit) -> Option<El> {
+    details_part(state, kit, false)
+}
+
+/// One of the card's git blocks for a started thread: the workspace, or the branch.
+fn details_part(state: &AppState, kit: &Kit, workspace_part: bool) -> Option<El> {
     let thread = &state.thread.as_ref()?.summary.thread;
     if !state.is_git_folder() {
         return None;
@@ -671,64 +681,60 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit, actions: Option<El>) -> 
         .branch_picker
         .as_ref()
         .is_some_and(|p| p.anchor == Anchor::Card);
-    Some(
-        col()
-            .w_full()
-            .child(
-                card_row("details-workspace")
-                    .role("text")
-                    .label(format!("Workspace: {workspace}"))
-                    .help(path)
-                    .child(glyph(
-                        if worktree.is_some() {
-                            &icons::FOLDER_GIT
-                        } else {
-                            &icons::CHECKOUT
-                        },
-                        16.0,
-                        kit.c.text_muted,
-                    ))
-                    .child(
-                        text(workspace)
-                            .font(kit.ty.ui_medium)
-                            .color(kit.c.text_muted.alpha(0.7 * kit.c.text_muted.a))
-                            .truncate()
-                            .shrink()
-                            .min_w(0.0),
-                    ),
-            )
-            .children(actions)
-            .child(el().w_full().h(1.0).my(4.0).fill(kit.c.border_muted))
-            .child(
-                card_row("details-branch")
-                    .role("button")
-                    .focusable(true)
-                    .label(format!("Branch: {branch}"))
-                    .fill(if open {
-                        kit.c.text_base.alpha(0.08)
+    if workspace_part {
+        return Some(
+            card_row("details-workspace")
+                .role("text")
+                .label(format!("Workspace: {workspace}"))
+                .help(path)
+                .child(glyph(
+                    if worktree.is_some() {
+                        &icons::FOLDER_GIT
                     } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover(kit.c.text_base.alpha(0.08))
-                    .opacity(if state.branch_busy { 0.64 } else { 1.0 })
-                    .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
-                        if !state.branch_busy {
-                            state.open_branch_picker(Anchor::Card, tx);
-                        }
-                    })
-                    .on_secondary_press(copy_branch_menu(state.listed_branch()))
-                    .child(glyph(&icons::GIT_BRANCH, 16.0, kit.c.text_muted))
-                    .child(
-                        text(branch)
-                            .font(kit.ty.ui_medium)
-                            .color(kit.c.text_base.alpha(0.8))
-                            .truncate()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0),
-                    )
-                    .child(glyph(&icons::CHEVRON_DOWN, 16.0, kit.c.text_muted)),
-            ),
+                        &icons::CHECKOUT
+                    },
+                    16.0,
+                    kit.c.text_muted,
+                ))
+                .child(
+                    text(workspace)
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_muted.alpha(0.7 * kit.c.text_muted.a))
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        );
+    }
+    Some(
+        card_row("details-branch")
+            .role("button")
+            .focusable(true)
+            .label(format!("Branch: {branch}"))
+            .fill(if open {
+                kit.c.text_base.alpha(0.08)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(kit.c.text_base.alpha(0.08))
+            .opacity(if state.branch_busy { 0.64 } else { 1.0 })
+            .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                if !state.branch_busy {
+                    state.open_branch_picker(Anchor::Card, tx);
+                }
+            })
+            .on_secondary_press(copy_branch_menu(state.listed_branch()))
+            .child(glyph(&icons::GIT_BRANCH, 16.0, kit.c.text_muted))
+            .child(
+                text(branch)
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base.alpha(0.8))
+                    .truncate()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(glyph(&icons::CHEVRON_DOWN, 16.0, kit.c.text_muted)),
     )
 }
 

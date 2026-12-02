@@ -49,24 +49,18 @@ pub(crate) fn when(at: Millis, now: Millis) -> String {
 /// The thread details card: T3's floating card with the Workspace and branch rows and the
 /// Context row.
 pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
-    // T3 lists the project's actions under the workspace row; without git they stand alone.
-    let actions = crate::actions::details_row(state, kit);
-    let branch = if state.is_git_folder() {
-        crate::branches::details_rows(state, kit, actions)
-    } else {
-        actions
+    let block = |id: &str| -> Option<El> {
+        match id {
+            "environment" => crate::branches::details_workspace(state, kit),
+            "scripts" => crate::actions::details_row(state, kit),
+            "branch" => crate::branches::details_branch(state, kit),
+            "git" => crate::git_actions::details_rows(state, kit),
+            "usage" => limits_block(state, thread, kit),
+            "context" => thread.context.as_ref().map(|c| context_row(c, kit)),
+            _ => None,
+        }
     };
-    let git = crate::git_actions::details_rows(state, kit);
-    let branch = match (branch, git) {
-        (Some(b), Some(g)) => Some(col().w_full().child(b).child(g)),
-        (b, g) => b.or(g),
-    };
-    let context = thread.context.as_ref().map(|c| context_row(c, kit));
-    if branch.is_none() && context.is_none() {
-        return None;
-    }
-    let divider = (branch.is_some() && context.is_some())
-        .then(|| el().w_full().h(1.0).my(4.0).fill(kit.c.border_muted));
+    let body = crate::details_items::compose(state, kit, block)?;
     Some(
         col()
             .key("thread-details")
@@ -76,10 +70,57 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             .fill(kit.c.surface_float)
             .backdrop_blur(crate::theme::glass_blur(&state.settings.appearance, kit))
             .border(1.0, kit.c.border_muted)
-            .children(branch)
-            .children(divider)
-            .children(context),
+            // T3: right-click the card for its checklist.
+            .on_secondary_press(
+                |state: &mut AppState, press: rune::PointerPress, tx: &mut rune::Tx| {
+                    crate::details_items::open_menu(state, press, tx);
+                },
+            )
+            .child(body),
     )
+}
+
+/// T3's Usage limits block: the thread's provider's windows, compact.
+fn limits_block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
+    let provider = match thread.provider {
+        ochre_core::ProviderKind::ClaudeCode => ochre_engine::usage::Provider::Claude,
+        ochre_core::ProviderKind::OpenCode => ochre_engine::usage::Provider::Opencode,
+        ochre_core::ProviderKind::Grok => ochre_engine::usage::Provider::Grok,
+        _ => return None,
+    };
+    let limits = state.ochre.usage_limits().remove(&provider)?;
+    if limits.windows.is_empty() {
+        return None;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let color = provider
+        .color()
+        .map_or(kit.c.text_base, crate::theme::color);
+    let mut out = col().w_full().px(10.0).py(6.0).gap(6.0);
+    for w in &limits.windows {
+        out = out.child(
+            col()
+                .w_full()
+                .gap(3.0)
+                .child(
+                    row()
+                        .w_full()
+                        .child(
+                            text(w.label.clone())
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                        )
+                        .child(el().grow(1.0))
+                        .child(
+                            text(format!("{}% left", w.remaining()))
+                                .font(kit.ty.small_medium)
+                                .color(kit.c.text_base),
+                        ),
+                )
+                .child(crate::usage_page::window_bar(w, color, now, 6.0, kit)),
+        );
+    }
+    Some(out)
 }
 
 fn context_row(context: &ContextUsage, kit: &Kit) -> El {

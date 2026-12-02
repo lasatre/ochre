@@ -10,6 +10,7 @@ mod auth_ui;
 mod branches;
 mod commands;
 mod composer_memory;
+mod details_items;
 mod diff_sources;
 mod diff_view;
 mod file_comments;

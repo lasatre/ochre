@@ -148,6 +148,10 @@ pub(crate) static ANTIGRAVITY: Icon = Icon {
 };
 icon!(CHECK, r#"<path d="M20 6 9 17l-5-5"/>"#);
 icon!(
+    GRIP,
+    r#"<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>"#
+);
+icon!(
     CHART,
     r#"<path d="M5 21v-6"/><path d="M12 21V3"/><path d="M19 21V9"/>"#
 );
