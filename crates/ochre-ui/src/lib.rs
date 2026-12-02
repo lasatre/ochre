@@ -29,6 +29,7 @@ mod pr_watch_ui;
 mod projects;
 mod review;
 mod review_ui;
+mod row_layout;
 mod schedules_ui;
 mod search;
 mod secret_card;

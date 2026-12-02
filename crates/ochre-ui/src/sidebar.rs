@@ -940,6 +940,32 @@ fn status(summary: &ThreadSummary, now: Millis, look: &Look) -> (String, Color) 
     }
 }
 
+/// A few of the user's threads drawn as rows, for the row layout's preview.
+pub(crate) fn preview_rows(state: &AppState) -> Vec<El> {
+    let look = crate::theme::look(&state.settings.appearance, state.system_dark.get());
+    let now = now_millis();
+    state
+        .threads
+        .iter()
+        .filter(|s| listed(s))
+        .filter_map(|s| {
+            let project = state
+                .projects
+                .iter()
+                .find(|p| p.id == s.thread.project_id)?;
+            Some(SidebarThread {
+                summary: s.clone(),
+                project: project.clone(),
+                slim: false,
+                pin_index: None,
+                meta: true,
+            })
+        })
+        .take(3)
+        .map(|t| thread_row(state, &t, None, now, &look).inert())
+        .collect()
+}
+
 fn thread_row(
     state: &AppState,
     thread: &SidebarThread,
@@ -992,13 +1018,24 @@ fn thread_row(
         } else {
             (kit.ty.ui_medium, side.fg)
         };
-        text(title)
+        let t = text(title)
             .font(font)
             .color(color)
             .grow(1.0)
             .shrink()
-            .min_w(0.0)
-            .truncate()
+            .min_w(0.0);
+        let wraps = !thread.slim
+            && state
+                .row_layout()
+                .lines
+                .iter()
+                .flatten()
+                .any(|e| e.id == "title" && e.form() == "wrap");
+        if wraps {
+            t.wrap().max_lines(2)
+        } else {
+            t.truncate()
+        }
     };
 
     // T3's hover actions (`SidebarThreadRow.tsx`): snooze and settle replace the time, and a
@@ -1103,8 +1140,12 @@ fn thread_row(
             }
             ThreadActivity::Idle => {}
         }
-        // T3's running-subagents badge.
-        let running = running_subagents(state, &thread_id);
+        // T3's running-subagents badge (its own item in full rows).
+        let running = if thread.slim {
+            running_subagents(state, &thread_id)
+        } else {
+            0
+        };
         if running > 0 {
             let said = if running == 1 {
                 "1 subagent running".to_owned()
@@ -1148,55 +1189,10 @@ fn thread_row(
     };
     let diff = thread.meta.then(|| state.latest_diff(&thread_id)).flatten();
     // T3's PR badge sits before the diff counts: the state glyph, its lead and title on hover.
-    let pr = thread
-        .meta
-        .then(|| {
-            state
-                .ochre
-                .workspace_root(Some(&thread_id), None)
-                .and_then(|cwd| state.folder_prs.get(&cwd).and_then(|p| p.1.clone()))
-        })
-        .flatten();
-    let meta_line = (diff.is_some() || pr.is_some()).then(|| {
-        let mut line = row()
-            .w_full()
-            .h(16.0)
-            .gap(6.0)
-            .center_y()
-            .child(el().grow(1.0));
-        if let Some(pr) = &pr {
-            let url = pr.url.clone();
-            let (icon, color) = crate::git_actions::pr_glyph(pr);
-            line = line.child(
-                el().key(format!("thread-pr-{thread_id}"))
-                    .role("link")
-                    .label(crate::git_actions::pr_lead(pr))
-                    .help(crate::git_actions::pr_tooltip(pr))
-                    .focusable(true)
-                    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                        let _ = tx.open_url(&url);
-                    })
-                    .child(glyph(icon, 12.0, color)),
-            );
-        }
-        if let Some((added, removed)) = diff {
-            line = line
-                .child(
-                    text(format!("+{}", crate::diff_view::compact_count(added)))
-                        .font(kit.ty.mono)
-                        .color(kit.c.success.fg),
-                )
-                .child(
-                    text(format!(
-                        "\u{2212}{}",
-                        crate::diff_view::compact_count(removed)
-                    ))
-                    .font(kit.ty.mono)
-                    .color(kit.c.danger.fg),
-                );
-        }
-        line.child(provider())
-    });
+    let pr = state
+        .ochre
+        .workspace_root(Some(&thread_id), None)
+        .and_then(|cwd| state.folder_prs.get(&cwd).and_then(|p| p.1.clone()));
     let mut surface = if thread.slim {
         let chip = project_chip(state, kit, project, 16.0);
         row()
@@ -1212,43 +1208,132 @@ fn thread_row(
                 None => status_el(),
             })
     } else {
+        let pr_el = pr.as_ref().map(|pr| {
+            let url = pr.url.clone();
+            let (icon, color) = crate::git_actions::pr_glyph(pr);
+            el().key(format!("thread-pr-{thread_id}"))
+                .role("link")
+                .label(crate::git_actions::pr_lead(pr))
+                .help(crate::git_actions::pr_tooltip(pr))
+                .focusable(true)
+                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                    let _ = tx.open_url(&url);
+                })
+                .child(glyph(icon, 12.0, color))
+        });
+        let changes = diff.map(|(added, removed)| {
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(format!("+{}", crate::diff_view::compact_count(added)))
+                        .font(kit.ty.mono)
+                        .color(kit.c.success.fg),
+                )
+                .child(
+                    text(format!(
+                        "\u{2212}{}",
+                        crate::diff_view::compact_count(removed)
+                    ))
+                    .font(kit.ty.mono)
+                    .color(kit.c.danger.fg),
+                )
+        });
+        let running = running_subagents(state, &thread_id);
+        let subagents = (running > 0).then(|| {
+            let said = if running == 1 {
+                "1 subagent running".to_owned()
+            } else {
+                format!("{running} subagents running")
+            };
+            row()
+                .gap(2.0)
+                .center_y()
+                .role("img")
+                .label(said.clone())
+                .help(said)
+                .child(glyph(&icons::SUBAGENT, 12.0, look.secondary_label))
+                .child(
+                    text(running.to_string())
+                        .font(kit.ty.small)
+                        .color(look.secondary_label),
+                )
+        });
+        let terminal_count = state
+            .terminal_layouts
+            .by_thread
+            .get(&thread_id)
+            .map_or(0, crate::terminals::Layout::count);
+        let terminals = (terminal_count > 0).then(|| {
+            let said = if terminal_count == 1 {
+                "1 terminal running".to_owned()
+            } else {
+                format!("{terminal_count} terminals running")
+            };
+            row()
+                .gap(2.0)
+                .center_y()
+                .role("img")
+                .label(said.clone())
+                .help(said)
+                .child(glyph(&icons::TERMINAL, 12.0, look.secondary_label))
+                .child(
+                    text(terminal_count.to_string())
+                        .font(kit.ty.small)
+                        .color(look.secondary_label),
+                )
+        });
+        let branch = summary.thread.worktree.as_ref().map(|w| {
+            let icon = glyph(&icons::GIT_BRANCH, 12.0, look.secondary_label);
+            (
+                row()
+                    .gap(4.0)
+                    .center_y()
+                    .shrink()
+                    .min_w(0.0)
+                    .child(icon.clone())
+                    .child(
+                        text(w.branch.clone())
+                            .font(kit.ty.small)
+                            .color(look.secondary_label)
+                            .truncate()
+                            .shrink()
+                            .min_w(0.0),
+                    ),
+                icon.help(w.branch.clone()).label(w.branch.clone()),
+            )
+        });
+        let parts = crate::row_layout::RowParts {
+            title: title_el,
+            project_icon: row()
+                .gap(6.0)
+                .center_y()
+                .child(project_chip(state, kit, project, 16.0))
+                .children(pin_button),
+            project_name: text(project.name.clone())
+                .font(kit.ty.small)
+                .color(look.secondary_label)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+            time: match hover_slot {
+                Some(actions) => actions,
+                None => status_el(),
+            },
+            agents: provider(),
+            pull_request: pr_el,
+            subagents,
+            terminals,
+            branch,
+            changes,
+        };
         col()
             .w_full()
             .px(ROW_INSET)
             .py(INSET)
             .gap(4.0)
-            .child(
-                row()
-                    .w_full()
-                    .h(20.0)
-                    .gap(6.0)
-                    .center_y()
-                    .child(project_chip(state, kit, project, 16.0))
-                    .children(pin_button)
-                    .child(
-                        text(project.name.clone())
-                            .font(kit.ty.small)
-                            .color(look.secondary_label)
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(match hover_slot {
-                        Some(actions) => actions,
-                        None => status_el(),
-                    }),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .h(20.0)
-                    .gap(6.0)
-                    .center_y()
-                    .child(title_el)
-                    .children(meta_line.is_none().then(provider)),
-            )
-            .children(meta_line)
+            .children(crate::row_layout::compose(&state.row_layout(), parts))
     };
     surface = surface
         .on_hover_change({

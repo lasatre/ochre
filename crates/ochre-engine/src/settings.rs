@@ -337,6 +337,10 @@ pub struct Appearance {
     /// T3's `threadDetailsOrder`: the card's blocks in the user's order (empty: the default).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_details_order: Vec<String>,
+    /// T3's `sidebarRowLayout`: lines (`top`, `middle`, `bottom`, `hidden`, `keep`) of item ids
+    /// (`id` or `id:form`); empty is the default layout.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sidebar_row_layout: BTreeMap<String, Vec<String>>,
 }
 
 /// Fonts and sizes (T3's `fontFamily*` / `fontSize*`, `wordWrap` and "Separate fonts"). An
@@ -408,6 +412,7 @@ impl Default for Appearance {
             typography: Typography::default(),
             thread_details_items: BTreeMap::new(),
             thread_details_order: Vec::new(),
+            sidebar_row_layout: BTreeMap::new(),
         }
     }
 }

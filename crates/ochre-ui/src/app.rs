@@ -444,6 +444,9 @@ pub(crate) struct AppState {
     pub(crate) font_edit_at: Option<(usize, f64)>,
     /// A thread details block being dragged: its id and how far.
     pub(crate) details_drag: Option<(String, f32)>,
+    /// The sidebar row layout dialog, and the chip being dragged in it ((line, index), travel).
+    pub(crate) row_layout_open: bool,
+    pub(crate) row_layout_drag: Option<((usize, usize), (f32, f32))>,
     pub(crate) diagram_expanded: Option<String>,
     pub(crate) composer_limits: Option<(
         ochre_engine::usage::Provider,
@@ -651,6 +654,8 @@ impl AppState {
             font_edits: Default::default(),
             font_edit_at: None,
             details_drag: None,
+            row_layout_open: false,
+            row_layout_drag: None,
             diagram_expanded: None,
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),

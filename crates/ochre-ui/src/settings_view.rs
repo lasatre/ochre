@@ -2351,6 +2351,12 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                     Some("Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it."),
                     crate::details_items::settings_control(state, kit),
                 ),
+                settings_row(
+                    kit,
+                    "Sidebar thread rows",
+                    Some("Choose what sidebar thread cards show, and where."),
+                    crate::row_layout::settings_control(state, kit),
+                ),
                 crate::appearance_ui::effort_row(state, kit),
                 settings_row(
                     kit,

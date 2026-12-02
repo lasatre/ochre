@@ -77,6 +77,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::auth_ui::sign_out_dialog(state, &kit, &mut overlays);
     crate::antigravity_ui::remove_dialog(state, &kit, &mut overlays);
     crate::md::expanded_dialog(state, &kit, &mut overlays);
+    crate::row_layout::dialog(state, &kit, &mut overlays);
     crate::schedules_ui::other_dialogs(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
