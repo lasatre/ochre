@@ -384,3 +384,314 @@ pub(crate) fn effort_bars(levels: &[String], current: &str, color: Color) -> Opt
         .role("img"),
     )
 }
+
+// ---- Typography (T3's `TypographySettings`) ----
+
+/// One font row's settings: which family field, and its size's range and default.
+#[derive(Clone, Copy)]
+struct FontRow {
+    slot: usize,
+    title: &'static str,
+    description: &'static str,
+    reset: &'static str,
+    min: u8,
+    max: u8,
+    default: u8,
+}
+
+const INTERFACE: FontRow = FontRow {
+    slot: 0,
+    title: "Interface font",
+    description: "Everything outside code blocks and the terminal.",
+    reset: "Reset interface font to default",
+    min: 12,
+    max: 20,
+    default: 16,
+};
+const PROMPT: FontRow = FontRow {
+    slot: 1,
+    title: "Prompt font",
+    description: "Only the box you write prompts in. Mono works well here.",
+    reset: "Reset prompt font to default",
+    min: 12,
+    max: 20,
+    default: 14,
+};
+const CODE: FontRow = FontRow {
+    slot: 2,
+    title: "Code font",
+    description: "Code blocks, diffs, and file previews.",
+    reset: "Reset code font to default",
+    min: 10,
+    max: 18,
+    default: 13,
+};
+const MONOSPACE: FontRow = FontRow {
+    title: "Monospace font",
+    description: "Code blocks, diffs, file previews, and the terminal.",
+    reset: "Reset monospace font to default",
+    ..CODE
+};
+const TERMINAL: FontRow = FontRow {
+    slot: 3,
+    title: "Terminal font",
+    description: "Terminal output, independent from code blocks and diffs.",
+    reset: "Reset terminal font to default",
+    min: 8,
+    max: 20,
+    default: 12,
+};
+
+fn family_of(t: &ochre_engine::settings::Typography, slot: usize) -> &str {
+    match slot {
+        0 => &t.interface_font,
+        1 => &t.prompt_font,
+        2 => &t.code_font,
+        _ => &t.terminal_font,
+    }
+}
+
+fn size_of(t: &mut ochre_engine::settings::Typography, slot: usize) -> &mut u8 {
+    match slot {
+        0 => &mut t.interface_size,
+        1 => &mut t.prompt_size,
+        2 => &mut t.code_size,
+        _ => &mut t.terminal_size,
+    }
+}
+
+fn font_row(state: &AppState, kit: &Kit, f: FontRow) -> El {
+    let t = &state.settings.appearance.typography;
+    let size = {
+        let mut copy = t.clone();
+        *size_of(&mut copy, f.slot)
+    };
+    let changed = !family_of(t, f.slot).is_empty() || size != f.default;
+    let slot = f.slot;
+    let family = rune_kit::TextInput::new(&state.font_edits[slot])
+        .label(format!("{} family", f.title))
+        .placeholder(if slot == 0 || slot == 1 {
+            "System default"
+        } else {
+            "System monospace"
+        })
+        .width(Some(176.0))
+        .on_edit(move |state: &mut AppState| &mut state.font_edits[slot])
+        .on_change(move |state: &mut AppState, _| {
+            state.font_edit_at = Some((slot, state.clock));
+        })
+        .on_submit(move |state: &mut AppState, _| {
+            state.font_edit_at = None;
+            state.commit_font(slot);
+        })
+        .build(kit)
+        .key(format!("appearance-font-{slot}"));
+    let items: Vec<(String, String)> = (f.min..=f.max)
+        .map(|n| (n.to_string(), format!("{n} px")))
+        .collect();
+    let anchor = format!("appearance-font-size-{slot}");
+    let anchor2 = anchor.clone();
+    let current = size.to_string();
+    let size_select = row()
+        .key(anchor)
+        .role("button")
+        .label(match slot {
+            0 => "Interface font size",
+            1 => "Prompt font size",
+            2 => "Code font size",
+            _ => "Terminal font size",
+        })
+        .focusable(true)
+        .w(88.0)
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            tx.popup_menu(
+                rune::PopupMenu::picker(items.clone(), &current),
+                anchor2.clone(),
+                move |state: &mut AppState, picked, _| {
+                    if let Some(n) = picked.and_then(|p| p.parse::<u8>().ok()) {
+                        state.set_appearance(true, |a| *size_of(&mut a.typography, slot) = n);
+                    }
+                },
+            );
+        })
+        .child(
+            text(format!("{size} px"))
+                .font(kit.ty.ui)
+                .color(kit.c.text_base)
+                .grow(1.0),
+        )
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+    let default = f.default;
+    let control = row()
+        .gap(8.0)
+        .center_y()
+        .children(reset_button(changed, f.reset, kit, move |a| {
+            *size_of(&mut a.typography, slot) = default;
+            match slot {
+                0 => a.typography.interface_font.clear(),
+                1 => a.typography.prompt_font.clear(),
+                2 => a.typography.code_font.clear(),
+                _ => a.typography.terminal_font.clear(),
+            }
+        }))
+        .child(family)
+        .child(size_select);
+    col()
+        .w_full()
+        .child(settings_row(kit, f.title, Some(f.description), control))
+        .child(preview_line(state, kit, f))
+}
+
+/// A sample in the row's font and size (T3's font previews).
+fn preview_line(state: &AppState, kit: &Kit, f: FontRow) -> El {
+    let t = &state.settings.appearance.typography;
+    let style = match f.slot {
+        0 => kit.ty.ui,
+        1 => crate::theme::prompt_kit(kit, t).ty.ui,
+        2 => kit.ty.mono,
+        _ => crate::theme::terminal_style(kit, t),
+    };
+    let sample = match f.slot {
+        0 | 1 => "The quick brown fox jumps over the lazy dog.",
+        2 => "fn main() { println!(\"0O 1lI {} []\", 42); }",
+        _ => "$ cargo test --workspace",
+    };
+    row()
+        .w_full()
+        .px(16.0)
+        .pb(10.0)
+        .child(text(sample).font(style).color(kit.c.text_muted))
+}
+
+pub(crate) fn typography_section(state: &AppState, kit: &Kit) -> Vec<El> {
+    let t = &state.settings.appearance.typography;
+    let mut rows = vec![font_row(state, kit, INTERFACE)];
+    if t.separate_fonts {
+        rows.push(font_row(state, kit, PROMPT));
+        rows.push(font_row(state, kit, CODE));
+        rows.push(font_row(state, kit, TERMINAL));
+    } else {
+        rows.push(font_row(state, kit, MONOSPACE));
+    }
+    let wrap = t.word_wrap;
+    rows.push(settings_row(
+        kit,
+        "Word wrapping",
+        Some("Wrap long lines in code blocks, diffs, and file previews by default."),
+        row()
+            .gap(8.0)
+            .center_y()
+            .children(reset_button(
+                !wrap,
+                "Reset word wrapping to default",
+                kit,
+                |a| {
+                    a.typography.word_wrap = true;
+                },
+            ))
+            .child(
+                Switch::new(wrap)
+                    .web()
+                    .label("Wrap code, diffs, and file previews by default")
+                    .hide_label()
+                    .on_toggle(|state: &mut AppState| {
+                        state.set_appearance(true, |a| {
+                            a.typography.word_wrap = !a.typography.word_wrap
+                        })
+                    })
+                    .build(kit)
+                    .key("appearance-word-wrap"),
+            ),
+    ));
+    let open = state.expanded.contains("typography-advanced");
+    let mut fold = col().w_full().child(
+        row()
+            .key("typography-advanced")
+            .role("button")
+            .label("Advanced")
+            .focusable(true)
+            .w_full()
+            .min_h(40.0)
+            .px(16.0)
+            .gap(6.0)
+            .center_y()
+            .on_press(|state: &mut AppState| {
+                if !state.expanded.remove("typography-advanced") {
+                    state.expanded.insert("typography-advanced".into());
+                }
+            })
+            .child(
+                rune::icon(
+                    if open {
+                        &icons::CHEVRON_DOWN
+                    } else {
+                        &icons::CHEVRON_RIGHT
+                    },
+                    14.0,
+                )
+                .color(kit.c.icon_muted),
+            )
+            .child(
+                text("Advanced")
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_muted),
+            ),
+    );
+    if open {
+        fold = fold.child(settings_row(
+            kit,
+            "Separate fonts",
+            Some("Set the prompt, code, and terminal fonts separately instead of one monospace font."),
+            Switch::new(t.separate_fonts)
+                .web()
+                .label("Separate fonts")
+                .hide_label()
+                .on_toggle(|state: &mut AppState| {
+                    state.set_appearance(true, |a| {
+                        a.typography.separate_fonts = !a.typography.separate_fonts
+                    })
+                })
+                .build(kit)
+                .key("appearance-separate-fonts"),
+        ));
+    }
+    rows.push(fold);
+    rows
+}
+
+impl AppState {
+    /// The family fields, from settings (when Settings opens).
+    pub(crate) fn seed_font_edits(&mut self) {
+        let t = &self.settings.appearance.typography;
+        self.font_edits = [
+            crate::app::seeded_edit(Some(&t.interface_font)),
+            crate::app::seeded_edit(Some(&t.prompt_font)),
+            crate::app::seeded_edit(Some(&t.code_font)),
+            crate::app::seeded_edit(Some(&t.terminal_font)),
+        ];
+    }
+
+    /// A typed family, saved (an empty one is the default).
+    pub(crate) fn commit_font(&mut self, slot: usize) {
+        let value = self.font_edits[slot]
+            .text
+            .trim()
+            .chars()
+            .take(200)
+            .collect::<String>();
+        self.set_appearance(true, |a| match slot {
+            0 => a.typography.interface_font = value,
+            1 => a.typography.prompt_font = value,
+            2 => a.typography.code_font = value,
+            _ => a.typography.terminal_font = value,
+        });
+    }
+}

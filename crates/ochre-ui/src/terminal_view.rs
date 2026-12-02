@@ -465,8 +465,16 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
             .py(4.0)
             .child(el().w_full().h_full().child(placeholder));
     };
-    let cell_w = rune::text::measure("M", &[], kit.ty.mono, None).0.max(1.0);
-    let cell_h = kit.ty.mono.line_px().max(1.0);
+    let mono = crate::theme::terminal_style(kit, &state.settings.appearance.typography);
+    // The rows draw in the terminal's own font.
+    let term_kit = {
+        let mut k = kit.clone();
+        k.ty.mono = mono;
+        k
+    };
+    let kit = &term_kit;
+    let cell_w = rune::text::measure("M", &[], mono, None).0.max(1.0);
+    let cell_h = mono.line_px().max(1.0);
     let selection = state.terminal_panes.selections.get(terminal_id).copied();
     let rows = screen
         .rows_cells

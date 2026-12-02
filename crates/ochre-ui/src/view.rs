@@ -2492,7 +2492,10 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 false
             }
         })
-        .build(kit)
+        .build(&crate::theme::prompt_kit(
+            kit,
+            &state.settings.appearance.typography,
+        ))
         .key("composer");
     let mut footer = row().w_full().h(32.0).gap(4.0).center_y().child(
         icon_action_tx(&icons::PAPERCLIP, "Attach files", kit, |_, tx| {

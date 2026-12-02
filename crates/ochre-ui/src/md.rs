@@ -208,6 +208,7 @@ pub(crate) fn with_diagrams(
         .filter_map(|k| k.strip_prefix(&format!("{scope}#"))?.parse().ok())
         .collect();
     let scope = scope.to_owned();
+    let markdown = markdown.wrap_code(state.settings.appearance.typography.word_wrap);
     markdown.diagram_frame(move |diagram, frame| {
         let key = format!("{scope}#{}", frame.index);
         let code = shown_code.contains(&frame.index);

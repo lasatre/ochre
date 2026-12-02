@@ -328,6 +328,49 @@ pub struct Appearance {
     /// composer once a thread starts.
     #[serde(default)]
     pub composer_context: bool,
+    /// T3's Typography settings.
+    #[serde(default)]
+    pub typography: Typography,
+}
+
+/// Fonts and sizes (T3's `fontFamily*` / `fontSize*`, `wordWrap` and "Separate fonts"). An
+/// empty family is the default one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Typography {
+    pub interface_font: String,
+    pub prompt_font: String,
+    pub code_font: String,
+    pub terminal_font: String,
+    /// 12-20, default 16 (T3's root size; Ochre's 14-point text is its `text-sm`).
+    pub interface_size: u8,
+    /// 12-20, default 14.
+    pub prompt_size: u8,
+    /// 10-18, default 13.
+    pub code_size: u8,
+    /// 8-20, default 12.
+    pub terminal_size: u8,
+    /// Code blocks, diffs and file previews start wrapped.
+    pub word_wrap: bool,
+    /// The prompt, code and terminal fonts set apart instead of one monospace font.
+    pub separate_fonts: bool,
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        Self {
+            interface_font: String::new(),
+            prompt_font: String::new(),
+            code_font: String::new(),
+            terminal_font: String::new(),
+            interface_size: 16,
+            prompt_size: 14,
+            code_size: 13,
+            terminal_size: 12,
+            word_wrap: true,
+            separate_fonts: false,
+        }
+    }
 }
 
 fn glass_default() -> u8 {
@@ -356,6 +399,7 @@ impl Default for Appearance {
             effort_display: EffortDisplay::Word,
             panel_animation_ms: 0,
             composer_context: false,
+            typography: Typography::default(),
         }
     }
 }

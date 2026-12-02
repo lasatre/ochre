@@ -431,7 +431,7 @@ impl AppState {
                 } else {
                     FileLoad::Loading
                 },
-                wrap: true,
+                wrap: self.settings.appearance.typography.word_wrap,
                 rendered: true,
                 reveal: line,
                 editor: None,

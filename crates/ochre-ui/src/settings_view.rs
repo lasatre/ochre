@@ -2363,6 +2363,10 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                 crate::appearance_ui::advanced(state, kit),
             ],
         )))
+        .child(group_title(kit, "Typography").child(section_card(
+            kit,
+            crate::appearance_ui::typography_section(state, kit),
+        )))
 }
 
 fn group_title(kit: &Kit, title: &str) -> El {

@@ -250,7 +250,7 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
     c.std_icon_invert = canvas;
     c.std_icon_strong = text;
     c.std_text = text;
-    typography(&mut kit);
+    typography(&mut kit, &appearance.typography);
 
     let side_bg = r.get("sidebar");
     let side_fg = k.text(r.get("sidebarForeground"), side_bg);
@@ -288,21 +288,84 @@ pub(crate) fn glass_blur(appearance: &Appearance, kit: &Kit) -> f32 {
     }
 }
 
-fn typography(kit: &mut Kit) {
-    let ui = TextStyle::new(14.0, 400.0).lh(20.0);
-    let small = TextStyle::new(12.0, 400.0).lh(16.0);
+/// A family the user named, as a style can hold it (names are kept for the process).
+pub(crate) fn named(name: &str) -> rune::Family {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let leaked = *names
+        .entry(name.to_owned())
+        .or_insert_with(|| Box::leak(name.to_owned().into_boxed_str()));
+    rune::Family::Named(leaked)
+}
+
+/// The sans and mono slots' families: the user's ahead of the defaults.
+pub(crate) fn families(t: &ochre_engine::settings::Typography) -> (String, String) {
+    let with = |custom: &str, default: &str| {
+        let c = custom.trim();
+        if c.is_empty() {
+            default.to_owned()
+        } else {
+            format!("{c}, {default}")
+        }
+    };
+    (
+        with(&t.interface_font, "Inter"),
+        with(&t.code_font, "ui-monospace"),
+    )
+}
+
+/// The composer's text: the prompt font with separate fonts, else the interface font.
+pub(crate) fn prompt_kit(kit: &Kit, t: &ochre_engine::settings::Typography) -> Kit {
+    let mut k = kit.clone();
+    if t.separate_fonts {
+        let size = f32::from(t.prompt_size.clamp(12, 20));
+        let mut style = TextStyle::new(size, 400.0).lh((size * 1.43).round());
+        if !t.prompt_font.trim().is_empty() {
+            style = style.family(named(t.prompt_font.trim()));
+        }
+        k.ty.ui = style;
+        k.ty.ui_compact = style;
+    }
+    k
+}
+
+/// The terminal's text: its own font with separate fonts, else the code font.
+pub(crate) fn terminal_style(kit: &Kit, t: &ochre_engine::settings::Typography) -> TextStyle {
+    if !t.separate_fonts {
+        return kit.ty.mono;
+    }
+    let size = f32::from(t.terminal_size.clamp(8, 20));
+    let style = TextStyle::new(size, 400.0).mono().lh((size * 1.5).round());
+    if t.terminal_font.trim().is_empty() {
+        style
+    } else {
+        style.family(named(t.terminal_font.trim()))
+    }
+}
+
+fn typography(kit: &mut Kit, t: &ochre_engine::settings::Typography) {
+    // T3 sizes everything from the root (16 by default); Ochre's scale is that at 16.
+    let s = f32::from(t.interface_size.clamp(12, 20)) / 16.0;
+    let sz = |size: f32, lh: f32| TextStyle::new((size * s).round(), 400.0).lh((lh * s).round());
+    let ui = sz(14.0, 20.0);
+    let small = sz(12.0, 16.0);
     kit.ty.ui = ui;
     kit.ty.ui_medium = TextStyle {
         weight: 500.0,
         ..ui
     };
-    kit.ty.ui_compact = ui.lh(20.0);
+    kit.ty.ui_compact = ui;
     kit.ty.small = small;
     kit.ty.small_medium = TextStyle {
         weight: 500.0,
         ..small
     };
-    kit.ty.body = ui.lh(22.4);
+    kit.ty.body = ui.lh((22.4 * s).round());
     kit.ty.body_medium = TextStyle {
         weight: 500.0,
         ..kit.ty.body
@@ -312,12 +375,14 @@ fn typography(kit: &mut Kit) {
         weight: 500.0,
         ..ui
     };
-    kit.ty.text_xsmall = small.lh(18.0);
+    kit.ty.text_xsmall = small.lh((18.0 * s).round());
     kit.ty.text_xsmall_medium = TextStyle {
         weight: 500.0,
         ..kit.ty.text_xsmall
     };
-    kit.ty.mono = TextStyle::new(12.0, 400.0).mono().lh(18.0);
+    // T3's code size (13 by default) is Ochre's 12-point mono.
+    let code = f32::from(t.code_size.clamp(10, 18)) - 1.0;
+    kit.ty.mono = TextStyle::new(code, 400.0).mono().lh((code * 1.5).round());
     kit.radius = Radius {
         xs: 2.0,
         sm: 4.0,

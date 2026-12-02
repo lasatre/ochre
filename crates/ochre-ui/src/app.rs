@@ -437,6 +437,11 @@ pub(crate) struct AppState {
     pub(crate) diagram_code: std::collections::HashSet<String>,
     /// The system's dark mode as the last frame saw it.
     pub(crate) system_dark: std::cell::Cell<bool>,
+    /// The font families last given to the text system.
+    pub(crate) applied_families: Option<(String, String)>,
+    /// The Typography family fields (interface, prompt, code, terminal) and the last edit.
+    pub(crate) font_edits: [TextEdit; 4],
+    pub(crate) font_edit_at: Option<(usize, f64)>,
     pub(crate) diagram_expanded: Option<String>,
     pub(crate) composer_limits: Option<(
         ochre_engine::usage::Provider,
@@ -555,7 +560,7 @@ impl AppState {
             diff_panel: None,
             diff_sources: std::collections::HashMap::new(),
             diff_whitespace_override: None,
-            diff_wrap: true,
+            diff_wrap: settings.appearance.typography.word_wrap,
             terminal_open: false,
             terminal_height: 280.0,
             terminal_layouts,
@@ -640,6 +645,9 @@ impl AppState {
             composer_limits: None,
             diagram_code: Default::default(),
             system_dark: Default::default(),
+            applied_families: None,
+            font_edits: Default::default(),
+            font_edit_at: None,
             diagram_expanded: None,
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
@@ -692,6 +700,21 @@ impl AppState {
 
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
+        // The interface and code fonts follow Typography (T3's `--font-sans` / `--font-mono`).
+        let families = crate::theme::families(&self.settings.appearance.typography);
+        if self.applied_families.as_ref() != Some(&families) {
+            tx.set_font_families(families.0.clone(), families.1.clone());
+            self.applied_families = Some(families);
+        }
+        // A typed family applies 400 ms after the last keystroke (T3's debounce).
+        if let Some((slot, at)) = self.font_edit_at
+            && clock - at >= 0.4
+        {
+            self.font_edit_at = None;
+            self.commit_font(slot);
+        } else if let Some((_, at)) = self.font_edit_at {
+            tx.wake_at(at + 0.4);
+        }
         let mut changed = self.sync_review_annotations() | self.sync_file_gaps();
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
@@ -2571,6 +2594,7 @@ impl AppState {
         self.settings_open = true;
         self.refresh_all_auth();
         self.refresh_antigravity();
+        self.seed_font_edits();
         self.refresh_endpoint();
         self.check_providers(false);
     }
