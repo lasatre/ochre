@@ -450,6 +450,8 @@ pub(crate) struct AppState {
     pub(crate) theme_draft: Option<Box<crate::theme_editor::ThemeDraft>>,
     pub(crate) theme_import: Option<Box<crate::theme_editor::ImportDialog>>,
     pub(crate) theme_remove: Option<String>,
+    /// T3's Keybindings settings page.
+    pub(crate) keybindings_page: Box<crate::keybindings_ui::Page>,
     pub(crate) row_layout_drag: Option<((usize, usize), (f32, f32))>,
     pub(crate) diagram_expanded: Option<String>,
     pub(crate) composer_limits: Option<(
@@ -663,6 +665,7 @@ impl AppState {
             theme_draft: None,
             theme_import: None,
             theme_remove: None,
+            keybindings_page: Default::default(),
             row_layout_drag: None,
             diagram_expanded: None,
             acp_sessions: Default::default(),

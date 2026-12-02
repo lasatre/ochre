@@ -1363,6 +1363,28 @@ fn thread_row(
             let thread_id = thread_id.clone();
             move |state: &mut AppState, tx| state.select_thread(thread_id.clone(), tx)
         })
+        // T3: F2 on a focused row, or a double-click, renames the thread in place.
+        .on_key({
+            let thread_id = thread_id.clone();
+            move |state: &mut AppState, event, tx| {
+                if matches!(event.key, Key::Function(2))
+                    && !(event.mods.ctrl || event.mods.cmd || event.mods.alt || event.mods.shift)
+                    && state.rename.is_none()
+                {
+                    state.start_rename(thread_id.clone(), tx);
+                    return true;
+                }
+                false
+            }
+        })
+        .on_double_press_tx({
+            let thread_id = thread_id.clone();
+            move |state: &mut AppState, tx| {
+                if state.rename.is_none() {
+                    state.start_rename(thread_id.clone(), tx);
+                }
+            }
+        })
         .on_secondary_press({
             let thread_id = thread_id.clone();
             let menu = thread_popup_menu(state, summary);

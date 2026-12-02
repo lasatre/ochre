@@ -49,6 +49,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(chat_section(state, kit)),
         "Threads" => threads_page(state, kit),
         "Appearance" => appearance_section(state, kit),
+        "Keybindings" => crate::keybindings_ui::page(state, kit),
         "Diffs" => diffs_section(state, kit),
         "Source control" => source_control_section(state, kit, overlays),
         "Worktrees" => worktrees_page(state, kit),
@@ -132,11 +133,12 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 14] = [
+pub(crate) const PAGES: [&str; 15] = [
     "General",
     "Threads",
     "Projects",
     "Appearance",
+    "Keybindings",
     "Diffs",
     "Source control",
     "Worktrees",
