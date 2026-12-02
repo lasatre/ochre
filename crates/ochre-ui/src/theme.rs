@@ -1,14 +1,12 @@
-//! Themes ported from T3's `packages/shared/src/themePalettes.ts` (exported to
-//! `resources/themes.json`), mapped onto rune-kit's tokens the way T3's `index.css` maps theme
+//! Themes (the engine's built-ins from T3's `themePalettes.ts`, and the user's own) mapped onto rune-kit's tokens the way T3's `index.css` maps theme
 //! roles onto its CSS variables.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use ochre_engine::settings::{Appearance, ColorScheme};
-use rune::{Color, TextStyle, color::hex, oklch};
+use rune::{Color, TextStyle, color::hex, oklch, oklcha};
 use rune_kit::{Kit, Radius, StateColors};
-use serde::Deserialize;
 
 pub(crate) fn color(value: &str) -> Color {
     hex(value).unwrap_or(Color::BLACK)
@@ -30,62 +28,121 @@ fn parse(value: &str) -> Option<Color> {
     hex(value)
 }
 
-#[derive(Deserialize)]
-struct RawTheme {
-    id: String,
-    label: String,
-    light: BTreeMap<String, String>,
-    dark: BTreeMap<String, String>,
-}
-
 pub(crate) struct Theme {
     pub(crate) id: String,
     pub(crate) label: String,
+    /// A theme with one appearance repeats it in the other.
     pub(crate) light: Roles,
     pub(crate) dark: Roles,
+    pub(crate) has_light: bool,
+    pub(crate) has_dark: bool,
+    /// The user's own theme, as the engine keeps it.
+    #[allow(dead_code, reason = "the theme editor reads it")]
+    pub(crate) custom: Option<Engine>,
 }
 
+pub(crate) type Engine = ochre_engine::themes::Theme;
+
 /// One appearance of a theme: T3's color roles (`canvas`, `sidebarRowActive`, ...).
-pub(crate) struct Roles(BTreeMap<String, Color>);
+#[derive(Clone)]
+pub(crate) struct Roles(Arc<BTreeMap<String, Color>>);
 
 impl Roles {
     pub(crate) fn get(&self, role: &str) -> Color {
         self.0.get(role).copied().unwrap_or(Color::BLACK)
     }
+
+    pub(crate) fn of(colors: &ochre_engine::themes::Colors) -> Roles {
+        Roles(Arc::new(
+            colors
+                .iter()
+                .filter_map(|(k, v)| {
+                    let c = parse(v).or_else(|| {
+                        let p = ochre_engine::themes::palette::parse(v)?;
+                        Some(oklcha(
+                            p.color.l as f32,
+                            p.color.c as f32,
+                            p.color.h as f32,
+                            p.alpha as f32,
+                        ))
+                    })?;
+                    Some((k.clone(), c))
+                })
+                .collect(),
+        ))
+    }
 }
 
-pub(crate) fn themes() -> &'static [Theme] {
-    static THEMES: OnceLock<Vec<Theme>> = OnceLock::new();
-    THEMES.get_or_init(|| {
-        let raw: Vec<RawTheme> =
-            serde_json::from_str(include_str!("../resources/themes.json")).unwrap_or_default();
-        let roles = |m: BTreeMap<String, String>| {
-            Roles(
-                m.into_iter()
-                    .filter_map(|(k, v)| parse(&v).map(|c| (k, c)))
-                    .collect(),
-            )
-        };
-        raw.into_iter()
-            .map(|t| Theme {
-                id: t.id,
-                label: t.label,
-                light: roles(t.light),
-                dark: roles(t.dark),
-            })
-            .collect()
+fn convert(t: &Engine) -> Theme {
+    use ochre_engine::themes::Mode;
+    let light = t.colors_for(Mode::Light);
+    let dark = t.colors_for(Mode::Dark);
+    let either = |c: Option<&ochre_engine::themes::Colors>| Roles::of(c.unwrap_or(&t.colors));
+    Theme {
+        id: t.id.clone(),
+        label: t.label.clone(),
+        light: either(light),
+        dark: either(dark),
+        has_light: light.is_some(),
+        has_dark: dark.is_some(),
+        custom: (!t.built_in).then(|| t.clone()),
+    }
+}
+
+type List = Arc<Vec<Arc<Theme>>>;
+
+fn list() -> &'static RwLock<List> {
+    static LIST: OnceLock<RwLock<List>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        RwLock::new(Arc::new(
+            ochre_engine::themes::built_in()
+                .iter()
+                .map(|t| Arc::new(convert(t)))
+                .collect(),
+        ))
     })
 }
 
-/// One half of a theme, for previews.
-pub(crate) fn roles(id: &str, dark: bool) -> &'static Roles {
-    let t = theme(id);
-    if dark { &t.dark } else { &t.light }
+/// Every theme: the built-ins, then the user's own.
+pub(crate) fn themes() -> List {
+    list().read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-fn theme(id: &str) -> &'static Theme {
+/// Takes in the user's themes (at start and when they change).
+pub(crate) fn set_custom(custom: &[Engine]) {
+    let all = ochre_engine::themes::built_in()
+        .iter()
+        .chain(custom)
+        .map(|t| Arc::new(convert(t)))
+        .collect();
+    *list().write().unwrap_or_else(|e| e.into_inner()) = Arc::new(all);
+}
+
+fn preview_slot() -> &'static RwLock<Option<(bool, Roles)>> {
+    static PREVIEW: OnceLock<RwLock<Option<(bool, Roles)>>> = OnceLock::new();
+    PREVIEW.get_or_init(|| RwLock::new(None))
+}
+
+/// T3's theme editor preview: the whole app painted with a draft (dark, colors) until cleared.
+#[allow(dead_code, reason = "the theme editor previews with it")]
+pub(crate) fn set_preview(preview: Option<(bool, Roles)>) {
+    *preview_slot().write().unwrap_or_else(|e| e.into_inner()) = preview;
+}
+
+/// One half of a theme, for previews.
+pub(crate) fn roles(id: &str, dark: bool) -> Roles {
+    let t = theme(id);
+    if dark {
+        t.dark.clone()
+    } else {
+        t.light.clone()
+    }
+}
+
+pub(crate) fn theme(id: &str) -> Arc<Theme> {
     let all = themes();
-    all.iter().find(|t| t.id == id).unwrap_or(&all[0])
+    let id = ochre_engine::themes::canonical_id(id);
+    all.iter().find(|t| t.id == id).unwrap_or(&all[0]).clone()
 }
 
 /// The sidebar's own colors (T3's `--sidebar-*`).
@@ -162,13 +219,28 @@ fn role(fg: Color, bg: Color) -> StateColors {
 }
 
 pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
-    let dark = is_dark(appearance, system_dark);
+    let mut dark = is_dark(appearance, system_dark);
     let t = theme(if dark {
         &appearance.dark_theme
     } else {
         &appearance.light_theme
     });
-    let r = if dark { &t.dark } else { &t.light };
+    // T3: a theme without this appearance paints in its own.
+    if dark && !t.has_dark || !dark && !t.has_light {
+        dark = !dark;
+    }
+    let preview = preview_slot()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let r = match &preview {
+        Some((d, roles)) => {
+            dark = *d;
+            roles
+        }
+        None if dark => &t.dark,
+        None => &t.light,
+    };
     let k = Contrast::new(appearance.contrast, dark);
 
     let canvas = r.get("canvas");
@@ -400,7 +472,7 @@ mod tests {
     fn every_theme_parses_every_role_in_both_appearances() {
         let all = themes();
         assert_eq!(all.len(), 6);
-        for t in all {
+        for t in all.iter() {
             assert_eq!(t.light.0.len(), 61, "{} light", t.id);
             assert_eq!(t.dark.0.len(), 61, "{} dark", t.id);
         }

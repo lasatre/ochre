@@ -18,6 +18,7 @@ pub mod settings;
 pub mod store;
 pub mod terminals;
 pub mod textgen;
+pub mod themes;
 pub mod thread_search;
 pub mod tools;
 pub mod usage;

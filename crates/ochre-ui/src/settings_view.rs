@@ -2219,7 +2219,8 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
     }
 
     let mut grid = col().w_full().gap(8.0);
-    for chunk in theme::themes().chunks(3) {
+    let all = theme::themes();
+    for chunk in all.chunks(3) {
         let mut line = row().w_full().gap(8.0);
         for t in chunk {
             line = line.child(theme_card(state, kit, t));
@@ -2433,13 +2434,13 @@ fn scheme_tile(state: &AppState, kit: &Kit, scheme: ColorScheme, label: &str) ->
     let light = theme::roles(&a.light_theme, false);
     let dark = theme::roles(&a.dark_theme, true);
     let preview = match scheme {
-        ColorScheme::Light => wireframe(light, 1.0),
-        ColorScheme::Dark => wireframe(dark, 1.0),
+        ColorScheme::Light => wireframe(&light, 1.0),
+        ColorScheme::Dark => wireframe(&dark, 1.0),
         ColorScheme::System => row()
             .w_full()
             .h_full()
-            .child(wireframe(light, 0.5))
-            .child(wireframe(dark, 0.5)),
+            .child(wireframe(&light, 0.5))
+            .child(wireframe(&dark, 0.5)),
     };
     choice_card(
         kit,
@@ -2531,7 +2532,7 @@ fn wireframe(r: &theme::Roles, share: f32) -> El {
         .child(canvas)
 }
 
-fn theme_card(state: &AppState, kit: &Kit, t: &'static theme::Theme) -> El {
+fn theme_card(state: &AppState, kit: &Kit, t: &theme::Theme) -> El {
     let a = &state.settings.appearance;
     let light_on = a.light_theme == t.id;
     let dark_on = a.dark_theme == t.id;
@@ -2568,7 +2569,7 @@ fn theme_card(state: &AppState, kit: &Kit, t: &'static theme::Theme) -> El {
 
 /// `ThemePreviewCircles`: the canvas nudged toward white or near-black, with the accent and
 /// action colors glowing from opposite corners. Pressing one picks the theme for that half only.
-fn preview_circle(kit: &Kit, t: &'static theme::Theme, dark: bool, on: bool) -> El {
+fn preview_circle(kit: &Kit, t: &theme::Theme, dark: bool, on: bool) -> El {
     const SIZE: f32 = 56.0;
     let r = if dark { &t.dark } else { &t.light };
     let target = if dark {

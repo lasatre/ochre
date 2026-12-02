@@ -61,6 +61,25 @@ enum Cmd {
     /// Pull requests linked to a thread, and their watches.
     #[command(subcommand)]
     Pr(PrCmd),
+    /// Inspect and set the theme in use.
+    #[command(subcommand)]
+    Theme(ThemeCmd),
+}
+
+#[derive(Subcommand)]
+enum ThemeCmd {
+    /// Use a theme: a built-in or custom theme id, or a theme file (T3 or VS Code JSON) to
+    /// install first.
+    Set {
+        theme: String,
+        /// The id to install a file under (default: its file name).
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Back to the default theme.
+    Clear,
+    /// The theme in use and the custom themes.
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -710,6 +729,33 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::Environment => (call("environment_read", json!({})).await?, None),
+        Cmd::Theme(ThemeCmd::Show) => (call("theme_read", json!({})).await?, None),
+        Cmd::Theme(ThemeCmd::Clear) => (
+            call("theme_set", json!({ "theme_id": "default" })).await?,
+            None,
+        ),
+        Cmd::Theme(ThemeCmd::Set { theme, id }) => {
+            // As T3: a path ends in .json, holds a separator, or starts with ~.
+            let is_path = theme.ends_with(".json")
+                || theme.contains(['/', '\\'])
+                || theme.starts_with('~');
+            let args = if is_path {
+                let path = ochre_engine::paths::expand_home(&theme);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                let parsed = ochre_engine::themes::vscode::parse_import(&text)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                let id = id.unwrap_or_else(|| {
+                    path.file_stem()
+                        .map(|s| ochre_engine::themes::id_from_name(&s.to_string_lossy()))
+                        .unwrap_or(parsed.id.clone())
+                });
+                json!({ "theme_id": id, "theme": ochre_engine::themes::to_file(&parsed) })
+            } else {
+                json!({ "theme_id": theme })
+            };
+            (call("theme_set", args).await?, None)
+        }
         Cmd::Pr(cmd) => {
             let v = match cmd {
                 PrCmd::List { thread } => {

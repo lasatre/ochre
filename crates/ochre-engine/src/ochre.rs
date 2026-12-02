@@ -36,6 +36,8 @@ pub mod secret_requests;
 mod settle;
 #[path = "source_control.rs"]
 pub mod source_control;
+#[path = "theme_service.rs"]
+mod theme_service;
 #[path = "thread_mcp.rs"]
 pub mod thread_mcp;
 #[path = "usage_service.rs"]
@@ -143,6 +145,9 @@ pub enum Update {
     Antigravity,
     /// Subscription limit windows were read; see [`Ochre::usage_limits`].
     UsageLimits,
+    /// The user's themes or the theme in use changed; read them with [`Ochre::custom_themes`]
+    /// and [`Ochre::settings`].
+    Themes,
 }
 
 struct LaunchSpec {
@@ -378,6 +383,8 @@ struct Inner {
     usage: Mutex<usage_service::UsageState>,
     usage_scan: tokio::sync::Mutex<()>,
     usage_limits: Mutex<usage_service::LimitsState>,
+    /// The user's themes, read on first use.
+    themes: Mutex<Option<Arc<Vec<crate::themes::Theme>>>>,
     /// The runtime the engine was opened on, for work started from a UI thread.
     runtime: tokio::runtime::Handle,
     /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
@@ -442,6 +449,7 @@ impl Ochre {
                 usage: Default::default(),
                 usage_scan: tokio::sync::Mutex::new(()),
                 usage_limits: Default::default(),
+                themes: Mutex::new(None),
                 runtime: tokio::runtime::Handle::current(),
                 cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
                 cleanup_running: tokio::sync::Mutex::new(()),

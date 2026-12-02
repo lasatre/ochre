@@ -482,6 +482,7 @@ impl AppState {
         let selected = threads.first().map(|summary| summary.thread.id.clone());
         let thread = selected.as_ref().and_then(|id| ochre.read_thread(id));
         let settings = ochre.settings();
+        crate::theme::set_custom(&ochre.custom_themes());
         let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
         let permission_mode = settings.default_permission_mode;
         let draft_provider = settings.default_provider;
@@ -813,6 +814,11 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::Update(Update::UsageLimits) => changed = true,
+                Incoming::Update(Update::Themes) => {
+                    self.settings = self.ochre.settings();
+                    crate::theme::set_custom(&self.ochre.custom_themes());
+                    changed = true;
+                }
                 Incoming::Update(Update::Antigravity) => {
                     self.antigravity_install = self.ochre.antigravity_install();
                     if !self.antigravity_install.installing() {

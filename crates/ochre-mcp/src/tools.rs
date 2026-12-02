@@ -676,6 +676,24 @@ pub fn definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "theme_read",
+            "Read Ochre's themes: the theme in use for light and dark, the built-in and custom theme ids, and with `theme_id` that theme's file. Includes a guide to the theme file format.",
+            true,
+            json!({ "theme_id": { "type": "string" } }),
+            &[],
+        ),
+        tool(
+            "theme_set",
+            "Change Ochre's theme. `appearance` alone sets System, Light or Dark. `theme_id` alone switches to that built-in or custom theme. `theme_id` with `theme` (a theme file object) installs or replaces that custom theme and switches to it.",
+            false,
+            json!({
+                "theme_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
+                "theme": { "type": "object", "description": "A theme file: { name, appearance, canvas?, accent?, colors?, variants? } (see theme_read's guide)" },
+                "appearance": { "type": "string", "enum": ["light", "dark", "system"] }
+            }),
+            &[],
+        ),
+        tool(
             "thread_delete",
             "Delete a thread and its history. Cannot be undone; ask the user first.",
             false,
@@ -2364,6 +2382,71 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .delete_thread(&str_arg(args, "thread_id")?.into())
                 .await?;
             json!({ "ok": true })
+        }
+        "theme_read" => {
+            let a = ochre.settings().appearance;
+            let scheme = match a.color_scheme {
+                ochre_engine::settings::ColorScheme::System => "system",
+                ochre_engine::settings::ColorScheme::Light => "light",
+                ochre_engine::settings::ColorScheme::Dark => "dark",
+            };
+            let custom: Vec<Value> = ochre
+                .custom_themes()
+                .iter()
+                .map(|t| {
+                    json!({
+                        "id": t.id,
+                        "name": t.label,
+                        "modes": t.modes().iter().map(|m| m.as_str()).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            let mut out = json!({
+                "current": { "appearance": scheme, "light": a.light_theme, "dark": a.dark_theme },
+                "built_in": ochre_engine::themes::built_in().iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+                "custom": custom,
+                "guide": ochre_engine::themes::GUIDE,
+            });
+            if let Some(id) = args["theme_id"].as_str() {
+                let theme = ochre
+                    .theme(id)
+                    .ok_or_else(|| ToolError(format!("No theme named \"{id}\".")))?;
+                out["theme"] = ochre_engine::themes::to_file(&theme);
+            }
+            out
+        }
+        "theme_set" => {
+            let id = args["theme_id"].as_str();
+            let appearance = args["appearance"].as_str();
+            let has_theme = args.get("theme").is_some_and(|t| !t.is_null());
+            if (id.is_none() && appearance.is_none()) || (has_theme && id.is_none()) {
+                return Err(ToolError(
+                    "Give `theme_id`, `appearance`, or both. `theme` needs a `theme_id`.".into(),
+                ));
+            }
+            let mut published = false;
+            if let Some(id) = id {
+                if let Some(file) = args.get("theme").filter(|t| t.is_object()) {
+                    let mut file = file.clone();
+                    file["id"] = json!(id);
+                    if file.get("version").is_none() {
+                        file["version"] = json!(ochre_engine::themes::FILE_VERSION);
+                    }
+                    let theme = ochre_engine::themes::parse_file(&file).map_err(ToolError)?;
+                    ochre.publish_theme(theme).map_err(ToolError)?;
+                    published = true;
+                }
+                ochre.use_theme(id).map_err(ToolError)?;
+            }
+            if let Some(a) = appearance {
+                let scheme = match a {
+                    "light" => ochre_engine::settings::ColorScheme::Light,
+                    "dark" => ochre_engine::settings::ColorScheme::Dark,
+                    _ => ochre_engine::settings::ColorScheme::System,
+                };
+                ochre.use_color_scheme(scheme).map_err(ToolError)?;
+            }
+            json!({ "theme_id": id, "appearance": appearance, "published": published })
         }
         other => return Err(ToolError(format!("unknown tool {other}"))),
     })
