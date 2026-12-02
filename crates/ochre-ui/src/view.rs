@@ -18,6 +18,7 @@ use crate::{diff_view, icons, terminal_view, theme};
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     state.system_dark.set(cx.system_dark());
+    crate::theme_editor::sync_preview(state);
     let look = theme::look(&state.settings.appearance, cx.system_dark());
     let kit = look.kit.clone();
     let mut root = row()
@@ -78,6 +79,9 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::antigravity_ui::remove_dialog(state, &kit, &mut overlays);
     crate::md::expanded_dialog(state, &kit, &mut overlays);
     crate::row_layout::dialog(state, &kit, &mut overlays);
+    crate::theme_editor::import_dialog(state, &kit, &mut overlays);
+    crate::theme_editor::remove_dialog(state, &kit, &mut overlays);
+    crate::theme_editor::editor(state, &kit, &mut overlays);
     crate::schedules_ui::other_dialogs(state, &kit, &mut overlays);
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);

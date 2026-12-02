@@ -34,6 +34,7 @@ pub(crate) enum PaletteAction {
     ToggleDiff,
     ToggleSettings,
     OpenUsage,
+    ToggleThemeEditor,
     ArchiveCurrent,
     UnarchiveCurrent,
     DeleteCurrent,
@@ -206,6 +207,15 @@ fn actions(state: &AppState) -> Vec<Row> {
         )
         .keywords("change theme appearance colors palette")
         .shortcut("Ctrl+Alt+A"),
+    );
+    list.push(
+        row_of(
+            "Toggle theme editor",
+            Glyph::Icon(&icons::PAINTBRUSH),
+            Target::Action(PaletteAction::ToggleThemeEditor),
+        )
+        .keywords("theme appearance colors palette customize")
+        .shortcut("Ctrl+Alt+Shift+T"),
     );
     list.push(
         row_of(

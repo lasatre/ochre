@@ -2311,7 +2311,25 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
         .w_full()
         .gap(24.0)
         .child(group_title(kit, "Color scheme").child(scheme_row))
-        .child(group_title(kit, "Themes").child(grid))
+        .child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .child(
+                            text("Themes")
+                                .font(TextStyle::new(16.0, 600.0).lh(24.0))
+                                .color(kit.c.text_base)
+                                .px(4.0)
+                                .grow(1.0),
+                        )
+                        .child(crate::theme_editor::section_actions(kit)),
+                )
+                .child(grid),
+        )
         .child(group_title(kit, "Interface").child(section_card(
             kit,
             vec![
@@ -2542,28 +2560,32 @@ fn theme_card(state: &AppState, kit: &Kit, t: &theme::Theme) -> El {
         .h(88.0)
         .gap(18.0)
         .center()
-        .child(preview_circle(kit, t, false, light_on))
-        .child(preview_circle(kit, t, true, dark_on));
+        .children(t.has_light.then(|| preview_circle(kit, t, false, light_on)))
+        .children(t.has_dark.then(|| preview_circle(kit, t, true, dark_on)));
     choice_card(
         kit,
         format!("theme-{}", t.id),
         &t.label,
-        light_on && dark_on,
+        (light_on || !t.has_light) && (dark_on || !t.has_dark),
     )
-    .on_press(move |state: &mut AppState| {
-        let id = id.clone();
-        state.set_appearance(true, move |a| {
-            a.light_theme = id.clone();
-            a.dark_theme = id;
-        })
-    })
+    .on_press(move |state: &mut AppState| state.use_theme_id(&id))
     .child(circles)
     .child(
-        text(t.label.clone())
-            .font(kit.ty.ui_medium)
-            .color(kit.c.text_base)
+        row()
+            .w_full()
             .px(12.0)
-            .pb(12.0),
+            .pb(8.0)
+            .gap(4.0)
+            .center_y()
+            .child(
+                text(t.label.clone())
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(crate::theme_editor::card_actions(t, kit)),
     )
 }
 

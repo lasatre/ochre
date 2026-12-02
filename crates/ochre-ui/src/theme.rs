@@ -37,7 +37,6 @@ pub(crate) struct Theme {
     pub(crate) has_light: bool,
     pub(crate) has_dark: bool,
     /// The user's own theme, as the engine keeps it.
-    #[allow(dead_code, reason = "the theme editor reads it")]
     pub(crate) custom: Option<Engine>,
 }
 
@@ -124,7 +123,6 @@ fn preview_slot() -> &'static RwLock<Option<(bool, Roles)>> {
 }
 
 /// T3's theme editor preview: the whole app painted with a draft (dark, colors) until cleared.
-#[allow(dead_code, reason = "the theme editor previews with it")]
 pub(crate) fn set_preview(preview: Option<(bool, Roles)>) {
     *preview_slot().write().unwrap_or_else(|e| e.into_inner()) = preview;
 }

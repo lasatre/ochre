@@ -39,6 +39,7 @@ mod sidebar;
 mod terminal_view;
 mod terminals;
 mod theme;
+mod theme_editor;
 mod tools_ui;
 mod usage;
 mod usage_page;

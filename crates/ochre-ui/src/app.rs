@@ -446,6 +446,10 @@ pub(crate) struct AppState {
     pub(crate) details_drag: Option<(String, f32)>,
     /// The sidebar row layout dialog, and the chip being dragged in it ((line, index), travel).
     pub(crate) row_layout_open: bool,
+    /// T3's theme editor, its import dialog, and the theme a Remove waits on.
+    pub(crate) theme_draft: Option<crate::theme_editor::ThemeDraft>,
+    pub(crate) theme_import: Option<crate::theme_editor::ImportDialog>,
+    pub(crate) theme_remove: Option<String>,
     pub(crate) row_layout_drag: Option<((usize, usize), (f32, f32))>,
     pub(crate) diagram_expanded: Option<String>,
     pub(crate) composer_limits: Option<(
@@ -656,6 +660,9 @@ impl AppState {
             font_edit_at: None,
             details_drag: None,
             row_layout_open: false,
+            theme_draft: None,
+            theme_import: None,
+            theme_remove: None,
             row_layout_drag: None,
             diagram_expanded: None,
             acp_sessions: Default::default(),
@@ -3396,10 +3403,7 @@ impl AppState {
             Target::CloneUrl(url) => self.open_browser(Some(url)),
             Target::CreateNamed(name) => self.create_named_project(name),
             Target::Theme(id) => {
-                self.set_appearance(true, move |a| {
-                    a.light_theme = id.clone();
-                    a.dark_theme = id;
-                });
+                self.use_theme_id(&id);
                 self.close_palette(tx);
             }
             Target::Scheme(scheme) => {
@@ -3434,6 +3438,7 @@ impl AppState {
             }
             PaletteAction::ToggleSettings => self.toggle_settings(),
             PaletteAction::OpenUsage => self.open_usage(),
+            PaletteAction::ToggleThemeEditor => self.toggle_theme_editor(),
             PaletteAction::ArchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
                     self.archive_thread(thread_id);
@@ -3570,6 +3575,11 @@ impl AppState {
                 // T3's appearance.cycle.
                 (Some('a'), true) if !terminal_focus => {
                     self.cycle_appearance();
+                    true
+                }
+                // T3's themeEditor.toggle.
+                (Some('t'), true) if !terminal_focus => {
+                    self.toggle_theme_editor();
                     true
                 }
                 _ => false,
