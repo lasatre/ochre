@@ -200,6 +200,24 @@ tools; UI `schedules_ui.rs`.
 pull request's `comments`, `review_comments` and `reviews`, from its state file. Phase 3 is done
 apart from what its rows defer.
 
+**4.4 (keybindings) is done.** Engine `keybindings.rs` (T3's defaults, `parse_shortcut`,
+`parse_when` / `When::eval` / `print`, `merge` where a user rule replaces every default of its
+command, `resolve` last-match-wins, and the file: `sync_defaults` seeding `<home>/keybindings.json`
+like T3's startup sync, `upsert` with sibling defaults, `remove`, JSONC read, issues) and
+`keybinding_service.rs` (cached, re-read when the file's mtime changes, `Update::Keybindings`). UI
+`keys.rs` dispatches every shortcut through the rules with T3's context keys (window, composer
+and terminal; the terminal passes bound keys on except Ctrl+B for tmux), `run_command` maps each
+command; `keybindings_ui.rs` is the Settings page; F2 / double-click rename in `sidebar.rs`.
+Palette shortcuts read the live bindings. The binaries link with an 8 MB main stack (debug view
+code overflowed 1 MB). Not ported: the `when` clause's visual condition tree editor (the
+expression is edited as text, with T3's validation and unknown-condition warning), editing a
+project action's shortcut from this page (Ochre keeps it on the action: shown read-only with a
+Project badge), macOS glyph labels, physical-key matching for other keyboard layouts and Option
+glyphs, the web-only browser-shortcut notice, `composerRequiresModifier`, and commands for
+features Ochre lacks (preview.*, composer.host / cycleHost / dictation / increaseEffort /
+decreaseEffort, chat.newWithoutProject, editor.openFavorite, rightPanel.toggleMaximized), which
+can be bound but do nothing.
+
 **4.3 (appearance) is done.** Markdown: rune's mermaid and math features with `md.rs`
 (math escaped unless `appearance.render_math`, Show code / Show diagram / Expand). Appearance:
 palette Themes / Appearance views, glass, effort bars, panel animations, composer context
