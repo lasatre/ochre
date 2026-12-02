@@ -447,8 +447,8 @@ pub(crate) struct AppState {
     /// The sidebar row layout dialog, and the chip being dragged in it ((line, index), travel).
     pub(crate) row_layout_open: bool,
     /// T3's theme editor, its import dialog, and the theme a Remove waits on.
-    pub(crate) theme_draft: Option<crate::theme_editor::ThemeDraft>,
-    pub(crate) theme_import: Option<crate::theme_editor::ImportDialog>,
+    pub(crate) theme_draft: Option<Box<crate::theme_editor::ThemeDraft>>,
+    pub(crate) theme_import: Option<Box<crate::theme_editor::ImportDialog>>,
     pub(crate) theme_remove: Option<String>,
     pub(crate) row_layout_drag: Option<((usize, usize), (f32, f32))>,
     pub(crate) diagram_expanded: Option<String>,

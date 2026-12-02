@@ -9,6 +9,11 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // The UI runs on the main thread, whose default stack on Windows is 1 MB; the view code
+    // of a debug build needs more.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/ochre.ico");

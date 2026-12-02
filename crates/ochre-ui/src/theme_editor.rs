@@ -266,7 +266,7 @@ impl ThemeDraft {
 }
 
 fn draft(state: &mut AppState) -> Option<&mut ThemeDraft> {
-    state.theme_draft.as_mut()
+    state.theme_draft.as_deref_mut()
 }
 
 /// Paints the app with the editor's draft while it is open (T3's `applyThemeColorPreview`).
@@ -311,7 +311,12 @@ impl AppState {
         } else {
             Mode::Light
         };
-        self.theme_draft = Some(ThemeDraft::new(source.as_ref(), editing, name, mode));
+        self.theme_draft = Some(Box::new(ThemeDraft::new(
+            source.as_ref(),
+            editing,
+            name,
+            mode,
+        )));
     }
 
     pub(crate) fn close_theme_editor(&mut self) {
@@ -531,7 +536,7 @@ impl AppState {
             batch.push(t);
         }
         if !errors.is_empty() {
-            let dialog = self.theme_import.get_or_insert_with(ImportDialog::default);
+            let dialog = self.theme_import.get_or_insert_default();
             dialog.error = Some(errors.join("; "));
             if batch.is_empty() {
                 return;
@@ -542,7 +547,7 @@ impl AppState {
             .into_iter()
             .partition(|t| installed.iter().any(|i| i.id == t.id));
         if !clashes.is_empty() {
-            let dialog = self.theme_import.get_or_insert_with(ImportDialog::default);
+            let dialog = self.theme_import.get_or_insert_default();
             dialog.clashes = clashes;
             dialog.pending = fresh;
             return;
@@ -567,7 +572,7 @@ impl AppState {
             }
         }
         if !errors.is_empty() {
-            let dialog = self.theme_import.get_or_insert_with(ImportDialog::default);
+            let dialog = self.theme_import.get_or_insert_default();
             dialog.clashes.clear();
             dialog.error = Some(errors.join("; "));
             return;
@@ -1240,10 +1245,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .width(None)
                 .auto_grow(6, 12)
                 .on_edit(|state: &mut AppState| {
-                    &mut state
-                        .theme_import
-                        .get_or_insert_with(ImportDialog::default)
-                        .text
+                    &mut state.theme_import.get_or_insert_default().text
                 })
                 .build(kit)
                 .key("theme-import-text"),
@@ -1349,7 +1351,7 @@ pub(crate) fn section_actions(kit: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .icon(&icons::PLUS)
-                .on_press(|state: &mut AppState| state.theme_import = Some(ImportDialog::default()))
+                .on_press(|state: &mut AppState| state.theme_import = Some(Box::default()))
                 .build(kit)
                 .key("theme-add"),
         )
