@@ -81,7 +81,7 @@ Foundation first: 1.1 unlocks 1.2, 1.7 and 3.1.
 |---|---|---|---|
 | 4.1 | ✅ done 2026-12-01 (ACP sessions set the model, options and mode; Kiro, Grok and fx built in; provider instances and the ACP Registry with checked installs, sign-in setup, per-agent handling, native sessions, custom models and updates; Antigravity with Google's managed runtime, its protocol and Google sign-in. Not ported: see HANDOFF) — More ACP agents (Kiro, Grok, Copilot, Cursor): a spawn command each; ACP Registry with verified installs (L) | S each | `provider/acp/*`, `AcpRegistrySessions.ts` |
 | 4.2 | ✅ done 2026-12-01 (T3's Usage page: Claude Code, Codex, Grok and OpenCode logs read, deduplicated and priced from LiteLLM's table with the user's prices and mappings; Cost, Tokens and Limits with T3's chart, totals, share bars, breakdowns, model dialog and price editor; consent per agent; limit windows from Claude, ChatGPT, xAI and OpenCode Go; `/usage-limits` in the composer. Not ported: see HANDOFF) — Usage page (tokens, cost, cache from local logs) + subscription limit windows | L | `server/usage/*` |
-| 4.3 | Appearance: theme picker, manual light/dark, Mermaid and math in Markdown | M | appearance.md |
+| 4.3 | ✅ done 2026-12-01 (Mermaid and math in Markdown; Themes and Appearance palette views; glass, effort display, panel animations and composer context; Typography; thread details items and order; sidebar row layouts; custom themes in T3's file format with its palette generator, editor, VS Code import, export, `ochre theme` and the theme MCP tools. Not ported: see HANDOFF) — Appearance: theme picker, manual light/dark, Mermaid and math in Markdown | M | appearance.md |
 | 4.4 | Keybindings editor + JSON file with `when` contexts; F2 rename (F6 area cycling and Ctrl+1..9 thread jumps were built 2026-11-30) | M | `keybindings.ts` |
 
 T3 default keybindings that wait for a feature Ochre does not have yet (all others are built):
@@ -90,10 +90,8 @@ T3 default keybindings that wait for a feature Ochre does not have yet (all othe
 |---|---|---|
 | Ctrl+Shift+H | `composer.host` (pick the machine a thread runs on) | remote environments (Phase 6) |
 | Ctrl+Alt+N | `chat.newWithoutProject` | scratch threads (4.7) |
-| Ctrl+U; C / T / L and Ctrl+Shift+1..4 on the page | `usage.open`, `usage.cost` / `tokens` / `limits`, `usage.period.*` | the Usage page (4.2) |
 | Ctrl+Shift+D outside the terminal | `composer.dictation` | dictation (not planned yet) |
 | Ctrl+Shift+J; Ctrl+R, Ctrl+L, Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+F in a preview | `preview.toggle`, `preview.refresh` / `focusUrl` / `zoomIn` / `zoomOut` / `resetZoom` / `find` | the in-app browser preview (Phase 6) |
-| Ctrl+Alt+Shift+T | `themeEditor.toggle` | a theme editor (4.3) |
 | Ctrl+Alt+E | `rightPanel.toggleMaximized` | a maximized right panel |
 | Ctrl+O | `editor.openFavorite` (open the folder in your editor) | editor integration |
 | Ctrl+Shift+Up / Down in the model picker | `modelPicker.previousProvider` / `nextProvider` | more than two providers in the picker (4.1) |

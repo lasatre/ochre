@@ -3,7 +3,7 @@
 Read [MAP.md](MAP.md) first, then [DECISIONS.md](DECISIONS.md) (ADR-016 and ADR-017 are the
 newest). Codex is deferred.
 
-## Where it stands (2026-11-29)
+## Where it stands (2026-12-01)
 - Waves 0-3 are done except Codex (deferred) and i18n. See MAP.md for each item and how it was
   verified.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
@@ -199,6 +199,24 @@ tools; UI `schedules_ui.rs`.
 `remarks`; `ochre-mcp` tools; UI `pr_watch_ui.rs`. The fake gh reads `check_runs`, and each
 pull request's `comments`, `review_comments` and `reviews`, from its state file. Phase 3 is done
 apart from what its rows defer.
+
+**4.3 (appearance) is done.** Markdown: rune's mermaid and math features with `md.rs`
+(math escaped unless `appearance.render_math`, Show code / Show diagram / Expand). Appearance:
+palette Themes / Appearance views, glass, effort bars, panel animations, composer context
+(`appearance_ui.rs`), Typography (`theme::typography`, fonts set in the poll hook), thread details
+items and order (`details_items.rs`), sidebar row layouts (`row_layout.rs`). Custom themes:
+engine `themes/` (`palette.rs` T3's color maths and `createVividThemeColors`, `mod.rs` the theme
+file format and built-ins, moved to `ochre-engine/resources/themes.json`, `vscode.rs` the VS Code
+importer and pairing) and `theme_service.rs` (`<home>/themes.json`, install/update/remove,
+`use_theme` taking one half for a single-appearance theme, `Update::Themes`); MCP `theme_read` /
+`theme_set`; CLI `ochre theme set|clear|show`; UI `theme_editor.rs` (the floating editor with a
+live preview through `theme::set_preview`, Add a theme, Remove, card actions). Not ported:
+custom CSS, Inspect app colors and background images (no CSS in rune), Open VSX theme search,
+collections and their multi-remove dialog, resizing the editor panel, "Show where used", the
+editor's eyedropper, HTML preview width, environment identification and the row layout's
+Environment and Linked issues items (one environment, no issue links), glass on native popup
+menus, font smoothing (macOS), an installed-font picker, and Mermaid's render-error text (rune
+falls back to the code block).
 
 **4.2 (usage) is done.** Engine `usage/` (pure: `readers.rs` per CLI log format with the state
 each carries, `pricing.rs` LiteLLM's table parsed with tiers, speeds, bare aliases and the user's
