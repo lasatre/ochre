@@ -820,7 +820,7 @@ impl AppState {
                     self.acp_added(agent_id, result);
                     changed = true;
                 }
-                Incoming::Update(Update::UsageLimits) => changed = true,
+                Incoming::Update(Update::UsageLimits | Update::Keybindings) => changed = true,
                 Incoming::Update(Update::Themes) => {
                     self.settings = self.ochre.settings();
                     crate::theme::set_custom(&self.ochre.custom_themes());
@@ -2551,7 +2551,13 @@ impl AppState {
         if backtick && (event.mods.ctrl || event.mods.cmd) {
             return false;
         }
-        if self.terminal_shortcut(event, tx) {
+        // T3: bound shortcuts work from the terminal, except the sidebar's Ctrl chord (tmux's
+        // prefix is Ctrl+B).
+        if let Some(command) = self.bound_command(event, tx)
+            && command != "sidebar.toggle"
+            && !crate::keys::COMPOSER_COMMANDS.contains(&command.as_str())
+            && self.run_command(&command, tx)
+        {
             return true;
         }
         let Some(terminal) = self.pane_terminal(terminal_id) else {
@@ -3492,43 +3498,6 @@ impl AppState {
             self.toggle_terminal(tx);
             return true;
         }
-        // T3's default keybindings (packages/shared/src/keybindings.ts), registered only where
-        // Ochre has the feature.
-        if self.picker_open
-            && (event.mods.ctrl || event.mods.cmd)
-            && event.mods.shift
-            && matches!(event.key, RuneKey::Up | RuneKey::Down)
-        {
-            let step = if matches!(event.key, RuneKey::Up) {
-                -1
-            } else {
-                1
-            };
-            if let Some((kind, instance)) = crate::model_picker::adjacent_provider(self, step) {
-                self.show_picker_tab(kind, instance);
-                self.picker_query = Default::default();
-            }
-            return true;
-        }
-        if self.picker_open && (event.mods.ctrl || event.mods.cmd) {
-            let digit = match &event.key {
-                RuneKey::Text(text) => text.chars().next().and_then(|c| c.to_digit(10)),
-                RuneKey::Command(c) => c.to_digit(10),
-                _ => None,
-            };
-            if let Some(n) = digit
-                && let Some((kind, slug)) = crate::model_picker::numbered_model(self, n as usize)
-            {
-                self.pick_catalog_model(kind, slug);
-                return true;
-            }
-        }
-        let terminal_focus = tx
-            .focused()
-            .is_some_and(|key| key.ends_with("terminal-input"));
-        if terminal_focus && self.terminal_shortcut(event, tx) {
-            return true;
-        }
         if self.action_shortcut(event, tx) {
             return true;
         }
@@ -3537,12 +3506,9 @@ impl AppState {
             && matches!(&event.key, RuneKey::Text(t) if t == "z")
                 | matches!(&event.key, RuneKey::Command('z'));
         if let Some(undo) = &mut self.undo {
-            // T3's notice claims Ctrl+Z until the next other key; after that only outside a
-            // text field.
-            let editing = tx.focused().is_some_and(|key| {
-                key.ends_with("composer") || key.ends_with("input") || key.ends_with("search")
-            });
-            if ctrl_z && (undo.fresh || !editing) {
+            // T3's notice claims Ctrl+Z until the next other key; after that `thread.undo` takes
+            // it outside a text field.
+            if ctrl_z && undo.fresh {
                 self.undo_last();
                 return true;
             }
@@ -3550,207 +3516,13 @@ impl AppState {
                 undo.fresh = false;
             }
         }
-        // T3's F6 / Shift+F6 (and the Ctrl variants) move focus between the workspace's regions.
-        if matches!(event.key, RuneKey::Function(6)) {
-            self.cycle_focus(event.mods.shift, tx);
+        // T3's keybindings: the defaults merged with keybindings.json (the composer runs its own
+        // commands with its keys).
+        if let Some(command) = self.bound_command(event, tx)
+            && !crate::keys::COMPOSER_COMMANDS.contains(&command.as_str())
+            && self.run_command(&command, tx)
+        {
             return true;
-        }
-        if (event.mods.ctrl || event.mods.cmd) && event.mods.alt {
-            let character = match &event.key {
-                RuneKey::Text(text) => text.chars().next(),
-                RuneKey::Command(character) => Some(*character),
-                _ => None,
-            };
-            let handled = match (character.map(|c| c.to_ascii_lowercase()), event.mods.shift) {
-                // T3's rightPanel.toggle.
-                (Some('b'), false) => {
-                    self.toggle_right_panel();
-                    true
-                }
-                // T3's theme.select: the palette's theme list.
-                (Some('a'), false) if !terminal_focus => {
-                    self.open_palette_view(crate::palette::View::Themes, tx);
-                    true
-                }
-                // T3's appearance.cycle.
-                (Some('a'), true) if !terminal_focus => {
-                    self.cycle_appearance();
-                    true
-                }
-                // T3's themeEditor.toggle.
-                (Some('t'), true) if !terminal_focus => {
-                    self.toggle_theme_editor();
-                    true
-                }
-                _ => false,
-            };
-            if handled {
-                return true;
-            }
-        }
-        if event.mods.ctrl || event.mods.cmd {
-            let character = match &event.key {
-                RuneKey::Text(text) => text.chars().next(),
-                RuneKey::Command(character) => Some(*character),
-                _ => None,
-            };
-            let handled = match (character.map(|c| c.to_ascii_lowercase()), event.mods.shift) {
-                // T3's thread.pin and thread.settle.
-                (Some('p'), true) if !terminal_focus => {
-                    if let Some(summary) = self.thread.as_ref().map(|t| &t.summary) {
-                        let action = if summary.thread.shelf.pin.is_some() {
-                            ochre_engine::ShelfAction::Unpin
-                        } else {
-                            ochre_engine::ShelfAction::Pin
-                        };
-                        self.shelve(summary.thread.id.clone(), action);
-                    }
-                    true
-                }
-                (Some('s'), true) if !terminal_focus => {
-                    if let Some(summary) = self.thread.as_ref().map(|t| &t.summary) {
-                        let action = if summary.thread.shelf.settled_at.is_some() {
-                            ochre_engine::ShelfAction::Unsettle
-                        } else {
-                            ochre_engine::ShelfAction::Settle
-                        };
-                        self.shelve(summary.thread.id.clone(), action);
-                    }
-                    true
-                }
-                (Some('s'), false) if !terminal_focus => {
-                    self.stash_key();
-                    true
-                }
-                // T3's thread.copyReference and pullRequest.copyNumber.
-                (Some('c'), true) if !terminal_focus => {
-                    self.copy_thread_reference(tx);
-                    true
-                }
-                (Some('k'), true) if !terminal_focus => self.copy_pr_number(tx),
-                // T3's thread.previous / thread.next.
-                (Some('['), true) | (Some('{'), _) => {
-                    self.step_thread(-1, tx);
-                    true
-                }
-                (Some(']'), true) | (Some('}'), _) => {
-                    self.step_thread(1, tx);
-                    true
-                }
-                // T3's chat.newLocal: a new thread in the project folder, not a worktree.
-                (Some('n'), true) if !terminal_focus => {
-                    self.start_new_thread(tx);
-                    self.draft_worktree = false;
-                    true
-                }
-                // T3's threadPanel.toggle: the thread details card.
-                (Some('b'), true) if !terminal_focus => {
-                    self.set_appearance(true, |a| a.thread_details = !a.thread_details);
-                    true
-                }
-                // T3's rightPanel.close: the active panel tab.
-                (Some('w'), false) if !terminal_focus && self.right_panel_open() => {
-                    let active = self.files.active;
-                    self.close_tab(active);
-                    true
-                }
-                // T3's view.reopenClosed and rightPanel.new.
-                (Some('t'), true) => {
-                    self.reopen_closed_tab(tx);
-                    true
-                }
-                (Some('t'), false) if !terminal_focus && self.right_panel_open() => {
-                    self.surfaces_open = true;
-                    true
-                }
-                // T3's composer.effort: the model picker holds the effort options.
-                (Some('e'), true) if !terminal_focus => {
-                    if self.selected.is_some() || self.draft_project.is_some() {
-                        self.picker_open = true;
-                    }
-                    true
-                }
-                (Some(c @ '1'..='9'), false) if !self.picker_open => {
-                    // T3's thread jump: Ctrl+1..9 opens the sidebar's nth thread.
-                    let n = c as usize - '1' as usize;
-                    if let Some(id) = self.sidebar_thread_order().get(n).cloned() {
-                        self.select_thread(id, tx);
-                    }
-                    true
-                }
-                (Some('k'), _) if !terminal_focus => {
-                    self.toggle_palette(tx);
-                    true
-                }
-                (Some('f'), false) if !terminal_focus && self.thread.is_some() => {
-                    self.open_find(tx);
-                    true
-                }
-                (Some('b'), false) => {
-                    self.sidebar_hidden = !self.sidebar_hidden;
-                    true
-                }
-                (Some('['), false) if !terminal_focus => {
-                    self.go_back(tx);
-                    true
-                }
-                (Some(']'), false) if !terminal_focus => {
-                    self.go_forward(tx);
-                    true
-                }
-                (Some('j'), false) => {
-                    self.toggle_terminal(tx);
-                    true
-                }
-                // T3's `projectSearch.toggle`.
-                (Some('f'), true) if !terminal_focus => {
-                    self.toggle_project_search(tx);
-                    true
-                }
-                // T3's `filePicker.toggle`, outside the terminal.
-                (Some('p'), false) if !terminal_focus => {
-                    if self.palette_open
-                        && self.palette_view.last() == Some(&crate::palette::View::Files)
-                    {
-                        self.palette_open = false;
-                    } else if self.workspace_root().is_some() {
-                        self.open_palette_view(crate::palette::View::Files, tx);
-                    }
-                    true
-                }
-                (Some('d'), false) => {
-                    self.toggle_diff_panel(tx);
-                    true
-                }
-                (Some('n'), false) | (Some('o'), true) => {
-                    self.start_new_thread(tx);
-                    true
-                }
-                // T3's composer.workspace, composer.branch and composer.previousWorktree.
-                (Some('x'), true) if self.draft_project.is_some() && self.thread.is_none() => {
-                    self.workspace_menu_open = !self.workspace_menu_open;
-                    self.branch_picker = None;
-                    true
-                }
-                (Some('g'), true) if self.selected.is_some() || self.draft_project.is_some() => {
-                    self.open_branch_picker_from_key(tx);
-                    true
-                }
-                (Some('l'), true) if self.thread.is_none() => {
-                    self.use_previous_worktree();
-                    true
-                }
-                (Some('m'), true) | (Some('a'), true) if !terminal_focus => {
-                    if self.selected.is_some() || self.draft_project.is_some() {
-                        self.picker_open = true;
-                    }
-                    true
-                }
-                _ => false,
-            };
-            if handled {
-                return true;
-            }
         }
         self.diff_panel.is_some()
             && self
@@ -3770,7 +3542,10 @@ impl AppState {
         });
     }
 
-    fn spawn_unit(&self, operation: impl Future<Output = Result<(), String>> + Send + 'static) {
+    pub(crate) fn spawn_unit(
+        &self,
+        operation: impl Future<Output = Result<(), String>> + Send + 'static,
+    ) {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let _operation = self.rt.spawn(async move {

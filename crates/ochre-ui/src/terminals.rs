@@ -10,7 +10,7 @@ use std::sync::Arc;
 use ochre_core::ThreadId;
 use ochre_engine::Update;
 use ochre_engine::terminal::{Screen, Terminal};
-use rune::{KeyEvent, Tx};
+use rune::Tx;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{AppState, Incoming};
@@ -508,34 +508,6 @@ impl AppState {
         self.terminal_panes
             .screens
             .insert(terminal_id.to_owned(), terminal.snapshot());
-        true
-    }
-
-    /// T3's terminal keybindings while a terminal has focus: Ctrl+D / Ctrl+Shift+D split,
-    /// Ctrl+N new, Ctrl+W close, Ctrl+Alt+[ / ] previous and next.
-    pub(crate) fn terminal_shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let mods = event.mods;
-        if !(mods.ctrl || mods.cmd) {
-            return false;
-        }
-        let key = match &event.key {
-            rune::Key::Text(text) => text.chars().next().map(|c| c.to_ascii_lowercase()),
-            rune::Key::Command(c) => Some(c.to_ascii_lowercase()),
-            _ => None,
-        };
-        match (key, mods.shift, mods.alt) {
-            (Some('d'), false, false) => self.split_terminal(Split::Horizontal, tx),
-            (Some('d'), true, false) => self.split_terminal(Split::Vertical, tx),
-            (Some('n'), false, false) => self.new_terminal(tx),
-            (Some('w'), false, false) => {
-                if let Some(active) = self.active_terminal_id() {
-                    self.request_close_terminal(&active, tx);
-                }
-            }
-            (Some('['), false, true) => self.cycle_terminal(false, tx),
-            (Some(']'), false, true) => self.cycle_terminal(true, tx),
-            _ => return false,
-        }
         true
     }
 }

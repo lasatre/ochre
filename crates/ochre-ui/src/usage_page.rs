@@ -24,7 +24,7 @@ pub(crate) enum Metric {
     Limits,
 }
 
-const PERIODS: [(u32, &str); 4] = [
+pub(crate) const PERIODS: [(u32, &str); 4] = [
     (1, "Past 24h"),
     (7, "7 days"),
     (30, "30 days"),
@@ -2299,18 +2299,8 @@ impl AppState {
     }
 
     /// Ctrl+U, and `c` / `t` / `l` and Ctrl+Shift+1..4 while the page is open.
+    /// Escape closes the Usage page (its other keys are keybinding commands).
     pub(crate) fn usage_key(&mut self, event: &rune::KeyEvent, typing: bool) -> bool {
-        let ctrl = event.mods.ctrl || event.mods.cmd;
-        let ch = match &event.key {
-            rune::Key::Text(t) => t.chars().next(),
-            rune::Key::Command(c) => Some(*c),
-            _ => None,
-        }
-        .map(|c| c.to_ascii_lowercase());
-        if ctrl && !event.mods.shift && !event.mods.alt && ch == Some('u') {
-            self.toggle_usage();
-            return true;
-        }
         if !self.usage_page.open
             || typing
             || self.usage_page.model.is_some()
@@ -2321,32 +2311,6 @@ impl AppState {
         if matches!(event.key, rune::Key::Escape) {
             self.close_usage();
             return true;
-        }
-        if !ctrl && !event.mods.alt {
-            let m = match ch {
-                Some('c') => Some(Metric::Cost),
-                Some('t') => Some(Metric::Tokens),
-                Some('l') => Some(Metric::Limits),
-                _ => None,
-            };
-            if let Some(m) = m {
-                self.set_usage_metric(m);
-                return true;
-            }
-        }
-        if ctrl && event.mods.shift && self.usage_metric() != Metric::Limits {
-            // Shift turns the digits into symbols on most layouts.
-            let n = match ch {
-                Some('1' | '!') => Some(0),
-                Some('2' | '@') => Some(1),
-                Some('3' | '#') => Some(2),
-                Some('4' | '$') => Some(3),
-                _ => None,
-            };
-            if let Some(n) = n {
-                self.set_usage_days(PERIODS[n].0);
-                return true;
-            }
         }
         false
     }

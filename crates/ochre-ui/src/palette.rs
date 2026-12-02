@@ -105,6 +105,12 @@ impl Row {
         self.shortcut = Some(keys.into());
         self
     }
+
+    /// The shortcut bound to `command` right now (T3's `shortcutCommand`).
+    fn bound(mut self, state: &AppState, command: &str) -> Self {
+        self.shortcut = state.shortcut_label(command);
+        self
+    }
 }
 
 /// The project a plain "new thread" uses: the open thread's or draft's, else the first.
@@ -130,7 +136,7 @@ fn actions(state: &AppState) -> Vec<Row> {
                 Target::Action(PaletteAction::NewThread),
             )
             .keywords("new thread chat create draft")
-            .shortcut("Ctrl+N"),
+            .bound(state, "chat.new"),
         );
     }
     if state.thread.is_some() || state.draft_project.is_some() {
@@ -141,7 +147,7 @@ fn actions(state: &AppState) -> Vec<Row> {
                 Target::Open(View::Files),
             )
             .keywords("go to file open file file picker find file quick open")
-            .shortcut("Ctrl+P"),
+            .bound(state, "filePicker.toggle"),
         );
     }
     if state.thread.is_some() || state.draft_project.is_some() {
@@ -152,7 +158,7 @@ fn actions(state: &AppState) -> Vec<Row> {
                 Target::Action(PaletteAction::SearchContents),
             )
             .keywords("search project find in files grep content search text search")
-            .shortcut("Ctrl+Shift+F"),
+            .bound(state, "projectSearch.toggle"),
         );
     }
     if !state.projects.is_empty() {
@@ -180,7 +186,7 @@ fn actions(state: &AppState) -> Vec<Row> {
                 Glyph::Icon(&icons::TERMINAL),
                 Target::Action(PaletteAction::ToggleTerminal),
             )
-            .shortcut("Ctrl+J"),
+            .bound(state, "terminal.toggle"),
         );
         list.push(
             row_of(
@@ -188,7 +194,7 @@ fn actions(state: &AppState) -> Vec<Row> {
                 Glyph::Icon(&icons::PANEL),
                 Target::Action(PaletteAction::ToggleDiff),
             )
-            .shortcut("Ctrl+D"),
+            .bound(state, "diff.toggle"),
         );
     }
     list.push(
@@ -206,7 +212,7 @@ fn actions(state: &AppState) -> Vec<Row> {
             Target::Open(View::Themes),
         )
         .keywords("change theme appearance colors palette")
-        .shortcut("Ctrl+Alt+A"),
+        .bound(state, "theme.select"),
     );
     list.push(
         row_of(
@@ -215,7 +221,7 @@ fn actions(state: &AppState) -> Vec<Row> {
             Target::Action(PaletteAction::ToggleThemeEditor),
         )
         .keywords("theme appearance colors palette customize")
-        .shortcut("Ctrl+Alt+Shift+T"),
+        .bound(state, "themeEditor.toggle"),
     );
     list.push(
         row_of(
@@ -224,7 +230,7 @@ fn actions(state: &AppState) -> Vec<Row> {
             Target::Open(View::Appearance),
         )
         .keywords("change appearance light dark system mode toggle")
-        .shortcut("Ctrl+Alt+Shift+A"),
+        .bound(state, "appearance.cycle"),
     );
     list.push(
         row_of(
@@ -233,7 +239,7 @@ fn actions(state: &AppState) -> Vec<Row> {
             Target::Action(PaletteAction::OpenUsage),
         )
         .keywords("usage use tokens cost spend limits stats analytics")
-        .shortcut("Ctrl+U"),
+        .bound(state, "usage.open"),
     );
     if let Some(project) = current_project(state) {
         list.push(

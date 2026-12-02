@@ -20,6 +20,7 @@ mod folders;
 mod fuzzy;
 mod git_actions;
 mod icons;
+mod keys;
 mod labels;
 mod md;
 mod model_picker;

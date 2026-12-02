@@ -2458,27 +2458,12 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 return true;
             }
             let plain = !(event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
-            let command = event.mods.ctrl || event.mods.cmd;
-            // T3's thread.editQueuedMessage: Alt+Up with the caret at the very start.
-            if event.mods.alt
-                && !command
-                && !event.mods.shift
-                && matches!(event.key, Key::Up)
-                && state.composer.anchor == 0
-                && state.composer.focus == 0
-                && let Some((turn_id, text, _)) = state.queued().last().cloned()
+            // T3's composer commands (thread.editQueuedMessage, composer.sendAlternate, ...), by
+            // the bindings in force.
+            if let Some(command) = state.bound_command(event, tx)
+                && crate::keys::COMPOSER_COMMANDS.contains(&command.as_str())
+                && state.run_command(&command, tx)
             {
-                state.edit_queued(turn_id, text, tx);
-                return true;
-            }
-            // T3's thread.steerQueuedMessage.
-            if matches!(event.key, Key::Enter) && command && event.mods.shift {
-                state.steer_next_queued();
-                return true;
-            }
-            // T3's composer.sendAndNewThread (in a thread) and composer.sendBackground (in a draft).
-            if matches!(event.key, Key::Enter) && command && event.mods.alt {
-                state.send_and_new_thread(tx);
                 return true;
             }
             if plain && matches!(event.key, Key::Up | Key::Down) {

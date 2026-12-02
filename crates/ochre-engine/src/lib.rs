@@ -4,6 +4,7 @@
 pub mod checkpoints;
 pub mod favicon;
 pub mod github;
+pub mod keybindings;
 pub mod milestones;
 pub mod models;
 mod notify;

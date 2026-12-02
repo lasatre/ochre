@@ -22,6 +22,8 @@ pub mod antigravity;
 pub mod cleanup;
 #[path = "delegation.rs"]
 pub mod delegation;
+#[path = "keybinding_service.rs"]
+pub mod keybinding_service;
 #[path = "pr_watch.rs"]
 pub mod pr_watch;
 #[path = "scheduled_tasks.rs"]
@@ -148,6 +150,8 @@ pub enum Update {
     /// The user's themes or the theme in use changed; read them with [`Ochre::custom_themes`]
     /// and [`Ochre::settings`].
     Themes,
+    /// The keybindings file changed; read it with [`Ochre::keybindings`].
+    Keybindings,
 }
 
 struct LaunchSpec {
@@ -385,6 +389,7 @@ struct Inner {
     usage_limits: Mutex<usage_service::LimitsState>,
     /// The user's themes, read on first use.
     themes: Mutex<Option<Arc<Vec<crate::themes::Theme>>>>,
+    keybindings: Mutex<keybinding_service::Cache>,
     /// The runtime the engine was opened on, for work started from a UI thread.
     runtime: tokio::runtime::Handle,
     /// The last worktree cleanup sweep, and the lock that keeps sweeps one at a time.
@@ -450,6 +455,7 @@ impl Ochre {
                 usage_scan: tokio::sync::Mutex::new(()),
                 usage_limits: Default::default(),
                 themes: Mutex::new(None),
+                keybindings: Default::default(),
                 runtime: tokio::runtime::Handle::current(),
                 cleanup_report: Mutex::new(cleanup::load_report(&config_home)),
                 cleanup_running: tokio::sync::Mutex::new(()),
@@ -482,6 +488,7 @@ impl Ochre {
         ochre.start_settle_schedule();
         ochre.start_acp_updates();
         ochre.start_usage_limits();
+        ochre.sync_keybindings();
         Ok(ochre)
     }
 
