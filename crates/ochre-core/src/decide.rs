@@ -283,6 +283,35 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 });
             }
         }
+        Command::AdoptThreadFolder {
+            thread_id,
+            project_id,
+        } => {
+            let reject = |why: String| CommandError::Conflict(format!("Thread {thread_id} {why}"));
+            let mut t = thread(state, thread_id)?.clone();
+            if state.has_unfinished_work(thread_id) {
+                return Err(reject(
+                    "still has work in progress. Finish or stop it first.".into(),
+                ));
+            }
+            let Some(target) = state.projects.get(project_id) else {
+                return Err(reject(format!(
+                    "cannot move to missing project {project_id}."
+                )));
+            };
+            // The thread always lands in the project root, so the move must not change its cwd.
+            if !state
+                .thread_cwd(thread_id)
+                .is_some_and(|cwd| same_path(&cwd, &target.root))
+            {
+                return Err(reject(format!("does not work in {}.", target.root)));
+            }
+            if t.project_id != *project_id || t.worktree.is_some() {
+                t.project_id = project_id.clone();
+                t.worktree = None;
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
         Command::SetThreadShelf { thread_id, shelf } => {
             let mut t = thread(state, thread_id)?.clone();
             if &t.shelf != shelf {

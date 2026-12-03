@@ -26,6 +26,9 @@ pub enum ScratchError {
     Folder { folder: PathBuf, cause: String },
     #[error("Failed to create the project for threads without a project.")]
     Project { root: PathBuf, cause: String },
+    /// T3's `ScratchThreadPromotionError`: the reason is the message.
+    #[error("{0}")]
+    Promotion(String),
 }
 
 fn unavailable_message(home: &str, repository: Option<&str>) -> String {
@@ -300,6 +303,136 @@ impl Ochre {
                 .find(|p| ochre_core::same_path(&p.root, &root))
                 .cloned()
         })
+    }
+}
+
+/// T3's `ScratchThreadPromotion`.
+impl Ochre {
+    /// Turns a No project thread's folder into a project, in place, and moves every thread
+    /// working in that folder into it. Running it again finishes a partial move.
+    pub async fn create_project_from_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<ProjectId, OchreError> {
+        let fail = |reason: String| OchreError::Scratch(ScratchError::Promotion(reason));
+        let (thread, project) = self.read(|s| {
+            let thread = s.threads.get(thread_id).cloned();
+            let project = thread
+                .as_ref()
+                .and_then(|t| s.projects.get(&t.project_id).cloned());
+            (thread, project)
+        });
+        let Some(thread) = thread else {
+            return Err(fail("Thread not found.".into()));
+        };
+        let folder = thread
+            .worktree
+            .as_ref()
+            .map(|w| w.path.clone())
+            .or_else(|| project.as_ref().map(|p| p.root.clone()));
+        let ochre = self.clone();
+        let (scratch_root, is_scratch) = {
+            let project_id = thread.project_id.clone();
+            tokio::task::spawn_blocking(move || {
+                (ochre.scratch_root(), ochre.is_scratch_project(&project_id))
+            })
+            .await
+            .map_err(|e| fail(e.to_string()))?
+        };
+        // A thread already rooted at its folder is a partial earlier promotion; finish it.
+        let already_promoted = !is_scratch
+            && project
+                .as_ref()
+                .zip(folder.as_deref())
+                .is_some_and(|(p, f)| ochre_core::same_path(&p.root, f));
+        let only_scratch =
+            || fail("Only a No project thread with its own folder can become a project.".into());
+        let (Some(folder), Some(scratch_root)) = (folder, scratch_root) else {
+            return Err(only_scratch());
+        };
+        let real = |path: &Path| {
+            std::fs::canonicalize(path)
+                .map(|p| strip_verbatim(&p))
+                .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+        };
+        let in_scratch_root = Path::new(&folder)
+            .parent()
+            .is_some_and(|dir| ochre_core::same_path(&real(dir), &real(&scratch_root)));
+        if !in_scratch_root || !(is_scratch || already_promoted) {
+            return Err(only_scratch());
+        }
+
+        // Every thread working in the folder that is still in No project, archived ones too.
+        let scratch_id = self.scratch_project().map(|p| p.id);
+        let moving: Vec<(ThreadId, String)> = self.read(|s| {
+            let mut moving: Vec<(ThreadId, String)> = Vec::new();
+            if is_scratch {
+                moving.push((thread.id.clone(), thread.title.clone()));
+            }
+            for t in s.threads.values() {
+                let there = t
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|w| ochre_core::same_path(&w.path, &folder));
+                if there
+                    && Some(&t.project_id) == scratch_id.as_ref()
+                    && !moving.iter().any(|(id, _)| *id == t.id)
+                {
+                    moving.push((t.id.clone(), t.title.clone()));
+                }
+            }
+            moving
+        });
+        for (id, title) in &moving {
+            if self.read(|s| s.has_unfinished_work(id)) {
+                return Err(fail(format!(
+                    "\"{title}\" is still working. Finish or stop it first."
+                )));
+            }
+        }
+
+        // The project that already owns the folder is reused, so a retry adds no second one.
+        let project_id = match self.read(|s| {
+            s.projects
+                .values()
+                .find(|p| ochre_core::same_path(&p.root, &folder))
+                .map(|p| p.id.clone())
+        }) {
+            Some(existing) => existing,
+            None => {
+                let project_id = ProjectId::new();
+                let created = self
+                    .dispatch(Command::CreateProject {
+                        project_id: project_id.clone(),
+                        name: thread.title.clone(),
+                        root: folder.clone(),
+                    })
+                    .await;
+                match created {
+                    Ok(()) => project_id,
+                    // A racing create wins; its project is the one.
+                    Err(_) => self
+                        .read(|s| {
+                            s.projects
+                                .values()
+                                .find(|p| ochre_core::same_path(&p.root, &folder))
+                                .map(|p| p.id.clone())
+                        })
+                        .ok_or_else(|| fail("Could not create the project.".into()))?,
+                }
+            }
+        };
+        let ids: Vec<ThreadId> = moving.iter().map(|(id, _)| id.clone()).collect();
+        self.move_thread_tasks(&ids, &project_id);
+        for (id, title) in &moving {
+            self.dispatch(Command::AdoptThreadFolder {
+                thread_id: id.clone(),
+                project_id: project_id.clone(),
+            })
+            .await
+            .map_err(|_| fail(format!("Could not move \"{title}\". Try again.")))?;
+        }
+        Ok(project_id)
     }
 }
 

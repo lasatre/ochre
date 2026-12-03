@@ -294,6 +294,27 @@ impl Ochre {
         let _ = self.inner.updates.send(Update::ScheduledTasks);
     }
 
+    /// Binds the scheduled tasks that post in these threads to another project (T3's
+    /// `moveThreadTasks`).
+    pub(crate) fn move_thread_tasks(&self, threads: &[ThreadId], project_id: &ProjectId) {
+        if threads.is_empty() {
+            return;
+        }
+        self.with_tasks(|list| {
+            let mut moved = false;
+            for task in list.iter_mut().filter(|t| {
+                &t.project_id != project_id
+                    && t.thread_id.as_ref().is_some_and(|id| threads.contains(id))
+            }) {
+                task.project_id = project_id.clone();
+                moved = true;
+            }
+            if moved {
+                self.save_tasks(list);
+            }
+        });
+    }
+
     fn change_tasks<T>(&self, f: impl FnOnce(&mut Vec<ScheduledTask>) -> T) -> T {
         self.with_tasks(|list| {
             let out = f(list);

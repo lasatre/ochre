@@ -95,6 +95,13 @@ impl State {
             .filter(move |r| r.decision.is_none() && id.as_ref().is_none_or(|t| &r.thread_id == t))
     }
 
+    /// A turn queued, running or waiting on the user, or a request nobody answered (T3's
+    /// `threadHasUnfinishedWork`).
+    pub fn has_unfinished_work(&self, thread_id: &ThreadId) -> bool {
+        self.turns_of(thread_id).any(|t| t.status.is_open())
+            || self.pending_requests(Some(thread_id)).next().is_some()
+    }
+
     /// Where the thread's agent, terminal and checkpoints work: its worktree, else the project
     /// root.
     pub fn thread_cwd(&self, thread_id: &ThreadId) -> Option<String> {

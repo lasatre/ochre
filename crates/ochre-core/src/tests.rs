@@ -838,6 +838,63 @@ fn a_thread_moves_between_worktrees_only_when_idle() {
 }
 
 #[test]
+fn adopting_a_folder_moves_the_thread_without_changing_its_cwd() {
+    let (mut s, t) = setup();
+    let scratch = s.threads[&t].project_id.clone();
+    let folder = "C:/scratch/2026-12-03-fix-abcd1234";
+    run(
+        &mut s,
+        Command::SetThreadWorktree {
+            thread_id: t.clone(),
+            worktree: Some(WorktreeRef {
+                path: folder.into(),
+                branch: String::new(),
+                base_ref: String::new(),
+            }),
+        },
+    );
+    let adopt = |project_id: &ProjectId| Command::AdoptThreadFolder {
+        thread_id: t.clone(),
+        project_id: project_id.clone(),
+    };
+    let target = ProjectId::new();
+    assert!(
+        matches!(decide(&s, &adopt(&target), 1), Err(CommandError::Conflict(m)) if m.contains("cannot move to missing project"))
+    );
+    run(
+        &mut s,
+        Command::CreateProject {
+            project_id: target.clone(),
+            name: "Fix".into(),
+            root: "C:/elsewhere".into(),
+        },
+    );
+    assert!(
+        matches!(decide(&s, &adopt(&target), 1), Err(CommandError::Conflict(m)) if m.ends_with("does not work in C:/elsewhere."))
+    );
+    let own = ProjectId::new();
+    run(
+        &mut s,
+        Command::CreateProject {
+            project_id: own.clone(),
+            name: "Fix".into(),
+            root: folder.into(),
+        },
+    );
+    send(&mut s, &t);
+    assert!(
+        matches!(decide(&s, &adopt(&own), 1), Err(CommandError::Conflict(m)) if m.ends_with("still has work in progress. Finish or stop it first."))
+    );
+    s.turns.clear();
+    run(&mut s, adopt(&own));
+    assert_eq!(s.threads[&t].project_id, own);
+    assert_eq!(s.threads[&t].worktree, None);
+    assert_eq!(s.thread_cwd(&t).as_deref(), Some(folder));
+    assert!(run(&mut s, adopt(&own)).events.is_empty(), "idempotent");
+    assert_ne!(scratch, own);
+}
+
+#[test]
 fn project_scripts_get_t3_ids_and_one_setup_role() {
     let (mut s, _) = setup();
     let project_id = s.projects.keys().next().unwrap().clone();

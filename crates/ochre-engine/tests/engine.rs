@@ -3607,6 +3607,132 @@ async fn a_scratch_thread_gets_its_own_folder_and_a_worktree_request_becomes_a_r
 }
 
 #[tokio::test]
+async fn a_scratch_thread_becomes_a_project_with_every_thread_in_its_folder() {
+    use ochre_engine::scheduled_tasks::{Schedule, TaskInput, ThreadMode};
+    let home = tempfile::tempdir().unwrap();
+    let ochre = bare_ochre(home.path()).await;
+    let scratch = ochre.ensure_scratch_project().await.unwrap();
+    let (a, _) = ochre
+        .launch_thread(scratch_launch(&scratch, Some("Fix the login timeout")))
+        .await
+        .unwrap();
+    ochre.wait(&a, WAIT).await.unwrap();
+    let folder = ochre
+        .read_thread(&a)
+        .unwrap()
+        .summary
+        .thread
+        .worktree
+        .unwrap();
+    let title = ochre.read_thread(&a).unwrap().summary.thread.title;
+
+    // A second thread in the same folder, archived, and a task that posts in the first.
+    let (b, _) = ochre
+        .launch_thread(scratch_launch(&scratch, Some("another")))
+        .await
+        .unwrap();
+    ochre.wait(&b, WAIT).await.unwrap();
+    ochre
+        .dispatch(Command::SetThreadWorktree {
+            thread_id: b.clone(),
+            worktree: Some(folder.clone()),
+        })
+        .await
+        .unwrap();
+    ochre.set_archived(&b, true).await.unwrap();
+    let task = ochre
+        .upsert_scheduled_task(TaskInput {
+            prompt: Some("check things".into()),
+            schedule: Some(Schedule::Interval {
+                every_ms: 3_600_000,
+            }),
+            project_id: Some(scratch.clone()),
+            thread_id: Some(Some(a.clone())),
+            thread_mode: Some(ThreadMode::Continue),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let project = ochre.create_project_from_thread(&a).await.unwrap();
+    assert_ne!(project, scratch);
+    let made = ochre
+        .list_projects()
+        .into_iter()
+        .find(|p| p.id == project)
+        .unwrap();
+    assert_eq!(made.name, title);
+    assert!(ochre_core::same_path(&made.root, &folder.path));
+    for id in [&a, &b] {
+        let t = ochre.read_thread(id).unwrap().summary.thread;
+        assert_eq!(
+            (t.project_id.clone(), t.worktree.clone()),
+            (project.clone(), None)
+        );
+    }
+    assert_eq!(ochre.scheduled_task(&task.id).unwrap().project_id, project);
+    // The other threads of No project are not touched, and the project stays.
+    assert!(ochre.is_scratch_project(&scratch));
+
+    // Running it again changes nothing: the thread is already in its project.
+    let projects = ochre.list_projects().len();
+    assert_eq!(ochre.create_project_from_thread(&a).await.unwrap(), project);
+    assert_eq!(ochre.list_projects().len(), projects);
+
+    // An ordinary project's thread cannot be turned into one.
+    let error = ochre
+        .create_project_from_thread(&ThreadId::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Thread not found.");
+}
+
+#[tokio::test]
+async fn a_scratch_thread_that_is_working_cannot_become_a_project() {
+    let home = tempfile::tempdir().unwrap();
+    let ochre = bare_ochre(home.path()).await;
+    let scratch = ochre.ensure_scratch_project().await.unwrap();
+    let (a, _) = ochre
+        .launch_thread(scratch_launch(&scratch, Some("hang")))
+        .await
+        .unwrap();
+    for _ in 0..200 {
+        if ochre
+            .read_thread(&a)
+            .unwrap()
+            .turns
+            .iter()
+            .any(|t| t.status == TurnStatus::Running)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let title = ochre.read_thread(&a).unwrap().summary.thread.title;
+    let error = ochre.create_project_from_thread(&a).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("\"{title}\" is still working. Finish or stop it first.")
+    );
+    assert_eq!(ochre.list_projects().len(), 1, "no project was made");
+    ochre.interrupt(&a).await.unwrap();
+
+    // A thread of a project that is not No project, or without a folder, is refused too.
+    let plain = ochre.new_project("plain").await.unwrap();
+    let (p, _) = ochre
+        .launch_thread(scratch_launch(&plain, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        ochre
+            .create_project_from_thread(&p)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "Only a No project thread with its own folder can become a project."
+    );
+}
+
+#[tokio::test]
 async fn cleanup_removes_an_empty_deleted_scratch_folder_and_keeps_one_with_files() {
     use ochre_engine::cleanup::CleanupOutcome;
     let home = tempfile::tempdir().unwrap();

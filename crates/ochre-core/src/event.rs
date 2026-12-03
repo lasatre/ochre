@@ -139,6 +139,13 @@ pub enum Command {
         worktree: Option<WorktreeRef>,
     },
     /// Pin, settle or snooze a thread (T3's sidebar shelves).
+    /// Moves a thread to the project rooted at the folder it already works in, so its folder
+    /// never changes (T3's `thread.project.adopt-folder`): the thread then works in the project
+    /// root, with no worktree of its own. Refused while the thread has work in progress.
+    AdoptThreadFolder {
+        thread_id: ThreadId,
+        project_id: ProjectId,
+    },
     SetThreadShelf {
         thread_id: ThreadId,
         shelf: crate::model::Shelf,
