@@ -242,6 +242,14 @@ enum SessionsCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Import a project's Claude Code sessions of the last 30 days as threads that continue
+    /// those sessions. Repeating adds nothing new.
+    Import {
+        project: String,
+        /// The folder the scan listed for the project; fails if the project has moved.
+        #[arg(long)]
+        root: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -589,6 +597,14 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
         }
+        Cmd::Sessions(SessionsCmd::Import { project, root }) => (
+            call(
+                "agent_sessions_import",
+                json!({ "project_id": project, "expected_root": root }),
+            )
+            .await?,
+            None,
+        ),
         Cmd::Provider(ProviderCmd::Status { refresh }) => (
             call("provider_status", json!({ "refresh": refresh })).await?,
             None,

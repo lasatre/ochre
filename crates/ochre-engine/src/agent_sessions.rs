@@ -319,7 +319,6 @@ pub(crate) struct DirectoryProject {
     pub path: PathBuf,
     pub git: Option<AgentSessionGit>,
     /// Set when the folder is a linked worktree of `path`.
-    #[allow(dead_code, reason = "the importer reads it")]
     pub worktree_git_dir: Option<PathBuf>,
 }
 
@@ -796,15 +795,20 @@ pub(crate) mod tests {
                 text.push_str(&format!("{line}\n"));
             }
             std::fs::write(&path, text).unwrap();
+            self.age(&path, age_days);
+            path
+        }
+
+        /// Sets a file's last write to `age_days` before the fixture's now.
+        pub fn age(&self, path: &Path, age_days: f64) {
             let mtime = SystemTime::UNIX_EPOCH + Duration::from_millis(self.env.now_ms as u64)
                 - Duration::from_secs_f64(age_days * 86_400.0);
             std::fs::File::options()
                 .write(true)
-                .open(&path)
+                .open(path)
                 .unwrap()
                 .set_modified(mtime)
                 .unwrap();
-            path
         }
 
         pub fn scan(&self) -> AgentSessionScan {

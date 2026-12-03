@@ -16,6 +16,8 @@ pub mod acp_registry;
 pub mod acp_sessions;
 #[path = "agent_sessions.rs"]
 pub mod agent_sessions;
+#[path = "agent_sessions_import.rs"]
+pub mod agent_sessions_import;
 #[path = "agent_tools.rs"]
 pub mod agent_tools;
 #[path = "antigravity.rs"]

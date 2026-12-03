@@ -417,6 +417,16 @@ pub fn definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "agent_sessions_import",
+            "Import a project's Claude Code sessions of the last 30 days as threads that continue those sessions (up to 100 per call, the first message and the latest 200 of each). Repeating adds nothing new. Pass expected_root (the path agent_sessions_scan showed) to fail when the project's folder has changed since.",
+            false,
+            json!({
+                "project_id": { "type": "string", "description": "An Ochre project; create it first (project_create) when the scan shows none" },
+                "expected_root": { "type": "string", "description": "The folder the scan listed for this project" }
+            }),
+            &["project_id"],
+        ),
+        tool(
             "provider_status",
             "Which agent CLIs are installed and enabled (passive `--version` check; cached unless refresh).",
             true,
@@ -756,7 +766,7 @@ const PROJECT_DEFAULTS: [&str; 6] = [
 ];
 // Tools that change projects or settings, which only a full-access thread may call (T3's
 // `writesEnvironment`).
-const ENVIRONMENT_WRITES: [&str; 9] = [
+const ENVIRONMENT_WRITES: [&str; 10] = [
     "run_scheduled_task_now",
     "project_create",
     "project_new",
@@ -766,6 +776,7 @@ const ENVIRONMENT_WRITES: [&str; 9] = [
     "project_set_scripts",
     "mcp_server_update",
     "import_t3",
+    "agent_sessions_import",
 ];
 
 fn schema_of(name: &str) -> Option<Value> {
@@ -1938,6 +1949,13 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             serde_json::to_value(ochre.import_t3(path).await?)?
         }
         "agent_sessions_scan" => serde_json::to_value(ochre.agent_sessions_scan().await?)?,
+        "agent_sessions_import" => {
+            let project_id: ProjectId = str_arg(args, "project_id")?.into();
+            let imported = ochre
+                .agent_sessions_import(&project_id, args["expected_root"].as_str())
+                .await?;
+            serde_json::to_value(imported)?
+        }
         "provider_status" => {
             let refresh = args["refresh"].as_bool().unwrap_or(false);
             let mut providers = vec![];

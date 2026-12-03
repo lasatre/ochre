@@ -29,6 +29,7 @@ pub use ochre::acp_auth;
 pub use ochre::acp_registry;
 pub use ochre::acp_sessions;
 pub use ochre::agent_sessions;
+pub use ochre::agent_sessions_import;
 pub use ochre::antigravity;
 pub use ochre::cleanup;
 pub use ochre::delegation;
