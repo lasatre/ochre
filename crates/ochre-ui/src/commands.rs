@@ -24,6 +24,8 @@ pub(crate) enum Pick {
     Disabled,
     /// An `@` file or folder: a chip that sends as T3's file link.
     File(String),
+    /// An `@` thread: the thread chip's element and its label.
+    Thread(String, String),
 }
 
 #[derive(Clone, Debug)]
@@ -58,7 +60,7 @@ pub(crate) fn trigger(text: &str, caret: usize) -> Option<(std::ops::Range<usize
 }
 
 /// T3's ranking: exact, prefix, word boundary, contains, then in-order letters.
-fn rank(name: &str, query: &str) -> Option<u32> {
+pub(crate) fn rank(name: &str, query: &str) -> Option<u32> {
     let (name, query) = (name.to_lowercase(), query.to_lowercase());
     if query.is_empty() || name == query {
         return Some(0);

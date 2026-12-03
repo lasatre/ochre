@@ -33,9 +33,21 @@ fn save<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
+/// The side chats open as tabs of a thread's right panel, which T3 keeps per thread
+/// (`rightPanelStore`), and which one was showing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SideTabs {
+    pub(crate) tabs: Vec<String>,
+    #[serde(default)]
+    pub(crate) active: Option<String>,
+}
+
 pub(crate) struct ComposerMemory {
     drafts_path: PathBuf,
     stash_path: PathBuf,
+    side_tabs_path: PathBuf,
+    /// Side chat tabs by the thread they sit beside.
+    pub(crate) side_tabs: BTreeMap<String, SideTabs>,
     /// Unsent composer text by location (a thread id, or `draft:<project>`).
     pub(crate) drafts: BTreeMap<String, String>,
     /// Newest first.
@@ -46,11 +58,26 @@ impl ComposerMemory {
     pub(crate) fn open(home: &Path) -> Self {
         let drafts_path = home.join("composer-drafts.json");
         let stash_path = home.join("prompt-stash.json");
+        let side_tabs_path = home.join("side-chat-tabs.json");
         Self {
             drafts: load(&drafts_path),
             stash: load(&stash_path),
+            side_tabs: load(&side_tabs_path),
             drafts_path,
             stash_path,
+            side_tabs_path,
+        }
+    }
+
+    /// Keeps (or, with no tabs, forgets) the side chat tabs beside `parent`.
+    pub(crate) fn set_side_tabs(&mut self, parent: &str, tabs: SideTabs) {
+        let changed = if tabs.tabs.is_empty() {
+            self.side_tabs.remove(parent).is_some()
+        } else {
+            self.side_tabs.insert(parent.to_owned(), tabs.clone()) != Some(tabs)
+        };
+        if changed {
+            save(&self.side_tabs_path, &self.side_tabs);
         }
     }
 

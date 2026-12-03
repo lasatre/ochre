@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use ochre_core::{RequestDecision, RequestKind, Thread, ThreadActivity, ThreadId};
-use ochre_engine::ThreadView;
+use ochre_engine::settings::SideThreadOpenTarget;
+use ochre_engine::{ThreadSummary, ThreadView};
 use rune::{El, Key, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextArea};
 
@@ -76,6 +77,126 @@ pub(crate) fn tab_state(view: &ThreadView) -> Option<&'static str> {
     }
 }
 
+/// How a click, an auxiliary click or a key press asked to open a side thread (T3's
+/// `SideThreadOpenIntent`): the plain way, the modified way, or one place named outright.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenIntent {
+    Primary,
+    Alternate,
+    Place(SideThreadOpenTarget),
+}
+
+/// T3's `sideThreadOpenIntentOf`: the primary modifier or a middle click takes the other place.
+pub(crate) fn intent_of(modifier: bool, middle: bool) -> OpenIntent {
+    if middle || modifier {
+        OpenIntent::Alternate
+    } else {
+        OpenIntent::Primary
+    }
+}
+
+/// T3's `resolveSideThreadOpenTarget`: the setting names the plain click's place and the
+/// modifier takes the other; without a panel to open in, everything goes to the main view.
+pub(crate) fn resolve_target(
+    preference: SideThreadOpenTarget,
+    intent: OpenIntent,
+    panel_available: bool,
+) -> SideThreadOpenTarget {
+    if !panel_available {
+        return SideThreadOpenTarget::Main;
+    }
+    match intent {
+        OpenIntent::Primary => preference,
+        OpenIntent::Alternate => match preference {
+            SideThreadOpenTarget::Panel => SideThreadOpenTarget::Main,
+            SideThreadOpenTarget::Main => SideThreadOpenTarget::Panel,
+        },
+        OpenIntent::Place(place) => place,
+    }
+}
+
+/// The details card's "Side chats" heading.
+pub(crate) fn side_chats_heading(running: usize) -> String {
+    if running > 0 {
+        format!("Side chats \u{b7} {running} running")
+    } else {
+        "Side chats".to_owned()
+    }
+}
+
+/// The details card's "Lineage" heading.
+pub(crate) fn lineage_heading(running: usize) -> String {
+    if running > 0 {
+        format!("Lineage \u{b7} {running} running")
+    } else {
+        "Lineage".to_owned()
+    }
+}
+
+/// What a waiting side chat asks of the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Need {
+    Approval,
+    Input,
+}
+
+/// A thread's own pending request, as T3's roll-up reads it: a question is input, anything else
+/// an approval.
+pub(crate) fn need_of(summary: &ThreadSummary) -> Option<Need> {
+    if summary.pending_questions > 0 {
+        Some(Need::Input)
+    } else if summary.pending_requests > 0 {
+        Some(Need::Approval)
+    } else {
+        None
+    }
+}
+
+/// T3's `childThreadInputsTitle` for waiting children, each `(has approval, is a side chat)`.
+pub(crate) fn waiting_title(children: &[(bool, bool)]) -> String {
+    let count = children.len();
+    let approvals = children.iter().filter(|(approval, _)| *approval).count();
+    let need = if approvals == 0 {
+        "input"
+    } else if approvals == count {
+        "approval"
+    } else {
+        "you"
+    };
+    let side = children.iter().filter(|(_, side)| *side).count();
+    if count == 1 {
+        let kind = if side == 1 { "Side chat" } else { "Subagent" };
+        return format!("{kind} needs {need}");
+    }
+    let kind = if side == count {
+        "side chats"
+    } else if side == 0 {
+        "subagents"
+    } else {
+        "threads"
+    };
+    format!("{count} {kind} need {need}")
+}
+
+/// T3's `composerThreadItems` side chat rows: the open thread's own side chats that have a
+/// message, ranked by the query, at most five.
+pub(crate) fn mention_candidates(
+    query: &str,
+    candidates: Vec<(ThreadId, String)>,
+) -> Vec<(ThreadId, String)> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut ranked: Vec<(u32, usize, (ThreadId, String))> = candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(order, c)| crate::commands::rank(&c.1, query).map(|r| (r, order, c)))
+        .collect();
+    ranked.sort_by_key(|(rank, order, _)| (*rank, *order));
+    ranked.into_iter().take(5).map(|(_, _, c)| c).collect()
+}
+
 /// One open side chat: its thread as last read.
 pub(crate) struct Pane {
     pub(crate) view: Option<ThreadView>,
@@ -103,6 +224,53 @@ impl AppState {
     pub(crate) fn side_chat_menu(&self) -> Option<Option<&'static str>> {
         let thread = &self.thread.as_ref()?.summary.thread;
         disabled_reason(Some(thread)).is_none().then_some(None)
+    }
+
+    /// The `@` menu's side chat rows (T3's `matchComposerThreadItems`): the open thread's own
+    /// side chats that have a message, since closing an unused one deletes it.
+    pub(crate) fn side_chat_mentions(&self, query: &str) -> Vec<crate::commands::Entry> {
+        let Some(parent) = self.thread.as_ref().map(|t| &t.summary.thread.id) else {
+            return Vec::new();
+        };
+        let own: Vec<&ThreadSummary> = self
+            .threads
+            .iter()
+            .filter(|s| {
+                !s.thread.archived
+                    && s.thread
+                        .side_chat
+                        .as_ref()
+                        .is_some_and(|side| &side.parent_thread_id == parent)
+            })
+            .collect();
+        if own.is_empty() || query.trim().is_empty() {
+            return Vec::new();
+        }
+        let spoke: std::collections::HashSet<ThreadId> = self.ochre.read(|s| {
+            s.items
+                .values()
+                .filter(|i| matches!(i.kind, ochre_core::ItemKind::UserMessage { .. }))
+                .map(|i| i.thread_id.clone())
+                .collect()
+        });
+        let candidates = own
+            .into_iter()
+            .filter(|s| spoke.contains(&s.thread.id))
+            .map(|s| (s.thread.id.clone(), non_empty_title(s)))
+            .collect();
+        mention_candidates(query, candidates)
+            .into_iter()
+            .map(|(id, title)| {
+                let context = crate::review::ThreadContext::new(id.as_str(), &title);
+                crate::commands::Entry {
+                    name: title,
+                    description: "Side chat".to_owned(),
+                    badge: None,
+                    pick: crate::commands::Pick::Thread(context.element(), context.label()),
+                    icon: Some(&icons::MESSAGES_SQUARE),
+                }
+            })
+            .collect()
     }
 
     /// Forks the open thread into a side chat, sends `message` there with the composer's model
@@ -170,6 +338,17 @@ impl AppState {
                 self.error = None;
                 if self.selected.as_ref() == Some(&parent) {
                     self.open_side_tab(id, tx);
+                } else {
+                    // The tab waits beside its parent, as T3's per-thread panel keeps it.
+                    let mut saved = self
+                        .memory
+                        .side_tabs
+                        .get(parent.as_str())
+                        .cloned()
+                        .unwrap_or_default();
+                    saved.tabs.push(id.to_string());
+                    saved.active = Some(id.to_string());
+                    self.memory.set_side_tabs(parent.as_str(), saved);
                 }
             }
             Err(error) => {
@@ -215,19 +394,110 @@ impl AppState {
     pub(crate) fn open_side_tab(&mut self, id: ThreadId, tx: &mut Tx) {
         let view = self.ochre.read_thread(&id);
         self.side_chats.panes.insert(id.clone(), Pane { view });
+        self.load_side_draft(&id);
         self.show_tab(Tab::Side(id.clone()));
         tx.focus_when_shown(composer_key(&id), false);
     }
 
-    /// Reads every open side chat again after the engine changed.
+    /// The side chat's unsent message, as T3's composer drafts keep one per thread.
+    fn load_side_draft(&mut self, id: &ThreadId) {
+        if self.side_chats.composers.contains_key(id) {
+            return;
+        }
+        let draft = self.memory.draft(id.as_str());
+        if !draft.is_empty() {
+            let mut edit = TextEdit::default();
+            edit.replace_text(&draft);
+            self.side_chats.composers.insert(id.clone(), edit);
+        }
+    }
+
+    fn side_draft_changed(&mut self, id: &ThreadId) {
+        if let Some(edit) = self.side_chats.composers.get(id) {
+            self.memory.set_draft(id.as_str(), &edit.text);
+        }
+    }
+
+    /// Keeps which side chats sit beside the open thread, and which tab shows (T3 keeps the
+    /// right panel per thread, across restarts).
+    pub(crate) fn save_side_tabs(&mut self) {
+        let Some(parent) = self.selected.clone() else {
+            return;
+        };
+        let tabs = self
+            .files
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Side(id) => Some(id.to_string()),
+                _ => None,
+            })
+            .collect();
+        let active = match self.active_tab() {
+            Some(Tab::Side(id)) => Some(id.to_string()),
+            _ => None,
+        };
+        self.memory.set_side_tabs(
+            parent.as_str(),
+            crate::composer_memory::SideTabs { tabs, active },
+        );
+    }
+
+    /// Brings back the side chats kept beside the open thread; one that is gone is forgotten.
+    pub(crate) fn restore_side_tabs(&mut self) {
+        let Some(parent) = self.selected.clone() else {
+            return;
+        };
+        let Some(saved) = self.memory.side_tabs.get(parent.as_str()).cloned() else {
+            return;
+        };
+        let mut active = None;
+        for key in &saved.tabs {
+            let id = ThreadId::from(key.as_str());
+            let Some(view) = self.ochre.read_thread(&id) else {
+                continue;
+            };
+            let beside = view
+                .summary
+                .thread
+                .side_chat
+                .as_ref()
+                .is_some_and(|side| side.parent_thread_id == parent);
+            if !beside {
+                continue;
+            }
+            self.load_side_draft(&id);
+            self.side_chats
+                .panes
+                .insert(id.clone(), Pane { view: Some(view) });
+            if saved.active.as_deref() == Some(key.as_str()) {
+                active = Some(self.files.tabs.len());
+            }
+            self.files.tabs.push(Tab::Side(id));
+        }
+        self.files.active = active.unwrap_or(0);
+        self.save_side_tabs();
+    }
+
+    /// Reads every shown side chat again after the engine changed.
     pub(crate) fn refresh_side_chats(&mut self) {
-        for (id, pane) in &mut self.side_chats.panes {
-            pane.view = self.ochre.read_thread(id);
-            if let Some(view) = &pane.view {
+        let shown: Vec<ThreadId> = self
+            .files
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Side(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for id in shown {
+            let view = self.ochre.read_thread(&id);
+            if let Some(view) = &view {
                 self.streaming.retain(|item_id, stream| {
-                    stream.thread_id != *id || !view.items.iter().any(|item| &item.id == item_id)
+                    stream.thread_id != id || !view.items.iter().any(|item| &item.id == item_id)
                 });
             }
+            self.side_chats.panes.insert(id, Pane { view });
         }
     }
 
@@ -246,7 +516,55 @@ impl AppState {
         });
     }
 
-    /// Lets go of every side chat tab (the panel is closing or moving to another thread).
+    /// Opens side chat `id`, one of the open thread's, where the click asked: as a tab beside
+    /// it or as a thread in the main view (T3's `openSideThread`).
+    pub(crate) fn open_side_chat(&mut self, id: ThreadId, intent: OpenIntent, tx: &mut Tx) {
+        let beside = self.selected.is_some();
+        match resolve_target(self.settings.side_thread_open_target, intent, beside) {
+            SideThreadOpenTarget::Panel => self.open_side_tab(id, tx),
+            SideThreadOpenTarget::Main => self.open_side_in_main(id, tx),
+        }
+    }
+
+    /// A side chat as a thread of its own in the main view: its tab goes, the side chat stays
+    /// (T3's `useOpenSurfaceInMainView`).
+    pub(crate) fn open_side_in_main(&mut self, id: ThreadId, tx: &mut Tx) {
+        if let Some(at) = self
+            .files
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, Tab::Side(open) if *open == id))
+        {
+            self.files.tabs.remove(at);
+            self.files.active = self
+                .files
+                .active
+                .min(self.files.tabs.len().saturating_sub(1));
+        }
+        self.side_chats.panes.remove(&id);
+        self.save_side_tabs();
+        self.select_thread(id, tx);
+    }
+
+    /// A thread chip's click (T3's `ThreadContextChip`): a side chat opens as a tab beside its
+    /// parent, any other thread, or a modified click, opens as itself.
+    pub(crate) fn open_thread_chip(&mut self, id: ThreadId, modified: bool, tx: &mut Tx) {
+        let Some(thread) = self.ochre.read(|s| s.threads.get(&id).cloned()) else {
+            return;
+        };
+        match thread.side_chat {
+            Some(side) if !modified => {
+                if self.selected.as_ref() != Some(&side.parent_thread_id) {
+                    self.select_thread(side.parent_thread_id, tx);
+                }
+                self.open_side_tab(id, tx);
+            }
+            _ => self.select_thread(id, tx),
+        }
+    }
+
+    /// Closes every side chat tab, as closing the whole panel does; moving to another thread
+    /// keeps them, as T3 keeps the panel per thread.
     pub(crate) fn release_side_tabs(&mut self) {
         let ids: Vec<ThreadId> = self
             .files
@@ -337,6 +655,8 @@ impl AppState {
                         .active
                         .min(self.files.tabs.len().saturating_sub(1));
                 }
+                self.memory.set_draft(id.as_str(), "");
+                self.save_side_tabs();
             }
             Err(error) => {
                 self.toast(
@@ -360,6 +680,7 @@ impl AppState {
             return;
         }
         edit.replace_text("");
+        self.memory.set_draft(id.as_str(), "");
         self.side_chats.errors.remove(id);
         let pending = self
             .side_chats
@@ -431,6 +752,116 @@ pub(crate) fn tab_title(state: &AppState, id: &ThreadId) -> String {
         .get(id)
         .and_then(|p| p.view.as_ref())
         .map_or_else(|| DEFAULT_TITLE.to_owned(), |v| non_empty_title(&v.summary))
+}
+
+/// The side chats of `parent` that wait on the user, with what each asks (T3 rolls a side
+/// chat's approvals and questions up to its parent).
+pub(crate) fn waiting_side_chats<'a>(
+    state: &'a AppState,
+    parent: &ThreadId,
+) -> Vec<(&'a ThreadSummary, Need)> {
+    state
+        .threads
+        .iter()
+        .filter(|s| {
+            !s.thread.archived
+                && s.thread
+                    .side_chat
+                    .as_ref()
+                    .is_some_and(|side| &side.parent_thread_id == parent)
+        })
+        .filter_map(|s| need_of(s).map(|need| (s, need)))
+        .collect()
+}
+
+/// What a side chat of `parent` asks for, for the parent's sidebar row: an approval outranks
+/// a question.
+pub(crate) fn rolled_need(state: &AppState, parent: &ThreadId) -> Option<Need> {
+    let waiting = waiting_side_chats(state, parent);
+    if waiting.iter().any(|(_, need)| *need == Need::Approval) {
+        Some(Need::Approval)
+    } else if waiting.is_empty() {
+        None
+    } else {
+        Some(Need::Input)
+    }
+}
+
+/// T3's `childInputNowItem` for side chats: a line above the composer naming the side chats
+/// that wait on the user, unless the thread itself is waiting on them.
+pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
+    let thread = state.thread.as_ref()?;
+    if thread.summary.activity == ThreadActivity::WaitingOnRequest {
+        return None;
+    }
+    let waiting = waiting_side_chats(state, &thread.summary.thread.id);
+    let (first, first_need) = *waiting.first()?;
+    let title = waiting_title(
+        &waiting
+            .iter()
+            .map(|(_, need)| (*need == Need::Approval, true))
+            .collect::<Vec<_>>(),
+    );
+    let (icon, action) = match first_need {
+        Need::Approval => (&icons::SHIELD_QUESTION, "Open approval"),
+        Need::Input => (&icons::MESSAGE_CIRCLE, "Open question"),
+    };
+    let link = |key: String, id: ThreadId, label: String, color: rune::Color| {
+        el().key(key)
+            .role("button")
+            .label(label.clone())
+            .focusable(true)
+            .radius(kit.radius.sm)
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.open_side_chat(
+                    id.clone(),
+                    OpenIntent::Place(SideThreadOpenTarget::Panel),
+                    tx,
+                )
+            })
+            .child(text(label).font(kit.ty.small).color(color).truncate())
+    };
+    let mut names = row().gap(6.0).center_y().min_w(0.0).shrink();
+    let last = waiting.len() - 1;
+    for (index, (summary, _)) in waiting.iter().enumerate() {
+        let label = if index < last {
+            format!("{},", non_empty_title(summary))
+        } else {
+            non_empty_title(summary)
+        };
+        names = names.child(link(
+            format!("side-waiting-{}", summary.thread.id),
+            summary.thread.id.clone(),
+            label,
+            kit.c.text_muted,
+        ));
+    }
+    Some(
+        row()
+            .key("side-chat-waiting")
+            .role("status")
+            .label("Side chat waiting")
+            .w_full()
+            .min_h(32.0)
+            .px(4.0)
+            .gap(8.0)
+            .center_y()
+            .child(glyph(icon, 14.0, kit.c.info.icon))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(text(title).font(kit.ty.small_medium).color(kit.c.text_base))
+                    .child(names),
+            )
+            .child(link(
+                "side-waiting-open".to_owned(),
+                first.thread.id.clone(),
+                action.to_owned(),
+                kit.c.text_accent,
+            )),
+    )
 }
 
 /// The tab's dot: static, muted while it runs, the info color when it waits on the user.
@@ -637,6 +1068,7 @@ fn composer(state: &AppState, kit: &Kit, id: &ThreadId, view: &ThreadView) -> El
         .any(|r| r.decision.is_none() && matches!(r.kind, RequestKind::ToolApproval { .. }));
     let edit_id = id.clone();
     let key_id = id.clone();
+    let change_id = id.clone();
     let input = TextArea::new(edit)
         .label("Message")
         .placeholder(if waiting_approval {
@@ -655,6 +1087,7 @@ fn composer(state: &AppState, kit: &Kit, id: &ThreadId, view: &ThreadView) -> El
                 .entry(edit_id.clone())
                 .or_default()
         }))
+        .on_change(move |state: &mut AppState, _| state.side_draft_changed(&change_id))
         .on_key(move |state: &mut AppState, event, _tx| {
             if matches!(event.key, Key::Enter) && !event.mods.shift {
                 state.send_side(&key_id);
@@ -767,7 +1200,7 @@ pub(crate) fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -786,9 +1219,9 @@ mod tests {
         assert_eq!(parse_command("/clear"), None);
     }
 
-    fn thread() -> Thread {
+    pub(crate) fn fixture(id: &str) -> Thread {
         Thread {
-            id: ThreadId::from("t1"),
+            id: ThreadId::from(id),
             project_id: "p1".into(),
             title: "x".into(),
             provider: ochre_core::ProviderKind::ClaudeCode,
@@ -815,11 +1248,22 @@ mod tests {
         }
     }
 
+    pub(crate) fn side_of(parent: &str) -> ochre_core::SideChat {
+        ochre_core::SideChat {
+            parent_thread_id: parent.into(),
+            root_thread_id: parent.into(),
+            source_turn_id: None,
+            context_pending: false,
+            title_from_first_message: false,
+            archived_with_parent: false,
+        }
+    }
+
     #[test]
     fn disabled_reasons_follow_t3s_order() {
-        assert_eq!(disabled_reason(Some(&thread())), None);
+        assert_eq!(disabled_reason(Some(&fixture("t1"))), None);
         assert_eq!(disabled_reason(None), Some(STARTS_AFTER_FIRST_MESSAGE));
-        let mut both = thread();
+        let mut both = fixture("t1");
         both.side_chat = Some(ochre_core::SideChat {
             parent_thread_id: "a".into(),
             root_thread_id: "a".into(),
@@ -843,5 +1287,105 @@ mod tests {
             disabled_reason(Some(&both)),
             Some("Subagent threads cannot start side chats.")
         );
+    }
+
+    #[test]
+    fn open_targets_follow_the_setting_and_the_modifier() {
+        use OpenIntent::*;
+        use SideThreadOpenTarget::{Main, Panel};
+        // The setting names the plain click's place; the modifier or a middle click, the other.
+        assert_eq!(resolve_target(Panel, Primary, true), Panel);
+        assert_eq!(resolve_target(Panel, Alternate, true), Main);
+        assert_eq!(resolve_target(Main, Primary, true), Main);
+        assert_eq!(resolve_target(Main, Alternate, true), Panel);
+        // A place named outright wins over the setting.
+        assert_eq!(resolve_target(Panel, Place(Main), true), Main);
+        assert_eq!(resolve_target(Main, Place(Panel), true), Panel);
+        // With no panel to open in, everything is the main view.
+        assert_eq!(resolve_target(Panel, Primary, false), Main);
+        assert_eq!(resolve_target(Panel, Place(Panel), false), Main);
+        assert_eq!(intent_of(false, false), Primary);
+        assert_eq!(intent_of(true, false), Alternate);
+        assert_eq!(intent_of(false, true), Alternate);
+    }
+
+    #[test]
+    fn details_headings_count_the_running_ones() {
+        assert_eq!(side_chats_heading(0), "Side chats");
+        assert_eq!(side_chats_heading(2), "Side chats \u{b7} 2 running");
+        assert_eq!(lineage_heading(0), "Lineage");
+        assert_eq!(lineage_heading(1), "Lineage \u{b7} 1 running");
+    }
+
+    #[test]
+    fn waiting_titles_name_what_is_needed_and_how_many() {
+        // (has approval, is a side chat)
+        assert_eq!(waiting_title(&[(true, true)]), "Side chat needs approval");
+        assert_eq!(waiting_title(&[(false, true)]), "Side chat needs input");
+        assert_eq!(waiting_title(&[(true, false)]), "Subagent needs approval");
+        assert_eq!(
+            waiting_title(&[(true, true), (true, true)]),
+            "2 side chats need approval"
+        );
+        assert_eq!(
+            waiting_title(&[(false, true), (false, true), (false, true)]),
+            "3 side chats need input"
+        );
+        assert_eq!(
+            waiting_title(&[(true, true), (false, true)]),
+            "2 side chats need you"
+        );
+        assert_eq!(
+            waiting_title(&[(false, false), (false, false)]),
+            "2 subagents need input"
+        );
+        assert_eq!(
+            waiting_title(&[(true, true), (true, false)]),
+            "2 threads need approval"
+        );
+    }
+
+    #[test]
+    fn at_mentions_offer_matching_side_chats_by_rank() {
+        let chats = vec![
+            (ThreadId::from("a"), "Design the parser".to_owned()),
+            (ThreadId::from("b"), "Parser benchmarks".to_owned()),
+            (ThreadId::from("c"), "Unrelated".to_owned()),
+        ];
+        // Nothing is offered for a bare `@`: it stays a file picker.
+        assert!(mention_candidates("", chats.clone()).is_empty());
+        let found: Vec<String> = mention_candidates("parser", chats.clone())
+            .into_iter()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        // A prefix outranks a later word, and a thread that does not match is left out.
+        assert_eq!(found, ["b", "a"]);
+        let many: Vec<(ThreadId, String)> = (0..9)
+            .map(|i| {
+                (
+                    ThreadId::from(format!("t{i}").as_str()),
+                    format!("chat {i}"),
+                )
+            })
+            .collect();
+        assert_eq!(mention_candidates("chat", many).len(), 5);
+    }
+
+    fn waiting(approvals: usize, questions: usize) -> ThreadSummary {
+        ThreadSummary {
+            thread: fixture("w"),
+            activity: ThreadActivity::WaitingOnRequest,
+            pending_requests: approvals + questions,
+            pending_questions: questions,
+            plan_ready: false,
+            woke_at: None,
+        }
+    }
+
+    #[test]
+    fn a_waiting_threads_need_reads_a_question_as_input() {
+        assert_eq!(need_of(&waiting(1, 0)), Some(Need::Approval));
+        assert_eq!(need_of(&waiting(0, 1)), Some(Need::Input));
+        assert_eq!(need_of(&waiting(0, 0)), None);
     }
 }

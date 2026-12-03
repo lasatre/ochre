@@ -39,6 +39,8 @@ pub struct Settings {
     pub hidden_tools: HiddenTools,
     /// What sending does while a turn runs (T3's follow-up behavior; Ctrl+Enter does the other).
     pub follow_up: FollowUp,
+    /// T3's `sideThreadOpenTarget`: where a click opens a side chat.
+    pub side_thread_open_target: SideThreadOpenTarget,
     /// T3's Diffs settings.
     pub diffs: Diffs,
     /// T3's `confirmTerminalClose`: ask before closing a terminal and stopping its process.
@@ -269,6 +271,17 @@ pub enum FollowUp {
     Steer,
     /// Wait for it to finish.
     Queue,
+}
+
+/// Where a click opens a side chat; the modifier click takes the other place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SideThreadOpenTarget {
+    /// As a tab of the parent's right panel.
+    #[default]
+    Panel,
+    /// As a thread in the main view.
+    Main,
 }
 
 /// The kinds of tool call the hiding modes hide (T3 hides commands, file changes, web
@@ -663,6 +676,7 @@ impl Default for Settings {
             tool_calls: ToolCalls::ShowAll,
             hidden_tools: HiddenTools::default(),
             follow_up: FollowUp::Steer,
+            side_thread_open_target: SideThreadOpenTarget::Panel,
             diffs: Diffs::default(),
             confirm_terminal_close: true,
             keep_awake_while_agents_work: true,

@@ -243,6 +243,7 @@ impl AppState {
         self.files.add_menu = false;
         if let Some(at) = self.files.tabs.iter().position(|t| *t == tab) {
             self.files.active = at;
+            self.save_side_tabs();
             return;
         }
         let at = if self.files.tabs.is_empty() {
@@ -252,6 +253,7 @@ impl AppState {
         };
         self.files.tabs.insert(at, tab);
         self.files.active = at;
+        self.save_side_tabs();
     }
 
     /// Moves a tab to `to` (clamped) and keeps it active.
@@ -263,6 +265,7 @@ impl AppState {
         let tab = self.files.tabs.remove(from);
         self.files.tabs.insert(to, tab);
         self.files.active = to;
+        self.save_side_tabs();
     }
 
     /// Closes every tab whose index `keep` rejects, highest first.
@@ -286,6 +289,11 @@ impl AppState {
                 .item(rune::PopupItem::new("copy-path", "Copy path"))
                 .separator();
         }
+        if let Tab::Side(_) = &tab {
+            menu = menu
+                .item(rune::PopupItem::new("open-in-main", "Open in main view"))
+                .separator();
+        }
         menu = menu
             .item(rune::PopupItem::new("close", "Close"))
             .item(rune::PopupItem::new("close-others", "Close others").enabled(count > 1))
@@ -301,6 +309,11 @@ impl AppState {
                 Some("copy-path") => {
                     if let Tab::File(path) = &tab {
                         tx.copy(path.clone());
+                    }
+                }
+                Some("open-in-main") => {
+                    if let Tab::Side(id) = &tab {
+                        state.open_side_in_main(id.clone(), tx);
                     }
                 }
                 Some("close") => state.close_tab(index),
@@ -337,6 +350,7 @@ impl AppState {
             .files
             .active
             .min(self.files.tabs.len().saturating_sub(1));
+        self.save_side_tabs();
     }
 
     /// Drops the Diff tab once the diff panel went away elsewhere.
@@ -353,6 +367,7 @@ impl AppState {
         self.files = Files::default();
         self.diff_panel = None;
         self.surfaces_open = false;
+        self.save_side_tabs();
     }
 
     pub(crate) fn active_tab(&self) -> Option<&Tab> {
@@ -684,6 +699,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 .on_press(move |state: &mut AppState| {
                     state.files.active = index;
                     state.files.add_menu = false;
+                    state.save_side_tabs();
                 })
                 .on_secondary_press(move |state: &mut AppState, press, tx: &mut Tx| {
                     state.tab_menu(index, press, tx)
@@ -708,11 +724,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                         .radius(kit.radius.sm)
                         .on_press(move |state: &mut AppState| state.close_tab(index))
                         .child(glyph(
-                            if hovered || active {
-                                &icons::CLOSE
-                            } else {
-                                tab_icon
-                            },
+                            if hovered { &icons::CLOSE } else { tab_icon },
                             12.0,
                             if active {
                                 kit.c.text_base
@@ -720,7 +732,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                                 kit.c.text_muted
                             },
                         ))
-                        .children(dot.map(|(dot, _)| dot)),
+                        .children(dot.filter(|_| !hovered).map(|(dot, _)| dot)),
                 )
                 .children(
                     match tab {

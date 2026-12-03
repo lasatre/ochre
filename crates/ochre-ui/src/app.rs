@@ -772,6 +772,7 @@ impl AppState {
             state.picker_options = thread.summary.thread.model_options.clone();
         }
         state.load_draft();
+        state.restore_side_tabs();
         state.sync_diffs();
         state
     }
@@ -1556,8 +1557,8 @@ impl AppState {
             .as_ref()
             .and_then(|id| self.ochre.read_thread(id));
         self.diff_panel = None;
-        self.release_side_tabs();
         self.files = crate::files::Files::default();
+        self.restore_side_tabs();
         self.terminal_panes = crate::terminals::Panes::default();
         self.terminal_close_confirm = None;
         self.error = None;
@@ -1619,7 +1620,6 @@ impl AppState {
         self.workspace_menu_open = false;
         self.sync_refs(false);
         self.diff_panel = None;
-        self.release_side_tabs();
         self.files = crate::files::Files::default();
         self.terminal_panes = crate::terminals::Panes::default();
         self.error = None;
@@ -1991,12 +1991,14 @@ impl AppState {
         }
         if let Some(query) = token.strip_prefix('@') {
             self.workspace_root()?;
-            let found = self
+            let files = self
                 .mention_search
                 .as_ref()
                 .filter(|(q, _)| q == query)
                 .map(|(_, entries)| crate::commands::mention_entries(entries))
                 .unwrap_or_default();
+            let mut found = self.side_chat_mentions(query);
+            found.extend(files);
             return Some((range, found));
         }
         let catalog = self.ochre.catalog().unwrap_or_default();
@@ -2082,6 +2084,11 @@ impl AppState {
                     .replace_with_pill(range, crate::commands::file_link(path), name);
                 self.composer.insert(" ");
             }
+            crate::commands::Pick::Thread(element, label) => {
+                self.composer
+                    .replace_with_pill(range, element.clone(), label);
+                self.composer.insert(" ");
+            }
             crate::commands::Pick::Insert(s) => {
                 self.composer.set_selection(range.start, range.end);
                 self.composer.insert(s);
@@ -2098,6 +2105,7 @@ impl AppState {
             crate::commands::Pick::Clear => self.arm_fresh(),
             crate::commands::Pick::Insert(_)
             | crate::commands::Pick::File(_)
+            | crate::commands::Pick::Thread(..)
             | crate::commands::Pick::Disabled => {}
         }
         tx.focus("composer", false);

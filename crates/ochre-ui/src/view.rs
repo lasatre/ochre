@@ -601,8 +601,9 @@ enum TimelineRow {
         turn_id: TurnId,
         failed: Option<String>,
     },
-    /// A subagent's thread opens with the thread it belongs to (T3's "Subagent of" divider).
-    ParentLink(ThreadId),
+    /// A subagent's or side chat's thread opens with the thread it belongs to (T3's "Subagent
+    /// of" and "Context from" dividers); `true` for a side chat.
+    ParentLink(ThreadId, bool),
 }
 
 impl TimelineRow {
@@ -614,7 +615,7 @@ impl TimelineRow {
             Self::Group { items, .. } => format!("group-{}", items[0].id),
             Self::Diff(turn_id) => format!("diff-{turn_id}"),
             Self::Outcome { turn_id, .. } => format!("outcome-{turn_id}"),
-            Self::ParentLink(parent) => format!("parent-{parent}"),
+            Self::ParentLink(parent, _) => format!("parent-{parent}"),
         }
     }
 
@@ -654,7 +655,7 @@ impl TimelineRow {
                         .shrink()
                         .min_w(0.0),
                 ),
-            Self::ParentLink(parent) => render_parent_link(parent, state, kit),
+            Self::ParentLink(parent, side) => render_parent_link(parent, *side, state, kit),
             Self::Outcome { failed: None, .. } => text("Stopped")
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
@@ -790,7 +791,10 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     }
 
     let mode = state.settings.tool_calls;
-    let parent = crate::sidebar::parent_of(&thread.summary.thread);
+    let side_chat = thread.summary.thread.side_chat.as_ref();
+    let parent = side_chat
+        .map(|side| side.parent_thread_id.clone())
+        .or_else(|| crate::sidebar::parent_of(&thread.summary.thread));
     let mut by_turn: BTreeMap<TurnId, Vec<TimelineEntry>> = BTreeMap::new();
     let mut streaming = Vec::new();
     for entry in entries.into_values() {
@@ -805,7 +809,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     let now = now_millis();
     let mut rows = Vec::new();
     if let Some(parent) = parent {
-        rows.push(TimelineRow::ParentLink(parent));
+        rows.push(TimelineRow::ParentLink(parent, side_chat.is_some()));
     }
     // Queued messages show above the composer (T3's queue), not in the timeline.
     for turn in thread.turns.iter().filter(|t| !t.waiting) {
@@ -1071,7 +1075,12 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                                         .link(rune::Link::new(r.range.clone(), file.clone()));
                                 }
                             }
-                            body_el.on_link(move |_: &mut AppState, file: &str, tx: &mut Tx| {
+                            body_el.on_link(move |state: &mut AppState, file: &str, tx: &mut Tx| {
+                                if let Some(thread) = file.strip_prefix(THREAD_CHIP) {
+                                    let modified = tx.mods().cmd;
+                                    state.open_thread_chip(ThreadId::from(thread), modified, tx);
+                                    return;
+                                }
                                 let path = attachments.join(file);
                                 let url = format!(
                                     "file:///{}",
@@ -1455,42 +1464,70 @@ fn is_subagent(item: &Item) -> bool {
     )
 }
 
-/// "Subagent of {parent}" with a way back to it.
-fn render_parent_link(parent: &ThreadId, state: &AppState, kit: &Kit) -> El {
+/// T3's `TimelineSystemDivider` for the thread a subagent or side chat belongs to: "Subagent
+/// of" or "Context from", the parent's title, and a way back to it. A side chat embedded in its
+/// parent's panel has no way back, the parent being the view around it.
+fn render_parent_link(parent: &ThreadId, side: bool, state: &AppState, kit: &Kit) -> El {
     let title = state
         .ochre
         .read(|s| s.threads.get(parent).map(|t| t.title.clone()))
         .unwrap_or_else(|| "Parent thread".into());
     let open = parent.clone();
+    let openable = state.selected.as_ref() != Some(parent);
+    let label = if side { "Context from" } else { "Subagent of" };
+    let icon = if side {
+        &icons::MESSAGES_SQUARE
+    } else {
+        &icons::SUBAGENT
+    };
+    let content = row()
+        .gap(6.0)
+        .center_y()
+        .child(glyph(icon, 12.0, kit.c.text_muted))
+        .child(
+            text(label)
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_muted),
+        )
+        .child(
+            text(format!("\u{b7}\u{a0}{title}"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted.alpha(0.7))
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .max_w(320.0),
+        );
+    let middle = if openable {
+        row()
+            .key("open-parent-thread")
+            .role("button")
+            .label("Open parent thread")
+            .help("Open parent thread")
+            .focusable(true)
+            .min_w(0.0)
+            .shrink()
+            .px(10.0)
+            .py(4.0)
+            .center_y()
+            .radius(999.0)
+            .border(1.0, kit.c.border_base)
+            .fill(kit.c.bg_base)
+            .hover(kit.c.layer_02)
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                state.select_thread(open.clone(), tx)
+            })
+            .child(content)
+    } else {
+        row().min_w(0.0).shrink().px(10.0).py(4.0).child(content)
+    };
     row()
         .w_full()
         .gap(8.0)
         .py(4.0)
         .center_y()
         .child(el().h(1.0).grow(1.0).fill(kit.c.border_base))
-        .child(
-            text("Subagent of")
-                .font(kit.ty.small)
-                .color(kit.c.text_faint),
-        )
-        .child(
-            row()
-                .key("open-parent-thread")
-                .role("button")
-                .label("Open parent thread")
-                .help("Open parent thread")
-                .focusable(true)
-                .gap(4.0)
-                .center_y()
-                .px(6.0)
-                .radius(kit.radius.sm)
-                .hover(kit.c.text_base.alpha(0.06))
-                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                    state.select_thread(open.clone(), tx)
-                })
-                .child(glyph(&icons::SUBAGENT, 12.0, kit.c.icon_muted))
-                .child(text(title).font(kit.ty.small_medium).color(kit.c.text_base)),
-        )
+        .child(middle)
         .child(el().h(1.0).grow(1.0).fill(kit.c.border_base))
 }
 
@@ -2228,6 +2265,9 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                     )),
             );
         }
+    }
+    if let Some(banner) = crate::side_chat_ui::waiting_banner(state, kit) {
+        panel = panel.child(banner);
     }
     if state.is_running() {
         let running = state
@@ -3224,8 +3264,12 @@ pub(crate) fn input_color() -> Color {
     theme::color("#a5b4fc")
 }
 
+/// A link target that opens a thread chip's thread, among the attachment files links open.
+const THREAD_CHIP: &str = "thread-chip:";
+
 /// A reference inside a user message: where its label sits in the shown text, and the
-/// attachment file it opens (`None` for a T3 reference whose file was not imported).
+/// attachment file it opens, or the thread chip's (`None` for a T3 reference whose file was
+/// not imported).
 pub(crate) struct InlineRef {
     pub(crate) range: std::ops::Range<usize>,
     pub(crate) file: Option<String>,
@@ -3241,7 +3285,15 @@ pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
     // Every replacement: its range in `text`, its label and the attachment it opens.
     let mut swaps: Vec<(std::ops::Range<usize>, String, Option<String>)> = chips
         .into_iter()
-        .map(|(range, _, label)| (range, label, None))
+        .map(|(range, id, label)| {
+            let thread = match crate::review::chip_kind(&id) {
+                Some(crate::review::ChipKind::Thread(t)) => {
+                    Some(format!("{THREAD_CHIP}{}", t.thread_id))
+                }
+                _ => None,
+            };
+            (range, label, thread)
+        })
         .collect();
     let mut at = 0;
     loop {

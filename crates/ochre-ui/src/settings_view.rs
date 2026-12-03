@@ -50,7 +50,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .w_full()
             .gap(24.0)
             .child(new_threads_section(state, kit, overlays))
-            .child(chat_section(state, kit)),
+            .child(chat_section(state, kit))
+            .child(side_threads_section(state, kit)),
         "Threads" => threads_page(state, kit),
         "Appearance" => appearance_section(state, kit),
         "Keybindings" => crate::keybindings_ui::page(state, kit),
@@ -1215,6 +1216,67 @@ fn hidden_tool_rows(state: &AppState, kit: &Kit) -> Vec<El> {
             .pl(32.0)
         })
         .collect()
+}
+
+/// T3's "Subagents and side chats" section: where a click opens a side chat.
+fn side_threads_section(state: &AppState, kit: &Kit) -> El {
+    use ochre_engine::settings::SideThreadOpenTarget;
+    let current = state.settings.side_thread_open_target;
+    let modifier = if cfg!(target_os = "macos") {
+        "\u{2318}"
+    } else {
+        "Ctrl"
+    };
+    let other = match current {
+        SideThreadOpenTarget::Panel => "main view",
+        SideThreadOpenTarget::Main => "side panel",
+    };
+    let reset = (current != SideThreadOpenTarget::default()).then(|| {
+        el().role("button")
+            .label("Reset where subagents and side chats open to default")
+            .help("Reset to default")
+            .focusable(true)
+            .size(24.0, 24.0)
+            .center()
+            .radius(kit.radius.md)
+            .hover(kit.c.hover)
+            .on_press(|state: &mut AppState| {
+                state.settings.side_thread_open_target = SideThreadOpenTarget::default();
+                state.save_settings();
+            })
+            .child(rune::icon(&icons::UNDO, 12.0).color(kit.c.icon_muted))
+    });
+    let select = menu_select(
+        kit,
+        "settings-side-thread-open-target",
+        "Open subagents and side chats in",
+        &[("panel", "Side panel"), ("main", "Main view")],
+        match current {
+            SideThreadOpenTarget::Panel => "panel",
+            SideThreadOpenTarget::Main => "main",
+        },
+        |state, id| {
+            state.settings.side_thread_open_target = if id == "main" {
+                SideThreadOpenTarget::Main
+            } else {
+                SideThreadOpenTarget::Panel
+            };
+            state.save_settings();
+        },
+    );
+    section(
+        kit,
+        "Subagents and side chats",
+        "",
+        vec![settings_row(
+            kit,
+            "Open subagents and side chats in",
+            Some(&format!(
+                "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the {other} instead."
+            )),
+            row().gap(8.0).center_y().children(reset).child(select),
+        )],
+    )
 }
 
 fn chat_section(state: &AppState, kit: &Kit) -> El {
