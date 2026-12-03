@@ -10,6 +10,7 @@ mod auth_ui;
 mod branches;
 mod commands;
 mod composer_memory;
+mod database_notice_ui;
 mod details_items;
 mod diagnostics_ui;
 mod diff_sources;

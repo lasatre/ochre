@@ -15,6 +15,7 @@ pub mod process;
 pub mod process_monitor;
 pub mod project_file;
 pub mod provider;
+pub mod reclaim;
 pub mod scm_text;
 pub mod secrets;
 pub mod settings;

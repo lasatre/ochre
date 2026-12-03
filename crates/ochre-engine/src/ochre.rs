@@ -441,6 +441,7 @@ impl Ochre {
     pub async fn open(config: Config) -> Result<Self, OchreError> {
         std::fs::create_dir_all(&config.home)?;
         crate::paths::migrate_legacy_database(&config.home);
+        crate::reclaim::run_requested(&config.home);
         let store = Store::open(&config.home.join("ochre.sqlite"))?;
         Self::with_store(config, store).await
     }

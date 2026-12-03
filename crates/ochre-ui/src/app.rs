@@ -436,6 +436,8 @@ pub(crate) struct AppState {
     /// Worktree cleanup settings: a "Delete now" sweep running, and the Advanced and Last run
     /// folds.
     pub(crate) cleanup_pending: bool,
+    /// Settings' offer to reclaim the database's freed pages.
+    pub(crate) database_notice: Box<crate::database_notice_ui::DatabaseNotice>,
     /// The project the settings pages show and change (`None`: every project; T3's scope).
     pub(crate) settings_project: Option<ProjectId>,
     pub(crate) project_name_edit: TextEdit,
@@ -669,6 +671,7 @@ impl AppState {
             delete_confirm: None,
             delete_worktree: None,
             cleanup_pending: false,
+            database_notice: Box::default(),
             settings_project: None,
             project_name_edit: TextEdit::default(),
             icon_picker: None,
@@ -2694,6 +2697,7 @@ impl AppState {
     pub(crate) fn open_settings(&mut self) {
         self.close_usage();
         self.settings_open = true;
+        self.refresh_database_storage();
         self.refresh_all_auth();
         self.refresh_antigravity();
         self.seed_font_edits();

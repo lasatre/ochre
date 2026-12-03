@@ -75,6 +75,9 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .gap(24.0)
             .child(maintenance_section(state, kit))
             .child(cleanup_run_section(state, kit))
+            .children(crate::database_notice_ui::section_if_recommended(
+                state, kit, overlays,
+            ))
             .child(crate::diagnostics_ui::entry_section(kit)),
         "Notifications" => webhook_section(state, kit),
         "Providers" => col()
@@ -109,6 +112,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .on_press(move |state: &mut AppState| {
                     state.settings_page = index;
                     state.close_diagnostics();
+                    state.refresh_database_storage();
                 })
                 .child(text(*name).font(kit.ty.ui).color(if selected {
                     kit.c.text_base

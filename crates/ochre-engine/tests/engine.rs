@@ -3430,3 +3430,23 @@ async fn claude_status_reports_a_signed_out_cli() {
         Some("Claude Code is not authenticated. Run `claude auth login` and try again.")
     );
 }
+
+#[tokio::test]
+async fn a_requested_reclaim_runs_when_the_next_ochre_opens() {
+    let home = tempfile::tempdir().unwrap();
+    let config = Config {
+        home: home.path().to_path_buf(),
+        claude_binary: None,
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    };
+    // Ochre stopped with a request left behind: the database exists and nothing has it open.
+    drop(ochre_engine::store::Store::open(&home.path().join("ochre.sqlite")).unwrap());
+    ochre_engine::reclaim::request(home.path()).unwrap();
+    let ochre = Ochre::open(config).await.unwrap();
+    let storage = ochre.database_storage().unwrap();
+    assert!(storage.status.incremental_vacuum_enabled);
+    assert!(!storage.requested);
+    assert_eq!(storage.failure, None);
+}

@@ -1,0 +1,158 @@
+//! T3's `DatabaseStorageNotice`: Settings offers to reclaim the space a database still holds
+//! once it has at least 1 GiB of freed pages. Changed for Ochre: one database, no per-machine
+//! rows, no copyable command, and "restart" is Ochre's next start (the request waits until
+//! the app is quit and opened again).
+
+use ochre_engine::reclaim::DatabaseStorage;
+use rune::{El, el, row};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+
+use crate::app::AppState;
+use crate::settings_view::{section, settings_row};
+
+#[derive(Default)]
+pub(crate) struct DatabaseNotice {
+    pub(crate) storage: Option<DatabaseStorage>,
+    pub(crate) confirming: bool,
+}
+
+fn format_gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+impl AppState {
+    /// Reads the database's page counts and the repair markers (Settings opens, or one changes).
+    pub(crate) fn refresh_database_storage(&mut self) {
+        self.database_notice.storage = self.ochre.database_storage().ok();
+    }
+
+    pub(crate) fn request_reclaim(&mut self) {
+        self.database_notice.confirming = false;
+        let Some(storage) = self.database_notice.storage.clone() else {
+            return;
+        };
+        match self.ochre.request_database_reclaim() {
+            Ok(()) => self.toast(
+                format!(
+                    "Reclaiming {}",
+                    format_gib(storage.status.reclaimable_bytes)
+                ),
+                Some(format!(
+                    "Quit and reopen Ochre to start. It is back in about {} min.",
+                    storage.minutes()
+                )),
+                false,
+                ochre_engine::source_control::Cta::None,
+            ),
+            Err(reason) => self.toast(
+                "Could not reclaim space",
+                Some(reason),
+                true,
+                ochre_engine::source_control::Cta::None,
+            ),
+        }
+        self.refresh_database_storage();
+    }
+}
+
+/// Nothing when the database holds under 1 GiB of freed pages, or the person dismissed it.
+pub(crate) fn section_if_recommended(
+    state: &AppState,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) -> Option<El> {
+    let storage = state.database_notice.storage.as_ref()?;
+    if !storage.recommended() || storage.dismissed {
+        return None;
+    }
+    let amount = format_gib(storage.status.reclaimable_bytes);
+    let minutes = storage.minutes();
+    let description = if storage.requested {
+        format!(
+            "Quit and reopen Ochre to reclaim this space. It will be offline for about {minutes} min."
+        )
+    } else if let Some(reason) = &storage.failure {
+        format!("The last attempt failed: {reason}")
+    } else {
+        format!(
+            "Ochre rebuilds its database the next time it starts. It will be offline for about {minutes} min."
+        )
+    };
+    let control = if storage.requested {
+        Button::new("Cancel")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(|state: &mut AppState| {
+                state.ochre.cancel_database_reclaim();
+                state.refresh_database_storage();
+            })
+            .build(kit)
+            .key("settings-reclaim-cancel")
+    } else {
+        row()
+            .gap(6.0)
+            .center_y()
+            .flex_wrap()
+            .child(
+                Button::new("Reclaim")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(|state: &mut AppState| state.database_notice.confirming = true)
+                    .build(kit)
+                    .key("settings-reclaim"),
+            )
+            .child(
+                Button::new("Dismiss")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|state: &mut AppState| {
+                        state.ochre.dismiss_database_notice();
+                        state.refresh_database_storage();
+                    })
+                    .build(kit)
+                    .key("settings-reclaim-dismiss"),
+            )
+    };
+    if state.database_notice.confirming {
+        let close = |state: &mut AppState| state.database_notice.confirming = false;
+        let footer = row()
+            .w_full()
+            .padding(16.0)
+            .gap(8.0)
+            .center_y()
+            .child(el().grow(1.0))
+            .child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(close)
+                    .build(kit),
+            )
+            .child(
+                Button::new("Reclaim on next start")
+                    .on_press(|state: &mut AppState| state.request_reclaim())
+                    .build(kit)
+                    .key("settings-reclaim-confirm"),
+            );
+        Dialog::new("settings-reclaim-dialog", format!("Reclaim {amount}?"))
+            .description(format!(
+                "Ochre stops, rebuilds its database, and starts again once you quit and reopen it. It will be offline for about {minutes} min. Running agents stop when it quits."
+            ))
+            .width(520.0)
+            .fit()
+            .open(true)
+            .on_close(close)
+            .child(footer)
+            .build(kit, overlays);
+    }
+    Some(section(
+        kit,
+        "Database",
+        "This database still holds space freed by history cleanup.",
+        vec![settings_row(
+            kit,
+            &format!("{amount} on this computer"),
+            Some(&description),
+            control,
+        )],
+    ))
+}
