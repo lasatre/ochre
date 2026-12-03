@@ -345,6 +345,7 @@ impl Import<'_> {
                     .unwrap_or_default(),
                 delegated_from: None,
                 provider_subagent: None,
+                side_chat: None,
                 pull_requests: Vec::new(),
                 archived: archived_at.is_some(),
                 created_at: parse_millis(&created_at).unwrap_or_default(),

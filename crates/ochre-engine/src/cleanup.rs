@@ -265,7 +265,9 @@ impl Ochre {
                 }
                 let mut group = groups[&key].clone();
                 group.sort_by_key(|t| t.created_at);
-                let thread = group[0];
+                // Subagents and side chats working in their owner's folder are the owner's.
+                let owner = worktree_owner(&group);
+                let thread = owner.unwrap_or(group[0]);
                 let Some(w) = thread.worktree.clone() else {
                     continue;
                 };
@@ -274,7 +276,7 @@ impl Ochre {
                     path: path.clone(),
                     thread: thread.clone(),
                     branch: branch.clone(),
-                    members: group.len(),
+                    members: if owner.is_some() { 1 } else { group.len() },
                     deleted: false,
                     idle: group.iter().all(|t| facts(t).0),
                     activity: group.iter().map(|t| facts(t).1).max().unwrap_or(0),
@@ -800,5 +802,107 @@ impl Ochre {
             tracing::warn!(%error, "Couldn't set up restored workspace");
         }
         Ok(())
+    }
+}
+
+/// T3's `worktreeOwner`: only a complete chain of subagents and side chats under one top
+/// thread shares that thread's folder with it; any other group of threads is shared.
+fn worktree_owner<'a>(threads: &[&'a Thread]) -> Option<&'a Thread> {
+    if threads.len() == 1 {
+        return threads.first().copied();
+    }
+    let parent_of = |t: &Thread| {
+        t.side_chat
+            .as_ref()
+            .map(|s| s.parent_thread_id.clone())
+            .or_else(|| {
+                t.delegated_from
+                    .as_ref()
+                    .map(|d| d.parent_thread_id.clone())
+            })
+            .or_else(|| {
+                t.provider_subagent
+                    .as_ref()
+                    .map(|p| p.parent_thread_id.clone())
+            })
+    };
+    let by_id: HashMap<&ThreadId, &Thread> = threads.iter().map(|t| (&t.id, *t)).collect();
+    let tops: Vec<&Thread> = threads
+        .iter()
+        .copied()
+        .filter(|t| parent_of(t).is_none_or(|p| !by_id.contains_key(&p)))
+        .collect();
+    let [owner] = tops.as_slice() else {
+        return None;
+    };
+    for t in threads {
+        let mut current: &Thread = t;
+        let mut seen = HashSet::new();
+        while current.id != owner.id {
+            let parent = parent_of(current)?;
+            if !seen.insert(current.id.clone()) {
+                return None;
+            }
+            current = by_id.get(&parent)?;
+        }
+    }
+    Some(owner)
+}
+
+#[cfg(test)]
+mod owner_tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+    use ochre_core::{PermissionMode, ProviderKind, SideChat};
+
+    fn thread(parent: Option<&Thread>) -> Thread {
+        Thread {
+            id: ThreadId::new(),
+            project_id: ProjectId::new(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            provider_session_id: None,
+            provider_resume_at: None,
+            provider_fork: false,
+            forked_from: None,
+            worktree: None,
+            context: None,
+            usage_limit: None,
+            shelf: Default::default(),
+            tool_overrides: Default::default(),
+            delegated_from: None,
+            provider_subagent: None,
+            side_chat: parent.map(|p| SideChat {
+                parent_thread_id: p.id.clone(),
+                root_thread_id: p.id.clone(),
+                source_turn_id: None,
+                context_pending: false,
+                title_from_first_message: false,
+                archived_with_parent: false,
+            }),
+            pull_requests: Vec::new(),
+            archived: false,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn side_chats_share_their_parents_folder_but_unrelated_threads_share_it_with_each_other() {
+        let parent = thread(None);
+        let side = thread(Some(&parent));
+        let nested = thread(Some(&side));
+        let owner = worktree_owner(&[&parent, &side, &nested]).unwrap();
+        assert_eq!(owner.id, parent.id);
+        // Two threads that are not in one chain: the folder is shared.
+        let stranger = thread(None);
+        assert!(worktree_owner(&[&parent, &stranger]).is_none());
+        // A side chat whose parent is not in the group has no owner here either.
+        assert!(worktree_owner(&[&side, &stranger]).is_none());
+        assert_eq!(worktree_owner(&[&stranger]).unwrap().id, stranger.id);
     }
 }

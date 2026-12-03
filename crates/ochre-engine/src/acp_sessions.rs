@@ -308,6 +308,7 @@ impl Ochre {
             tool_overrides: Default::default(),
             delegated_from: None,
             provider_subagent: None,
+            side_chat: None,
             pull_requests: Vec::new(),
             archived: false,
             created_at: now,

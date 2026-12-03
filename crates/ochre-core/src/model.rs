@@ -331,12 +331,26 @@ pub struct Thread {
     /// session (T3's provider-subagent thread).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_subagent: Option<ProviderSubagent>,
+    /// A side chat: a thread forked beside its parent to ask questions while the parent keeps
+    /// working (T3's `lineage.sideChat`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<SideChat>,
     /// Pull requests linked to the thread, watched or not (T3's thread `pullRequests`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<PullRequestLink>,
     pub archived: bool,
     pub created_at: Millis,
     pub updated_at: Millis,
+}
+
+impl Thread {
+    /// T3's `isListedThreadLineage`: subagents and side chats live inside their parent's view,
+    /// never in thread lists or search.
+    pub fn is_listed(&self) -> bool {
+        self.delegated_from.is_none()
+            && self.provider_subagent.is_none()
+            && self.side_chat.is_none()
+    }
 }
 
 /// T3's `ThreadToolOverrides`: `true` forces a server or skill on, `false` off; a name left out
@@ -371,6 +385,28 @@ pub struct Shelf {
     /// T3's "Auto-settle behavior: Never": a week without activity leaves it where it is.
     #[serde(default)]
     pub never_auto_settle: bool,
+}
+
+/// T3's side chat lineage: `{parentThreadId, relationshipToParent: "fork", rootThreadId,
+/// sideChat: true}`, plus what Ochre keeps to feed it the parent's context.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideChat {
+    pub parent_thread_id: ThreadId,
+    pub root_thread_id: ThreadId,
+    /// The parent's latest stable turn the side chat branched from; `None` when the parent had
+    /// none (or its conversation cannot be forked), so the digest is the whole context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_turn_id: Option<TurnId>,
+    /// The parent's activity has not been sent to the agent yet: the first message that sends
+    /// a prompt carries it.
+    #[serde(default)]
+    pub context_pending: bool,
+    /// The title is the one given at the start, which the first message replaces.
+    #[serde(default)]
+    pub title_from_first_message: bool,
+    /// Archived by the parent's archive, so unarchiving the parent restores it.
+    #[serde(default)]
+    pub archived_with_parent: bool,
 }
 
 /// Which parent tool call a provider's subagent thread belongs to.

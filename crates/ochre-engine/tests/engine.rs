@@ -3839,3 +3839,206 @@ async fn cleanup_reports_a_scratch_folder_no_thread_uses_and_leaves_a_live_threa
     assert!(orphan.is_dir(), "orphans are reported, never removed");
     assert!(Path::new(&live_path).is_dir());
 }
+
+async fn side_chat_env() -> (Env, ThreadId, String) {
+    let e = env().await;
+    let (parent, _) = e.launch("first").await;
+    let first = e.settled(&parent).await;
+    (e, parent, first.provider_cursor.unwrap())
+}
+
+#[tokio::test]
+async fn a_side_chat_branches_beside_its_parent_and_stays_out_of_lists_and_search() {
+    let (e, parent, cursor) = side_chat_env().await;
+    let parent_session = e
+        .ochre
+        .read_thread(&parent)
+        .unwrap()
+        .summary
+        .thread
+        .provider_session_id
+        .unwrap();
+    let side = e
+        .ochre
+        .start_side_chat(&parent, Some("what is it doing?"), None)
+        .await
+        .unwrap();
+    e.ochre.wait(&side, WAIT).await.unwrap();
+
+    // The agent got the framing note and the question; the transcript shows only the question.
+    let reply = e.last_text(&side);
+    assert!(
+        reply.starts_with("echo: You are in a side chat beside the main thread."),
+        "{reply}"
+    );
+    assert!(reply.contains(&format!(
+        "Use thread_read on thread {parent} to see the main thread's live state."
+    )));
+    // Native fork: the conversation branched at the parent's latest turn.
+    assert!(
+        reply.ends_with(&format!("what is it doing? [resume-at={cursor}]")),
+        "{reply}"
+    );
+    let view = e.ochre.read_thread(&side).unwrap();
+    let said: Vec<_> = view
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::UserMessage { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, ["what is it doing?"]);
+    let thread = &view.summary.thread;
+    assert_ne!(
+        thread.provider_session_id.as_deref(),
+        Some(parent_session.as_str())
+    );
+    assert_eq!(
+        thread.worktree,
+        e.ochre
+            .read_thread(&parent)
+            .unwrap()
+            .summary
+            .thread
+            .worktree
+    );
+    // The context goes out once.
+    e.send(&side, "and now?").await;
+    let again = e.last_text(&side);
+    assert!(again.starts_with("echo: and now? ["), "{again}");
+
+    // The first message replaced the title.
+    assert_eq!(
+        e.title_becomes(&side, "Fake Generated Title").await,
+        "Fake Generated Title"
+    );
+
+    // Hidden from search and the lineage keeps it out of lists.
+    let found = e
+        .ochre
+        .read(|s| ochre_engine::thread_search::search(s, "Fake Generated Title", None, 10, 0));
+    assert!(found.iter().all(|m| m.thread_id != side), "{found:?}");
+    assert!(!view.summary.thread.is_listed());
+
+    // Only one side chat level, and a parent's rollback ignores an idle one that only talked.
+    let nested = e.ochre.start_side_chat(&side, None, None).await;
+    assert!(
+        nested
+            .unwrap_err()
+            .to_string()
+            .contains("A side chat cannot start another side chat.")
+    );
+}
+
+#[tokio::test]
+async fn deleting_the_parent_deletes_its_side_chats_and_an_unused_one_deletes_on_request() {
+    let (e, parent, _) = side_chat_env().await;
+    let used = e
+        .ochre
+        .start_side_chat(&parent, Some("hi"), None)
+        .await
+        .unwrap();
+    e.ochre.wait(&used, WAIT).await.unwrap();
+    let empty = e.ochre.start_side_chat(&parent, None, None).await.unwrap();
+    assert!(
+        !e.ochre.delete_thread_if_unused(&used).await.unwrap(),
+        "it has a message"
+    );
+    assert!(e.ochre.read_thread(&used).is_some());
+    assert!(e.ochre.delete_thread_if_unused(&empty).await.unwrap());
+    assert!(e.ochre.read_thread(&empty).is_none());
+    assert!(
+        !e.ochre.delete_thread_if_unused(&empty).await.unwrap(),
+        "already gone"
+    );
+
+    e.ochre.delete_thread(&parent).await.unwrap();
+    assert!(e.ochre.read_thread(&used).is_none());
+}
+
+#[tokio::test]
+async fn a_side_chat_in_a_worktree_blocks_file_restore_only_once_it_worked_there() {
+    let e = env().await;
+    let (parent, path) = worktree_thread(&e).await;
+    e.send(&parent, "first").await;
+    let side = e
+        .ochre
+        .start_side_chat(&parent, Some("just a question"), None)
+        .await
+        .unwrap();
+    e.ochre.wait(&side, WAIT).await.unwrap();
+    assert_eq!(
+        e.ochre
+            .read_thread(&side)
+            .unwrap()
+            .summary
+            .thread
+            .worktree
+            .unwrap()
+            .path,
+        path,
+        "it shares the parent's folder"
+    );
+    assert!(
+        e.ochre.restore_isolated(&parent),
+        "an idle side chat that only talked"
+    );
+    e.ochre.send(&side, "write:side.txt").await.unwrap();
+    e.ochre.wait(&side, WAIT).await.unwrap();
+    let request = e.ochre.pending_requests(Some(&side)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&side, WAIT).await.unwrap();
+    assert!(
+        !e.ochre.restore_isolated(&parent),
+        "it ran a tool in the folder"
+    );
+    // A side chat takes no checkpoints of the folder it shares.
+    assert!(
+        e.ochre
+            .read_thread(&side)
+            .unwrap()
+            .turns
+            .iter()
+            .all(|t| t.checkpoint_before.is_none())
+    );
+}
+
+#[tokio::test]
+async fn a_side_chat_of_a_parent_on_its_first_turn_starts_from_the_digest_alone() {
+    let e = env().await;
+    let (parent, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("hang".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    until_running(&e, &parent).await;
+    let side = e
+        .ochre
+        .start_side_chat(&parent, Some("status?"), None)
+        .await
+        .unwrap();
+    e.ochre.wait(&side, WAIT).await.unwrap();
+    let reply = e.last_text(&side);
+    assert!(reply.contains("- User: hang"), "{reply}");
+    assert!(
+        reply.ends_with("status? [resume-at=none]"),
+        "no native fork: {reply}"
+    );
+    let thread = e.ochre.read_thread(&side).unwrap().summary.thread;
+    assert!(thread.side_chat.unwrap().source_turn_id.is_none());
+    e.ochre.interrupt(&parent).await.unwrap();
+}

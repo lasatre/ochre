@@ -138,10 +138,10 @@ const ROW_INSET: f32 = 10.0;
 
 /// The threads as the sidebar lists them, top to bottom: pinned, active and working, then the
 /// Snoozed and Settled sections when open (T3's thread.previous / next and Ctrl+1..9).
-/// A thread the lists show: delegated tasks' children live under their parent (T3's
-/// `isListedThreadLineage`).
+/// A thread the lists show: delegated tasks' children live under their parent, and side chats
+/// inside it (T3's `isListedThreadLineage`).
 pub(crate) fn listed(summary: &ThreadSummary) -> bool {
-    parent_of(&summary.thread).is_none()
+    parent_of(&summary.thread).is_none() && summary.thread.side_chat.is_none()
 }
 
 /// The thread a subagent belongs to: a delegated task's, or a provider's own subagent's.

@@ -459,6 +459,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             tool_overrides: Default::default(),
             delegated_from: None,
             provider_subagent: None,
+            side_chat: None,
             pull_requests: Vec::new(),
             archived: false,
             created_at: 7,
@@ -1049,4 +1050,586 @@ fn a_restart_names_the_background_work_it_cancelled() {
         .unwrap();
     assert!(note.starts_with("Note: Ochre restarted, and this background work was cancelled"));
     assert!(note.ends_with("\n- shell: npm run dev"), "{note}");
+}
+
+// ---- Side chats (T3's `thread.fork` with `sideChat`) ----
+
+fn say(s: &mut State, t: &ThreadId, text: &str) -> TurnId {
+    let turn = TurnId::new();
+    run(
+        s,
+        Command::SendMessage {
+            thread_id: t.clone(),
+            turn_id: turn.clone(),
+            item_id: ItemId::new(),
+            text: text.into(),
+            scheduled_task_id: None,
+            notification: None,
+        },
+    );
+    turn
+}
+
+fn item(s: &mut State, t: &ThreadId, turn: &TurnId, kind: ItemKind) {
+    run(
+        s,
+        Command::RecordItem {
+            item: Item {
+                id: ItemId::new(),
+                thread_id: t.clone(),
+                turn_id: turn.clone(),
+                kind,
+                created_at: 2,
+            },
+        },
+    );
+}
+
+fn side_chat_of(s: &mut State, parent: &ThreadId, can_fork: bool) -> ThreadId {
+    let id = ThreadId::new();
+    run(
+        s,
+        Command::StartSideChat {
+            source: parent.clone(),
+            new_thread_id: id.clone(),
+            title: "Side chat".into(),
+            model: None,
+            can_fork,
+        },
+    );
+    id
+}
+
+/// A parent with a session and one finished turn (cursor `c1`).
+fn parent_with_a_turn() -> (State, ThreadId) {
+    let (mut s, t) = setup();
+    run(
+        &mut s,
+        Command::RecordProviderSession {
+            thread_id: t.clone(),
+            session_id: "sess".into(),
+        },
+    );
+    let first = say(&mut s, &t, "first question");
+    complete(&mut s, &first, Some("c1"));
+    (s, t)
+}
+
+#[test]
+fn a_side_chat_cannot_start_another_and_a_subagent_cannot_start_one() {
+    let (mut s, t) = parent_with_a_turn();
+    let side = side_chat_of(&mut s, &t, true);
+    let again = decide(
+        &s,
+        &Command::StartSideChat {
+            source: side.clone(),
+            new_thread_id: ThreadId::new(),
+            title: String::new(),
+            model: None,
+            can_fork: true,
+        },
+        1,
+    );
+    assert_eq!(
+        again.unwrap_err().to_string(),
+        "invalid: A side chat cannot start another side chat."
+    );
+    s.threads.get_mut(&t).unwrap().provider_subagent = Some(ProviderSubagent {
+        parent_thread_id: ThreadId::new(),
+        tool_use_id: "tu".into(),
+    });
+    let child = decide(
+        &s,
+        &Command::StartSideChat {
+            source: t.clone(),
+            new_thread_id: ThreadId::new(),
+            title: String::new(),
+            model: None,
+            can_fork: true,
+        },
+        1,
+    );
+    assert_eq!(
+        child.unwrap_err().to_string(),
+        "invalid: A subagent cannot start a side chat."
+    );
+    assert!(matches!(
+        decide(
+            &s,
+            &Command::StartSideChat {
+                source: ThreadId::new(),
+                new_thread_id: ThreadId::new(),
+                title: String::new(),
+                model: None,
+                can_fork: true,
+            },
+            1
+        ),
+        Err(CommandError::NotFound(_))
+    ));
+}
+
+#[test]
+fn a_side_chat_branches_the_conversation_natively_when_it_can_else_leans_on_the_digest() {
+    let (mut s, t) = parent_with_a_turn();
+    s.threads.get_mut(&t).unwrap().model = Some("opus".into());
+    let side = side_chat_of(&mut s, &t, true);
+    let c = &s.threads[&side];
+    assert_eq!(c.title, "Side chat");
+    assert_eq!(c.project_id, s.threads[&t].project_id);
+    assert_eq!(c.model.as_deref(), Some("opus"));
+    assert_eq!(
+        (
+            c.provider_session_id.as_deref(),
+            c.provider_resume_at.as_deref(),
+            c.provider_fork
+        ),
+        (Some("sess"), Some("c1"), true)
+    );
+    let lineage = c.side_chat.as_ref().unwrap();
+    assert_eq!(lineage.parent_thread_id, t);
+    assert_eq!(lineage.root_thread_id, t);
+    assert!(lineage.source_turn_id.is_some() && lineage.context_pending);
+    assert_eq!(
+        s.turns_of(&side).count(),
+        0,
+        "it shows none of the parent's history"
+    );
+    assert!(!c.is_listed() && s.threads[&t].is_listed());
+
+    // The provider cannot rewind: no session shared, the digest covers the whole parent.
+    let portable = side_chat_of(&mut s, &t, false);
+    let c = &s.threads[&portable];
+    assert_eq!(
+        (
+            c.provider_session_id.clone(),
+            c.provider_resume_at.clone(),
+            c.provider_fork
+        ),
+        (None, None, false)
+    );
+    assert_eq!(c.side_chat.as_ref().unwrap().source_turn_id, None);
+
+    // A parent without a stable turn (still on its first) has only the digest.
+    let (mut fresh, p) = setup();
+    say(&mut fresh, &p, "going");
+    let early = side_chat_of(&mut fresh, &p, true);
+    let c = &fresh.threads[&early];
+    assert!(c.provider_session_id.is_none() && !c.provider_fork);
+    assert_eq!(c.side_chat.as_ref().unwrap().source_turn_id, None);
+
+    // A latest turn with no cursor cannot be branched at either.
+    let (mut nocursor, p) = setup();
+    run(
+        &mut nocursor,
+        Command::RecordProviderSession {
+            thread_id: p.clone(),
+            session_id: "sess".into(),
+        },
+    );
+    let turn = say(&mut nocursor, &p, "hi");
+    complete(&mut nocursor, &turn, None);
+    let side = side_chat_of(&mut nocursor, &p, true);
+    assert!(!nocursor.threads[&side].provider_fork);
+}
+
+#[test]
+fn the_digest_is_the_parents_activity_since_the_branch_point_and_goes_out_once() {
+    let (mut s, t) = parent_with_a_turn();
+    let side = side_chat_of(&mut s, &t, true);
+    // The parent keeps going after the side chat opened.
+    let second = say(&mut s, &t, "second\n   request");
+    item(
+        &mut s,
+        &t,
+        &second,
+        ItemKind::AssistantText {
+            text: "on it".into(),
+        },
+    );
+    item(
+        &mut s,
+        &t,
+        &second,
+        ItemKind::ToolCall {
+            call_id: "c".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "cargo  test" }),
+            output: None,
+            is_error: false,
+        },
+    );
+    item(
+        &mut s,
+        &t,
+        &second,
+        ItemKind::ToolCall {
+            call_id: "d".into(),
+            name: "Edit".into(),
+            input: serde_json::json!({ "file_path": "src/lib.rs" }),
+            output: None,
+            is_error: false,
+        },
+    );
+    item(
+        &mut s,
+        &t,
+        &second,
+        ItemKind::ToolCall {
+            call_id: "e".into(),
+            name: "Read".into(),
+            input: serde_json::json!({ "file_path": "src/lib.rs" }),
+            output: None,
+            is_error: false,
+        },
+    );
+    let text = side_chat::prompt_with_context(&s, &s.threads[&side], "what is it doing?").unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "You are in a side chat beside the main thread. The main thread may still be running in the same worktree. Answer the user's questions; do not continue or redo the main thread's task.\n\n\
+             Main thread activity since this side chat's starting point:\n\
+             - User: second request\n\
+             - Assistant: on it\n\
+             - Command: cargo test\n\
+             - File change: src/lib.rs\n\n\
+             Use thread_read on thread {t} to see the main thread's live state.\n\n\
+             what is it doing?"
+        )
+    );
+
+    // Slash commands wait for a message that sends a prompt.
+    assert_eq!(
+        side_chat::prompt_with_context(&s, &s.threads[&side], "/compact"),
+        None
+    );
+    let slash = say(&mut s, &side, "/compact");
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: slash.clone(),
+        },
+    );
+    assert!(s.threads[&side].side_chat.as_ref().unwrap().context_pending);
+    complete(&mut s, &slash, None);
+
+    // The first prompted message carries it; once started, it is not sent again.
+    let ask = say(&mut s, &side, "hello");
+    assert!(side_chat::prompt_with_context(&s, &s.threads[&side], "hello").is_some());
+    run(&mut s, Command::MarkTurnStarted { turn_id: ask });
+    let after = &s.threads[&side];
+    assert!(!after.side_chat.as_ref().unwrap().context_pending && !after.provider_fork);
+    assert_eq!(side_chat::prompt_with_context(&s, after, "again"), None);
+}
+
+#[test]
+fn an_empty_parent_still_gets_the_framing_note_and_a_reset_retires_the_context() {
+    let (mut s, t) = setup();
+    let side = side_chat_of(&mut s, &t, true);
+    let text = side_chat::prompt_with_context(&s, &s.threads[&side], "q").unwrap();
+    assert!(!text.contains("Main thread activity"));
+    assert!(text.starts_with("You are in a side chat beside the main thread."));
+    assert!(text.ends_with(&format!(
+        "Use thread_read on thread {t} to see the main thread's live state.\n\nq"
+    )));
+    run(
+        &mut s,
+        Command::ResetProviderSession {
+            thread_id: side.clone(),
+        },
+    );
+    assert_eq!(
+        side_chat::prompt_with_context(&s, &s.threads[&side], "q"),
+        None
+    );
+}
+
+#[test]
+fn the_digest_keeps_the_newest_lines_within_8000_characters() {
+    let parent = ThreadId::new();
+    let lines: Vec<String> = (0..200)
+        .map(|n| format!("- User: {n:03} {}", "x".repeat(100)))
+        .collect();
+    let text = side_chat::context_text(&parent, &lines);
+    assert!(text.encode_utf16().count() <= 8_000, "{}", text.len());
+    assert!(text.contains("- Earlier items truncated."));
+    assert!(text.contains("199 xxx") && !text.contains("- User: 000 "));
+    let kept: Vec<&str> = text.lines().filter(|l| l.starts_with("- User: ")).collect();
+    assert!(kept.windows(2).all(|w| w[0] < w[1]), "oldest first");
+    assert_eq!(kept.last().unwrap(), lines.last().unwrap());
+    // Short digests are whole, with no truncation line.
+    let short = side_chat::context_text(&parent, &lines[..2]);
+    assert!(!short.contains("truncated") && short.contains(&lines[0]) && short.contains(&lines[1]));
+    // A long message is cut at 240 characters with "...".
+    let long = Item {
+        id: ItemId::new(),
+        thread_id: parent.clone(),
+        turn_id: TurnId::new(),
+        kind: ItemKind::AssistantText {
+            text: "y".repeat(500),
+        },
+        created_at: 1,
+    };
+    let line = side_chat::summarize_item(&long).unwrap();
+    assert_eq!(line, format!("- Assistant: {}...", "y".repeat(237)));
+}
+
+#[test]
+fn only_the_first_message_replaces_the_title_and_a_rename_keeps_it() {
+    let (mut s, t) = setup();
+    let side = side_chat_of(&mut s, &t, true);
+    assert!(
+        s.threads[&side]
+            .side_chat
+            .as_ref()
+            .unwrap()
+            .title_from_first_message
+    );
+    run(
+        &mut s,
+        Command::RenameThread {
+            thread_id: side.clone(),
+            title: "Kept".into(),
+        },
+    );
+    assert!(
+        !s.threads[&side]
+            .side_chat
+            .as_ref()
+            .unwrap()
+            .title_from_first_message
+    );
+}
+
+#[test]
+fn deleting_the_parent_takes_its_side_chats_and_their_nested_subagents() {
+    let (mut s, t) = parent_with_a_turn();
+    let a = side_chat_of(&mut s, &t, true);
+    let b = side_chat_of(&mut s, &t, true);
+    let turn = say(&mut s, &a, "work");
+    complete(&mut s, &turn, None);
+    // A subagent of the first side chat, and an unrelated thread that stays.
+    let project = s.threads[&t].project_id.clone();
+    let nested = ThreadId::new();
+    run(
+        &mut s,
+        Command::CreateThread {
+            thread_id: nested.clone(),
+            project_id: project.clone(),
+            title: "sub".into(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            permission_mode: PermissionMode::Supervised,
+            worktree: None,
+            model_options: Default::default(),
+            delegated_from: Some(Delegation {
+                parent_thread_id: a.clone(),
+                wake: true,
+                delivered: false,
+            }),
+        },
+    );
+    let other = ThreadId::new();
+    run(
+        &mut s,
+        Command::CreateThread {
+            thread_id: other.clone(),
+            project_id: project,
+            title: "other".into(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            permission_mode: PermissionMode::Supervised,
+            worktree: None,
+            model_options: Default::default(),
+            delegated_from: None,
+        },
+    );
+    let d = run(
+        &mut s,
+        Command::DeleteThread {
+            thread_id: t.clone(),
+        },
+    );
+    let deleted: Vec<_> = d
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ThreadDeleted { thread_id } => Some(thread_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deleted[0], t, "the parent first");
+    for id in [&a, &b, &nested] {
+        assert!(deleted.contains(id), "{id}");
+        assert!(!s.threads.contains_key(id));
+    }
+    assert!(s.threads.contains_key(&other) && s.turns_of(&a).next().is_none());
+    // Deleting a side chat alone leaves its parent.
+    let (mut s, t) = setup();
+    let side = side_chat_of(&mut s, &t, true);
+    run(
+        &mut s,
+        Command::DeleteThread {
+            thread_id: side.clone(),
+        },
+    );
+    assert!(s.threads.contains_key(&t) && !s.threads.contains_key(&side));
+}
+
+#[test]
+fn archiving_the_parent_archives_idle_side_chats_and_unarchive_restores_only_those() {
+    let (mut s, t) = setup();
+    let taken = side_chat_of(&mut s, &t, true);
+    let before = side_chat_of(&mut s, &t, true);
+    let busy = side_chat_of(&mut s, &t, true);
+    // One archived on its own earlier, one still working.
+    run(
+        &mut s,
+        Command::SetThreadArchived {
+            thread_id: before.clone(),
+            archived: true,
+        },
+    );
+    say(&mut s, &busy, "running");
+    run(
+        &mut s,
+        Command::SetThreadArchived {
+            thread_id: t.clone(),
+            archived: true,
+        },
+    );
+    assert!(s.threads[&t].archived && s.threads[&taken].archived);
+    assert!(
+        !s.threads[&busy].archived,
+        "a working side chat stays active"
+    );
+    assert!(
+        s.threads[&taken]
+            .side_chat
+            .as_ref()
+            .unwrap()
+            .archived_with_parent
+    );
+    assert!(
+        !s.threads[&before]
+            .side_chat
+            .as_ref()
+            .unwrap()
+            .archived_with_parent
+    );
+    run(
+        &mut s,
+        Command::SetThreadArchived {
+            thread_id: t.clone(),
+            archived: false,
+        },
+    );
+    assert!(!s.threads[&t].archived && !s.threads[&taken].archived);
+    assert!(
+        s.threads[&before].archived,
+        "archived before the parent: stays archived"
+    );
+    assert!(
+        !s.threads[&taken]
+            .side_chat
+            .as_ref()
+            .unwrap()
+            .archived_with_parent
+    );
+}
+
+#[test]
+fn delete_if_unused_keeps_a_thread_with_any_message() {
+    let (mut s, t) = setup();
+    let empty = side_chat_of(&mut s, &t, true);
+    let used = side_chat_of(&mut s, &t, true);
+    say(&mut s, &used, "hello");
+    let d = run(
+        &mut s,
+        Command::DeleteThreadIfUnused {
+            thread_id: used.clone(),
+        },
+    );
+    assert!(d.events.is_empty() && d.effects.is_empty() && s.threads.contains_key(&used));
+    run(
+        &mut s,
+        Command::DeleteThreadIfUnused {
+            thread_id: empty.clone(),
+        },
+    );
+    assert!(!s.threads.contains_key(&empty));
+    let missing = run(&mut s, Command::DeleteThreadIfUnused { thread_id: empty });
+    assert!(missing.events.is_empty(), "already gone: nothing to do");
+}
+
+#[test]
+fn an_idle_side_chat_that_only_answered_questions_leaves_the_folder_alone() {
+    let (mut s, t) = parent_with_a_turn();
+    let side = side_chat_of(&mut s, &t, true);
+    assert!(side_chat::only_answered_questions(&s, &s.threads[&side]));
+    let turn = say(&mut s, &side, "what is this?");
+    assert!(
+        !side_chat::only_answered_questions(&s, &s.threads[&side]),
+        "still running"
+    );
+    item(
+        &mut s,
+        &side,
+        &turn,
+        ItemKind::ToolCall {
+            call_id: "r".into(),
+            name: "Read".into(),
+            input: serde_json::json!({ "file_path": "a" }),
+            output: Some("x".into()),
+            is_error: false,
+        },
+    );
+    complete(&mut s, &turn, None);
+    assert!(side_chat::only_answered_questions(&s, &s.threads[&side]));
+    let again = say(&mut s, &side, "fix it");
+    item(
+        &mut s,
+        &side,
+        &again,
+        ItemKind::ToolCall {
+            call_id: "w".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": "rm -rf x" }),
+            output: None,
+            is_error: false,
+        },
+    );
+    complete(&mut s, &again, None);
+    assert!(
+        !side_chat::only_answered_questions(&s, &s.threads[&side]),
+        "it ran a command"
+    );
+    assert!(
+        !side_chat::only_answered_questions(&s, &s.threads[&t]),
+        "not a side chat"
+    );
+}
+
+#[test]
+fn event_logs_without_side_chats_replay_and_the_lineage_roundtrips() {
+    let (mut s, t) = parent_with_a_turn();
+    // A thread as an older Ochre wrote it: no `side_chat` key.
+    let mut json = serde_json::to_value(&s.threads[&t]).unwrap();
+    assert!(json.get("side_chat").is_none(), "absent when unset");
+    json.as_object_mut().unwrap().remove("side_chat");
+    let old: Thread = serde_json::from_value(json).unwrap();
+    assert_eq!(old.side_chat, None);
+    assert!(old.is_listed());
+    let side = side_chat_of(&mut s, &t, true);
+    let json = serde_json::to_string(&s.threads[&side]).unwrap();
+    let back: Thread = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, s.threads[&side]);
+    // A lineage written before a later field existed still reads.
+    let minimal = serde_json::json!({
+        "parent_thread_id": t, "root_thread_id": t,
+    });
+    let lineage: SideChat = serde_json::from_value(minimal).unwrap();
+    assert!(!lineage.context_pending && lineage.source_turn_id.is_none());
 }

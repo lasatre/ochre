@@ -407,6 +407,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thread_list_leaves_side_chats_out() {
+        let (_home, ochre) = throwaway().await;
+        let folder = tempfile::tempdir().expect("temp dir");
+        let project = ochre
+            .create_project("", folder.path().to_str().expect("utf8"))
+            .await
+            .expect("project");
+        let (parent, _) = ochre
+            .launch_thread(ochre_engine::LaunchThread {
+                project_id: project,
+                title: "Parent".into(),
+                provider: ochre_core::ProviderKind::ClaudeCode,
+                provider_instance: None,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: ochre_core::PermissionMode::Supervised,
+                prompt: None,
+                delegated_from: None,
+            })
+            .await
+            .expect("thread");
+        let side = ochre
+            .start_side_chat(&parent, None, None)
+            .await
+            .expect("side chat");
+        assert!(ochre.read_thread(&side).is_some());
+        for args in [
+            serde_json::json!({}),
+            serde_json::json!({ "include_subagents": true }),
+        ] {
+            let out = super::tools::call(&ochre, "thread_list", &args)
+                .await
+                .unwrap_or_default();
+            let listed = out.to_string();
+            assert!(listed.contains(parent.as_str()), "{listed}");
+            assert!(!listed.contains(side.as_str()), "{listed}");
+        }
+    }
+
+    #[tokio::test]
     async fn scratch_launch_picks_its_own_project_and_refuses_a_project() {
         let (_home, ochre) = throwaway().await;
         let refused = super::tools::call(

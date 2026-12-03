@@ -1,5 +1,6 @@
 use crate::event::{Command, CommandError, Decision, Effect, Event};
 use crate::model::*;
+use crate::side_chat;
 use crate::state::State;
 
 /// Decides the events and effects of a command from current state. Pure: no I/O, no clock
@@ -221,6 +222,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     tool_overrides: Default::default(),
                     delegated_from: delegated_from.clone(),
                     provider_subagent: None,
+                    side_chat: None,
                     pull_requests: Vec::new(),
                     archived: false,
                     created_at: now,
@@ -235,6 +237,9 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 return Err(CommandError::Invalid("title is empty".into()));
             }
             t.title = title.to_owned();
+            if let Some(side) = t.side_chat.as_mut() {
+                side.title_from_first_message = false;
+            }
             t.updated_at = now;
             d.events.push(Event::ThreadUpserted { thread: t });
         }
@@ -353,6 +358,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     c.delegated_from = None;
                     c.archived = false;
                     c.created_at = now;
+                    c.side_chat = None;
                     c.provider_subagent = Some(ProviderSubagent {
                         parent_thread_id: parent_thread_id.clone(),
                         tool_use_id: tool_use_id.clone(),
@@ -487,27 +493,46 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             }
             t.archived = *archived;
             t.updated_at = now;
+            if let Some(side) = t.side_chat.as_mut() {
+                side.archived_with_parent = false;
+            }
             if *archived {
                 d.effects.push(Effect::StopSession {
                     thread_id: thread_id.clone(),
                 });
             }
             d.events.push(Event::ThreadUpserted { thread: t });
+            // Side chats live inside their parent: archiving it archives them, except one
+            // still working, and unarchiving restores only those its archive took.
+            for id in side_chat::side_chats_of(state, thread_id) {
+                let mut c = thread(state, &id)?.clone();
+                let takes = if *archived {
+                    !c.archived && !working(state, &id)
+                } else {
+                    c.archived && c.side_chat.as_ref().is_some_and(|s| s.archived_with_parent)
+                };
+                if !takes {
+                    continue;
+                }
+                c.archived = *archived;
+                if let Some(side) = c.side_chat.as_mut() {
+                    side.archived_with_parent = *archived;
+                }
+                if *archived {
+                    d.effects.push(Effect::StopSession { thread_id: id });
+                }
+                d.events.push(Event::ThreadUpserted { thread: c });
+            }
         }
         Command::DeleteThread { thread_id } => {
-            let t = thread(state, thread_id)?;
-            d.effects.push(Effect::StopSession {
-                thread_id: thread_id.clone(),
-            });
-            if let Some(p) = state.projects.get(&t.project_id) {
-                d.effects.push(Effect::DeleteCheckpoints {
-                    thread_id: thread_id.clone(),
-                    root: p.root.clone(),
-                });
+            thread(state, thread_id)?;
+            delete_with_cascade(state, thread_id, &mut d);
+        }
+        Command::DeleteThreadIfUnused { thread_id } => {
+            // Checked as the thread is deleted: a message sent since the client looked keeps it.
+            if state.threads.contains_key(thread_id) && state.turns_of(thread_id).next().is_none() {
+                delete_with_cascade(state, thread_id, &mut d);
             }
-            d.events.push(Event::ThreadDeleted {
-                thread_id: thread_id.clone(),
-            });
         }
         Command::SendMessage {
             thread_id,
@@ -531,6 +556,9 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             }
             t.updated_at = now;
             t.archived = false;
+            if let Some(side) = t.side_chat.as_mut() {
+                side.archived_with_parent = false;
+            }
             t.usage_limit = None;
             // A new message brings a settled or snoozed thread back.
             t.shelf.settled_at = None;
@@ -591,6 +619,10 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             t.provider_resume_at = None;
             t.provider_fork = false;
             t.context = None;
+            // A fresh session starts without the parent's context.
+            if let Some(side) = t.side_chat.as_mut() {
+                side.context_pending = false;
+            }
             d.events.push(Event::ThreadUpserted { thread: t });
             d.effects.push(Effect::StopSession {
                 thread_id: thread_id.clone(),
@@ -895,12 +927,21 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 turn.status = TurnStatus::Running;
                 turn.started_at = Some(now);
                 // The session that starts this turn already resumed at the rollback point.
+                // A side chat's first prompted message also carried the parent's context.
+                let delivered = turn_message(state, turn_id)
+                    .map(|(_, text)| side_chat::delivers_context(&text))
+                    .unwrap_or(true);
                 if let Some(t) = state.threads.get(&turn.thread_id)
-                    && (t.provider_resume_at.is_some() || t.provider_fork)
+                    && (t.provider_resume_at.is_some()
+                        || t.provider_fork
+                        || (delivered && t.side_chat.as_ref().is_some_and(|s| s.context_pending)))
                 {
                     let mut t = t.clone();
                     t.provider_resume_at = None;
                     t.provider_fork = false;
+                    if delivered && let Some(side) = t.side_chat.as_mut() {
+                        side.context_pending = false;
+                    }
                     d.events.push(Event::ThreadUpserted { thread: t });
                 }
                 d.events.push(Event::TurnUpserted { turn });
@@ -1065,6 +1106,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     tool_overrides: src.tool_overrides.clone(),
                     delegated_from: None,
                     provider_subagent: None,
+                    side_chat: None,
                     pull_requests: Vec::new(),
                     archived: false,
                     created_at: now,
@@ -1095,6 +1137,88 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     });
                 }
             }
+        }
+        Command::StartSideChat {
+            source,
+            new_thread_id,
+            title,
+            model,
+            can_fork,
+        } => {
+            let src = thread(state, source)?;
+            if src.side_chat.is_some() {
+                return Err(CommandError::Invalid(
+                    "A side chat cannot start another side chat.".into(),
+                ));
+            }
+            if src.delegated_from.is_some() || src.provider_subagent.is_some() {
+                return Err(CommandError::Invalid(
+                    "A subagent cannot start a side chat.".into(),
+                ));
+            }
+            if state.threads.contains_key(new_thread_id) {
+                return Err(CommandError::Conflict(format!(
+                    "thread {new_thread_id} exists"
+                )));
+            }
+            // The conversation branches at the parent's latest stable turn when the provider
+            // can; otherwise the digest of the parent's activity is the whole context.
+            let stable = state
+                .turns_of(source)
+                .filter(|t| t.status == TurnStatus::Completed)
+                .last();
+            let cursor = stable.and_then(|t| t.provider_cursor.clone());
+            let native = *can_fork && src.provider_session_id.is_some() && cursor.is_some();
+            let title = match title.trim() {
+                "" => side_chat::SIDE_CHAT_TITLE,
+                t => t,
+            };
+            d.events.push(Event::ThreadUpserted {
+                thread: Thread {
+                    id: new_thread_id.clone(),
+                    project_id: src.project_id.clone(),
+                    title: title.to_owned(),
+                    provider: src.provider,
+                    provider_instance: src.provider_instance.clone(),
+                    model: match model {
+                        Some(m) => normalize_model(Some(m)),
+                        None => src.model.clone(),
+                    },
+                    model_options: src.model_options.clone(),
+                    permission_mode: src.permission_mode,
+                    provider_session_id: if native {
+                        src.provider_session_id.clone()
+                    } else {
+                        None
+                    },
+                    provider_resume_at: if native { cursor } else { None },
+                    provider_fork: native,
+                    forked_from: None,
+                    worktree: src.worktree.clone(),
+                    context: None,
+                    usage_limit: None,
+                    shelf: Default::default(),
+                    tool_overrides: src.tool_overrides.clone(),
+                    delegated_from: None,
+                    provider_subagent: None,
+                    side_chat: Some(SideChat {
+                        parent_thread_id: source.clone(),
+                        root_thread_id: side_chat::root_of(state, source),
+                        source_turn_id: if native {
+                            stable.map(|t| t.id.clone())
+                        } else {
+                            None
+                        },
+                        context_pending: true,
+                        title_from_first_message: true,
+                        archived_with_parent: false,
+                    }),
+                    pull_requests: Vec::new(),
+                    archived: false,
+                    created_at: now,
+                    updated_at: now,
+                },
+            });
         }
         Command::RollbackThread { thread_id, turn_id } => {
             let mut t = thread(state, thread_id)?.clone();
@@ -1271,6 +1395,40 @@ fn restart_note(state: &State, turn: &TurnId) -> String {
 
 /// Ends a turn and settles everything it left open: pending requests are declined and tool
 /// calls without output are marked failed.
+/// Deletes a thread with its side chats and the subagents working for it, nested ones too
+/// (T3's `liveDeletionCascadeIds`).
+fn delete_with_cascade(state: &State, thread_id: &ThreadId, d: &mut Decision) {
+    let ids =
+        std::iter::once(thread_id.clone()).chain(side_chat::deletion_cascade(state, thread_id));
+    for id in ids {
+        d.effects.push(Effect::StopSession {
+            thread_id: id.clone(),
+        });
+        if let Some(p) = state
+            .threads
+            .get(&id)
+            .and_then(|t| state.projects.get(&t.project_id))
+        {
+            d.effects.push(Effect::DeleteCheckpoints {
+                thread_id: id.clone(),
+                root: p.root.clone(),
+            });
+        }
+        d.events.push(Event::ThreadDeleted { thread_id: id });
+    }
+}
+
+/// A turn is open, or a delegated task of the thread still runs.
+fn working(state: &State, thread_id: &ThreadId) -> bool {
+    state.open_turn(thread_id).is_some()
+        || state.threads.values().any(|c| {
+            c.delegated_from
+                .as_ref()
+                .is_some_and(|x| &x.parent_thread_id == thread_id)
+                && state.open_turn(&c.id).is_some()
+        })
+}
+
 /// The thread has a turn the provider has or is about to take, `except` aside.
 fn busy(state: &State, thread_id: &ThreadId, except: Option<&TurnId>) -> bool {
     state.turns_of(thread_id).any(|t| {

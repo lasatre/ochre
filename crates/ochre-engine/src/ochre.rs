@@ -726,6 +726,14 @@ impl Ochre {
                 turn_id,
                 text,
             } => {
+                // A side chat's first prompt carries the parent's activity (the user's own
+                // message is what the transcript shows).
+                let text = self
+                    .read(|s| {
+                        let t = s.threads.get(&thread_id)?;
+                        ochre_core::side_chat::prompt_with_context(s, t, &text)
+                    })
+                    .unwrap_or(text);
                 let provider = self.read(|s| s.threads.get(&thread_id).map(|t| t.provider.label()));
                 let span = tracing::info_span!(
                     "provider.turn",
@@ -935,6 +943,7 @@ impl Ochre {
                     tools.ochre = self.thread_server(thread_id);
                     tools
                 },
+                checkpoints: thread.side_chat.is_none(),
             },
             self.inner.outputs.clone(),
         )
@@ -1627,7 +1636,40 @@ impl Ochre {
             notification: None,
         })
         .await?;
+        self.title_side_chat_from(thread_id, text).await;
         Ok(turn_id)
+    }
+
+    /// T3's title rule for a side chat: its first message replaces the title it started with,
+    /// unless someone renamed it.
+    async fn title_side_chat_from(&self, thread_id: &ThreadId, message: &str) {
+        let Some((placeholder, project)) = self.read(|s| {
+            let t = s.threads.get(thread_id)?;
+            t.side_chat
+                .as_ref()?
+                .title_from_first_message
+                .then_some(())?;
+            let p = s.projects.get(&t.project_id)?;
+            Some((
+                title_from_prompt(message),
+                (p.name.clone(), s.thread_cwd(thread_id)?),
+            ))
+        }) else {
+            return;
+        };
+        if self.rename_thread(thread_id, &placeholder).await.is_err()
+            || !self.settings().auto_titles
+        {
+            return;
+        }
+        let (ochre, id, message) = (self.clone(), thread_id.clone(), message.to_owned());
+        tokio::spawn(async move {
+            let (name, root) = project;
+            let prompt = crate::textgen::initial_title_prompt(Some(&name), &message);
+            ochre
+                .apply_generated_title(&id, &placeholder, &root, &prompt)
+                .await;
+        });
     }
 
     /// T3's steer: the message joins the running turn when the provider can take it there;
@@ -2425,6 +2467,7 @@ impl Ochre {
                         })
                 });
                 !t.archived
+                    && t.is_listed()
                     && t.shelf.settled_at.is_none()
                     && !t.shelf.sleeping(now)
                     && t.context
@@ -2543,6 +2586,21 @@ impl Ochre {
     /// Deletes the thread. Its worktree stays unless the project's cleanup removes worktrees of
     /// deleted threads (T3's `worktreeOnDelete`); see [`Ochre::sole_worktree`].
     pub async fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+        self.delete_with(thread_id, false).await.map(|_| ())
+    }
+
+    /// T3's `thread.delete` with `onlyIfUnused`: deletes a thread that has no turns and leaves
+    /// any other as it is. Whether it was deleted.
+    pub async fn delete_thread_if_unused(&self, thread_id: &ThreadId) -> Result<bool, OchreError> {
+        self.delete_with(thread_id, true).await
+    }
+
+    async fn delete_with(
+        &self,
+        thread_id: &ThreadId,
+        only_if_unused: bool,
+    ) -> Result<bool, OchreError> {
+        let existed = self.read(|s| s.threads.contains_key(thread_id));
         let deleted = self.read(|s| {
             let t = s.threads.get(thread_id)?;
             Some(cleanup::DeletedThread {
@@ -2557,10 +2615,19 @@ impl Ochre {
             .unwrap_or_else(|e| e.into_inner())
             .get(thread_id)
             .cloned();
-        self.dispatch(Command::DeleteThread {
-            thread_id: thread_id.clone(),
+        self.dispatch(if only_if_unused {
+            Command::DeleteThreadIfUnused {
+                thread_id: thread_id.clone(),
+            }
+        } else {
+            Command::DeleteThread {
+                thread_id: thread_id.clone(),
+            }
         })
         .await?;
+        if !existed || self.read(|s| s.threads.contains_key(thread_id)) {
+            return Ok(false);
+        }
         if let Some(d) = deleted
             && self
                 .settings()
@@ -2578,7 +2645,7 @@ impl Ochre {
                     .await;
             });
         }
-        Ok(())
+        Ok(true)
     }
 
     /// What changed in the workspace during one turn, or across the whole thread when `turn_id`
@@ -2976,6 +3043,11 @@ impl Ochre {
             !s.threads
                 .values()
                 .filter(|t| &t.id != thread_id)
+                // An idle side chat that only answered questions never touched the folder.
+                .filter(|t| {
+                    !(ochre_core::side_chat::only_answered_questions(s, t)
+                        && t.worktree.as_ref().is_some_and(|w| key(&w.path) == mine))
+                })
                 .any(|t| match &t.worktree {
                     Some(w) => overlaps(&w.path),
                     None => s
@@ -3076,6 +3148,36 @@ impl Ochre {
         })
         .await?;
         Ok(new_thread_id)
+    }
+
+    /// T3's side chat: a thread forked beside `parent` to ask questions while it keeps working.
+    /// It shares the parent's folder, provider and permission mode (and its model unless `model`
+    /// says otherwise), shows none of its history and stays out of lists and search. Where the
+    /// provider can rewind, its conversation branches from the parent's latest stable turn;
+    /// otherwise the first prompt carries a digest of the parent's activity instead. `message`
+    /// is sent at once.
+    pub async fn start_side_chat(
+        &self,
+        parent: &ThreadId,
+        message: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<ThreadId, OchreError> {
+        let provider = self
+            .read(|s| s.threads.get(parent).map(|t| t.provider))
+            .ok_or_else(|| CommandError::NotFound(format!("thread {parent}")))?;
+        let side_chat_id = ThreadId::new();
+        self.dispatch(Command::StartSideChat {
+            source: parent.clone(),
+            new_thread_id: side_chat_id.clone(),
+            title: ochre_core::side_chat::SIDE_CHAT_TITLE.into(),
+            model: model.map(str::to_owned),
+            can_fork: provider::capabilities(provider).rollback,
+        })
+        .await?;
+        if let Some(text) = message.filter(|m| !m.trim().is_empty()) {
+            self.send(&side_chat_id, text).await?;
+        }
+        Ok(side_chat_id)
     }
 
     /// Imports projects and threads from T3 Code's database (default

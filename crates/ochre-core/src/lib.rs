@@ -4,6 +4,7 @@
 mod decide;
 mod event;
 mod model;
+pub mod side_chat;
 mod state;
 
 pub use decide::{CONTINUE_PROMPT, decide, recovery, same_path};

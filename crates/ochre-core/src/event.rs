@@ -250,6 +250,22 @@ pub enum Command {
         new_thread_id: ThreadId,
         title: String,
     },
+    /// T3's `thread.fork` with `sideChat`: starts `new_thread_id` beside `source` with none of
+    /// its history. It branches the agent's conversation at the source's latest stable turn
+    /// when `can_fork` (the provider can rewind) and that turn has a cursor; otherwise the
+    /// parent's activity is its whole context.
+    StartSideChat {
+        source: ThreadId,
+        new_thread_id: ThreadId,
+        title: String,
+        model: Option<String>,
+        can_fork: bool,
+    },
+    /// T3's `thread.delete` with `onlyIfUnused`: a thread that has no turns and no messages is
+    /// deleted, any other is left as it is.
+    DeleteThreadIfUnused {
+        thread_id: ThreadId,
+    },
 }
 
 /// A persisted fact.

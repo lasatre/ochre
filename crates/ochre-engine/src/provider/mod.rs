@@ -86,6 +86,24 @@ pub struct SessionConfig {
     pub skills: Vec<String>,
     /// The MCP servers and disabled skills the session gets (T3's agent tools).
     pub tools: crate::tools::AgentTools,
+    /// Snapshot the folder around each turn. A side chat shares its parent's folder, so a
+    /// snapshot would capture the parent's edits (T3 takes none).
+    pub checkpoints: bool,
+}
+
+impl SessionConfig {
+    /// [`crate::checkpoints::capture`] unless the session takes no checkpoints.
+    pub async fn checkpoint(
+        &self,
+        thread: &ThreadId,
+        turn: &TurnId,
+        phase: CheckpointPhase,
+    ) -> Option<ochre_core::CheckpointRef> {
+        if !self.checkpoints {
+            return None;
+        }
+        crate::checkpoints::capture(&self.cwd, thread, turn, phase).await
+    }
 }
 
 /// A provider's slash commands and skills (Claude Code's `init`).
@@ -457,5 +475,64 @@ mod claude_sign_in_tests {
         // An older CLI without `auth status`, or an empty failure, cannot tell.
         assert!(!claude_signed_out("", false));
         assert!(!claude_signed_out("error: unknown command 'auth'", false));
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    fn config(cwd: &std::path::Path, checkpoints: bool) -> SessionConfig {
+        SessionConfig {
+            thread_id: ThreadId::new(),
+            cwd: cwd.to_path_buf(),
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            resume: None,
+            resume_at: None,
+            fork: false,
+            env: vec![],
+            extra_args: vec![],
+            binary: "claude".into(),
+            attachments: std::env::temp_dir(),
+            skills: Vec::new(),
+            tools: Default::default(),
+            checkpoints,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_side_chat_session_takes_no_checkpoints_of_the_shared_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .current_dir(dir.path())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+        let (thread, turn) = (ThreadId::new(), TurnId::new());
+        let on = config(dir.path(), true);
+        assert!(
+            on.checkpoint(&thread, &turn, CheckpointPhase::Before)
+                .await
+                .is_some()
+        );
+        let off = config(dir.path(), false);
+        assert!(
+            off.checkpoint(&thread, &turn, CheckpointPhase::Before)
+                .await
+                .is_none()
+        );
     }
 }

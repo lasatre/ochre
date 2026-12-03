@@ -3,7 +3,6 @@
 //! approvals and interrupts.
 
 use super::{Capabilities, SessionConfig, SessionInput, SessionOutput, now_ms};
-use crate::checkpoints::capture;
 use ochre_core::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -1172,8 +1171,9 @@ async fn run(
                 }
             }
             if proc.is_some()
-                && let Some(checkpoint) =
-                    capture(&config.cwd, &thread_id, &turn_id, CheckpointPhase::Before).await
+                && let Some(checkpoint) = config
+                    .checkpoint(&thread_id, &turn_id, CheckpointPhase::Before)
+                    .await
             {
                 send(SessionOutput::Checkpoint {
                     turn_id: turn_id.clone(),
@@ -1251,7 +1251,7 @@ async fn run(
                             Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
                                 send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
                                 if let Some(checkpoint) =
-                                    capture(&config.cwd, &thread_id, &turn_id, CheckpointPhase::After).await
+                                    config.checkpoint(&thread_id, &turn_id, CheckpointPhase::After).await
                                 {
                                     send(SessionOutput::Checkpoint { turn_id, phase: CheckpointPhase::After, checkpoint });
                                 }
@@ -1641,6 +1641,7 @@ mod tests {
                 disabled_skills: vec!["deploy".into()],
                 ochre: None,
             },
+            checkpoints: true,
         };
         let a = tool_args(&c);
         assert_eq!(a[0], "--verbose");
@@ -1669,6 +1670,7 @@ mod tests {
             attachments: std::env::temp_dir(),
             skills: Vec::new(),
             tools: Default::default(),
+            checkpoints: true,
         };
         let a = args(&c).join(" ");
         assert!(

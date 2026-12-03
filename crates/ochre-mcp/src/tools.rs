@@ -1583,6 +1583,8 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .as_ref()
                         .is_none_or(|q| t.thread.title.to_lowercase().contains(q))
                 })
+                // Side chats live inside their parent, never in the list (T3's `thread_list`).
+                .filter(|t| t.thread.side_chat.is_none())
                 .filter(|t| {
                     args["include_subagents"].as_bool() != Some(false)
                         || t.thread.delegated_from.is_none()
