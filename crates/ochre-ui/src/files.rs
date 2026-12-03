@@ -20,6 +20,8 @@ pub(crate) enum Tab {
     Diff,
     Files,
     File(String),
+    /// A side chat of the open thread (T3's `thread` surface).
+    Side(ochre_core::ThreadId),
 }
 
 impl Tab {
@@ -28,6 +30,7 @@ impl Tab {
             Tab::Diff => "diff".into(),
             Tab::Files => "files".into(),
             Tab::File(path) => format!("file:{path}"),
+            Tab::Side(id) => format!("side:{id}"),
         }
     }
 
@@ -36,6 +39,7 @@ impl Tab {
             Tab::Diff => "Diff".into(),
             Tab::Files => "Files".into(),
             Tab::File(path) => path.rsplit('/').next().unwrap_or(path).to_owned(),
+            Tab::Side(_) => crate::side_chat_ui::DEFAULT_TITLE.into(),
         }
     }
 }
@@ -322,6 +326,9 @@ impl AppState {
                 self.files.views.remove(path);
             }
             Tab::Files => {}
+            Tab::Side(id) => {
+                self.close_side_tab(id.clone());
+            }
         }
         if self.files.active >= index && self.files.active > 0 {
             self.files.active -= 1;
@@ -342,6 +349,7 @@ impl AppState {
     }
 
     pub(crate) fn close_right_panel(&mut self) {
+        self.release_side_tabs();
         self.files = Files::default();
         self.diff_panel = None;
         self.surfaces_open = false;
@@ -536,11 +544,19 @@ impl AppState {
     /// T3's Files surface: the workspace's tree.
     /// T3's view.reopenClosed: brings back the last closed panel tab.
     pub(crate) fn reopen_closed_tab(&mut self, tx: &mut Tx) {
-        match self.files.closed.pop() {
-            Some(Tab::File(path)) => self.open_file(&path, None),
-            Some(Tab::Files) => self.open_files_tab(),
-            Some(Tab::Diff) => self.toggle_diff_panel(tx),
-            None => {}
+        // A side chat that was deleted cannot be reopened; the next closed tab is.
+        while let Some(tab) = self.files.closed.pop() {
+            match tab {
+                Tab::File(path) => self.open_file(&path, None),
+                Tab::Files => self.open_files_tab(),
+                Tab::Diff => self.toggle_diff_panel(tx),
+                Tab::Side(id) => {
+                    if !self.reopen_side_tab(id, tx) {
+                        continue;
+                    }
+                }
+            }
+            break;
         }
     }
 
@@ -619,18 +635,28 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         let id = tab.id();
         let active = index == state.files.active;
         let hovered = state.files.hover.as_deref() == Some(id.as_str());
-        let title = tab.title();
+        let mut title = tab.title();
+        let mut dot = None;
+        if let Tab::Side(side) = tab {
+            title = crate::side_chat_ui::tab_title(state, side);
+            dot = crate::side_chat_ui::tab_dot(state, side, kit);
+        }
+        let said = dot.as_ref().map(|(_, said)| *said);
         let tab_icon: &'static rune::Icon = match tab {
             Tab::Diff => &icons::DIFF,
             Tab::Files => &icons::FOLDER,
             Tab::File(path) => rune_kit::file_icon(path),
+            Tab::Side(_) => &icons::MESSAGES_SQUARE,
         };
         let hover_id = id.clone();
         strip = strip.child(
             row()
                 .key(format!("right-tab-{id}"))
                 .role("tab")
-                .label(title.clone())
+                .label(match said {
+                    Some(said) => format!("{title}, {said}"),
+                    None => title.clone(),
+                })
                 .help(match tab {
                     Tab::File(path) => path.clone(),
                     _ => title.clone(),
@@ -693,7 +719,8 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                             } else {
                                 kit.c.text_muted
                             },
-                        )),
+                        ))
+                        .children(dot.map(|(dot, _)| dot)),
                 )
                 .children(
                     match tab {
@@ -750,6 +777,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::Diff) => crate::diff_view::diff_panel(state, kit, overlays),
         Some(Tab::Files) => files_surface(state, kit),
         Some(Tab::File(path)) => file_surface(state, path, kit),
+        Some(Tab::Side(id)) => crate::side_chat_ui::pane(state, id, kit),
         None => el(),
     };
     col()
@@ -817,6 +845,17 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     } else {
                         state.show_tab(Tab::Diff);
                     }
+                }),
+        )
+        .item(
+            MenuItem::new("Side chat")
+                .key("add-surface-side-chat")
+                .icon(&icons::MESSAGES_SQUARE)
+                .shortcut("S")
+                .disabled(state.side_chat_reason().is_some())
+                .on_select_tx(|state: &mut AppState, _tx: &mut Tx| {
+                    state.files.add_menu = false;
+                    state.start_side_chat(None, None);
                 }),
         )
         .build(kit, overlays)

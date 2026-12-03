@@ -20,6 +20,8 @@ pub(crate) enum Pick {
     Model,
     /// `/clear`: the next message starts a fresh session.
     Clear,
+    /// A row that cannot run now (a side chat that is not available): picking it does nothing.
+    Disabled,
     /// An `@` file or folder: a chip that sends as T3's file link.
     File(String),
 }
@@ -103,6 +105,7 @@ pub(crate) fn entries(
     has_messages: bool,
     commands: &[String],
     skills: &[(String, String)],
+    side: Option<Option<&str>>,
 ) -> Vec<Entry> {
     let (kind, query) = token.split_at(1);
     let skill = |(name, description): &(String, String)| Entry {
@@ -128,6 +131,26 @@ pub(crate) fn entries(
             icon: None,
         });
         if at_start {
+            // T3 lists `/side` and `/btw` where side chats are offered; a reason that stops one
+            // shows in place of its description.
+            for (name, said) in [
+                ("side", "Ask a side question in a new side chat"),
+                ("btw", "Same as /side"),
+            ] {
+                if let Some(reason) = side {
+                    all.push(Entry {
+                        name: name.into(),
+                        description: reason.unwrap_or(said).into(),
+                        badge: None,
+                        pick: if reason.is_some() {
+                            Pick::Disabled
+                        } else {
+                            Pick::Insert(format!("/{name} "))
+                        },
+                        icon: None,
+                    });
+                }
+            }
             if has_messages {
                 all.push(Entry {
                     name: "clear".into(),
@@ -430,6 +453,7 @@ pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
         Some(crate::review::ChipKind::Terminal(_)) => {
             return Some(&crate::icons::TERMINAL_SQUARE);
         }
+        Some(crate::review::ChipKind::Thread(_)) => return Some(&crate::icons::MESSAGES_SQUARE),
         None => {}
     }
     let path = id.rsplit_once("](").map(|(_, p)| p.trim_end_matches(')'))?;
@@ -587,7 +611,7 @@ Terminal 1 line 2 now"
             "review-pr".to_owned(),
         ];
         let names = |t: &str, start, alone, msgs| -> Vec<String> {
-            entries(t, start, alone, msgs, &commands, &skills)
+            entries(t, start, alone, msgs, &commands, &skills, None)
                 .into_iter()
                 .map(|e| e.name)
                 .collect()

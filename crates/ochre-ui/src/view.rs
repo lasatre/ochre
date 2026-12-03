@@ -72,6 +72,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     rollback_dialog(state, &kit, &mut overlays);
     crate::process_monitor_ui::kill_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
+    crate::side_chat_ui::delete_dialog(state, &kit, &mut overlays);
     delete_worktree_dialog(state, &kit, &mut overlays);
     crate::projects::icon_picker_dialog(state, &kit, &mut overlays);
     crate::projects::favicon_picker_dialog(state, &kit, &mut overlays);
@@ -188,6 +189,20 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
     let terminal = surface(&icons::TERMINAL, "Terminal", 'T');
     let files = surface(&icons::FOLDER, "Files", 'F');
     let diff = surface(&icons::DIFF, "Diff", 'D');
+    // T3 offers a side chat from the launcher too, and says why when it is not available.
+    let reason = state.side_chat_reason();
+    let side = surface(&icons::MESSAGES_SQUARE, "Side chat", 'S')
+        .key("surface-side-chat")
+        .help(reason.unwrap_or(crate::side_chat_ui::LAUNCHER_DESCRIPTION));
+    let side = if reason.is_some() {
+        side.focusable(false).opacity(0.4)
+    } else {
+        side.focusable(true)
+            .hover(kit.c.hover)
+            .on_press(|state: &mut AppState| {
+                state.start_side_chat(None, None);
+            })
+    };
     if has_thread {
         list = list
             .child(
@@ -196,9 +211,10 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
             .child(files.on_press(|state: &mut AppState| state.open_files_tab()))
             .child(
                 diff.on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_diff_panel(tx)),
-            );
+            )
+            .child(side);
     } else {
-        list = list.child(terminal).child(files).child(diff);
+        list = list.child(terminal).child(files).child(diff).child(side);
     }
     col()
         .key("surface-launcher")
@@ -223,6 +239,10 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
                 }
                 Key::Text(c) if c.eq_ignore_ascii_case("f") => {
                     state.open_files_tab();
+                    true
+                }
+                Key::Text(c) if c.eq_ignore_ascii_case("s") => {
+                    state.start_side_chat(None, None);
                     true
                 }
                 _ => false,
@@ -313,7 +333,7 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 }
 
 /// T3's chat width setting (`--chat-content-max-width`).
-fn chat_width(state: &AppState) -> f32 {
+pub(crate) fn chat_width(state: &AppState) -> f32 {
     match state.settings.appearance.chat_width {
         ochre_engine::settings::ChatWidth::Comfortable => 736.0,
         ochre_engine::settings::ChatWidth::Wide => 1152.0,
@@ -658,15 +678,28 @@ fn lane_pad(state: &AppState, normal: f32) -> f32 {
 }
 
 fn timeline(state: &AppState, kit: &Kit) -> El {
-    let Some(thread) = &state.thread else {
-        return el().grow(1.0);
-    };
+    match &state.thread {
+        Some(thread) => timeline_in(state, kit, thread, "timeline", false),
+        None => el().grow(1.0),
+    }
+}
+
+/// A thread's timeline under `key`; `embedded` is a side chat's pane, with no details card
+/// beside it.
+pub(crate) fn timeline_in(
+    state: &AppState,
+    kit: &Kit,
+    thread: &ThreadView,
+    key: &str,
+    embedded: bool,
+) -> El {
     let now = now_millis();
     let rows = timeline_rows(thread, state);
     if rows.is_empty() {
+        let running = thread.summary.activity != ThreadActivity::Idle;
         return col().w_full().grow(1.0).center().padding(24.0).child(
-            text(if state.is_running() {
-                "Waiting for Claude Code…"
+            text(if running {
+                "Waiting for Claude Code\u{2026}"
             } else {
                 "No messages yet. Start the conversation below."
             })
@@ -677,10 +710,16 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
     let rows = Rc::new(rows);
     let key_rows = rows.clone();
     let list_kit = kit.clone();
+    let rect_key = key.to_owned();
+    let (side_pad, inset) = if embedded {
+        (12.0, 0.0)
+    } else {
+        (24.0, state.details_lane_inset(chat_width(state)))
+    };
     let list = col()
         .w_full()
         .max_w(chat_width(state))
-        .px(24.0)
+        .px(side_pad)
         .py(16.0)
         .gap(10.0)
         .growth(GrowthSpec::default())
@@ -689,30 +728,31 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
             112.0,
             move |_: &AppState, index| key_rows[index].key().into(),
             move |state: &AppState, index| {
-                let key = rows[index].key();
+                let row_key = format!("{rect_key}/{}", rows[index].key());
                 rows[index].render(state, now, &list_kit).on_layout_tx(
                     move |state: &mut AppState, rect, tx: &mut Tx| {
-                        state.row_rects.insert(format!("timeline/{key}"), rect);
+                        state.row_rects.insert(row_key.clone(), rect);
                         tx.live_only();
                     },
                 )
             },
         );
+    let rect_key = key.to_owned();
     col()
-        .key("timeline")
+        .key(key.to_owned())
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
-        .on_layout_tx(|state: &mut AppState, rect, tx: &mut Tx| {
-            state.row_rects.insert("timeline".into(), rect);
+        .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
+            state.row_rects.insert(rect_key.clone(), rect);
             tx.live_only();
         })
         .scroll_edge_fade(12.0)
         .items_center()
-        .pl(24.0)
-        .pr(24.0 + state.details_lane_inset(chat_width(state)))
+        .pl(side_pad)
+        .pr(side_pad + inset)
         .child(list)
         .scroll_bar(kit)
 }
@@ -1752,7 +1792,7 @@ fn render_subagent(item: &Item, state: &AppState, kit: &Kit) -> El {
 /// The agent's questions, one step at a time (T3's `ComposerPendingUserInputPanel`): the
 /// header with "2/3", the question, its options (radio or checkbox, digit keys 1-9), an answer
 /// of one's own, and Previous / Next question / Submit answer.
-fn render_questions(
+pub(crate) fn render_questions(
     request: &Request,
     questions: &[ochre_core::Question],
     state: &AppState,
@@ -2014,7 +2054,7 @@ fn render_questions(
     card.child(buttons)
 }
 
-fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> El {
+pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> El {
     let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
         return el();
     };
@@ -2858,7 +2898,7 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
     button
 }
 
-fn active_turn_started(thread: Option<&ThreadView>) -> Option<Millis> {
+pub(crate) fn active_turn_started(thread: Option<&ThreadView>) -> Option<Millis> {
     thread.and_then(|thread| {
         thread
             .turns
@@ -2917,7 +2957,7 @@ pub(crate) fn compact_elapsed(millis: Millis) -> String {
     }
 }
 
-fn format_duration(millis: Millis) -> String {
+pub(crate) fn format_duration(millis: Millis) -> String {
     // T3's `formatDuration`.
     let millis = millis.max(0);
     if millis < 1_000 {

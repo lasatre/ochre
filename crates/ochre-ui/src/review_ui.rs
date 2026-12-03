@@ -57,6 +57,12 @@ impl AppState {
     /// A chip in the composer, at its end (review comments, as T3's `addReviewComment`) or
     /// at the caret (quotes), with a space on either side.
     pub(crate) fn add_chip(&mut self, id: String, label: &str, at_caret: bool, tx: &mut Tx) {
+        self.insert_chip(id, label, at_caret);
+        tx.focus("composer", false);
+    }
+
+    /// [`add_chip`](Self::add_chip) without moving focus.
+    pub(crate) fn insert_chip(&mut self, id: String, label: &str, at_caret: bool) {
         if !at_caret {
             let end = self.composer.text.len();
             self.composer.set_caret(end);
@@ -68,7 +74,6 @@ impl AppState {
         self.composer.insert_pill(id, label);
         self.composer.insert(" ");
         self.composer_changed();
-        tx.focus("composer", false);
     }
 
     /// The "+" by a diff line: a draft under the selection's last line.

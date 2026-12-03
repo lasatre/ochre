@@ -44,6 +44,7 @@ mod search;
 mod secret_card;
 mod settings_view;
 mod shelf;
+mod side_chat_ui;
 mod sidebar;
 mod terminal_view;
 mod terminals;

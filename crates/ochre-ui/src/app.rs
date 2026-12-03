@@ -43,6 +43,22 @@ pub(crate) enum Incoming {
     ThreadDeleted(Option<(String, String)>),
     /// Background work that only reports failure finished.
     Done,
+    /// A side chat started (or why not); `restore` is the composer's content to put back.
+    SideChatStarted {
+        parent: ThreadId,
+        result: Result<ThreadId, String>,
+        restore: Option<(String, Vec<crate::attachments::Pending>)>,
+    },
+    /// A closed side chat tab's unused side chat was deleted.
+    SideChatDiscarded(ThreadId),
+    SideChatDeleted {
+        id: ThreadId,
+        result: Result<(), String>,
+    },
+    SideChatFailed {
+        id: ThreadId,
+        error: String,
+    },
     /// The ACP Registry search answered.
     AcpSearch(Result<Vec<ochre_engine::acp_registry::SearchResult>, String>),
     /// A registry agent was installed and added, or why not.
@@ -287,6 +303,8 @@ pub(crate) struct AppState {
     pub(crate) launch_in_background: bool,
     /// The right panel's tabs: Diff, Files and open files (T3's right panel).
     pub(crate) files: crate::files::Files,
+    /// The side chats open as tabs of the right panel.
+    pub(crate) side_chats: Box<crate::side_chat_ui::SideChats>,
     /// Quick open's latest results: the query and the paths found.
     pub(crate) file_search: Option<(String, Vec<String>)>,
     /// An open review comment draft (diff or file lines).
@@ -533,7 +551,10 @@ impl AppState {
         let projects = ochre.list_projects();
         let threads = ochre.list_threads(None, false);
         let archived = archived_threads(&ochre);
-        let selected = threads.first().map(|summary| summary.thread.id.clone());
+        let selected = threads
+            .iter()
+            .find(|summary| crate::sidebar::listed(summary))
+            .map(|summary| summary.thread.id.clone());
         let thread = selected.as_ref().and_then(|id| ochre.read_thread(id));
         let settings = ochre.settings();
         crate::theme::set_custom(&ochre.custom_themes());
@@ -564,6 +585,7 @@ impl AppState {
             surfaces_open: false,
             launch_in_background: false,
             files: crate::files::Files::default(),
+            side_chats: Box::default(),
             file_search: None,
             mention_search: None,
             project_search: None,
@@ -876,6 +898,26 @@ impl AppState {
                     }
                 }
                 Incoming::Done => changed = true,
+                Incoming::SideChatStarted {
+                    parent,
+                    result,
+                    restore,
+                } => {
+                    changed = true;
+                    self.side_chat_started(parent, result, restore, tx);
+                }
+                Incoming::SideChatDiscarded(id) => {
+                    changed = true;
+                    self.side_chat_discarded(&id);
+                }
+                Incoming::SideChatDeleted { id, result } => {
+                    changed = true;
+                    self.side_chat_deleted(id, result);
+                }
+                Incoming::SideChatFailed { id, error } => {
+                    changed = true;
+                    self.side_chat_failed(id, error);
+                }
                 Incoming::AcpSearch(result) => {
                     self.acp_searched(result);
                     changed = true;
@@ -1245,6 +1287,7 @@ impl AppState {
                     || !thread.items.iter().any(|item| &item.id == item_id)
             });
         }
+        self.refresh_side_chats();
         self.sync_diffs();
         self.sync_refs(false);
     }
@@ -1513,6 +1556,7 @@ impl AppState {
             .as_ref()
             .and_then(|id| self.ochre.read_thread(id));
         self.diff_panel = None;
+        self.release_side_tabs();
         self.files = crate::files::Files::default();
         self.terminal_panes = crate::terminals::Panes::default();
         self.terminal_close_confirm = None;
@@ -1575,6 +1619,7 @@ impl AppState {
         self.workspace_menu_open = false;
         self.sync_refs(false);
         self.diff_panel = None;
+        self.release_side_tabs();
         self.files = crate::files::Files::default();
         self.terminal_panes = crate::terminals::Panes::default();
         self.error = None;
@@ -1983,8 +2028,15 @@ impl AppState {
         {
             commands.push("usage-limits".into());
         }
-        let entries =
-            crate::commands::entries(&token, at_start, alone, has_messages, &commands, &skills);
+        let entries = crate::commands::entries(
+            &token,
+            at_start,
+            alone,
+            has_messages,
+            &commands,
+            &skills,
+            self.side_chat_menu(),
+        );
         Some((range, entries))
     }
 
@@ -2015,6 +2067,9 @@ impl AppState {
         let Some((range, _)) = self.command_menu() else {
             return;
         };
+        if pick == crate::commands::Pick::Disabled {
+            return;
+        }
         // Edited in place, so chips already in the composer stay chips.
         match &pick {
             crate::commands::Pick::File(path) => {
@@ -2041,7 +2096,9 @@ impl AppState {
         match pick {
             crate::commands::Pick::Model => self.toggle_picker(),
             crate::commands::Pick::Clear => self.arm_fresh(),
-            crate::commands::Pick::Insert(_) | crate::commands::Pick::File(_) => {}
+            crate::commands::Pick::Insert(_)
+            | crate::commands::Pick::File(_)
+            | crate::commands::Pick::Disabled => {}
         }
         tx.focus("composer", false);
     }
@@ -2248,6 +2305,13 @@ impl AppState {
     }
 
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
+        // T3's `/side` and `/btw` beat an open approval or plan follow-up, which would send the
+        // text to the main thread.
+        let typed = crate::commands::serialize(&self.composer);
+        if let Some(prompt) = crate::side_chat_ui::parse_command(&typed) {
+            self.send_side_command(prompt);
+            return;
+        }
         // T3: a message typed while an approval waits declines it, with the message as feedback.
         if let Some(request) = self.pending_approval() {
             let text = self.composer.text.trim().to_owned();
