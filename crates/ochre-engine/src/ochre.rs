@@ -2885,23 +2885,33 @@ impl Ochre {
         self.config().home.join("attachments")
     }
 
+    /// Where T3 Code keeps its database on this machine.
+    fn t3_database_path() -> Option<std::path::PathBuf> {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|h| {
+                std::path::PathBuf::from(h)
+                    .join(".t3")
+                    .join("userdata")
+                    .join("statev2.sqlite")
+            })
+    }
+
+    /// Whether T3 Code's database exists here, for the Welcome page's import row. Only checks
+    /// that the file is there; it is never opened.
+    pub fn t3_database_found(&self) -> bool {
+        Self::t3_database_path().is_some_and(|p| p.is_file())
+    }
+
     pub async fn import_t3(
         &self,
         state_db: Option<std::path::PathBuf>,
     ) -> Result<ImportSummary, OchreError> {
         let path = match state_db {
             Some(p) => p,
-            None => std::env::var_os("USERPROFILE")
-                .or_else(|| std::env::var_os("HOME"))
-                .map(|h| {
-                    std::path::PathBuf::from(h)
-                        .join(".t3")
-                        .join("userdata")
-                        .join("statev2.sqlite")
-                })
-                .ok_or_else(|| {
-                    CommandError::Invalid("no home directory to find T3 Code in".into())
-                })?,
+            None => Self::t3_database_path().ok_or_else(|| {
+                CommandError::Invalid("no home directory to find T3 Code in".into())
+            })?,
         };
         if !path.is_file() {
             return Err(

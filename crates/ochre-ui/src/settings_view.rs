@@ -55,7 +55,16 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "Worktrees" => worktrees_page(state, kit),
         "Tools" => crate::tools_ui::tools_page(state, kit, section, plain_row),
         "Scheduled tasks" => crate::schedules_ui::schedules_page(state, kit, section),
-        "Projects" => crate::projects::projects_page(state, kit, section, settings_row),
+        "Projects" => col()
+            .w_full()
+            .gap(24.0)
+            .child(projects_import_row(kit))
+            .child(crate::projects::projects_page(
+                state,
+                kit,
+                section,
+                settings_row,
+            )),
         "Maintenance" => col()
             .w_full()
             .gap(24.0)
@@ -818,6 +827,25 @@ fn advanced_providers_section(state: &AppState, kit: &Kit) -> El {
                     state.save_settings();
                 },
             ),
+        )],
+    )
+}
+
+/// T3's "Import projects and their threads" row on the Projects page: it opens Welcome with the
+/// review open.
+fn projects_import_row(kit: &Kit) -> El {
+    section_card(
+        kit,
+        vec![plain_row(
+            kit,
+            "Import projects and their threads",
+            Some("This computer"),
+            Button::new("Open")
+                .control_size(ControlSize::Small)
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.open_welcome_projects())
+                .build(kit)
+                .key("settings-projects-import-open"),
         )],
     )
 }

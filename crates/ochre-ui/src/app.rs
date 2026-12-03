@@ -30,6 +30,13 @@ pub(crate) enum Incoming {
     Attached(Result<Vec<crate::attachments::Pending>, String>),
     Update(Update),
     ImportFinished(String),
+    /// A Welcome project scan finished (`seq` drops an answer to an older one).
+    WelcomeScan {
+        seq: u64,
+        result: Result<ochre_engine::agent_sessions::AgentSessionScan, String>,
+    },
+    /// Start's project import finished.
+    WelcomeImported(Box<crate::welcome_projects::Outcome>),
     /// A "Delete now" sweep finished.
     CleanupDone(ochre_engine::cleanup::CleanupReport),
     /// A thread was deleted; the worktree removal asked for with it failed (path, why).
@@ -984,6 +991,14 @@ impl AppState {
                     changed = true;
                     self.import_status = Some(line);
                 }
+                Incoming::WelcomeScan { seq, result } => {
+                    changed = true;
+                    self.welcome_scanned(seq, result);
+                }
+                Incoming::WelcomeImported(outcome) => {
+                    changed = true;
+                    self.welcome_imported(*outcome);
+                }
                 Incoming::ThreadLaunched { result, prompt } => {
                     changed = true;
                     self.launching = false;
@@ -1137,7 +1152,7 @@ impl AppState {
         changed
     }
 
-    fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
         self.projects = self.ochre.list_projects();
         self.threads = self.ochre.list_threads(None, false);
         self.archived = archived_threads(&self.ochre);

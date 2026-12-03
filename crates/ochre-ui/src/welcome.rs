@@ -1,7 +1,7 @@
 //! First run, after T3's `WelcomePage` and `firstRun.logic.ts`: a Welcome page that lists the
 //! agents found on this computer, shown once when Ochre starts with nothing in it. Each part of
-//! the page is a band (its label on the left, its rows on the right); Agents is the first, and
-//! Projects joins it when the import step lands.
+//! the page is a band (its label on the left, its rows on the right); Agents is the first and
+//! Projects (`welcome_projects.rs`) the second.
 
 use ochre_core::ProviderKind;
 use ochre_engine::acp_auth::Target;
@@ -19,6 +19,8 @@ pub(crate) struct WelcomePage {
     pub(crate) more_open: Option<bool>,
     /// The install or sign-in terminal under the Agents band.
     pub(crate) terminal: Option<Box<crate::welcome_terminal::SetupTerminal>>,
+    /// The Projects band.
+    pub(crate) projects: crate::welcome_projects::Band,
 }
 
 /// T3's `FirstRunDecision`, from what Ochre has on disk when it starts.
@@ -251,7 +253,7 @@ fn agent_icon(kit: &Kit, target: &Target, size: f32, quiet: bool) -> El {
     rune::icon(icon, size).color(if quiet { kit.c.text_muted } else { tint })
 }
 
-fn icon_slot(child: El) -> El {
+pub(crate) fn icon_slot(child: El) -> El {
     row().size(20.0, 20.0).center().child(child)
 }
 
@@ -325,7 +327,7 @@ fn agent_row(state: &AppState, kit: &Kit, agent: &Agent, compact: bool) -> El {
 }
 
 /// A band: its label on the left, its rows on the right.
-fn band(kit: &Kit, title: &str, rows: Vec<El>) -> El {
+pub(crate) fn band(kit: &Kit, title: &str, rows: Vec<El>) -> El {
     row()
         .w_full()
         .py(16.0)
@@ -519,10 +521,13 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         .child(text("Setting up ").font(kit.ty.ui).color(kit.c.text_muted))
         .child(text("this computer").font(kit.ty.ui).color(kit.c.text_base))
         .child(text(".").font(kit.ty.ui).color(kit.c.text_muted));
+    let importing = state.welcome_importing();
+    let (selected, new_projects) = state.welcome_counts();
     let start = |key: &'static str, label: String, variant: ButtonVariant| {
         Button::new(label)
             .variant(variant)
-            .on_press(|state: &mut AppState| state.finish_welcome())
+            .disabled(importing)
+            .on_press(|state: &mut AppState| state.welcome_start())
             .build(kit)
             .key(key)
     };
@@ -543,15 +548,24 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
             );
     }
-    let primary = Button::new(start_label(false, 0, 0))
+    let primary = Button::new(start_label(importing, selected, new_projects))
         .variant(ButtonVariant::Submit)
-        .disabled(!ready);
+        .disabled(!ready || importing);
     let primary = if ready {
-        primary.on_press(|state: &mut AppState| state.finish_welcome())
+        primary.on_press(|state: &mut AppState| state.welcome_start())
     } else {
         primary
     };
     footer = footer.child(primary.build(kit).key("welcome-start"));
+    let mut bands = col()
+        .w_full()
+        .mt(40.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
+        .border_layout()
+        .child(agents_band(state, kit, &groups));
+    if let Some(projects) = crate::welcome_projects::projects_band(state, kit) {
+        bands = bands.child(projects);
+    }
     let content = col()
         .w_full()
         .max_w(BODY_WIDTH)
@@ -564,15 +578,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 .color(kit.c.text_base),
         )
         .child(subtitle)
-        .child(
-            col()
-                .w_full()
-                .mt(40.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
-                .border_layout()
-                .child(agents_band(state, kit, &groups)),
-            // The Projects band (the import step) goes inside this column, after Agents.
-        )
+        .child(bands)
         .child(footer);
     col()
         .key("welcome-page")
@@ -614,27 +620,42 @@ impl AppState {
 
     /// Opens Welcome (from startup or Settings), checking every agent afresh as T3 does.
     pub(crate) fn open_welcome(&mut self) {
+        self.open_welcome_at(false);
+    }
+
+    /// Settings → Projects: Welcome with the project review open and the scan started (T3's
+    /// `#projects:` hash).
+    pub(crate) fn open_welcome_projects(&mut self) {
+        self.open_welcome_at(true);
+    }
+
+    fn open_welcome_at(&mut self, review: bool) {
         self.close_settings();
         self.close_usage();
         self.welcome_end_terminal();
         self.welcome = Some(Box::default());
+        self.welcome_projects_open(review);
         self.refresh_all_auth();
         self.check_providers(true);
     }
 
     fn complete_onboarding(&mut self) {
-        if self.settings.onboarding_completed_at.is_none() {
-            self.settings.onboarding_completed_at =
-                Some(ochre_engine::milestones::iso(crate::view::now_millis()));
-            self.save_settings();
-        }
+        self.try_complete_onboarding();
     }
 
-    /// Start and Start without an agent: remember that setup is done and go home.
-    pub(crate) fn finish_welcome(&mut self) {
-        self.complete_onboarding();
-        self.welcome_end_terminal();
-        self.welcome = None;
+    /// Saves that setup is done; false (settings as they were) when the save failed.
+    pub(crate) fn try_complete_onboarding(&mut self) -> bool {
+        if self.settings.onboarding_completed_at.is_some() {
+            return true;
+        }
+        self.settings.onboarding_completed_at =
+            Some(ochre_engine::milestones::iso(crate::view::now_millis()));
+        self.save_settings();
+        if self.settings_error.take().is_some() {
+            self.settings = self.ochre.settings();
+            return false;
+        }
+        true
     }
 
     pub(crate) fn welcome_toggle_more(&mut self) {

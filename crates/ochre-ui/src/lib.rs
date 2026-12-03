@@ -47,6 +47,7 @@ mod usage;
 mod usage_page;
 mod view;
 mod welcome;
+mod welcome_projects;
 mod welcome_terminal;
 mod work_log;
 
