@@ -113,6 +113,17 @@ impl State {
             .find(|t| t.status.is_open() && !t.waiting)
     }
 
+    /// Whether an agent is working: a turn is queued for the provider or running, and is not
+    /// blocked on the user (a pending approval or question). T3's keep-awake treats a run
+    /// waiting on the user as idle, so the machine may sleep until they answer.
+    pub fn agents_busy(&self) -> bool {
+        let blocked: std::collections::HashSet<&TurnId> =
+            self.pending_requests(None).map(|r| &r.turn_id).collect();
+        self.turns
+            .values()
+            .any(|t| t.status.is_open() && !t.waiting && !blocked.contains(&t.id))
+    }
+
     pub fn activity(&self, thread_id: &ThreadId) -> ThreadActivity {
         if self.open_turn(thread_id).is_none() {
             ThreadActivity::Idle

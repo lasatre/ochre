@@ -1493,30 +1493,71 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_base),
             )
     };
+    let keep_awake = state.settings.keep_awake_while_agents_work;
+    let keep_awake_reset = (!keep_awake).then(|| {
+        el().key("settings-keep-awake-reset")
+            .role("button")
+            .label("Reset keep awake while agents work to default")
+            .help("Reset to default")
+            .focusable(true)
+            .size(24.0, 24.0)
+            .center()
+            .radius(kit.radius.md)
+            .hover(kit.c.hover)
+            .on_press(|state: &mut AppState| {
+                state.settings.keep_awake_while_agents_work = true;
+                state.save_settings();
+            })
+            .child(rune::icon(&icons::UNDO, 12.0).color(kit.c.icon_muted))
+    });
     section(
         kit,
         "Background activity",
         "Work Ochre does on its own while it runs.",
-        vec![settings_row(
-            kit,
-            "Git fetch interval",
-            Some("Refresh remote branch status in the background."),
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(step(
-                    "Decrease Git fetch interval",
-                    "settings-fetch-less",
-                    -5,
-                ))
-                .child(readout(kit, &seconds.to_string()).label("Git fetch interval in seconds"))
-                .child(step(
-                    "Increase Git fetch interval",
-                    "settings-fetch-more",
-                    5,
-                ))
-                .child(text("seconds").font(kit.ty.small).color(kit.c.text_muted)),
-        )],
+        vec![
+            settings_row(
+                kit,
+                "Keep awake while agents work",
+                Some(
+                    "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
+                ),
+                row().gap(8.0).center_y().children(keep_awake_reset).child(
+                    switch_row(
+                        "Keep awake while agents work",
+                        keep_awake,
+                        |state: &mut AppState| {
+                            state.settings.keep_awake_while_agents_work =
+                                !state.settings.keep_awake_while_agents_work;
+                            state.save_settings();
+                        },
+                    )
+                    .build(kit)
+                    .key("settings-keep-awake"),
+                ),
+            ),
+            settings_row(
+                kit,
+                "Git fetch interval",
+                Some("Refresh remote branch status in the background."),
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(step(
+                        "Decrease Git fetch interval",
+                        "settings-fetch-less",
+                        -5,
+                    ))
+                    .child(
+                        readout(kit, &seconds.to_string()).label("Git fetch interval in seconds"),
+                    )
+                    .child(step(
+                        "Increase Git fetch interval",
+                        "settings-fetch-more",
+                        5,
+                    ))
+                    .child(text("seconds").font(kit.ty.small).color(kit.c.text_muted)),
+            ),
+        ],
     )
 }
 

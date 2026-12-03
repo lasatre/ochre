@@ -43,6 +43,9 @@ pub struct Settings {
     pub diffs: Diffs,
     /// T3's `confirmTerminalClose`: ask before closing a terminal and stopping its process.
     pub confirm_terminal_close: bool,
+    /// T3's `keepAwakeWhileAgentsWork` (on by default): the computer does not sleep while
+    /// agents work.
+    pub keep_awake_while_agents_work: bool,
     /// T3's Source control writing settings and its Git fetch interval.
     pub source_control: SourceControl,
     /// T3's worktree cleanup rules.
@@ -658,6 +661,7 @@ impl Default for Settings {
             follow_up: FollowUp::Steer,
             diffs: Diffs::default(),
             confirm_terminal_close: true,
+            keep_awake_while_agents_work: true,
             source_control: SourceControl::default(),
             worktree_cleanup: WorktreeCleanup::default(),
             auto_settle_on_merge: true,

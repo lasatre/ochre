@@ -26,6 +26,8 @@ pub mod antigravity;
 pub mod cleanup;
 #[path = "delegation.rs"]
 pub mod delegation;
+#[path = "keep_awake.rs"]
+pub mod keep_awake;
 #[path = "keybinding_service.rs"]
 pub mod keybinding_service;
 #[path = "pr_watch.rs"]
@@ -408,6 +410,8 @@ struct Inner {
     settle_slot: tokio::sync::Mutex<()>,
     /// The `provider.turn` trace span of each open turn, closed when the turn finishes.
     turn_spans: Mutex<HashMap<TurnId, tracing::Span>>,
+    /// Woken when settings are saved, for tasks that follow a setting.
+    settings_changed: tokio::sync::Notify,
 }
 
 /// The variant name of a derived `Debug` value, without formatting its fields: the writer
@@ -491,6 +495,7 @@ impl Ochre {
                 stop_on_settle: Mutex::new(HashMap::new()),
                 settle_slot: tokio::sync::Mutex::new(()),
                 turn_spans: Mutex::new(HashMap::new()),
+                settings_changed: tokio::sync::Notify::new(),
             }),
         };
         for cmd in recover {
@@ -3437,6 +3442,7 @@ impl Ochre {
             .settings
             .write()
             .unwrap_or_else(|e| e.into_inner()) = settings;
+        self.inner.settings_changed.notify_one();
         if sweep {
             self.sweep_soon(vec![]);
         }

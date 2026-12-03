@@ -190,6 +190,48 @@ fn finishing_settles_requests_and_tool_calls() {
 }
 
 #[test]
+fn a_turn_blocked_on_a_request_is_not_busy() {
+    let (mut s, t) = setup();
+    assert!(!s.agents_busy());
+    let (turn, _) = send(&mut s, &t);
+    assert!(s.agents_busy(), "queued for the provider");
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: turn.clone(),
+        },
+    );
+    assert!(s.agents_busy());
+    let req = RequestId::new();
+    run(
+        &mut s,
+        Command::OpenRequest {
+            request: Request {
+                id: req.clone(),
+                thread_id: t.clone(),
+                turn_id: turn.clone(),
+                native_id: "n1".into(),
+                kind: RequestKind::ToolApproval {
+                    tool_name: "Write".into(),
+                    input: serde_json::json!({}),
+                },
+                decision: None,
+                created_at: 1,
+            },
+        },
+    );
+    assert!(!s.agents_busy(), "waiting on the user");
+    run(
+        &mut s,
+        Command::RespondRequest {
+            request_id: req,
+            decision: RequestDecision::Allow,
+        },
+    );
+    assert!(s.agents_busy(), "answered, the agent works again");
+}
+
+#[test]
 fn delete_thread_removes_children() {
     let (mut s, t) = setup();
     send(&mut s, &t);
