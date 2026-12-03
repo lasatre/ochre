@@ -53,6 +53,13 @@ pub(crate) enum Incoming {
     AcpRemoved,
     /// `/usage-limits` read the limits it shows.
     ComposerLimits,
+    /// The Diagnostics page's trace read answered (the `seq` of its request).
+    TraceDiagnostics {
+        seq: u64,
+        data: Box<ochre_engine::trace_diagnostics::TraceDiagnostics>,
+    },
+    /// A copied trace id's check mark timed out.
+    TraceIdCopyDone(String),
     /// A usage summary answered (the `seq` of its request).
     Usage {
         seq: u64,
@@ -446,6 +453,8 @@ pub(crate) struct AppState {
     pub(crate) auth_code_edit: TextEdit,
     /// T3's Usage page.
     pub(crate) usage_page: crate::usage_page::UsagePage,
+    /// Maintenance's Diagnostics sub-page.
+    pub(crate) diagnostics: Box<crate::diagnostics_ui::DiagnosticsPage>,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
     /// Diagrams showing their code (`scope#index`), and the one expanded.
     pub(crate) diagram_code: std::collections::HashSet<String>,
@@ -669,6 +678,7 @@ impl AppState {
             antigravity_remove_confirm: false,
             auth_code_edit: TextEdit::default(),
             usage_page: Default::default(),
+            diagnostics: Default::default(),
             composer_limits: None,
             diagram_code: Default::default(),
             system_dark: Default::default(),
@@ -867,6 +877,14 @@ impl AppState {
                 }
                 Incoming::ComposerLimits => {
                     self.composer_limits_read();
+                    changed = true;
+                }
+                Incoming::TraceDiagnostics { seq, data } => {
+                    self.trace_diagnostics_loaded(seq, *data);
+                    changed = true;
+                }
+                Incoming::TraceIdCopyDone(cell) => {
+                    self.trace_id_copy_done(cell);
                     changed = true;
                 }
                 Incoming::Usage { seq, result } => {
@@ -2691,6 +2709,7 @@ impl AppState {
 
     pub(crate) fn close_settings(&mut self) {
         self.settings_open = false;
+        self.close_diagnostics();
         self.provider_select_open = false;
         self.permission_select_open = false;
     }

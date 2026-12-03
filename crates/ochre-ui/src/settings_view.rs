@@ -18,6 +18,8 @@ use ochre_engine::settings::IdleCompactionMode;
 const PAGE_WIDTH: f32 = 640.0;
 
 pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    let diagnostics_shown =
+        state.diagnostics.open && PAGES.get(state.settings_page) == Some(&"Maintenance");
     let header = row()
         .w_full()
         .h(44.0)
@@ -31,11 +33,13 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             kit,
             |state: &mut AppState| state.close_settings(),
         ))
-        .child(
+        .child(if diagnostics_shown {
+            crate::diagnostics_ui::breadcrumb(kit)
+        } else {
             text("Settings")
                 .font(kit.ty.ui_medium)
-                .color(kit.c.text_base),
-        );
+                .color(kit.c.text_base)
+        });
 
     // T3 splits settings into sub-pages; a page taller than the window scrolls.
     let page = PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]);
@@ -65,11 +69,13 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 section,
                 settings_row,
             )),
+        "Maintenance" if diagnostics_shown => crate::diagnostics_ui::page(state, kit),
         "Maintenance" => col()
             .w_full()
             .gap(24.0)
             .child(maintenance_section(state, kit))
-            .child(cleanup_run_section(state, kit)),
+            .child(cleanup_run_section(state, kit))
+            .child(crate::diagnostics_ui::entry_section(kit)),
         "Notifications" => webhook_section(state, kit),
         "Providers" => col()
             .w_full()
@@ -100,7 +106,10 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     Color::TRANSPARENT
                 })
                 .hover(kit.c.hover)
-                .on_press(move |state: &mut AppState| state.settings_page = index)
+                .on_press(move |state: &mut AppState| {
+                    state.settings_page = index;
+                    state.diagnostics.open = false;
+                })
                 .child(text(*name).font(kit.ty.ui).color(if selected {
                     kit.c.text_base
                 } else {
@@ -128,7 +137,16 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .children(
             scoped_page.then(|| crate::projects::scope_sentence(state, kit).max_w(PAGE_WIDTH)),
         )
-        .child(section.w_full().max_w(PAGE_WIDTH).key("settings-page"));
+        .child(
+            section
+                .w_full()
+                .max_w(if diagnostics_shown {
+                    crate::diagnostics_ui::PAGE_WIDTH
+                } else {
+                    PAGE_WIDTH
+                })
+                .key("settings-page"),
+        );
 
     col()
         .w_full()

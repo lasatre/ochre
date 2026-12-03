@@ -11,6 +11,7 @@ mod branches;
 mod commands;
 mod composer_memory;
 mod details_items;
+mod diagnostics_ui;
 mod diff_sources;
 mod diff_view;
 mod file_comments;
