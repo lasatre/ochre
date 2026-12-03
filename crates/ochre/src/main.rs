@@ -37,6 +37,9 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Inspect the local server trace file.
+    #[command(subcommand)]
+    Trace(TraceCmd),
     /// Print the MCP endpoint URL and bearer token, starting the owner if needed.
     Endpoint,
     /// Import projects and threads from T3 Code (reads a copy of its database).
@@ -232,6 +235,24 @@ enum ProviderCmd {
         #[arg(long)]
         refresh: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum TraceCmd {
+    /// Summarize the local server trace file: counts, rates, and latency.
+    Summary {
+        /// Only count spans that ended in this window, for example 30m or 2h.
+        #[arg(long, value_parser = parse_since)]
+        since: Option<f64>,
+        /// Number of span names to show, busiest first.
+        #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: u32,
+    },
+}
+
+fn parse_since(text: &str) -> Result<f64, String> {
+    ochre_engine::trace_diagnostics::parse_duration_ms(text)
+        .ok_or_else(|| "Invalid duration. Use values like 5m, 1h, 30d, or 15 minutes.".to_owned())
 }
 
 #[derive(Subcommand)]
@@ -540,13 +561,12 @@ mod exit {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("OCHRE_LOG")
-                .unwrap_or_else(|_| "warn".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    // Only owners write the trace file; one-shot commands would interleave with the owner's.
+    let owner = matches!(
+        cli.command,
+        None | Some(Cmd::Ui { .. }) | Some(Cmd::Serve { .. })
+    );
+    let _trace = ochre::init_tracing(owner);
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -564,12 +584,35 @@ fn main() -> ExitCode {
         Some(Cmd::Mcp) => rt
             .block_on(owner::stdio_bridge())
             .map(|_| ExitCode::SUCCESS),
+        Some(Cmd::Trace(TraceCmd::Summary { since, limit })) => trace_summary(since, limit),
         Some(cmd) => rt.block_on(cli_command(cmd)),
     };
     result.unwrap_or_else(|e| {
         eprintln!("ochre: {e:#}");
         ExitCode::from(exit::ERROR)
     })
+}
+
+/// Reads the trace files directly: no owner is needed or started.
+fn trace_summary(since_ms: Option<f64>, limit: u32) -> anyhow::Result<ExitCode> {
+    use ochre_engine::trace::TraceConfig;
+    let config = TraceConfig::from_env(&ochre_engine::paths::home());
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0);
+    let (out, failures) = ochre_engine::trace_diagnostics::trace_summary(
+        &config.path,
+        config.max_files,
+        since_ms,
+        limit as usize,
+        now_ms,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
+    for failure in failures {
+        eprintln!("{failure}");
+    }
+    println!("{out}");
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
@@ -1155,7 +1198,9 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
-        Cmd::Serve { .. } | Cmd::Mcp | Cmd::Ui { .. } => unreachable!("handled in main"),
+        Cmd::Serve { .. } | Cmd::Mcp | Cmd::Ui { .. } | Cmd::Trace(_) => {
+            unreachable!("handled in main")
+        }
     };
     let Some((thread, timeout)) = wait else {
         println!("{}", serde_json::to_string_pretty(&value)?);

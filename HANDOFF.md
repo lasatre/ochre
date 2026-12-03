@@ -229,6 +229,17 @@ the warning toast uses the error toast style; the band is hidden when Claude Cod
 with a stored selection; the candidate list is not virtualized; no Codex / Pi source columns.
 Next is 4.6 (Diagnostics).
 
+**4.6 step 1 (trace file) is done.** Engine `trace.rs` (a `tracing` layer writing T3's
+`effect-span` NDJSON to `<home>/logs/server.trace.ndjson`, batched, rotated 10 MiB x 10; env
+`OCHRE_LOG_LEVEL`, `OCHRE_TRACE_MIN_LEVEL`, `OCHRE_TRACE_MAX_BYTES`, `OCHRE_TRACE_MAX_FILES`,
+`OCHRE_TRACE_FILE`, `OCHRE_TRACE_TIMING_ENABLED`, `OCHRE_TRACE_BATCH_WINDOW_MS`) installed by
+`ochre::init_tracing(owner)` for the UI and `serve` only. `trace_diagnostics.rs` is T3's reader
+(`Ochre::trace_diagnostics`, MCP `trace_diagnostics`) and `ochre trace summary`. The background
+owner's output goes to `<home>/logs/server-child.log`. Not ported: the Diagnostics page UI, the
+process diagnostics (child processes), streaming-subscription exclusion, OTLP export, URL
+credential redaction, T3's crash-safe rotation journal, sampling of routine spans, `localeCompare`
+ordering of equal-count span names (plain byte order here).
+
 **4.4 (keybindings) is done.** Engine `keybindings.rs` (T3's defaults, `parse_shortcut`,
 `parse_when` / `When::eval` / `print`, `merge` where a user rule replaces every default of its
 command, `resolve` last-match-wins, and the file: `sync_defaults` seeding `<home>/keybindings.json`

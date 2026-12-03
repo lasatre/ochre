@@ -15,6 +15,7 @@ use ochre_engine::Ochre;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use tracing::Instrument;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -102,13 +103,29 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            Ok(match tools::call_as(ochre, name, &args, caller).await {
+            let span = tracing::info_span!(
+                "mcp.tool",
+                "otel.name" = %format_args!("mcp.tool {name}"),
+                tool = name,
+                caller = match caller {
+                    tools::Caller::Outside => "outside",
+                    tools::Caller::Thread(_) => "thread",
+                },
+                error = tracing::field::Empty,
+            );
+            let called = tools::call_as(ochre, name, &args, caller)
+                .instrument(span.clone())
+                .await;
+            Ok(match called {
                 Ok(v) => json!({
                     "content": [{ "type": "text", "text": v.to_string() }],
                     "structuredContent": v,
                     "isError": false,
                 }),
-                Err(e) => json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true }),
+                Err(e) => {
+                    span.record("error", e.0.as_str());
+                    json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true })
+                }
             })
         }
         _ => Err(json!({ "code": -32601, "message": format!("method not found: {method}") })),

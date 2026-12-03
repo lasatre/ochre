@@ -406,6 +406,28 @@ struct Inner {
     stop_on_settle: Mutex<HashMap<ThreadId, std::collections::HashSet<String>>>,
     /// Settle actions run one at a time (T3's settle script semaphore).
     settle_slot: tokio::sync::Mutex<()>,
+    /// The `provider.turn` trace span of each open turn, closed when the turn finishes.
+    turn_spans: Mutex<HashMap<TurnId, tracing::Span>>,
+}
+
+/// The variant name of a derived `Debug` value, without formatting its fields: the writer
+/// refuses everything after the name.
+fn variant_name(value: &impl std::fmt::Debug) -> String {
+    struct Name(String);
+    impl std::fmt::Write for Name {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            for c in s.chars() {
+                if !(c.is_alphanumeric() || c == '_') {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push(c);
+            }
+            Ok(())
+        }
+    }
+    let mut name = Name(String::new());
+    let _ = std::fmt::write(&mut name, format_args!("{value:?}"));
+    name.0
 }
 
 impl Ochre {
@@ -468,6 +490,7 @@ impl Ochre {
                 favicons: Default::default(),
                 stop_on_settle: Mutex::new(HashMap::new()),
                 settle_slot: tokio::sync::Mutex::new(()),
+                turn_spans: Mutex::new(HashMap::new()),
             }),
         };
         for cmd in recover {
@@ -498,8 +521,47 @@ impl Ochre {
         Ok(ochre)
     }
 
+    fn turn_spans(&self) -> std::sync::MutexGuard<'_, HashMap<TurnId, tracing::Span>> {
+        self.inner
+            .turn_spans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn config(&self) -> &Config {
         &self.inner.config
+    }
+
+    /// `<home>/logs`: the trace file and the background owner's output (T3's `logsDir`).
+    pub fn logs_dir(&self) -> PathBuf {
+        crate::trace::logs_dir(&self.inner.config.home)
+    }
+
+    /// T3's trace diagnostics: counts, failures, slow spans and warnings from the local trace
+    /// file and its rotated backups.
+    pub async fn trace_diagnostics(&self) -> crate::trace_diagnostics::TraceDiagnostics {
+        let config = crate::trace::TraceConfig::from_env(&self.inner.config.home);
+        tokio::task::spawn_blocking(move || {
+            crate::trace_diagnostics::read_diagnostics(
+                &config.path,
+                config.max_files,
+                crate::trace_diagnostics::SLOW_SPAN_THRESHOLD_MS,
+            )
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "trace diagnostics task failed");
+            crate::trace_diagnostics::read_diagnostics(
+                &self
+                    .inner
+                    .config
+                    .home
+                    .join("logs")
+                    .join("server.trace.ndjson"),
+                0,
+                crate::trace_diagnostics::SLOW_SPAN_THRESHOLD_MS,
+            )
+        })
     }
 
     /// Reads the read model. Keep `f` short: it holds a read lock.
@@ -514,7 +576,20 @@ impl Ochre {
 
     /// Decides, commits and applies one command, then hands its effects to the worker.
     /// Commands are serialized by the store lock.
+    #[tracing::instrument(
+        name = "ochre.dispatch",
+        skip_all,
+        fields(command = %variant_name(&command), error = tracing::field::Empty)
+    )]
     pub async fn dispatch(&self, command: Command) -> Result<(), OchreError> {
+        let result = self.dispatch_command(command).await;
+        if let Err(e) = &result {
+            tracing::Span::current().record("error", e.to_string());
+        }
+        result
+    }
+
+    async fn dispatch_command(&self, command: Command) -> Result<(), OchreError> {
         let effects = {
             let mut store = self.inner.store.lock().await;
             let now = provider::now_ms();
@@ -556,6 +631,16 @@ impl Ochre {
                 turn_id,
                 text,
             } => {
+                let provider = self.read(|s| s.threads.get(&thread_id).map(|t| t.provider.label()));
+                let span = tracing::info_span!(
+                    "provider.turn",
+                    thread_id = %thread_id,
+                    turn_id = %turn_id,
+                    provider = provider.unwrap_or("unknown"),
+                    error = tracing::field::Empty,
+                    interrupted = tracing::field::Empty,
+                );
+                self.turn_spans().insert(turn_id.clone(), span);
                 let tx = match sessions.get(&thread_id).filter(|tx| !tx.is_closed()) {
                     Some(tx) => tx.clone(),
                     None => match self.start_session(&thread_id) {
@@ -785,7 +870,12 @@ impl Ochre {
                     }
                 }
                 SessionOutput::ResetSession => Command::ResetProviderSession { thread_id },
-                SessionOutput::TurnStarted(turn_id) => Command::MarkTurnStarted { turn_id },
+                SessionOutput::TurnStarted(turn_id) => {
+                    if let Some(span) = self.turn_spans().get(&turn_id) {
+                        tracing::info!(parent: span, "turn started");
+                    }
+                    Command::MarkTurnStarted { turn_id }
+                }
                 SessionOutput::Catalog(catalog) => {
                     *self.inner.catalog.lock().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
                     let _ = self.inner.updates.send(Update::Catalog);
@@ -821,6 +911,17 @@ impl Ochre {
                     continue;
                 }
                 SessionOutput::TurnFinished { turn_id, status } => {
+                    if let Some(span) = self.turn_spans().remove(&turn_id) {
+                        match &status {
+                            TurnStatus::Failed { message } => {
+                                span.record("error", message.as_str());
+                            }
+                            TurnStatus::Interrupted => {
+                                span.record("interrupted", true);
+                            }
+                            _ => {}
+                        }
+                    }
                     if let TurnStatus::Failed { message } = &status
                         && message == antigravity::SIGN_IN_REQUIRED
                     {

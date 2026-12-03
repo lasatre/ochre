@@ -22,6 +22,8 @@ pub mod textgen;
 pub mod themes;
 pub mod thread_search;
 pub mod tools;
+pub mod trace;
+pub mod trace_diagnostics;
 pub mod usage;
 pub mod workspace;
 

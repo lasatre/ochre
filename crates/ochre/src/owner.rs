@@ -76,6 +76,19 @@ fn refuse_other_binaries(endpoint: &Endpoint, mine: &Config) -> anyhow::Result<(
     Ok(())
 }
 
+/// The background owner's output file, `<home>/logs/server-child.log`; a log over 10 MiB starts
+/// over, as every spawn is a new run.
+fn child_log_path() -> anyhow::Result<std::path::PathBuf> {
+    const MAX_BYTES: u64 = 10 * 1024 * 1024;
+    let dir = ochre_engine::trace::logs_dir(&ochre_engine::paths::home());
+    std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
+    let log = dir.join("server-child.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > MAX_BYTES) {
+        std::fs::remove_file(&log)?;
+    }
+    Ok(log)
+}
+
 /// Finds the running owner, or starts `ochre serve` in the background and waits for it.
 pub async fn connect() -> anyhow::Result<Endpoint> {
     if let Some(e) = read_endpoint()
@@ -85,33 +98,45 @@ pub async fn connect() -> anyhow::Result<Endpoint> {
         return Ok(e);
     }
     let exe = std::env::current_exe()?;
+    let log = child_log_path()?;
     // CreateProcess hands every inheritable handle to the child, including the pipe our caller
     // reads our stdout from; a long-lived server holding it would keep `ochre ... | consumer`
     // from ever seeing EOF. Start-Process launches through the shell, which passes no handles;
-    // the short-lived PowerShell in between releases its copy when it exits.
+    // the short-lived PowerShell in between releases its copy when it exits. cmd.exe appends
+    // the owner's stdout and stderr to the log (T3 desktop's `server-child.log`).
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
-        let quoted = exe.display().to_string().replace('\'', "''");
+        let line = format!(
+            "/d /s /c \"\"{}\" serve >> \"{}\" 2>&1\"",
+            exe.display(),
+            log.display()
+        )
+        .replace('\'', "''");
         let mut cmd = std::process::Command::new("powershell.exe");
         cmd.args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            &format!("Start-Process -WindowStyle Hidden -FilePath '{quoted}' -ArgumentList serve"),
+            &format!("Start-Process -WindowStyle Hidden -FilePath cmd.exe -ArgumentList '{line}'"),
         ])
         .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
         cmd
     };
     #[cfg(not(windows))]
     let mut cmd = {
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .context("opening the owner's log")?;
         let mut cmd = std::process::Command::new(exe);
-        cmd.arg("serve");
+        cmd.arg("serve").stdout(out.try_clone()?).stderr(out);
         cmd
     };
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    cmd.stdin(std::process::Stdio::null());
     cmd.spawn().context("starting `ochre serve`")?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {

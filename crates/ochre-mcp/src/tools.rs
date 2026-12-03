@@ -46,6 +46,13 @@ pub fn definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "trace_diagnostics",
+            "T3's trace diagnostics from Ochre's local trace file (`<home>/logs/server.trace.ndjson` and its rotated backups): record, failure, interruption and slow-span (>= 1000 ms) counts, log level counts, the busiest and slowest spans, common and latest failures, and the latest warning and error log events. Use it to find what failed or was slow. `error.kind` is trace-file-not-found when nothing was written yet.",
+            true,
+            json!({}),
+            &[],
+        ),
+        tool(
             "project_create",
             "Add a project for a folder on this machine.",
             false,
@@ -1376,6 +1383,7 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
 pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, ToolError> {
     Ok(match name {
         "project_list" => json!({ "projects": ochre.list_projects() }),
+        "trace_diagnostics" => serde_json::to_value(ochre.trace_diagnostics().await)?,
         "project_create" => {
             let id = ochre
                 .create_project(args["name"].as_str().unwrap_or(""), str_arg(args, "root")?)

@@ -504,6 +504,7 @@ impl Ochre {
     }
 
     /// `git init` in a folder (T3's "Initialize Git").
+    #[tracing::instrument(name = "git.init", skip_all, err(Display, level = "info"), fields(cwd = %cwd.display()))]
     pub async fn vcs_init(&self, cwd: PathBuf) -> Result<(), OchreError> {
         blocking(move || vcs::init(&cwd))
             .await
@@ -511,6 +512,7 @@ impl Ochre {
     }
 
     /// `git pull --ff-only` (T3's "Pull").
+    #[tracing::instrument(name = "git.pull", skip_all, err(Display, level = "info"), fields(cwd = %cwd.display()))]
     pub async fn vcs_pull(&self, cwd: PathBuf) -> Result<vcs::PullOutcome, OchreError> {
         blocking(move || vcs::pull(&cwd))
             .await
@@ -518,6 +520,12 @@ impl Ochre {
     }
 
     /// Runs one of T3's stacked actions in `cwd`, reporting progress as it goes.
+    #[tracing::instrument(
+        name = "git.action",
+        skip_all,
+        err(Display, level = "info"),
+        fields(action = ?action, cwd = %cwd.display(), thread_id = ?thread_id)
+    )]
     pub async fn run_git_action(
         &self,
         cwd: PathBuf,
@@ -931,6 +939,12 @@ impl Ochre {
     /// T3's publish flow on GitHub: create `owner/name`, add it as `remote`, and push the
     /// current branch when there is one with commits. Returns the repository's page and
     /// whether the branch was pushed.
+    #[tracing::instrument(
+        name = "git.publish",
+        skip_all,
+        err(Display, level = "info"),
+        fields(cwd = %cwd.display(), repository = %format_args!("{owner}/{name}"))
+    )]
     pub async fn vcs_publish(
         &self,
         cwd: PathBuf,
