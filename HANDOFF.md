@@ -3,7 +3,7 @@
 Read [MAP.md](MAP.md) first, then [DECISIONS.md](DECISIONS.md) (ADR-016 and ADR-017 are the
 newest). Codex is deferred.
 
-## Where it stands (2026-12-01)
+## Where it stands (2026-12-03)
 - Waves 0-3 are done except Codex (deferred) and i18n. See MAP.md for each item and how it was
   verified.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
@@ -199,6 +199,35 @@ tools; UI `schedules_ui.rs`.
 `remarks`; `ochre-mcp` tools; UI `pr_watch_ui.rs`. The fake gh reads `check_runs`, and each
 pull request's `comments`, `review_comments` and `reviews`, from its state file. Phase 3 is done
 apart from what its rows defer.
+
+**4.5 (welcome) is done.** UI `welcome.rs` (the first-run gate, shown once when Ochre starts
+with nothing in it, the page with its Agents band, the empty home, Settings → About with a
+Welcome row), `welcome_terminal.rs` (the install / sign-in terminal under an agent row) and
+`welcome_projects.rs` (the Projects band: consent, candidate list grouped by folder, tri-state
+selection stored in `<home>/`, Start, import progress and results). Engine `agent_sessions.rs`
+scans Claude Code's history for projects and `agent_sessions_import.rs` imports a project's recent
+threads; `provider/mod.rs` and `ochre.rs` check Claude Code's sign-in with `claude auth status
+--json`; MCP `agent_sessions_scan` / `agent_sessions_import`; CLI `ochre sessions scan|import`.
+Ochre additions: Settings → About (T3 has the row in its About section) and the "Bring in your T3
+Code projects" row on Welcome. Not ported: the Phone band (T3 Connect, out of scope); the telemetry
+notice (no telemetry); the Codex setup card and the Codex / Pi history sources (Codex deferred, Pi
+unsupported); the "Still connecting" / settings-read recovery screen (settings are local and
+synchronous); the route-leave blocker (the buttons are disabled while importing instead);
+managed-policy filtering; "Start without a project" in the empty home (needs scratch threads, 4.7);
+Settings search terms (Ochre's settings have no search); the CLI "Add to PATH" row (not evaluated;
+packaging is 4.9); the broken-CLI "Update" action (no compatibility advisory in Ochre);
+Antigravity's "Installed · Sign-in not checked" (Ochre's check is definitive); "This connection
+cannot control terminals / manage agents" (Ochre is local only). Known differences: the setup
+terminal refreshes the agent after 2 s of quiet output instead of on process exit (Ochre cannot
+observe the command's child process), and has no MCP / CLI. The Claude check relies on `claude auth
+status --json` `loggedIn`; the signed-out output shape was not observed against a real CLI, so
+verify it. Session import: no "N earlier messages were not imported" notice (no system-notice item
+kind); a changed transcript is not re-imported into its existing thread; the 100,000-record cap
+is not enforced (a 32 MiB budget instead); the model is kept only if it is in the catalog;
+directory identity is by real path, not inode; no managed-policy runtime ceiling. Projects band:
+the warning toast uses the error toast style; the band is hidden when Claude Code is disabled even
+with a stored selection; the candidate list is not virtualized; no Codex / Pi source columns.
+Next is 4.6 (Diagnostics).
 
 **4.4 (keybindings) is done.** Engine `keybindings.rs` (T3's defaults, `parse_shortcut`,
 `parse_when` / `When::eval` / `print`, `merge` where a user rule replaces every default of its

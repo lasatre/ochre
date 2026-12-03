@@ -95,7 +95,7 @@ T3 default keybindings that wait for a feature Ochre does not have yet (all othe
 | Ctrl+Alt+E | `rightPanel.toggleMaximized` | a maximized right panel |
 | Ctrl+O | `editor.openFavorite` (open the folder in your editor) | editor integration |
 | Ctrl+Shift+Up / Down in the model picker | `modelPicker.previousProvider` / `nextProvider` | more than two providers in the picker (4.1) |
-| 4.5 | Welcome/onboarding: detect agents, sign in, offer the T3 import | M | `routes/welcome.tsx` |
+| 4.5 | ✅ done 2026-12-03 (T3's first-run gate and Welcome page: an Agents band that detects each agent, opens an install or sign-in terminal and checks Claude Code's sign-in; a Projects band that asks before reading Claude Code history, lists the folders worked in and imports the picks as projects with their recent threads, with Ochre's own row for T3 Code projects; the empty home; Settings → About and a Projects row; `ochre sessions scan|import` and the `agent_sessions_scan` / `agent_sessions_import` MCP tools. Not ported: see HANDOFF) — Welcome/onboarding: detect agents, sign in, offer the T3 import | M | `routes/welcome.tsx` |
 | 4.6 | Diagnostics (child processes, logs), keep-awake while agents run, `ochre doctor` | M | `server/diagnostics`, `background/KeepAwake.ts` |
 | 4.7 | Side chats (`/side`), multi-model send, scratch threads, triage | M | thread-sidebar.md, triage.md |
 | 4.8 | Provider switch mid-thread with portable context handoff | L | `ProviderSwitchService.ts`, `ContextHandoffService.ts` |
