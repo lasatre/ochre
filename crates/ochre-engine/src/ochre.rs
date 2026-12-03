@@ -412,6 +412,8 @@ struct Inner {
     turn_spans: Mutex<HashMap<TurnId, tracing::Span>>,
     /// Woken when settings are saved, for tasks that follow a setting.
     settings_changed: tokio::sync::Notify,
+    /// T3's resource monitor: the owner's process tree, sampled while someone watches.
+    process_monitor: crate::process_monitor::ProcessMonitor,
 }
 
 /// The variant name of a derived `Debug` value, without formatting its fields: the writer
@@ -496,6 +498,7 @@ impl Ochre {
                 settle_slot: tokio::sync::Mutex::new(()),
                 turn_spans: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
+                process_monitor: crate::process_monitor::ProcessMonitor::new(std::process::id()),
             }),
         };
         for cmd in recover {
@@ -567,6 +570,55 @@ impl Ochre {
                 crate::trace_diagnostics::SLOW_SPAN_THRESHOLD_MS,
             )
         })
+    }
+
+    /// Keeps the process monitor sampling every second until the guard is dropped.
+    pub fn process_monitor_subscribe(&self) -> crate::process_monitor::ProcessMonitorGuard {
+        self.inner.process_monitor.subscribe()
+    }
+
+    /// The process monitor, for the latest reading, its history and readings on request.
+    pub fn process_monitor(&self) -> &crate::process_monitor::ProcessMonitor {
+        &self.inner.process_monitor
+    }
+
+    /// T3's `process.diagnostics`: the owner's process tree with rates, read now if no one is
+    /// already sampling.
+    pub async fn process_diagnostics(
+        &self,
+    ) -> std::sync::Arc<crate::process_monitor::ProcessSnapshot> {
+        let monitor = self.inner.process_monitor.clone();
+        tokio::task::spawn_blocking(move || monitor.snapshot_with_rates())
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "process diagnostics task failed");
+                std::sync::Arc::new(crate::process_monitor::ProcessSnapshot {
+                    sampled_at_ms: 0,
+                    sample_interval_ms: 0,
+                    owner_pid: std::process::id(),
+                    processes: Vec::new(),
+                    total: Default::default(),
+                    note: Some("The process read failed.".to_owned()),
+                })
+            })
+    }
+
+    /// T3's `process.signal`: ends a descendant of the owner by pid and start time.
+    pub async fn signal_process(
+        &self,
+        pid: u32,
+        start_time_ms: u64,
+        signal: crate::process_monitor::ProcessSignal,
+    ) -> crate::process_monitor::SignalResult {
+        let monitor = self.inner.process_monitor.clone();
+        tokio::task::spawn_blocking(move || monitor.signal(pid, start_time_ms, signal))
+            .await
+            .unwrap_or_else(|e| crate::process_monitor::SignalResult {
+                pid,
+                signal: signal.name(),
+                signaled: false,
+                message: Some(e.to_string()),
+            })
     }
 
     /// Reads the read model. Keep `f` short: it holds a read lock.

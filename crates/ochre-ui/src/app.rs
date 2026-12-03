@@ -60,6 +60,14 @@ pub(crate) enum Incoming {
     },
     /// A copied trace id's check mark timed out.
     TraceIdCopyDone(String),
+    /// The Diagnostics page's reading of the process tree finished.
+    ProcessRead,
+    /// A signal to a process finished.
+    ProcessSignaled {
+        start_time_ms: u64,
+        signal: ochre_engine::process_monitor::ProcessSignal,
+        result: ochre_engine::process_monitor::SignalResult,
+    },
     /// A usage summary answered (the `seq` of its request).
     Usage {
         seq: u64,
@@ -762,6 +770,7 @@ impl AppState {
         let mut changed =
             self.sync_review_annotations() | self.sync_file_gaps() | self.welcome_latch();
         changed |= self.welcome_terminal_tick(clock, tx);
+        changed |= self.process_monitor_tick(clock, tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }
@@ -881,6 +890,18 @@ impl AppState {
                 }
                 Incoming::TraceDiagnostics { seq, data } => {
                     self.trace_diagnostics_loaded(seq, *data);
+                    changed = true;
+                }
+                Incoming::ProcessRead => {
+                    self.process_read_done();
+                    changed = true;
+                }
+                Incoming::ProcessSignaled {
+                    start_time_ms,
+                    signal,
+                    result,
+                } => {
+                    self.process_signaled(start_time_ms, signal, result);
                     changed = true;
                 }
                 Incoming::TraceIdCopyDone(cell) => {

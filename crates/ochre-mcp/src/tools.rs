@@ -21,7 +21,7 @@ fn tool(
     properties: Value,
     required: &[&str],
 ) -> Value {
-    let destructive = matches!(name, "thread_delete" | "thread_rollback");
+    let destructive = matches!(name, "thread_delete" | "thread_rollback" | "process_signal");
     let mut def = json!({
         "name": name,
         "description": description,
@@ -51,6 +51,24 @@ pub fn definitions() -> Vec<Value> {
             true,
             json!({}),
             &[],
+        ),
+        tool(
+            "process_diagnostics",
+            "T3's process monitor: Ochre's own process and every process it started (agents, terminals' shells, git, scripts), as a tree with each process's pid, start time, parent, depth, command, category (`server` is Ochre, `server-child` a descendant), CPU %, CPU time, resident memory and its peak, I/O totals and per-second rates, plus totals with the starts and exits seen. A pid is only unique with its start time: pass both to `process_signal`.",
+            true,
+            json!({}),
+            &[],
+        ),
+        tool(
+            "process_signal",
+            "T3's process signal: ends one descendant of Ochre by pid and start time (from `process_diagnostics`). `signal` is `int` (SIGINT; where the platform has no interrupt, as on Windows, the process is terminated) or `kill`. Refuses Ochre itself, a pid whose start time no longer matches (the pid was reused) and anything that is not a descendant, with the reason in `message`. Full access only.",
+            false,
+            json!({
+                "pid": { "type": "integer" },
+                "start_time_ms": { "type": "integer", "description": "From process_diagnostics" },
+                "signal": { "type": "string", "enum": ["int", "kill"] },
+            }),
+            &["pid", "start_time_ms", "signal"],
         ),
         tool(
             "project_create",
@@ -773,7 +791,8 @@ const PROJECT_DEFAULTS: [&str; 6] = [
 ];
 // Tools that change projects or settings, which only a full-access thread may call (T3's
 // `writesEnvironment`).
-const ENVIRONMENT_WRITES: [&str; 10] = [
+const ENVIRONMENT_WRITES: [&str; 11] = [
+    "process_signal",
     "run_scheduled_task_now",
     "project_create",
     "project_new",
@@ -1384,6 +1403,28 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
     Ok(match name {
         "project_list" => json!({ "projects": ochre.list_projects() }),
         "trace_diagnostics" => serde_json::to_value(ochre.trace_diagnostics().await)?,
+        "process_diagnostics" => serde_json::to_value(&*ochre.process_diagnostics().await)?,
+        "process_signal" => {
+            let int_arg = |key: &str| {
+                args[key]
+                    .as_u64()
+                    .ok_or_else(|| ToolError(format!("missing integer argument `{key}`")))
+            };
+            let pid =
+                u32::try_from(int_arg("pid")?).map_err(|_| ToolError("invalid pid".into()))?;
+            let signal =
+                ochre_engine::process_monitor::ProcessSignal::parse(str_arg(args, "signal")?)
+                    .ok_or_else(|| ToolError("`signal` is `int` or `kill`".into()))?;
+            let result = ochre
+                .signal_process(pid, int_arg("start_time_ms")?, signal)
+                .await;
+            json!({
+                "pid": result.pid,
+                "signal": result.signal,
+                "signaled": result.signaled,
+                "message": result.message,
+            })
+        }
         "project_create" => {
             let id = ochre
                 .create_project(args["name"].as_str().unwrap_or(""), str_arg(args, "root")?)

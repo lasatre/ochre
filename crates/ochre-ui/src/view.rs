@@ -70,6 +70,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         }
     }
     rollback_dialog(state, &kit, &mut overlays);
+    crate::process_monitor_ui::kill_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
     delete_worktree_dialog(state, &kit, &mut overlays);
     crate::projects::icon_picker_dialog(state, &kit, &mut overlays);

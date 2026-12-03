@@ -11,6 +11,7 @@ mod notify;
 mod ochre;
 pub mod paths;
 pub mod process;
+pub mod process_monitor;
 pub mod project_file;
 pub mod provider;
 pub mod scm_text;

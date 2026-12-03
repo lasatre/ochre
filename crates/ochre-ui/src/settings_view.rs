@@ -108,7 +108,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .hover(kit.c.hover)
                 .on_press(move |state: &mut AppState| {
                     state.settings_page = index;
-                    state.diagnostics.open = false;
+                    state.close_diagnostics();
                 })
                 .child(text(*name).font(kit.ty.ui).color(if selected {
                     kit.c.text_base

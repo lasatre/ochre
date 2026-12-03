@@ -24,6 +24,7 @@ pub(crate) struct DiagnosticsPage {
     open_error: Option<String>,
     expanded: HashSet<String>,
     copied: Option<String>,
+    pub(crate) processes: crate::process_monitor_ui::ProcessPanel,
 }
 
 impl AppState {
@@ -190,18 +191,32 @@ fn sections(state: &AppState, kit: &Kit) -> Vec<El> {
     let data = state.diagnostics.data.as_ref();
     let loading = state.diagnostics.loading && data.is_none();
     let now = chrono::Utc::now().timestamp_millis();
-    vec![
+    let mut sections = crate::process_monitor_ui::sections(state, kit, now);
+    sections.extend([
         trace_section(state, kit, now),
         latest_failures(state, kit, data, loading, now),
         common_failures(state, kit, data, loading, now),
         slowest_spans(state, kit, data, loading, now),
         span_logs(state, kit, data, loading, now),
         top_span_names(state, kit, data, loading),
-    ]
+    ]);
+    sections
 }
 
 /// T3's `SettingsSection`: a title with header actions over a bordered card.
 fn card_section(kit: &Kit, key: &'static str, title: &str, action: Option<El>, body: El) -> El {
+    card_section_icon(kit, key, title, None, action, body)
+}
+
+/// [`card_section`] with the icon some of T3's sections put before the title.
+pub(crate) fn card_section_icon(
+    kit: &Kit,
+    key: &'static str,
+    title: &str,
+    icon: Option<&'static rune::Icon>,
+    action: Option<El>,
+    body: El,
+) -> El {
     col()
         .key(key)
         .w_full()
@@ -213,6 +228,7 @@ fn card_section(kit: &Kit, key: &'static str, title: &str, action: Option<El>, b
                 .px(12.0)
                 .gap(16.0)
                 .center_y()
+                .children(icon.map(|icon| rune::icon(icon, 16.0).color(kit.c.icon_muted)))
                 .child(
                     text(title)
                         .font(kit.ty.ui_medium)
@@ -232,7 +248,7 @@ fn card_section(kit: &Kit, key: &'static str, title: &str, action: Option<El>, b
         )
 }
 
-fn header_icon(
+pub(crate) fn header_icon(
     kit: &Kit,
     key: &'static str,
     icon: &'static rune::Icon,

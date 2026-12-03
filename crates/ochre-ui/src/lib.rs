@@ -29,6 +29,7 @@ mod model_picker;
 mod palette;
 mod plan_card;
 mod pr_watch_ui;
+mod process_monitor_ui;
 mod projects;
 mod review;
 mod review_ui;

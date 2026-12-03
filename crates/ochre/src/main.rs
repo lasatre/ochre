@@ -40,6 +40,9 @@ enum Cmd {
     /// Inspect the local server trace file.
     #[command(subcommand)]
     Trace(TraceCmd),
+    /// What Ochre is running: its process tree with CPU, memory and I/O, and ending a process.
+    #[command(subcommand)]
+    Diagnostics(DiagnosticsCmd),
     /// Print the MCP endpoint URL and bearer token, starting the owner if needed.
     Endpoint,
     /// Import projects and threads from T3 Code (reads a copy of its database).
@@ -234,6 +237,26 @@ enum ProviderCmd {
         /// Check again instead of using the cached result.
         #[arg(long)]
         refresh: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum DiagnosticsCmd {
+    /// Ochre and every process it started, as T3's Diagnostics page shows them.
+    Processes {
+        /// Print the JSON result instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// End one of those processes. A pid is only safe to signal with its start time.
+    Signal {
+        pid: u32,
+        /// The process's `start_time_ms` from `diagnostics processes --json`.
+        #[arg(long)]
+        start_time: u64,
+        /// `int` (terminates on Windows) or `kill`.
+        #[arg(long, default_value = "int")]
+        signal: String,
     },
 }
 
@@ -631,6 +654,33 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::ImportT3 { path } => (call("import_t3", json!({ "path": path })).await?, None),
+        Cmd::Diagnostics(DiagnosticsCmd::Processes { json }) => {
+            let snapshot = call("process_diagnostics", json!({})).await?;
+            if json {
+                (snapshot, None)
+            } else {
+                print_processes(&snapshot);
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
+        Cmd::Diagnostics(DiagnosticsCmd::Signal {
+            pid,
+            start_time,
+            signal,
+        }) => {
+            let result = call(
+                "process_signal",
+                json!({ "pid": pid, "start_time_ms": start_time, "signal": signal }),
+            )
+            .await?;
+            let signaled = result["signaled"].as_bool().unwrap_or(false);
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            return Ok(if signaled {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(exit::ERROR)
+            });
+        }
         Cmd::Sessions(SessionsCmd::Scan { json }) => {
             let scan = call("agent_sessions_scan", json!({})).await?;
             if json {
@@ -1233,6 +1283,54 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             _ => ExitCode::from(exit::TIMEOUT),
         });
     }
+}
+
+/// `ochre diagnostics processes` without `--json`: the tree, one process a line.
+fn print_processes(snapshot: &Value) {
+    let bytes = |v: &Value| format_size(v.as_u64().unwrap_or(0));
+    println!(
+        "{:<7} {:<14} {:>6} {:>10} {:>9} {:>10} {:>10}  PROCESS",
+        "PID", "START TIME MS", "CPU", "MEMORY", "READ/S", "WRITE/S", "CATEGORY"
+    );
+    for p in snapshot["processes"].as_array().into_iter().flatten() {
+        let indent = "  ".repeat(p["depth"].as_u64().unwrap_or(0).min(7) as usize);
+        let rate = |key: &str| format!("{}/s", format_size(p[key].as_f64().unwrap_or(0.0) as u64));
+        println!(
+            "{:<7} {:<14} {:>5.1}% {:>10} {:>9} {:>10} {:>10}  {indent}{}",
+            p["pid"],
+            p["start_time_ms"],
+            p["cpu_percent"].as_f64().unwrap_or(0.0),
+            bytes(&p["resident_bytes"]),
+            rate("io_read_bytes_per_second"),
+            rate("io_write_bytes_per_second"),
+            p["category"].as_str().unwrap_or(""),
+            p["name"].as_str().unwrap_or(""),
+        );
+    }
+    let total = &snapshot["total"];
+    println!(
+        "{} processes, {:.1}% CPU, {} resident",
+        total["process_count"],
+        total["current_cpu_percent"].as_f64().unwrap_or(0.0),
+        bytes(&total["current_rss_bytes"]),
+    );
+    if let Some(note) = snapshot["note"].as_str() {
+        println!("{note}");
+    }
+}
+
+fn format_size(value: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if value < 1024 {
+        return format!("{value} B");
+    }
+    let mut size = value as f64 / 1024.0;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    format!("{size:.1} {}", UNITS[unit])
 }
 
 /// `ochre sessions scan` without `--json`: one line per folder.
