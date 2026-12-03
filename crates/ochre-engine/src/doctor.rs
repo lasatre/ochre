@@ -177,8 +177,17 @@ pub fn compact(
     if !database.exists() {
         return Err(DoctorError::Missing);
     }
-    let size = || std::fs::metadata(database).map_or(0, |m| m.len());
-    let before_bytes = size();
+    // The size the inspect line reports (pages, WAL included), not the main file's: T3 stats the
+    // file, so its "before" disagrees with its first line while the WAL holds unwritten pages.
+    let pages = |conn: &Connection| {
+        let pragma =
+            |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
+        Ok::<u64, rusqlite::Error>(
+            pragma("page_count")?.max(0) as u64 * pragma("page_size")?.max(0) as u64,
+        )
+    };
+    let mut before_bytes = 0;
+    let mut after_bytes = 0;
     let mut run = || -> Result<(), DoctorError> {
         let conn = Connection::open(database).map_err(DoctorError::Compact)?;
         conn.busy_timeout(std::time::Duration::ZERO)
@@ -190,18 +199,21 @@ pub fn compact(
                 }
                 _ => DoctorError::Compact(e),
             })?;
+        before_bytes = pages(&conn).map_err(DoctorError::Compact)?;
         on_step(CompactStep::Vacuum);
         // VACUUM is required to enable incremental auto_vacuum on an existing database.
         conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;")
             .map_err(DoctorError::Compact)?;
         on_step(CompactStep::Checkpoint);
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-            .map_err(DoctorError::Compact)
+            .map_err(DoctorError::Compact)?;
+        after_bytes = pages(&conn).map_err(DoctorError::Compact)?;
+        Ok(())
     };
     run()?;
     Ok(Compacted {
         before_bytes,
-        after_bytes: size(),
+        after_bytes,
     })
 }
 
@@ -465,6 +477,8 @@ mod tests {
         let mut steps = Vec::new();
         let done = compact(&db, |s| steps.push(s)).unwrap();
         assert_eq!(steps, [CompactStep::Vacuum, CompactStep::Checkpoint]);
+        assert_eq!(done.before_bytes, before.database_bytes);
+        assert_eq!(done.after_bytes, std::fs::metadata(&db).unwrap().len());
         assert!(done.after_bytes < done.before_bytes / 10);
         let after = inspect(&db).unwrap();
         assert!(after.incremental_vacuum_enabled);
