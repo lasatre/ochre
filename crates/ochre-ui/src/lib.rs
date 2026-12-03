@@ -25,6 +25,7 @@ mod icons;
 mod keybindings_ui;
 mod keys;
 mod labels;
+mod machine_load;
 mod md;
 mod model_picker;
 mod palette;

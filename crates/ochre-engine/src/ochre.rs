@@ -414,6 +414,8 @@ struct Inner {
     settings_changed: tokio::sync::Notify,
     /// T3's resource monitor: the owner's process tree, sampled while someone watches.
     process_monitor: crate::process_monitor::ProcessMonitor,
+    /// T3's `HostResources`: machine load and pressure, sampled while someone watches.
+    host_resources: crate::host_resources::HostResources,
 }
 
 /// The variant name of a derived `Debug` value, without formatting its fields: the writer
@@ -500,6 +502,7 @@ impl Ochre {
                 turn_spans: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
                 process_monitor: crate::process_monitor::ProcessMonitor::new(std::process::id()),
+                host_resources: crate::host_resources::HostResources::new(),
             }),
         };
         for cmd in recover {
@@ -576,6 +579,32 @@ impl Ochre {
     /// Keeps the process monitor sampling every second until the guard is dropped.
     pub fn process_monitor_subscribe(&self) -> crate::process_monitor::ProcessMonitorGuard {
         self.inner.process_monitor.subscribe()
+    }
+
+    /// T3's host resources: CPU, memory and disk load with their pressure. Free space is read
+    /// where Ochre keeps its data and its worktrees.
+    pub fn host_resources(&self) -> &crate::host_resources::HostResources {
+        let host = &self.inner.host_resources;
+        host.set_dirs(vec![
+            self.inner.config.home.clone(),
+            self.settings()
+                .worktrees_dir
+                .unwrap_or_else(|| self.inner.config.home.join("worktrees")),
+        ]);
+        host
+    }
+
+    /// The machine's load now (the latest reading while under 5 s old), read off the caller's
+    /// thread.
+    pub async fn host_load(&self) -> std::sync::Arc<crate::host_resources::Reading> {
+        let host = self.host_resources().clone();
+        match tokio::task::spawn_blocking(move || host.current()).await {
+            Ok(reading) => reading,
+            Err(e) => {
+                tracing::warn!(error = %e, "host resources task failed");
+                std::sync::Arc::new(crate::host_resources::Reading::unknown())
+            }
+        }
     }
 
     /// The process monitor, for the latest reading, its history and readings on request.

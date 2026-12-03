@@ -5,6 +5,7 @@ pub mod checkpoints;
 pub mod doctor;
 pub mod favicon;
 pub mod github;
+pub mod host_resources;
 pub mod keybindings;
 pub mod milestones;
 pub mod models;

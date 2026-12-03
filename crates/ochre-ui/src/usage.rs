@@ -57,6 +57,7 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             "git" => crate::git_actions::details_rows(state, kit),
             "usage" => limits_block(state, thread, kit),
             "context" => thread.context.as_ref().map(|c| context_row(c, kit)),
+            "machineLoad" => crate::machine_load::block(state, kit),
             _ => None,
         }
     };

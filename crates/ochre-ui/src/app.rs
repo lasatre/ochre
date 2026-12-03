@@ -465,6 +465,8 @@ pub(crate) struct AppState {
     pub(crate) usage_page: crate::usage_page::UsagePage,
     /// Maintenance's Diagnostics sub-page.
     pub(crate) diagnostics: Box<crate::diagnostics_ui::DiagnosticsPage>,
+    /// The thread details card's Machine load block.
+    pub(crate) machine_load: Box<crate::machine_load::MachineLoad>,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
     /// Diagrams showing their code (`scope#index`), and the one expanded.
     pub(crate) diagram_code: std::collections::HashSet<String>,
@@ -690,6 +692,7 @@ impl AppState {
             auth_code_edit: TextEdit::default(),
             usage_page: Default::default(),
             diagnostics: Default::default(),
+            machine_load: Default::default(),
             composer_limits: None,
             diagram_code: Default::default(),
             system_dark: Default::default(),
@@ -774,6 +777,7 @@ impl AppState {
             self.sync_review_annotations() | self.sync_file_gaps() | self.welcome_latch();
         changed |= self.welcome_terminal_tick(clock, tx);
         changed |= self.process_monitor_tick(clock, tx);
+        changed |= self.machine_load_tick(tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }

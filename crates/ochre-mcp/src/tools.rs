@@ -530,7 +530,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "environment_read",
-            "Read this Ochre's version, platform and preferences. Providers and models: provider_status and provider_models.",
+            "Read this Ochre's identity, preferences and current machine load. To pick the least loaded machine, read each linked environment and compare `machine`. Providers and models: provider_status and provider_models.",
             true,
             json!({}),
             &[],
@@ -2222,9 +2222,11 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     text.chars().count() > 4_000,
                 )
             };
+            let load = ochre.host_load().await;
             json!({
                 "server_version": env!("CARGO_PKG_VERSION"),
                 "platform": std::env::consts::OS,
+                "machine": ochre_engine::host_resources::machine_json(&load),
                 "preferences": {
                     "default_provider": settings.default_provider,
                     "new_worktrees_start_from_origin": settings.new_worktrees_start_from_origin,

@@ -10,23 +10,25 @@ use crate::app::AppState;
 use crate::icons;
 
 /// (item id, label, shown by default), in T3's menu order: the items Ochre's card has.
-pub(crate) const ITEMS: [(&str, &str, bool); 6] = [
+pub(crate) const ITEMS: [(&str, &str, bool); 7] = [
     ("environment", "Environment and worktree", true),
     ("scripts", "Project scripts", true),
     ("branch", "Branch and pull request", true),
     ("gitActions", "Git actions", true),
     ("usage", "Usage limits", false),
     ("context", "Context window", false),
+    ("machineLoad", "Machine load", false),
 ];
 
 /// The card's blocks in T3's default order, with their item and group.
-const BLOCKS: [(&str, &str, &str); 6] = [
+const BLOCKS: [(&str, &str, &str); 7] = [
     ("environment", "environment", "workspace"),
     ("scripts", "scripts", "workspace"),
     ("branch", "branch", "versionControl"),
     ("git", "gitActions", "versionControl"),
     ("usage", "usage", ""),
     ("context", "context", ""),
+    ("machineLoad", "machineLoad", ""),
 ];
 
 /// A block's height while dragging, to place it among the others.
@@ -299,7 +301,8 @@ mod tests {
                 "branch",
                 "git",
                 "usage",
-                "context"
+                "context",
+                "machineLoad"
             ]
         );
         a.thread_details_order = vec!["context".into(), "branch".into(), "bogus".into()];
@@ -309,6 +312,7 @@ mod tests {
                 "environment",
                 "scripts",
                 "context",
+                "machineLoad",
                 "branch",
                 "git",
                 "usage"

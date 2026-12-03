@@ -360,4 +360,35 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), defs.len());
     }
+
+    #[tokio::test]
+    async fn environment_read_carries_the_machine_block() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ochre = ochre_engine::Ochre::open(ochre_engine::Config {
+            home: home.path().to_path_buf(),
+            claude_binary: None,
+            opencode_binary: None,
+            gh_binary: None,
+            mcp_port: 0,
+        })
+        .await
+        .expect("open");
+        let out = super::tools::call(&ochre, "environment_read", &serde_json::json!({}))
+            .await
+            .unwrap_or_default();
+        let machine = &out["machine"];
+        for kind in ["memory", "cpu", "io", "disk"] {
+            assert!(
+                ["none", "elevated", "severe"]
+                    .contains(&machine["pressure"][kind].as_str().unwrap_or("")),
+                "{kind}"
+            );
+        }
+        assert!(machine["cpu_count"].as_u64().unwrap_or(0) > 0);
+        assert!(machine["memory_total_gb"].as_f64().unwrap_or(0.0) > 0.0);
+        assert!(machine["memory_available_gb"].is_number());
+        assert!(machine["cpu_used_percent"].is_number() || machine["cpu_used_percent"].is_null());
+        assert!(machine["disk_free_gb"].is_number());
+        assert!(out["preferences"].is_object());
+    }
 }
