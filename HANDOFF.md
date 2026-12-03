@@ -229,16 +229,48 @@ the warning toast uses the error toast style; the band is hidden when Claude Cod
 with a stored selection; the candidate list is not virtualized; no Codex / Pi source columns.
 Next is 4.6 (Diagnostics).
 
-**4.6 step 1 (trace file) is done.** Engine `trace.rs` (a `tracing` layer writing T3's
-`effect-span` NDJSON to `<home>/logs/server.trace.ndjson`, batched, rotated 10 MiB x 10; env
-`OCHRE_LOG_LEVEL`, `OCHRE_TRACE_MIN_LEVEL`, `OCHRE_TRACE_MAX_BYTES`, `OCHRE_TRACE_MAX_FILES`,
-`OCHRE_TRACE_FILE`, `OCHRE_TRACE_TIMING_ENABLED`, `OCHRE_TRACE_BATCH_WINDOW_MS`) installed by
-`ochre::init_tracing(owner)` for the UI and `serve` only. `trace_diagnostics.rs` is T3's reader
-(`Ochre::trace_diagnostics`, MCP `trace_diagnostics`) and `ochre trace summary`. The background
-owner's output goes to `<home>/logs/server-child.log`. Not ported: the Diagnostics page UI, the
-process diagnostics (child processes), streaming-subscription exclusion, OTLP export, URL
-credential redaction, T3's crash-safe rotation journal, sampling of routine spans, `localeCompare`
-ordering of equal-count span names (plain byte order here).
+**4.6 (diagnostics) is done.** Engine: `trace.rs` (a `tracing` layer writing T3's `effect-span`
+NDJSON to `<home>/logs/server.trace.ndjson`, batched, rotated 10 MiB x 10; env `OCHRE_LOG_LEVEL`,
+`OCHRE_TRACE_MIN_LEVEL`, `OCHRE_TRACE_MAX_BYTES`, `OCHRE_TRACE_MAX_FILES`, `OCHRE_TRACE_FILE`,
+`OCHRE_TRACE_TIMING_ENABLED`, `OCHRE_TRACE_BATCH_WINDOW_MS`, installed by `ochre::init_tracing` for
+the UI and `serve` only; the background owner's output goes to `<home>/logs/server-child.log`),
+`trace_diagnostics.rs` (T3's reader; `ochre trace summary`), `process_monitor.rs` (resource stats,
+timeline and live process tree), `host_resources.rs` and `host_pressure.rs` (machine load: CPU,
+memory, IO and disk levels with T3's hysteresis, and the pressure notice's state), `keep_awake.rs`,
+`doctor.rs` (`ochre doctor`) and `reclaim.rs` (Settings' reclaim request, run at the next start).
+UI: `diagnostics_ui.rs` (the Diagnostics page: trace failures, slow spans, logs),
+`process_monitor_ui.rs`, `machine_load.rs` (the card, and the environment details item),
+`pressure_notice.rs` (the sidebar warning) and `database_notice_ui.rs` (the reclaim notice in
+Settings, with the free-disk-space check before a request). Keep-awake is a Settings row. Ochre
+additions: MCP `trace_diagnostics`, `process_diagnostics`, `process_signal`; `environment_read`
+carries a `machine` block; CLI `ochre diagnostics processes|signal`; debug-only
+`OCHRE_DEBUG_PRESSURE`. Not ported:
+- Diagnostics page: the Host & collection section (Electron power, idle and thermal state, sidecar
+  health), Instrumented application I/O (T3's server counters), the duplicate legacy Live
+  Processes and Resource History sections, the Retry monitor action, the CPU speed limit stat and
+  the Desktop and Monitor overhead cards. Battery is sampled every 5 s (no safe battery API). The
+  inner table scrolls and has no horizontal min-width scroll (columns shrink instead).
+- Processes: Windows listing comes from the owner's job object (1024-pid cap; a process that
+  escapes the job is not shown; with no job only the owner), and Windows INT terminates, like T3.
+- Traces: no exclusion of closed subscriptions (Ochre has no RPC streams), no OTLP export or URL
+  credential redaction, no crash-safe rotation journal (rotation is skipped while a reader holds
+  the file on Windows), no sampling of routine spans, byte-order tie-break for equal-count span
+  names (T3 uses `localeCompare`).
+- Keep-awake: uses T3's PowerShell hold on Windows; the macOS, Linux and WSL spawns are untested
+  here and the Linux `tail` child may linger; the BackgroundActivitySettingsRow (profile selector)
+  is not ported; settings are UI-only (no MCP or CLI).
+- Doctor: no legacy pre-0.1.0 database handling, no pruning of superseded events (the event log
+  trims itself), no FTS rebuild, no pausing of background services; before/after sizes use page
+  count (T3 mixes measures); the interactive multi-select is untested in a real terminal.
+- Reclaim: the repair runs at the next start, not on exit (no supervisor); Ochre adds Cancel; no
+  copy-command row; the dismissal is stored in the data dir. The free-space check follows T3's
+  rule; where T3 hides a failed check behind "Could not prepare the repair. Try again.", Ochre
+  shows "Could not check free disk space.".
+- Machine load: no per-agent breakdown, heaviest agents or Force stop, and no per-thread pressure
+  indicator (no thread-to-process attribution or cgroups), no Linux cgroup limits, no macOS
+  memorystatus or `vm_stat` (memory pressure stays none on macOS), details are shown inline rather
+  than in a popover, and the wording is single-machine only.
+Next is 4.7 (Side chats, multi-model send, scratch threads, triage).
 
 **4.4 (keybindings) is done.** Engine `keybindings.rs` (T3's defaults, `parse_shortcut`,
 `parse_when` / `When::eval` / `print`, `merge` where a user rule replaces every default of its
