@@ -69,6 +69,11 @@ pub(crate) enum Incoming {
         description: Option<String>,
     },
     ProviderStatus(ochre_engine::ProviderStatus),
+    /// Welcome's setup shell opened and had its command typed, or failed to.
+    SetupTerminal {
+        id: String,
+        state: crate::welcome_terminal::Setup,
+    },
     Resync,
     ProjectCreated(Result<ProjectId, String>),
     ThreadLaunched {
@@ -739,6 +744,7 @@ impl AppState {
         }
         let mut changed =
             self.sync_review_annotations() | self.sync_file_gaps() | self.welcome_latch();
+        changed |= self.welcome_terminal_tick(clock, tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }
@@ -901,7 +907,15 @@ impl AppState {
                     terminal_id,
                 }) => {
                     changed = true;
-                    self.terminal_updated(&thread_id, &terminal_id, tx);
+                    if thread_id.as_str() == ochre_engine::SETUP_THREAD_ID {
+                        self.welcome_terminal_updated(&terminal_id);
+                    } else {
+                        self.terminal_updated(&thread_id, &terminal_id, tx);
+                    }
+                }
+                Incoming::SetupTerminal { id, state } => {
+                    changed = true;
+                    self.welcome_terminal_opened(&id, state);
                 }
                 Incoming::ProjectCreated(result) => {
                     changed = true;

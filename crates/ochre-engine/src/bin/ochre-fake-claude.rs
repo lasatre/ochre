@@ -7,6 +7,8 @@
 //!   `ask2` adds a second, multi-select question.
 //! - `fail`: ends the turn with an error result.
 //! - `hang`: waits until it receives an interrupt.
+//! - `--version` and `auth status --json` answer for provider checks (`OCHRE_FAKE_CLAUDE_AUTH=out`
+//!   reports signed out).
 //! - anything else: replies `echo: <prompt> [resume-at=<id or none>]`.
 
 use serde_json::{Value, json};
@@ -358,6 +360,24 @@ fn call_ochre(name: &str, arguments: Value) -> Result<Value, String> {
 }
 
 fn main() {
+    // `claude --version`, and `claude auth status --json`: signed in unless
+    // `OCHRE_FAKE_CLAUDE_AUTH=out` (set it in the provider's environment settings).
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("2.1.0 (Claude Code, fake)");
+        return;
+    }
+    if std::env::args().skip(1).take(2).eq(["auth", "status"]) {
+        let out = std::env::var("OCHRE_FAKE_CLAUDE_AUTH").is_ok_and(|v| v == "out");
+        if out {
+            println!("{}", json!({ "loggedIn": false, "authMethod": "none" }));
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            json!({ "loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty" })
+        );
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("acp") {
         acp();
         return;

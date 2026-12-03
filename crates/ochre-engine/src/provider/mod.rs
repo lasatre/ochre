@@ -330,6 +330,20 @@ pub fn acp_profile(
     })
 }
 
+/// T3's `ClaudeProvider` message for a Claude Code that is not signed in.
+pub const CLAUDE_SIGNED_OUT: &str =
+    "Claude Code is not authenticated. Run `claude auth login` and try again.";
+
+/// Whether `claude auth status --json` (its output lowercased) says signed out: `loggedIn` is
+/// false, or a failing run says so in words. An older CLI without the command, or any output
+/// that says nothing of the sort, is not read as signed out.
+fn claude_signed_out(stdout: &str, success: bool) -> bool {
+    if let Ok(status) = serde_json::from_str::<serde_json::Value>(stdout) {
+        return status["loggedin"] == false;
+    }
+    !success && stdout.contains("not logged in")
+}
+
 /// Whether an installed CLI is signed out, from its own status command (T3's driver `status.ts`
 /// probes); the message says how to sign in. `None` when signed in or when it cannot tell.
 pub async fn sign_in_check(
@@ -338,6 +352,7 @@ pub async fn sign_in_check(
     env: &[(String, String)],
 ) -> Option<String> {
     let args: &[&str] = match kind {
+        ProviderKind::ClaudeCode => &["auth", "status", "--json"],
         ProviderKind::Kiro => &["whoami", "--format", "json"],
         ProviderKind::Grok => &["models"],
         ProviderKind::Fx => &["status", "--json"],
@@ -357,6 +372,9 @@ pub async fn sign_in_check(
     let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
     let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
     match kind {
+        ProviderKind::ClaudeCode => {
+            claude_signed_out(&stdout, out.status.success()).then(|| CLAUDE_SIGNED_OUT.to_owned())
+        }
         // Signed out: exit 1 with `"account": null`.
         ProviderKind::Kiro => {
             let account_null = serde_json::from_str::<serde_json::Value>(&stdout)
@@ -417,4 +435,27 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod claude_sign_in_tests {
+    use super::claude_signed_out;
+
+    #[test]
+    fn claude_auth_status_json_says_who_is_signed_out() {
+        let out = r#"{"loggedIn": false, "authMethod": "none"}"#.to_lowercase();
+        assert!(claude_signed_out(&out, false));
+        assert!(claude_signed_out(&out, true));
+        let signed_in = r#"{"loggedIn": true, "authMethod": "claude.ai"}"#.to_lowercase();
+        assert!(!claude_signed_out(&signed_in, true));
+    }
+
+    #[test]
+    fn claude_auth_status_text_and_unknown_output() {
+        assert!(claude_signed_out("not logged in\n", false));
+        assert!(!claude_signed_out("not logged in\n", true));
+        // An older CLI without `auth status`, or an empty failure, cannot tell.
+        assert!(!claude_signed_out("", false));
+        assert!(!claude_signed_out("error: unknown command 'auth'", false));
+    }
 }

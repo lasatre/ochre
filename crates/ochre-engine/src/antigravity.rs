@@ -531,7 +531,7 @@ pub fn env_remove() -> Vec<String> {
     STRIPPED_ENV.iter().map(|s| (*s).to_owned()).collect()
 }
 
-fn user_home() -> Option<PathBuf> {
+pub(crate) fn user_home() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("USERPROFILE")
             .map(PathBuf::from)

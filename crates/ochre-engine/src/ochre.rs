@@ -2521,6 +2521,56 @@ impl Ochre {
         self.inner.terminals.get(thread_id, terminal_id)
     }
 
+    /// A shell for Welcome's install or sign-in command (T3's `onboarding-agent-setup`
+    /// terminals), in the user's home folder and tied to no thread. Output arrives as
+    /// [`Update::Terminal`] under [`SETUP_THREAD_ID`].
+    pub fn open_setup_terminal(
+        &self,
+        terminal_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Arc<ochre_terminal::Terminal>, OchreError> {
+        let updates = self.inner.updates.clone();
+        let (id, terminal) = (ThreadId::from(SETUP_THREAD_ID), terminal_id.to_owned());
+        let cwd = antigravity::user_home()
+            .filter(|p| p.is_dir())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        self.inner
+            .terminals
+            .open(
+                &ThreadId::from(SETUP_THREAD_ID),
+                terminal_id,
+                crate::terminals::NewShell {
+                    cwd,
+                    cols,
+                    rows,
+                    env: HashMap::new(),
+                    command: None,
+                },
+                Box::new(move || {
+                    let _ = updates.send(Update::Terminal {
+                        thread_id: id.clone(),
+                        terminal_id: terminal.clone(),
+                    });
+                }),
+            )
+            .map_err(|e| std::io::Error::other(e.to_string()).into())
+    }
+
+    pub fn setup_terminal(&self, terminal_id: &str) -> Option<Arc<ochre_terminal::Terminal>> {
+        self.inner
+            .terminals
+            .get(&ThreadId::from(SETUP_THREAD_ID), terminal_id)
+    }
+
+    /// Ends a Welcome setup shell and deletes its history.
+    pub fn close_setup_terminal(&self, terminal_id: &str) {
+        self.inner
+            .terminals
+            .close(&ThreadId::from(SETUP_THREAD_ID), terminal_id);
+    }
+
     /// Replaces a project's actions (T3's project scripts).
     pub async fn set_project_scripts(
         &self,
@@ -3361,6 +3411,10 @@ pub fn ready_plan(s: &State, t: &Thread) -> Option<String> {
             _ => None,
         })
 }
+
+/// The thread id Welcome's install and sign-in terminals live under (T3's
+/// `AGENT_ONBOARDING_THREAD_ID`); no such thread exists.
+pub const SETUP_THREAD_ID: &str = "onboarding-agent-setup";
 
 /// T3's continuation after a usage limit resets.
 pub const RESUME_PROMPT: &str = "Continue where you left off.";

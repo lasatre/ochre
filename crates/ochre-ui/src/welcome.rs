@@ -17,6 +17,8 @@ use crate::view::glyph;
 pub(crate) struct WelcomePage {
     /// The "Add more agents" fold; `None` until the user or the first finished check decides.
     pub(crate) more_open: Option<bool>,
+    /// The install or sign-in terminal under the Agents band.
+    pub(crate) terminal: Option<Box<crate::welcome_terminal::SetupTerminal>>,
 }
 
 /// T3's `FirstRunDecision`, from what Ochre has on disk when it starts.
@@ -80,6 +82,11 @@ pub(crate) fn agent_state(enabled: bool, report: Option<Report>) -> AgentState {
     }
 }
 
+/// The agents Welcome sets up in a terminal.
+fn installable(target: &Target) -> bool {
+    *target == Target::Builtin(ProviderKind::ClaudeCode)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Agent {
     pub(crate) target: Target,
@@ -92,7 +99,7 @@ pub(crate) struct Agent {
 impl Agent {
     /// T3 shows Install or Set up for Claude Code and Codex, so those need no "Not installed".
     fn installable(&self) -> bool {
-        self.target == Target::Builtin(ProviderKind::ClaudeCode)
+        installable(&self.target)
     }
 }
 
@@ -174,6 +181,8 @@ pub(crate) enum Action {
     SignIn,
     Details,
     SetUp,
+    /// Opens the install terminal (T3's `TerminalAction`).
+    Install,
 }
 
 impl Action {
@@ -183,20 +192,27 @@ impl Action {
             Action::SignIn => "Sign in",
             Action::Details => "Details",
             Action::SetUp => "Set up",
+            Action::Install => "Install",
         }
     }
 }
 
 /// The one action an agent offers, the same in the list and in the grid; ready and checking
 /// agents show a status instead.
-pub(crate) fn action(state: AgentState) -> Option<Action> {
-    match state {
+pub(crate) fn action(agent: &Agent) -> Option<Action> {
+    match agent.state {
         AgentState::Disabled => Some(Action::TurnOn),
         AgentState::SignIn => Some(Action::SignIn),
         AgentState::Attention => Some(Action::Details),
+        AgentState::Install if agent.installable() => Some(Action::Install),
         AgentState::Install => Some(Action::SetUp),
         AgentState::Ready | AgentState::Checking => None,
     }
+}
+
+/// T3's `needsInstallOrSignIn`: Install and Sign in open a terminal here instead of Settings.
+fn runs_in_terminal(agent: &Agent, action: Action) -> bool {
+    agent.installable() && matches!(action, Action::Install | Action::SignIn)
 }
 
 /// The primary button's label (T3's Start button). The import step passes real counts.
@@ -239,17 +255,28 @@ fn icon_slot(child: El) -> El {
     row().size(20.0, 20.0).center().child(child)
 }
 
-fn action_button(kit: &Kit, agent: &Agent, action: Action) -> El {
+fn action_button(state: &AppState, kit: &Kit, agent: &Agent, action: Action) -> El {
     let target = agent.target.clone();
-    Button::new(action.label())
+    let mut button = Button::new(action.label())
         .control_size(ControlSize::Small)
-        .variant(ButtonVariant::Outline)
-        .on_press(move |state: &mut AppState| state.welcome_act(&target, action))
+        .variant(ButtonVariant::Outline);
+    if runs_in_terminal(agent, action) {
+        button = button.icon(&icons::TERMINAL);
+        // One terminal per agent: its button waits until that one is closed.
+        if state.welcome_terminal_open_for(&agent.target) {
+            button = button.disabled(true);
+        }
+    }
+    let button = button.on_press_tx(move |state: &mut AppState, tx: &mut rune::Tx| {
+        state.welcome_act(&target, action, tx)
+    });
+    button
         .build(kit)
+        .label(format!("{}: {}", action.label(), agent.name))
         .key(format!("welcome-agent-action-{}", tag(&agent.target)))
 }
 
-fn agent_row(kit: &Kit, agent: &Agent, compact: bool) -> El {
+fn agent_row(state: &AppState, kit: &Kit, agent: &Agent, compact: bool) -> El {
     let icon = agent_icon(kit, &agent.target, if compact { 16.0 } else { 18.0 }, false);
     let name_style = if compact { kit.ty.ui } else { kit.ty.ui_medium };
     let mut body = col().grow(1.0).shrink().min_w(0.0).child(
@@ -280,8 +307,8 @@ fn agent_row(kit: &Kit, agent: &Agent, compact: bool) -> El {
         AgentState::Checking => {
             row().child(text("Checking…").font(kit.ty.small).color(kit.c.text_muted))
         }
-        state => match action(state) {
-            Some(a) => row().child(action_button(kit, agent, a)),
+        _ => match action(agent) {
+            Some(a) => row().child(action_button(state, kit, agent, a)),
             None => row(),
         },
     };
@@ -330,7 +357,7 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
     let mut rows: Vec<El> = groups
         .found
         .iter()
-        .map(|agent| agent_row(kit, agent, false))
+        .map(|agent| agent_row(state, kit, agent, false))
         .collect();
     if groups.checking && !found {
         rows.push(
@@ -386,7 +413,7 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
         let mut left = col().grow(1.0).w(0.0);
         let mut right = col().grow(1.0).w(0.0);
         for (i, agent) in groups.available.iter().enumerate() {
-            let cell = agent_row(kit, agent, true);
+            let cell = agent_row(state, kit, agent, true);
             if i % 2 == 0 {
                 left = left.child(cell);
             } else {
@@ -429,6 +456,9 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
                         .key("welcome-acp-browse"),
                 ),
         );
+    }
+    if let Some(terminal) = page.and_then(|p| p.terminal.as_deref()) {
+        rows.push(crate::welcome_terminal::panel(state, kit, terminal));
     }
     band(kit, "Agents", rows)
 }
@@ -586,6 +616,7 @@ impl AppState {
     pub(crate) fn open_welcome(&mut self) {
         self.close_settings();
         self.close_usage();
+        self.welcome_end_terminal();
         self.welcome = Some(Box::default());
         self.refresh_all_auth();
         self.check_providers(true);
@@ -602,6 +633,7 @@ impl AppState {
     /// Start and Start without an agent: remember that setup is done and go home.
     pub(crate) fn finish_welcome(&mut self) {
         self.complete_onboarding();
+        self.welcome_end_terminal();
         self.welcome = None;
     }
 
@@ -672,9 +704,11 @@ impl AppState {
         out
     }
 
-    pub(crate) fn welcome_act(&mut self, target: &Target, action: Action) {
+    pub(crate) fn welcome_act(&mut self, target: &Target, action: Action, tx: &mut rune::Tx) {
         match action {
             Action::TurnOn => self.turn_on_agent(target),
+            Action::Install => self.welcome_open_terminal(target, tx),
+            Action::SignIn if installable(target) => self.welcome_open_terminal(target, tx),
             Action::SignIn => {
                 self.start_sign_in(target);
                 self.open_providers_settings();
@@ -814,12 +848,36 @@ mod tests {
         assert_eq!(detail(&a, false).as_deref(), Some("Disabled"));
         a.state = AgentState::Ready;
         assert_eq!(detail(&a, false), None);
-        assert_eq!(action(AgentState::Disabled), Some(Action::TurnOn));
-        assert_eq!(action(AgentState::SignIn), Some(Action::SignIn));
-        assert_eq!(action(AgentState::Attention), Some(Action::Details));
-        assert_eq!(action(AgentState::Install), Some(Action::SetUp));
-        assert_eq!(action(AgentState::Ready), None);
-        assert_eq!(action(AgentState::Checking), None);
+        let act = |name: &str, state| action(&agent(name, state));
+        assert_eq!(act("Kiro", AgentState::Disabled), Some(Action::TurnOn));
+        assert_eq!(act("Kiro", AgentState::SignIn), Some(Action::SignIn));
+        assert_eq!(act("Kiro", AgentState::Attention), Some(Action::Details));
+        assert_eq!(act("Kiro", AgentState::Install), Some(Action::SetUp));
+        assert_eq!(act("Kiro", AgentState::Ready), None);
+        assert_eq!(act("Kiro", AgentState::Checking), None);
+        // Claude Code installs and signs in through a terminal.
+        let claude = |state| Agent {
+            target: Target::Builtin(ProviderKind::ClaudeCode),
+            ..agent("Claude Code", state)
+        };
+        assert_eq!(action(&claude(AgentState::Install)), Some(Action::Install));
+        assert_eq!(action(&claude(AgentState::SignIn)), Some(Action::SignIn));
+        assert!(runs_in_terminal(
+            &claude(AgentState::Install),
+            Action::Install
+        ));
+        assert!(runs_in_terminal(
+            &claude(AgentState::SignIn),
+            Action::SignIn
+        ));
+        assert!(!runs_in_terminal(
+            &claude(AgentState::Attention),
+            Action::Details
+        ));
+        assert!(!runs_in_terminal(
+            &agent("Kiro", AgentState::SignIn),
+            Action::SignIn
+        ));
     }
 
     #[test]

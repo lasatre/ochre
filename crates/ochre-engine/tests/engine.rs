@@ -3398,3 +3398,35 @@ fn live_claude_limits() {
         l.email.is_some()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_status_reports_a_signed_out_cli() {
+    let home = tempfile::tempdir().unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let status = ochre.provider_status(ProviderKind::ClaudeCode, true).await;
+    assert!(status.installed && !status.needs_sign_in, "{status:?}");
+    assert_eq!(status.message, None);
+
+    // The CLI's own environment says it is signed out.
+    let mut settings = ochre.settings();
+    let mut claude = settings.provider(ProviderKind::ClaudeCode);
+    claude
+        .env
+        .insert("OCHRE_FAKE_CLAUDE_AUTH".into(), "out".into());
+    settings.providers.insert(ProviderKind::ClaudeCode, claude);
+    ochre.update_settings(settings).unwrap();
+    let status = ochre.provider_status(ProviderKind::ClaudeCode, true).await;
+    assert!(status.installed && status.needs_sign_in, "{status:?}");
+    assert_eq!(
+        status.message.as_deref(),
+        Some("Claude Code is not authenticated. Run `claude auth login` and try again.")
+    );
+}

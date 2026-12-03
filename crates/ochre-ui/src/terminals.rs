@@ -386,6 +386,9 @@ impl AppState {
     }
 
     pub(crate) fn pane_terminal(&self, terminal_id: &str) -> Option<Arc<Terminal>> {
+        if crate::welcome_terminal::is_setup_pane(terminal_id) {
+            return self.ochre.setup_terminal(terminal_id);
+        }
         // A provider's login terminal belongs to no thread.
         if let Some(target) = crate::auth_ui::target_of_terminal(terminal_id) {
             return self.ochre.auth_terminal(&target);
