@@ -80,6 +80,9 @@ pub struct Settings {
     pub usage_access: BTreeMap<String, String>,
     /// The Usage page's metric, period and hidden providers (T3's local page preferences).
     pub usage_page: UsagePagePrefs,
+    /// When the first-run Welcome page was finished or skipped (T3's `onboardingCompletedAt`,
+    /// an ISO timestamp); `None` until then.
+    pub onboarding_completed_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -672,6 +675,7 @@ impl Default for Settings {
             usage_model_filter: None,
             usage_access: BTreeMap::new(),
             usage_page: UsagePagePrefs::default(),
+            onboarding_completed_at: None,
         }
     }
 }

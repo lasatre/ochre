@@ -21,6 +21,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::theme_editor::sync_preview(state);
     let look = theme::look(&state.settings.appearance, cx.system_dark());
     let kit = look.kit.clone();
+    // T3 shows no sidebar on Welcome (`showSidebar={!isWelcome}`); Settings opened from it does.
+    let welcome_shown = state.welcome.is_some() && !state.settings_open && !state.usage_page.open;
     let mut root = row()
         .key("app-root")
         .w_full()
@@ -35,7 +37,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 state.paste_terminal(source);
             }
         })
-        .children((!state.sidebar_hidden).then(|| {
+        .children((!state.sidebar_hidden && !welcome_shown).then(|| {
             crate::appearance_ui::panel_motion(
                 crate::sidebar::sidebar(state, &look),
                 state,
@@ -51,10 +53,12 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             &kit,
             &mut overlays,
         ))
+    } else if welcome_shown {
+        root.child(crate::welcome::page(state, &kit))
     } else {
         root.child(main_area(state, &kit))
     };
-    if !state.settings_open && !state.usage_page.open {
+    if !state.settings_open && !state.usage_page.open && !welcome_shown {
         if state.right_panel_open() {
             root = root.child(crate::appearance_ui::panel_motion(
                 crate::files::right_panel(state, &kit, &mut overlays),
@@ -321,6 +325,9 @@ pub(crate) fn project_chip(state: &AppState, kit: &Kit, project: &Project, size:
 }
 
 fn main_area(state: &AppState, kit: &Kit) -> El {
+    if state.projects.is_empty() && state.thread.is_none() && state.draft_project.is_none() {
+        return crate::welcome::no_projects_hero(kit);
+    }
     let project = state.thread.as_ref().and_then(|thread| {
         state
             .projects

@@ -46,6 +46,7 @@ mod tools_ui;
 mod usage;
 mod usage_page;
 mod view;
+mod welcome;
 mod work_log;
 
 use anyhow::anyhow;
@@ -76,7 +77,11 @@ pub fn run(ochre: Ochre, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
         ..AppSpec::new("Ochre", (1280.0, 800.0), overridden_init, view::view)
     };
     rune::App::new(spec)
-        .init(move || AppState::new(ochre, rt))
+        .init(move || {
+            let mut state = AppState::new(ochre, rt);
+            state.first_run_gate();
+            state
+        })
         .args(args)
         .try_run()
         .map_err(|error| anyhow!(error))

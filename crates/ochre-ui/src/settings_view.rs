@@ -68,6 +68,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(providers_section(state, kit))
             .child(advanced_providers_section(state, kit)),
         "Connections" => connect_section(state, kit),
+        "About" => about_section(kit),
         _ => import_section(state, kit),
     };
     let mut nav = col().w(180.0).gap(2.0).pt(20.0).px(10.0);
@@ -133,7 +134,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 15] = [
+pub(crate) const PAGES: [&str; 16] = [
     "General",
     "Threads",
     "Projects",
@@ -149,6 +150,7 @@ pub(crate) const PAGES: [&str; 15] = [
     "Connections",
     "Maintenance",
     "Import",
+    "About",
 ];
 
 fn error_banner(error: &str, kit: &Kit) -> El {
@@ -817,6 +819,36 @@ fn advanced_providers_section(state: &AppState, kit: &Kit) -> El {
                 },
             ),
         )],
+    )
+}
+
+/// T3's About page: the version and the way back to the Welcome page.
+fn about_section(kit: &Kit) -> El {
+    section(
+        kit,
+        "About",
+        "",
+        vec![
+            settings_row(
+                kit,
+                "Version",
+                Some("Current version of the application."),
+                text(env!("CARGO_PKG_VERSION"))
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_muted),
+            ),
+            settings_row(
+                kit,
+                "Welcome page",
+                Some("See your agents and import projects."),
+                Button::new("Open")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|state: &mut AppState| state.open_welcome())
+                    .build(kit)
+                    .key("settings-welcome-open"),
+            ),
+        ],
     )
 }
 

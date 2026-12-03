@@ -357,6 +357,8 @@ pub(crate) struct AppState {
     /// The settings sub-page shown (index into `settings_view::PAGES`).
     pub(crate) settings_page: usize,
     pub(crate) provider_status: BTreeMap<ProviderKind, ochre_engine::ProviderStatus>,
+    /// The first-run Welcome page, while it is open.
+    pub(crate) welcome: Option<Box<crate::welcome::WelcomePage>>,
     pub(crate) settings: Settings,
     pub(crate) settings_edits: SettingsEdits,
     pub(crate) settings_error: Option<String>,
@@ -582,6 +584,7 @@ impl AppState {
             settings_open: false,
             settings_page: 0,
             provider_status: BTreeMap::new(),
+            welcome: None,
             settings_edits: SettingsEdits {
                 model: seeded_edit(settings.default_model.as_deref()),
                 worktrees: seeded_edit(
@@ -734,7 +737,8 @@ impl AppState {
         } else if let Some((_, at)) = self.font_edit_at {
             tx.wake_at(at + 0.4);
         }
-        let mut changed = self.sync_review_annotations() | self.sync_file_gaps();
+        let mut changed =
+            self.sync_review_annotations() | self.sync_file_gaps() | self.welcome_latch();
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }
