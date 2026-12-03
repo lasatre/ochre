@@ -356,6 +356,11 @@ impl Tracker {
 /// The volume holding `path`: the disk with the longest mount point above it, where the path or
 /// its nearest existing parent lives.
 fn volume_of(disks: &Disks, path: &Path) -> Option<(u64, u64)> {
+    mount_of(disks, path).map(|(_, free, total)| (free, total))
+}
+
+/// The mount point, free bytes and total bytes of the volume holding `path`.
+fn mount_of(disks: &Disks, path: &Path) -> Option<(PathBuf, u64, u64)> {
     let mut at = path;
     let real = loop {
         if let Ok(real) = at.canonicalize() {
@@ -374,7 +379,20 @@ fn volume_of(disks: &Disks, path: &Path) -> Option<(u64, u64)> {
         .iter()
         .filter(|d| real.starts_with(normal(d.mount_point())))
         .max_by_key(|d| d.mount_point().as_os_str().len())
-        .map(|d| (d.available_space(), d.total_space()))
+        .map(|d| {
+            (
+                d.mount_point().to_path_buf(),
+                d.available_space(),
+                d.total_space(),
+            )
+        })
+}
+
+/// The volume holding `path` (its nearest existing parent): an identifier shared by every
+/// path on it, and its free bytes. None when the volume cannot be found.
+pub fn volume_free_space(path: &Path) -> Option<(PathBuf, u64)> {
+    let disks = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage());
+    mount_of(&disks, path).map(|(mount, free, _)| (mount, free))
 }
 
 /// The volume under the most pressure decides, so a severe small volume is not hidden by a
