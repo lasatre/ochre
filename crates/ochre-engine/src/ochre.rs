@@ -400,6 +400,7 @@ struct Inner {
     usage: Mutex<usage_service::UsageState>,
     usage_scan: tokio::sync::Mutex<()>,
     usage_limits: Mutex<usage_service::LimitsState>,
+    triage: Arc<crate::triage::TriageService>,
     /// The user's themes, read on first use.
     themes: Mutex<Option<Arc<Vec<crate::themes::Theme>>>>,
     keybindings: Mutex<keybinding_service::Cache>,
@@ -498,6 +499,7 @@ impl Ochre {
                 usage: Default::default(),
                 usage_scan: tokio::sync::Mutex::new(()),
                 usage_limits: Default::default(),
+                triage: Arc::new(crate::triage::TriageService::from_env(&config_home)),
                 themes: Mutex::new(None),
                 keybindings: Default::default(),
                 runtime: tokio::runtime::Handle::current(),
@@ -555,6 +557,19 @@ impl Ochre {
     /// `<home>/logs`: the trace file and the background owner's output (T3's `logsDir`).
     pub fn logs_dir(&self) -> PathBuf {
         crate::trace::logs_dir(&self.inner.config.home)
+    }
+
+    /// T3's "Triage an issue" from inside the app: writes a session folder (machine facts and the
+    /// playbook), starts the source clone in the background, and returns the composer text that
+    /// sends an agent to the playbook. A repository that cannot be reached does not block it.
+    pub async fn prepare_triage(
+        &self,
+        client: crate::triage::TriageClient,
+    ) -> Result<crate::triage::TriagePrompt, crate::triage::TriageError> {
+        let service = self.inner.triage.clone();
+        tokio::task::spawn_blocking(move || service.prepare(&client))
+            .await
+            .unwrap_or_else(|e| Err(crate::triage::TriageError::Write(std::io::Error::other(e))))
     }
 
     /// T3's trace diagnostics: counts, failures, slow spans and warnings from the local trace

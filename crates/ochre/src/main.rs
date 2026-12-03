@@ -55,6 +55,19 @@ enum Cmd {
     /// What Ochre is running: its process tree with CPU, memory and I/O, and ending a process.
     #[command(subcommand)]
     Diagnostics(DiagnosticsCmd),
+    /// Investigate an Ochre problem on this machine with Claude Code, OpenCode or Antigravity,
+    /// and help file a good issue. Starts no owner.
+    Triage {
+        /// Agent CLI to use. Default: ask when several are installed.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(ochre_engine::triage::AGENT_IDS))]
+        agent: Option<String>,
+        /// Model passed through to the agent CLI. Default: the agent's default.
+        #[arg(long)]
+        model: Option<String>,
+        /// The data directory to inspect, instead of OCHRE_HOME or the default.
+        #[arg(long)]
+        home: Option<std::path::PathBuf>,
+    },
     /// Print the MCP endpoint URL and bearer token, starting the owner if needed.
     Endpoint,
     /// Import projects and threads from T3 Code (reads a copy of its database).
@@ -624,6 +637,7 @@ fn main() -> ExitCode {
             .map(|_| ExitCode::SUCCESS),
         Some(Cmd::Trace(TraceCmd::Summary { since, limit })) => trace_summary(since, limit),
         Some(Cmd::Doctor { fix, dry_run, home }) => doctor(fix, dry_run, home),
+        Some(Cmd::Triage { agent, model, home }) => triage(agent, model, home),
         Some(cmd) => rt.block_on(cli_command(cmd)),
     };
     result.unwrap_or_else(|e| {
@@ -662,6 +676,44 @@ fn doctor(fix: bool, dry_run: bool, home: Option<std::path::PathBuf>) -> anyhow:
         Some(picked.into_iter().map(|i| repairs[i].id).collect())
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes a triage session and runs an agent CLI on it. Reads files only: no owner is started.
+fn triage(
+    agent: Option<String>,
+    model: Option<String>,
+    home: Option<std::path::PathBuf>,
+) -> anyhow::Result<ExitCode> {
+    use std::io::IsTerminal;
+    use std::process::Stdio;
+    let options = ochre_engine::triage::CliOptions {
+        home: home.unwrap_or_else(ochre_engine::paths::home),
+        agent,
+        model,
+        cli_version: env!("CARGO_PKG_VERSION").to_owned(),
+        launched_as: "ochre triage".to_owned(),
+    };
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let code = ochre_engine::triage::run_cli(
+        &options,
+        &ochre_engine::triage::installed_agents(),
+        tty,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout(),
+        &mut |launch| {
+            // A `.cmd` shim on Windows runs through the shell, which std handles for a full path.
+            std::process::Command::new(&launch.program)
+                .args(&launch.args)
+                .current_dir(&launch.cwd)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .map(|status| status.code().unwrap_or(1))
+        },
+        &|name| std::env::var(name).ok(),
+    )?;
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 
 /// Reads the trace files directly: no owner is needed or started.
@@ -1297,7 +1349,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
-        Cmd::Serve { .. } | Cmd::Mcp | Cmd::Ui { .. } | Cmd::Trace(_) | Cmd::Doctor { .. } => {
+        Cmd::Serve { .. } | Cmd::Mcp | Cmd::Ui { .. } | Cmd::Trace(_) | Cmd::Doctor { .. } | Cmd::Triage { .. } => {
             unreachable!("handled in main")
         }
     };
