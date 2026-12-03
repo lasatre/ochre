@@ -202,10 +202,11 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_launch",
-            "Start a coding-agent thread in a project, optionally with a first prompt. Returns thread_id.",
+            "Start a coding-agent thread in a project (or with `scratch`, in a new Scratch folder), optionally with a first prompt. Returns thread_id.",
             false,
             json!({
                 "project_id": { "type": "string" },
+                "scratch": { "type": "boolean", "description": "No project: a new Scratch folder. Not with project_id or worktree." },
                 "prompt": { "type": "string" },
                 "title": { "type": "string" },
                 "provider": { "type": "string", "enum": ["claude-code", "open-code", "kiro", "grok", "fx", "acp"], "description": "Defaults to the user's default provider" },
@@ -219,7 +220,7 @@ pub fn definitions() -> Vec<Value> {
                 "branch": { "type": "string", "description": "With worktree: branch name (default: a temporary ochre/<hex>)" },
                 "permission_mode": { "type": "string", "enum": ["supervised", "accept-edits", "full-access", "plan"], "description": "Defaults to the user's default; prefer supervised" },
             }),
-            &["project_id"],
+            &[],
         ),
         tool(
             "thread_send",
@@ -1613,10 +1614,31 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         "thread_launch" => {
             // Missing choices fall back to the user's defaults from Settings, as the project
             // overrides them.
-            let defaults = match args["project_id"].as_str() {
-                Some(p) => ochre.settings_for(&ProjectId::from(p)),
-                None => ochre.settings(),
+            let scratch = args["scratch"].as_bool().unwrap_or(false);
+            let given = |key: &str| !args[key].is_null() && args[key].as_bool() != Some(false);
+            if scratch
+                && [
+                    "project_id",
+                    "worktree",
+                    "worktree_path",
+                    "base_ref",
+                    "branch",
+                    "start_from_origin",
+                ]
+                .iter()
+                .any(|key| given(key))
+            {
+                return Err(ToolError(
+                    "scratch:true picks its own project and folder; omit project_id and worktree."
+                        .into(),
+                ));
+            }
+            let project_id: ProjectId = if scratch {
+                ochre.ensure_scratch_project().await?
+            } else {
+                str_arg(args, "project_id")?.into()
             };
+            let defaults = ochre.settings_for(&project_id);
             let provider: ProviderKind = match args.get("provider").filter(|v| !v.is_null()) {
                 Some(v) => serde_json::from_value(v.clone())
                     .map_err(|e| ToolError(format!("`provider`: {e}")))?,
@@ -1635,7 +1657,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             });
             let launch = LaunchThread {
                 provider_instance: args["provider_instance"].as_str().map(str::to_owned),
-                project_id: str_arg(args, "project_id")?.into(),
+                project_id,
                 title: args["title"].as_str().unwrap_or("").into(),
                 provider,
                 model,
@@ -2099,6 +2121,11 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "project_delete" => {
             let project_id: ProjectId = str_arg(args, "project_id")?.into();
+            if ochre.is_scratch_project_off_thread(&project_id).await {
+                return Err(ToolError(
+                    "\"No project\" is the built-in scratch project and cannot be deleted through MCP. The user can remove it in Settings.".into(),
+                ));
+            }
             let (project, threads) = ochre
                 .read(|s| {
                     s.projects.get(&project_id).cloned().map(|p| {

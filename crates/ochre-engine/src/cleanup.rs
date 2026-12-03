@@ -68,6 +68,19 @@ pub(crate) struct DeletedThread {
     pub worktree: WorktreeRef,
 }
 
+/// Whether `path` is a folder directly inside the scratch root `root` (a real path).
+pub(crate) fn in_scratch_root(root: &Option<String>, path: &str) -> bool {
+    let Some(root) = root else {
+        return false;
+    };
+    let real = std::fs::canonicalize(path)
+        .map(|p| super::strip_verbatim(&p))
+        .unwrap_or_else(|_| path.to_owned());
+    Path::new(&real)
+        .parent()
+        .is_some_and(|parent| path_key(&parent.to_string_lossy()) == path_key(root))
+}
+
 /// One worktree and what the sweep needs to know about the threads using it.
 struct Candidate {
     path: String,
@@ -79,6 +92,8 @@ struct Candidate {
     activity: Millis,
     project: Option<Project>,
     thread_ids: Vec<ThreadId>,
+    /// A No project thread's own folder, directly in the scratch root.
+    scratch: bool,
 }
 
 fn sentence(text: &str) -> String {
@@ -199,6 +214,7 @@ impl Ochre {
     }
 
     fn candidates(&self, deleted: Vec<DeletedThread>) -> Vec<Candidate> {
+        let scratch_root = self.real_scratch_root();
         self.read(|s| {
             let facts = |t: &Thread| {
                 let turns: Vec<_> = s.turns_of(&t.id).collect();
@@ -237,6 +253,8 @@ impl Ochre {
                     activity,
                     project: s.projects.get(&d.thread.project_id).cloned(),
                     thread_ids: group.iter().map(|t| t.id.clone()).collect(),
+                    scratch: d.worktree.branch.is_empty()
+                        && in_scratch_root(&scratch_root, &d.worktree.path),
                 });
             }
             let mut keys: Vec<_> = groups.keys().cloned().collect();
@@ -251,16 +269,18 @@ impl Ochre {
                 let Some(w) = thread.worktree.clone() else {
                     continue;
                 };
+                let (path, branch) = (w.path, w.branch);
                 out.push(Candidate {
-                    path: w.path,
+                    path: path.clone(),
                     thread: thread.clone(),
-                    branch: w.branch,
+                    branch: branch.clone(),
                     members: group.len(),
                     deleted: false,
                     idle: group.iter().all(|t| facts(t).0),
                     activity: group.iter().map(|t| facts(t).1).max().unwrap_or(0),
                     project: s.projects.get(&thread.project_id).cloned(),
                     thread_ids: group.iter().map(|t| t.id.clone()).collect(),
+                    scratch: branch.is_empty() && in_scratch_root(&scratch_root, &path),
                 });
             }
             out
@@ -319,7 +339,7 @@ impl Ochre {
         if !c.idle {
             return keep("thread is running or has pending work");
         }
-        if c.branch.is_empty() {
+        if c.branch.is_empty() && !c.scratch {
             return keep("thread has no branch");
         }
         if self.has_terminal(&c.thread_ids) {
@@ -362,6 +382,19 @@ impl Ochre {
         } else {
             "no rules apply".into()
         };
+        if c.scratch {
+            // The merge and unchanged rules read Git, which a scratch folder does not have.
+            if !eligible {
+                return keep(
+                    if rules.after_days.is_some() || rules.settled_after_days.is_some() {
+                        &not_due
+                    } else {
+                        "no rules apply"
+                    },
+                );
+            }
+            return self.remove_scratch_folder(c, rules, &removal, &entry);
+        }
         // Only the Git rules can make a worktree that is not yet due eligible.
         if !eligible && !unchanged_applies && !rules.on_merge {
             return keep(&not_due);
@@ -492,6 +525,102 @@ impl Ochre {
         }
     }
 
+    /// The scratch folder as the file system really has it (links followed), whether or not
+    /// threads without a project are available here; `None` before the first one is made.
+    pub(crate) fn real_scratch_root(&self) -> Option<String> {
+        let root = crate::scratch::scratch_folder_root(&self.inner.config.home);
+        std::fs::canonicalize(root)
+            .ok()
+            .map(|p| super::strip_verbatim(&p))
+    }
+
+    /// Why a No project folder must stay whatever the retention says: nothing can bring its
+    /// files back (T3's `scratchKeepReason`).
+    fn scratch_keep_reason(
+        &self,
+        path: &Path,
+        thread_ids: &[ThreadId],
+        rules: &WorktreeCleanup,
+    ) -> Option<String> {
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Some("folder is a symbolic link".into());
+        }
+        // Every file here is untracked, and only "tracked-changes" lets cleanup delete those.
+        if rules.keep_when != KeepWhen::TrackedChanges {
+            let mut names: Vec<String> = std::fs::read_dir(path)
+                .ok()?
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n != "node_modules")
+                .collect();
+            names.sort();
+            if let Some(file) = names.first() {
+                return Some(format!("has local files ({file})"));
+            }
+        }
+        // Each run of a scheduled task works on what its earlier runs left in the folder.
+        if self.any_scheduled_task_runs_in(thread_ids) {
+            return Some("thread has a scheduled task".into());
+        }
+        None
+    }
+
+    /// What can stop a scratch folder's removal right now.
+    fn scratch_blocked(
+        &self,
+        c: &Candidate,
+        path: &Path,
+        rules: &WorktreeCleanup,
+    ) -> Option<String> {
+        self.scratch_keep_reason(path, &c.thread_ids, rules)
+            .or_else(|| {
+                self.contains_project(path)
+                    .then(|| "contains a project checkout".to_owned())
+            })
+            .or_else(|| {
+                self.has_terminal(&c.thread_ids)
+                    .then(|| "open terminal".to_owned())
+            })
+            .or_else(|| {
+                (!c.deleted && !self.still_idle(&c.thread_ids))
+                    .then(|| "thread is running or has pending work".to_owned())
+            })
+    }
+
+    /// T3's scratch removal: the folder goes with all it holds. The thread keeps the path; the
+    /// next turn makes the folder again, empty.
+    fn remove_scratch_folder(
+        &self,
+        c: &Candidate,
+        rules: &WorktreeCleanup,
+        removal: &str,
+        entry: &dyn Fn(CleanupOutcome, &str, Option<u64>) -> CleanupEntry,
+    ) -> Option<CleanupEntry> {
+        let path = Path::new(&c.path);
+        let keep = |reason: &str| Some(entry(CleanupOutcome::Kept, reason, None));
+        if let Some(reason) = self.scratch_blocked(c, path, rules) {
+            return keep(&reason);
+        }
+        let bytes = git::folder_size(path);
+        // The walk takes time, so the cheap checks run again right before removal.
+        if let Some(reason) = self.scratch_blocked(c, path, rules) {
+            return keep(&reason);
+        }
+        if &self.settings().cleanup_for(c.thread.project_id.as_str()) != rules {
+            return keep("settings changed since check");
+        }
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => {
+                tracing::info!(thread = %c.thread.id, "storage cleanup removed scratch folder");
+                Some(entry(CleanupOutcome::Removed, removal, Some(bytes)))
+            }
+            Err(e) => Some(entry(CleanupOutcome::Failed, &e.to_string(), None)),
+        }
+    }
+
     fn still_idle(&self, ids: &[ThreadId]) -> bool {
         self.read(|s| {
             ids.iter().all(|id| {
@@ -538,58 +667,61 @@ impl Ochre {
             self.read(|s| s.projects.values().map(|p| p.root.clone()).collect());
         let mut out = vec![];
         let mut reported = HashSet::new();
+        let is_dir = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| t.is_dir());
+        // <worktrees>/<repository>/<folder>, and No project's folders directly in the scratch root.
+        let mut folders: Vec<(std::fs::DirEntry, bool)> = vec![];
         for dir in self.managed_worktree_dirs() {
             let Ok(repos) = std::fs::read_dir(&dir) else {
                 continue;
             };
-            for repo in repos
-                .flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            {
-                let Ok(folders) = std::fs::read_dir(repo.path()) else {
-                    continue;
-                };
-                for folder in folders
-                    .flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                {
-                    let path = folder.path();
-                    let text = path.to_string_lossy().into_owned();
-                    let key = path_key(&text);
-                    if referenced.contains(&key)
-                        || referenced.iter().any(|r| r.starts_with(&format!("{key}/")))
-                        || !reported.insert(key.clone())
-                        || roots
-                            .iter()
-                            .any(|r| path_key(r) == key || is_inside(Path::new(r), &path))
-                    {
-                        continue;
-                    }
-                    let modified = folder
-                        .metadata()
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_millis() as Millis);
-                    if modified.is_some_and(|m| m > now - ORPHAN_GRACE_MS) {
-                        continue;
-                    }
-                    let linked = path.join(".git").is_file();
-                    out.push(CleanupEntry {
-                        outcome: CleanupOutcome::Kept,
-                        reason: if linked {
-                            "No thread uses this worktree"
-                        } else {
-                            "No thread uses this folder, and it isn't a git worktree"
-                        }
-                        .into(),
-                        path: text,
-                        project_path: None,
-                        thread_title: None,
-                        bytes: measure.then(|| git::folder_size(&path)),
-                    });
+            for repo in repos.flatten().filter(is_dir) {
+                if let Ok(inner) = std::fs::read_dir(repo.path()) {
+                    folders.extend(inner.flatten().filter(is_dir).map(|f| (f, false)));
                 }
             }
+        }
+        let scratch = crate::scratch::scratch_folder_root(&self.inner.config.home);
+        if let Ok(inner) = std::fs::read_dir(&scratch) {
+            folders.extend(inner.flatten().filter(is_dir).map(|f| (f, true)));
+        }
+        for (folder, scratch) in folders {
+            let path = folder.path();
+            let text = path.to_string_lossy().into_owned();
+            let key = path_key(&text);
+            if referenced.contains(&key)
+                || referenced.iter().any(|r| r.starts_with(&format!("{key}/")))
+                || !reported.insert(key.clone())
+                || roots
+                    .iter()
+                    .any(|r| path_key(r) == key || is_inside(Path::new(r), &path))
+            {
+                continue;
+            }
+            let modified = folder
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as Millis);
+            if modified.is_some_and(|m| m > now - ORPHAN_GRACE_MS) {
+                continue;
+            }
+            let linked = path.join(".git").is_file();
+            out.push(CleanupEntry {
+                outcome: CleanupOutcome::Kept,
+                reason: if linked {
+                    "No thread uses this worktree"
+                } else if scratch {
+                    "No thread uses this folder"
+                } else {
+                    "No thread uses this folder, and it isn't a git worktree"
+                }
+                .into(),
+                path: text,
+                project_path: None,
+                thread_title: None,
+                bytes: measure.then(|| git::folder_size(&path)),
+            });
         }
         out
     }
@@ -639,6 +771,13 @@ impl Ochre {
             return Ok(());
         };
         let path = Path::new(&w.path);
+        // A No project thread whose folder cleanup removed gets it back, empty.
+        if w.branch.is_empty() {
+            if !path.exists() && in_scratch_root(&self.real_scratch_root(), &w.path) {
+                std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
         let leftover = path.exists() && git::is_leftover_folder(path);
         if (path.exists() && !leftover) || !self.is_managed_worktree(path) || w.branch.is_empty() {
             return Ok(());

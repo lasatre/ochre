@@ -3450,3 +3450,266 @@ async fn a_requested_reclaim_runs_when_the_next_ochre_opens() {
     assert!(!storage.requested);
     assert_eq!(storage.failure, None);
 }
+
+async fn bare_ochre(home: &Path) -> Ochre {
+    Ochre::open(Config {
+        home: home.to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        mcp_port: 0,
+    })
+    .await
+    .unwrap()
+}
+
+fn scratch_launch(project: &ProjectId, prompt: Option<&str>) -> LaunchThread {
+    LaunchThread {
+        project_id: project.clone(),
+        title: String::new(),
+        provider: ProviderKind::ClaudeCode,
+        provider_instance: None,
+        model: None,
+        model_options: Default::default(),
+        permission_mode: PermissionMode::Supervised,
+        prompt: prompt.map(Into::into),
+        delegated_from: None,
+    }
+}
+
+#[tokio::test]
+async fn scratch_is_off_when_the_home_is_inside_a_git_repository() {
+    let outer = tempfile::tempdir().unwrap();
+    git(outer.path(), &["init", "-q"]);
+    let home = outer.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let ochre = bare_ochre(&home).await;
+    assert!(ochre.scratch_root().is_none());
+    let error = ochre.ensure_scratch_project().await.unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.starts_with("Threads without a project are off because the Ochre home "),
+        "{text}"
+    );
+    assert!(text.contains("is inside the Git repository"), "{text}");
+    assert!(
+        text.ends_with("point OCHRE_HOME at a folder outside it. Then restart Ochre."),
+        "{text}"
+    );
+    assert!(ochre.list_projects().is_empty());
+    assert!(!home.join("scratch").exists());
+
+    // Moving the repository out of the way makes the next ask succeed: failures are not cached.
+    std::fs::rename(outer.path().join(".git"), outer.path().join("moved-git")).unwrap();
+    assert!(ochre.scratch_root().is_some());
+    assert!(ochre.ensure_scratch_project().await.is_ok());
+}
+
+#[tokio::test]
+async fn ensure_scratch_project_is_idempotent_and_sets_the_icon_once() {
+    let home = tempfile::tempdir().unwrap();
+    let ochre = bare_ochre(home.path()).await;
+    let root = ochre.scratch_root().expect("outside any repository");
+    assert!(root.ends_with("scratch"));
+    let id = ochre.ensure_scratch_project().await.unwrap();
+    let project = ochre
+        .list_projects()
+        .into_iter()
+        .find(|p| p.id == id)
+        .unwrap();
+    assert_eq!(project.name, "No project");
+    assert_eq!(
+        project.icon,
+        Some(ProjectIcon::Lucide {
+            name: "message-square-dashed".into(),
+            color: "gray".into()
+        })
+    );
+    assert!(root.is_dir());
+    assert!(ochre.is_scratch_project(&id));
+
+    // The user picks their own icon; asking again changes nothing.
+    ochre
+        .update_project(
+            &id,
+            ProjectPatch {
+                icon: Some(Some(ProjectIcon::Emoji { emoji: "x".into() })),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ochre.ensure_scratch_project().await.unwrap(), id);
+    assert_eq!(ochre.list_projects().len(), 1);
+    let again = ochre.list_projects().remove(0);
+    assert_eq!(again.icon, Some(ProjectIcon::Emoji { emoji: "x".into() }));
+    assert_eq!(ochre.scratch_project().unwrap().id, id);
+
+    let other = tempfile::tempdir().unwrap();
+    let plain = ochre
+        .create_project("plain", other.path().to_str().unwrap())
+        .await
+        .unwrap();
+    assert!(!ochre.is_scratch_project(&plain));
+}
+
+#[tokio::test]
+async fn a_scratch_thread_gets_its_own_folder_and_a_worktree_request_becomes_a_root_launch() {
+    let home = tempfile::tempdir().unwrap();
+    let ochre = bare_ochre(home.path()).await;
+    let project = ochre.ensure_scratch_project().await.unwrap();
+    let root = ochre.scratch_root().unwrap();
+
+    let (a, _) = ochre
+        .launch_thread_in(
+            scratch_launch(&project, Some("Fix the Login timeout")),
+            Some(ochre_engine::NewWorktree::default()),
+        )
+        .await
+        .unwrap();
+    let wa = ochre
+        .read_thread(&a)
+        .unwrap()
+        .summary
+        .thread
+        .worktree
+        .unwrap();
+    assert_eq!(wa.branch, "");
+    assert_eq!(wa.base_ref, "");
+    let folder = PathBuf::from(&wa.path);
+    assert_eq!(folder.parent().unwrap(), root);
+    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.contains("-fix-the-login-timeout-"), "{name}");
+    assert!(folder.is_dir());
+    ochre.wait(&a, WAIT).await.unwrap();
+    assert!(
+        !folder.join(".git").exists(),
+        "scratch folders are not repositories"
+    );
+    assert!(
+        ochre
+            .diff(&a, None, false)
+            .await
+            .map(|d| d.is_empty())
+            .unwrap_or(true),
+        "no checkpoints, no diff"
+    );
+
+    // A second thread gets another folder; the facade shortcut finds the same project.
+    let (b, _) = ochre
+        .launch_scratch_thread(scratch_launch(&ProjectId::new(), None))
+        .await
+        .unwrap();
+    let t = ochre.read_thread(&b).unwrap().summary.thread;
+    assert_eq!(t.project_id, project);
+    assert_ne!(t.worktree.unwrap().path, wa.path);
+    assert_eq!(ochre.list_projects().len(), 1);
+}
+
+#[tokio::test]
+async fn cleanup_removes_an_empty_deleted_scratch_folder_and_keeps_one_with_files() {
+    use ochre_engine::cleanup::CleanupOutcome;
+    let home = tempfile::tempdir().unwrap();
+    let ochre = bare_ochre(home.path()).await;
+    let project = ochre.ensure_scratch_project().await.unwrap();
+    let mut rx = ochre.subscribe();
+    let mut settings = ochre.settings();
+    settings.worktree_cleanup.on_delete = true;
+    ochre.update_settings(settings).unwrap();
+    async fn next(
+        ochre: &Ochre,
+        rx: &mut tokio::sync::broadcast::Receiver<ochre_engine::Update>,
+    ) -> ochre_engine::cleanup::CleanupReport {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Ok(ochre_engine::Update::Cleanup)) => return ochre.cleanup_report().unwrap(),
+                Ok(_) => {}
+                Err(_) => panic!("no cleanup report"),
+            }
+        }
+    }
+    let folder_of = |thread: &ThreadId| {
+        ochre
+            .read_thread(thread)
+            .unwrap()
+            .summary
+            .thread
+            .worktree
+            .unwrap()
+            .path
+    };
+    // The settings change starts a sweep; wait it out.
+    next(&ochre, &mut rx).await;
+
+    let (full, _) = ochre
+        .launch_thread(scratch_launch(&project, None))
+        .await
+        .unwrap();
+    let full_path = folder_of(&full);
+    std::fs::write(Path::new(&full_path).join("notes.txt"), "mine\n").unwrap();
+    ochre.delete_thread(&full).await.unwrap();
+    let report = next(&ochre, &mut rx).await;
+    let entry = report.entries.iter().find(|x| x.path == full_path).unwrap();
+    assert_eq!(entry.outcome, CleanupOutcome::Kept);
+    assert_eq!(entry.reason, "Has local files (notes.txt)");
+    assert!(Path::new(&full_path).is_dir());
+
+    let (empty, _) = ochre
+        .launch_thread(scratch_launch(&project, None))
+        .await
+        .unwrap();
+    let empty_path = folder_of(&empty);
+    ochre.delete_thread(&empty).await.unwrap();
+    let report = next(&ochre, &mut rx).await;
+    let entry = report
+        .entries
+        .iter()
+        .find(|x| x.path == empty_path)
+        .unwrap();
+    assert_eq!(
+        (entry.outcome, entry.reason.as_str()),
+        (CleanupOutcome::Removed, "Thread was deleted")
+    );
+    assert!(!Path::new(&empty_path).exists());
+}
+
+#[tokio::test]
+async fn cleanup_reports_a_scratch_folder_no_thread_uses_and_leaves_a_live_threads_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let ochre = bare_ochre(home.path()).await;
+    let project = ochre.ensure_scratch_project().await.unwrap();
+    let (live, _) = ochre
+        .launch_thread(scratch_launch(&project, None))
+        .await
+        .unwrap();
+    let live_path = ochre
+        .read_thread(&live)
+        .unwrap()
+        .summary
+        .thread
+        .worktree
+        .unwrap()
+        .path;
+    let orphan = ochre.scratch_root().unwrap().join("orphan");
+    std::fs::create_dir_all(&orphan).unwrap();
+    // Folders are reported only once they are an hour old.
+    let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+    // A folder opens only with backup semantics on Windows.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0200_0000);
+    options.open(&orphan).unwrap().set_modified(old).unwrap();
+    let report = ochre.run_cleanup().await;
+    let orphan_entry = report
+        .entries
+        .iter()
+        .find(|x| Path::new(&x.path) == orphan)
+        .unwrap();
+    assert_eq!(orphan_entry.reason, "No thread uses this folder");
+    let live_entry = report.entries.iter().find(|x| x.path == live_path).unwrap();
+    assert_eq!(live_entry.reason, "No rules apply");
+    assert!(orphan.is_dir(), "orphans are reported, never removed");
+    assert!(Path::new(&live_path).is_dir());
+}

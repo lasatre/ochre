@@ -154,6 +154,16 @@ pub(crate) fn directory_identity(path: &Path) -> String {
     format!("path:{}", comparable(&path_string(&real_path(path))))
 }
 
+/// Folders Ochre itself makes, which are never offered as projects to import: its home, the
+/// worktrees folder and the folder of threads without a project.
+fn owned_folders(home: &Path, worktrees: PathBuf) -> Vec<PathBuf> {
+    vec![
+        home.to_path_buf(),
+        worktrees,
+        crate::scratch::scratch_folder_root(home),
+    ]
+}
+
 impl ScanEnv {
     fn is_scratch(&self, candidate: &str) -> bool {
         let roots = [
@@ -676,8 +686,8 @@ impl Ochre {
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)
             .unwrap_or_default();
-        let mut owned = vec![self.config().home.clone()];
-        owned.push(
+        let owned = owned_folders(
+            &self.config().home,
             self.settings()
                 .worktrees_dir
                 .unwrap_or_else(|| self.config().home.join("worktrees")),
@@ -959,6 +969,26 @@ pub(crate) mod tests {
         let scan = f.scan();
         let titles: Vec<_> = scan.candidates.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["scratch"], "only a folder inside tmp is a project");
+    }
+
+    #[test]
+    fn ochres_own_scratch_folders_are_not_projects() {
+        let mut f = fixture();
+        let data = f.root().join("data");
+        f.env.owned_dirs = owned_folders(&data, data.join("elsewhere"));
+        let own = f.root().join("data/scratch/2026-12-03-fix-it-abcd1234");
+        std::fs::create_dir_all(&own).unwrap();
+        let other = f.root().join("work/app");
+        std::fs::create_dir_all(&other).unwrap();
+        f.transcript("a", "s1", &own, 1.0, &[]);
+        f.transcript("b", "s2", &other, 1.0, &[]);
+        let titles: Vec<_> = f
+            .scan()
+            .candidates
+            .iter()
+            .map(|c| c.title.clone())
+            .collect();
+        assert_eq!(titles, ["app"]);
     }
 
     #[test]

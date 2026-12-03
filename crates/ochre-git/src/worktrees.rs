@@ -996,7 +996,7 @@ pub fn generated_branch_name(raw: &str) -> String {
 
 /// T3's `foldLatinDiacritics`: letters NFKD cannot split are mapped by hand, then combining
 /// marks are dropped ("tìm" -> "tim"); other scripts pass through.
-fn fold_latin_diacritics(text: &str) -> String {
+pub fn fold_latin_diacritics(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     let mut mapped = String::with_capacity(text.len());
     for c in text.chars() {

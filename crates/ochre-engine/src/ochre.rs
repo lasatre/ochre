@@ -38,6 +38,8 @@ pub(crate) mod remote_key;
 pub mod scheduled_tasks;
 #[path = "scheduled_webhooks.rs"]
 pub mod scheduled_webhooks;
+#[path = "scratch.rs"]
+pub mod scratch;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "secret_requests.rs"]
@@ -61,6 +63,9 @@ pub enum OchreError {
     Store(#[from] StoreError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// Threads without a project are off or could not be set up; the message is T3's.
+    #[error(transparent)]
+    Scratch(scratch::ScratchError),
 }
 
 #[derive(Clone, Debug)]
@@ -408,6 +413,8 @@ struct Inner {
     stop_on_settle: Mutex<HashMap<ThreadId, std::collections::HashSet<String>>>,
     /// Settle actions run one at a time (T3's settle script semaphore).
     settle_slot: tokio::sync::Mutex<()>,
+    /// Threads without a project: the availability probe's answer.
+    scratch: scratch::State,
     /// The `provider.turn` trace span of each open turn, closed when the turn finishes.
     turn_spans: Mutex<HashMap<TurnId, tracing::Span>>,
     /// Woken when settings are saved, for tasks that follow a setting.
@@ -499,6 +506,7 @@ impl Ochre {
                 favicons: Default::default(),
                 stop_on_settle: Mutex::new(HashMap::new()),
                 settle_slot: tokio::sync::Mutex::new(()),
+                scratch: Default::default(),
                 turn_spans: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
                 process_monitor: crate::process_monitor::ProcessMonitor::new(std::process::id()),
@@ -1225,12 +1233,34 @@ impl Ochre {
             ))
             .into());
         }
-        let reused = worktree.as_ref().is_some_and(|w| w.path.is_some());
-        let worktree = match worktree {
-            None => None,
-            Some(w) => Some(self.create_worktree(&args.project_id, w).await?),
-        };
         let thread_id = ThreadId::new();
+        // No project: Scratch has no Git repository, so a new-worktree request becomes a launch
+        // in the thread's own folder, which is then used like an existing worktree.
+        let scratch = self.is_scratch_project_off_thread(&args.project_id).await;
+        let worktree = worktree.filter(|w| !(scratch && w.path.is_none()));
+        let scratch_folder = if scratch && worktree.is_none() {
+            let text = args.prompt.clone().unwrap_or_else(|| args.title.clone());
+            let (ochre, project, thread) =
+                (self.clone(), args.project_id.clone(), thread_id.clone());
+            tokio::task::spawn_blocking(move || {
+                ochre.scratch_folder_for_thread(&project, &thread, &text)
+            })
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))??
+        } else {
+            None
+        };
+        let reused =
+            worktree.as_ref().is_some_and(|w| w.path.is_some()) || scratch_folder.is_some();
+        let worktree = match (worktree, scratch_folder) {
+            (_, Some(folder)) => Some(WorktreeRef {
+                path: folder.to_string_lossy().into_owned(),
+                branch: String::new(),
+                base_ref: String::new(),
+            }),
+            (None, None) => None,
+            (Some(w), None) => Some(self.create_worktree(&args.project_id, w).await?),
+        };
         let auto_title = args.title.trim().is_empty();
         let title = if auto_title {
             args.prompt

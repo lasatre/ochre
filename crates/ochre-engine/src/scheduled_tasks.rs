@@ -257,6 +257,14 @@ impl Ochre {
     }
 
     /// The tasks, read once from disk.
+    /// Whether an enabled scheduled task posts in one of these threads.
+    pub(crate) fn any_scheduled_task_runs_in(&self, ids: &[ThreadId]) -> bool {
+        self.with_tasks(|list| {
+            list.iter()
+                .any(|t| t.enabled && t.thread_id.as_ref().is_some_and(|id| ids.contains(id)))
+        })
+    }
+
     fn with_tasks<T>(&self, f: impl FnOnce(&mut Vec<ScheduledTask>) -> T) -> T {
         let mut guard = self
             .inner

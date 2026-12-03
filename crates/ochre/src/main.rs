@@ -424,8 +424,11 @@ enum ThreadCmd {
         send_now: Option<String>,
     },
     Launch {
+        #[arg(long, required_unless_present = "scratch", conflicts_with = "scratch")]
+        project: Option<String>,
+        /// No project: a new folder of its own in the Scratch project (T3's "No project").
         #[arg(long)]
-        project: String,
+        scratch: bool,
         prompt: Option<String>,
         #[arg(long)]
         title: Option<String>,
@@ -441,7 +444,7 @@ enum ThreadCmd {
         #[arg(long)]
         permission_mode: Option<String>,
         /// Work in a new git worktree of the project.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "scratch")]
         worktree: bool,
         /// With --worktree: ref to branch from.
         #[arg(long)]
@@ -1008,6 +1011,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         }
         Cmd::Thread(ThreadCmd::Launch {
             project,
+            scratch,
             prompt,
             title,
             provider,
@@ -1024,7 +1028,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         }) => {
             let v = call(
                 "thread_launch",
-                json!({ "project_id": project, "prompt": prompt, "title": title, "provider": provider,
+                json!({ "project_id": project, "scratch": scratch.then_some(true), "prompt": prompt, "title": title, "provider": provider,
                         "provider_instance": instance, "model": model, "permission_mode": permission_mode,
                         "worktree": worktree, "base_ref": base, "branch": branch,
                         "start_from_origin": start_from_origin, "worktree_path": worktree_path }),

@@ -47,7 +47,7 @@ pub use capture::{Checkpoint, capture};
 pub use diff::{FileDiff, FileStatus, diff, diff_with};
 pub use error::{CheckpointError, WorktreeError};
 pub use projects::{clone_into, clone_repo, init_repo, repo_name_from_url};
-pub use refs::{delete_refs, head_commit, is_repo};
+pub use refs::{delete_refs, head_commit, is_repo, work_tree_root};
 pub use restore::restore;
 pub use review::{
     REVIEW_COMMIT_LIMIT, ReviewCommit, ReviewCommits, ReviewDiff, ReviewSource, review_commits,
@@ -59,9 +59,10 @@ pub use vcs::{
 pub use worktrees::{
     GitRef, SelectionTarget, Worktree, WorktreeInfo, build_temporary_branch_name, check_base,
     checked_out_branch, create_ref, create_worktree, default_base, fetch_worktree_base,
-    flatten_temporary_branch_name, generated_branch_name, is_linked_worktree_of,
-    is_temporary_branch, list_refs, list_worktrees, remove_worktree, rename_branch, same_folder,
-    sanitize_branch_fragment, sanitize_new_ref_name, selection_target, switch_ref,
+    flatten_temporary_branch_name, fold_latin_diacritics, generated_branch_name,
+    is_linked_worktree_of, is_temporary_branch, list_refs, list_worktrees, remove_worktree,
+    rename_branch, same_folder, sanitize_branch_fragment, sanitize_new_ref_name, selection_target,
+    switch_ref,
 };
 
 /// The hidden ref for one checkpoint: `refs/ochre/checkpoints/<thread>/<turn>`.

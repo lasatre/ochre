@@ -391,4 +391,74 @@ mod tests {
         assert!(machine["disk_free_gb"].is_number());
         assert!(out["preferences"].is_object());
     }
+
+    async fn throwaway() -> (tempfile::TempDir, ochre_engine::Ochre) {
+        let home = tempfile::tempdir().expect("temp dir");
+        let ochre = ochre_engine::Ochre::open(ochre_engine::Config {
+            home: home.path().to_path_buf(),
+            claude_binary: None,
+            opencode_binary: None,
+            gh_binary: None,
+            mcp_port: 0,
+        })
+        .await
+        .expect("open");
+        (home, ochre)
+    }
+
+    #[tokio::test]
+    async fn scratch_launch_picks_its_own_project_and_refuses_a_project() {
+        let (_home, ochre) = throwaway().await;
+        let refused = super::tools::call(
+            &ochre,
+            "thread_launch",
+            &serde_json::json!({ "scratch": true, "project_id": "p" }),
+        )
+        .await
+        .expect_err("conflict");
+        assert_eq!(
+            refused.0,
+            "scratch:true picks its own project and folder; omit project_id and worktree."
+        );
+        let refused = super::tools::call(
+            &ochre,
+            "thread_launch",
+            &serde_json::json!({ "scratch": true, "worktree": true }),
+        )
+        .await
+        .expect_err("conflict");
+        assert!(refused.0.starts_with("scratch:true picks its own project"));
+        // The CLI sends the unset options as false or null; they do not conflict.
+        let out = super::tools::call(
+            &ochre,
+            "thread_launch",
+            &serde_json::json!({ "scratch": true, "project_id": null, "worktree": false, "title": "t" }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("launch: {}", e.0));
+        let thread = ochre_core::ThreadId::from(out["thread_id"].as_str().expect("thread id"));
+        let view = ochre.read_thread(&thread).expect("thread");
+        let folder = view.summary.thread.worktree.expect("own folder").path;
+        let root = ochre.scratch_root().expect("available");
+        assert!(std::path::Path::new(&folder).starts_with(&root), "{folder}");
+        assert!(ochre.is_scratch_project(&view.summary.thread.project_id));
+    }
+
+    #[tokio::test]
+    async fn the_scratch_project_cannot_be_deleted_through_mcp() {
+        let (_home, ochre) = throwaway().await;
+        let id = ochre.ensure_scratch_project().await.expect("scratch");
+        let refused = super::tools::call(
+            &ochre,
+            "project_delete",
+            &serde_json::json!({ "project_id": id }),
+        )
+        .await
+        .expect_err("guarded");
+        assert_eq!(
+            refused.0,
+            "\"No project\" is the built-in scratch project and cannot be deleted through MCP. The user can remove it in Settings."
+        );
+        assert!(ochre.list_projects().iter().any(|p| p.id == id));
+    }
 }

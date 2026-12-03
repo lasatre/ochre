@@ -112,6 +112,36 @@ pub fn is_repo(path: &Path) -> bool {
     .unwrap_or(false)
 }
 
+/// The top of the work tree `dir` sits in; `None` when it is in no repository or git is not
+/// installed. Any other git failure is an error, so a caller does not mistake it for "no
+/// repository".
+pub fn work_tree_root(dir: &Path) -> Result<Option<std::path::PathBuf>, CheckpointError> {
+    if !dir.is_dir() {
+        return Err(CheckpointError::Io {
+            operation: format!("read {}", dir.display()),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        });
+    }
+    match git(
+        dir,
+        &crate::process::os_args(&["rev-parse", "--show-toplevel"]),
+        &[],
+        None,
+        true,
+    ) {
+        Ok(out) => {
+            let top = out.text();
+            Ok((out.code == 0 && !top.is_empty()).then(|| std::path::PathBuf::from(top)))
+        }
+        Err(CheckpointError::GitSpawn { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The commit `HEAD` names in `dir`, when it has one.
 pub fn head_commit(dir: &std::path::Path) -> Option<String> {
     let out = crate::process::git(

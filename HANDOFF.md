@@ -355,3 +355,16 @@ skills discovery, the `/logout` chat command, the free-space check, the compatib
 feed, and more than one Antigravity instance. `OCHRE_ACP_REGISTRY_URL` (or `Ochre::use_acp_registry`) points
 at a development registry whose `file://` downloads are allowed. Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
 the test agent (echoes model, effort, mode, auth and launch args).
+
+Scratch threads, engine step (roadmap 4.7 step 1; `ochre-engine/src/scratch.rs`): the "No project"
+project at `<OCHRE_HOME>/scratch`, one folder per thread (`<date>-<words>-<id8>`), refused when the
+home is inside a git work tree (so checkpoints never walk into a parent repo). Facade:
+`scratch_root`, `scratch_unavailable`, `ensure_scratch_project`, `is_scratch_project`,
+`scratch_project`, `scratch_folder_for_thread`, `launch_scratch_thread`; any `launch_thread_in` into
+the scratch project rewrites a new-worktree request to the thread's own folder (a worktree ref with
+no branch). MCP `thread_launch scratch`, CLI `thread launch --scratch`, `project_delete` guard,
+cleanup (age/settled/deleted rules, `Has local files` unless keep-when is tracked-changes, orphan
+report), import exclusion. Not ported: T3's workspace lease around removal, `ScratchThreadPromotion`
+(promoting a scratch thread to a real project), the "remove it in Settings" path (the UI step adds
+a delete for the project), and the settings-page wording. The UI step adds the keybinding, palette,
+header, sidebar group and hides git controls for `is_scratch_project`.
