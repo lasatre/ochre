@@ -5,6 +5,9 @@
 //! minimum width beside it; the column then shifts left so its edge clears the card by
 //! `CLEARANCE`. On a narrower canvas the card is a popover that opens over the chat on demand.
 
+use rune::{El, el, row};
+use rune_kit::Kit;
+
 use crate::app::AppState;
 
 pub(crate) const CARD_WIDTH: f32 = 280.0;
@@ -29,6 +32,38 @@ pub(crate) fn lane_inset_end(container_width: f32, max_width: f32) -> f32 {
     let center_left = (container_width - width) / 2.0;
     let left = LANE_PADDING.max(center_left.min(lane_right - width));
     (container_width - left * 2.0 - width).max(0.0)
+}
+
+/// The popover form of the card, over everything but the menus it opens; a press outside closes
+/// it.
+pub(crate) fn popover(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    if !state.details_popover || state.details_inline() || state.thread.is_none() {
+        return;
+    }
+    let Some(card) = state
+        .thread
+        .as_ref()
+        .and_then(|t| crate::usage::details_card(state, &t.summary.thread, kit))
+    else {
+        return;
+    };
+    overlays.push(
+        el().key("details-popover-dismiss")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .on_press(|state: &mut AppState| state.details_popover = false)
+            .a11y_hidden(),
+    );
+    let below_find = if state.find.is_some() { 44.0 } else { 0.0 };
+    overlays.push(
+        row()
+            .absolute(0.0, 56.0 + below_find)
+            .w_full()
+            .pr(CARD_GAP)
+            .child(el().grow(1.0))
+            .child(card),
+    );
 }
 
 impl AppState {

@@ -91,6 +91,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     terminal_view::close_dialog(state, &kit, &mut overlays);
     snooze_dialog(state, &kit, &mut overlays);
     crate::model_picker::overlay(state, &kit, &mut overlays);
+    crate::details_layout::popover(state, &kit, &mut overlays);
     crate::branches::overlay(state, &kit, &mut overlays);
     crate::actions::overlay(state, &kit, &mut overlays);
     crate::search::overlay(state, &kit, &mut overlays);
@@ -470,6 +471,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .child(header)
         .child(body);
     if state.details_shown()
+        && state.details_inline()
         && let Some(card) = state
             .thread
             .as_ref()

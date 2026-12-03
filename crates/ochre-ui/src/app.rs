@@ -3597,6 +3597,15 @@ impl AppState {
     }
 
     pub(crate) fn handle_global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        // T3's details popover closes on Escape unless a menu opened from it takes the key.
+        if matches!(event.key, RuneKey::Escape)
+            && self.details_popover
+            && self.branch_picker.is_none()
+            && !self.workspace_menu_open
+        {
+            self.details_popover = false;
+            return true;
+        }
         let typing = tx.focused().is_some_and(|key| {
             key.ends_with("composer")
                 || key.ends_with("input")
