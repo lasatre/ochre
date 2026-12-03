@@ -263,9 +263,7 @@ carries a `machine` block; CLI `ochre diagnostics processes|signal`; debug-only
   trims itself), no FTS rebuild, no pausing of background services; before/after sizes use page
   count (T3 mixes measures); the interactive multi-select is untested in a real terminal.
 - Reclaim: the repair runs at the next start, not on exit (no supervisor); Ochre adds Cancel; no
-  copy-command row; the dismissal is stored in the data dir. The free-space check follows T3's
-  rule; where T3 hides a failed check behind "Could not prepare the repair. Try again.", Ochre
-  shows "Could not check free disk space.".
+  copy-command row; the dismissal is stored in the data dir.
 - Machine load: no per-agent breakdown, heaviest agents or Force stop, and no per-thread pressure
   indicator (no thread-to-process attribution or cgroups), no Linux cgroup limits, no macOS
   memorystatus or `vm_stat` (memory pressure stays none on macOS), details are shown inline rather

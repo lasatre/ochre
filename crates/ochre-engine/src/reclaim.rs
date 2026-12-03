@@ -122,19 +122,32 @@ fn space_error(shortfall: (u64, u64)) -> String {
     )
 }
 
-fn check_free_space(home: &Path, status: &Status) -> Result<(), String> {
-    let unreadable = || "Could not check free disk space.".to_owned();
-    let (database_mount, database_free) =
-        host_resources::volume_free_space(home).ok_or_else(unreadable)?;
-    let (temp_mount, temp_free) =
-        host_resources::volume_free_space(&sqlite_temp_directory()).ok_or_else(unreadable)?;
-    let live = status
-        .database_bytes
-        .saturating_sub(status.reclaimable_bytes);
+const PREPARE_FAILED: &str = "Could not prepare the repair. Try again.";
+
+fn judge_free_space<M: PartialEq>(
+    live: u64,
+    database: Option<(M, u64)>,
+    temp: Option<(M, u64)>,
+) -> Result<(), String> {
+    let (Some((database_mount, database_free)), Some((temp_mount, temp_free))) = (database, temp)
+    else {
+        return Err(PREPARE_FAILED.to_owned());
+    };
     match space_shortfall(live, database_free, temp_free, database_mount == temp_mount) {
         Some(shortfall) => Err(space_error(shortfall)),
         None => Ok(()),
     }
+}
+
+fn check_free_space(home: &Path, status: &Status) -> Result<(), String> {
+    let live = status
+        .database_bytes
+        .saturating_sub(status.reclaimable_bytes);
+    judge_free_space(
+        live,
+        host_resources::volume_free_space(home),
+        host_resources::volume_free_space(&sqlite_temp_directory()),
+    )
 }
 
 /// Asks the next start to reclaim the space. A stale dialog can ask after a repair already ran.
@@ -145,8 +158,7 @@ pub fn request(home: &Path) -> Result<(), String> {
     }
     check_free_space(home, &status)?;
     let _ = std::fs::remove_file(failure_path(home));
-    std::fs::write(request_path(home), now_ms().to_string())
-        .map_err(|_| "Could not prepare the repair. Try again.".to_owned())
+    std::fs::write(request_path(home), now_ms().to_string()).map_err(|_| PREPARE_FAILED.to_owned())
 }
 
 pub fn cancel(home: &Path) {
@@ -290,6 +302,22 @@ mod tests {
             Some((copy, copy - 1))
         );
         assert_eq!(space_shortfall(live, copy, copy, false), None);
+    }
+
+    #[test]
+    fn an_unreadable_free_space_reads_as_could_not_prepare_the_repair() {
+        assert_eq!(
+            judge_free_space::<u8>(GIB, None, Some((1, 100 * GIB))),
+            Err("Could not prepare the repair. Try again.".to_owned())
+        );
+        assert_eq!(
+            judge_free_space::<u8>(GIB, Some((1, 100 * GIB)), None),
+            Err("Could not prepare the repair. Try again.".to_owned())
+        );
+        assert_eq!(
+            judge_free_space(GIB, Some((1, 100 * GIB)), Some((1, 100 * GIB))),
+            Ok(())
+        );
     }
 
     #[test]
