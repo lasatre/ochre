@@ -466,8 +466,8 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
 }
 
 /// T3's `NoProjectsHero`, the home page while there is no project and Welcome is closed.
-/// "Start without a project" waits for scratch threads (roadmap 4.7).
-pub(crate) fn no_projects_hero(kit: &Kit) -> El {
+pub(crate) fn no_projects_hero(state: &AppState, kit: &Kit) -> El {
+    let scratch = state.scratch.available;
     col()
         .key("no-projects-hero")
         .w_full()
@@ -491,23 +491,31 @@ pub(crate) fn no_projects_hero(kit: &Kit) -> El {
                         .color(kit.c.text_base),
                 )
                 .child(
-                    text("Add a project to start your first thread.")
-                        .font(kit.ty.ui)
-                        .color(kit.c.text_muted)
-                        .pt(4.0),
+                    text(if scratch {
+                        "Add a project, or start without one."
+                    } else {
+                        "Add a project to start your first thread."
+                    })
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_muted)
+                    .pt(4.0),
                 )
                 .child(
-                    row().mt(24.0).child(
-                        Button::new("Add project")
-                            .control_size(ControlSize::Small)
-                            .variant(ButtonVariant::Submit)
-                            .icon(&icons::PLUS)
-                            .on_press_tx(|state: &mut AppState, tx: &mut rune::Tx| {
-                                state.open_add_project(tx)
-                            })
-                            .build(kit)
-                            .key("no-projects-add"),
-                    ),
+                    row()
+                        .mt(24.0)
+                        .gap(8.0)
+                        .child(
+                            Button::new("Add project")
+                                .control_size(ControlSize::Small)
+                                .variant(ButtonVariant::Submit)
+                                .icon(&icons::PLUS)
+                                .on_press_tx(|state: &mut AppState, tx: &mut rune::Tx| {
+                                    state.open_add_project(tx)
+                                })
+                                .build(kit)
+                                .key("no-projects-add"),
+                        )
+                        .children(scratch.then(|| crate::scratch_ui::start_without_button(kit))),
                 ),
         )
 }

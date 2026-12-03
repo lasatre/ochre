@@ -327,7 +327,7 @@ pub(crate) fn project_chip(state: &AppState, kit: &Kit, project: &Project, size:
 
 fn main_area(state: &AppState, kit: &Kit) -> El {
     if state.projects.is_empty() && state.thread.is_none() && state.draft_project.is_none() {
-        return crate::welcome::no_projects_hero(kit);
+        return crate::welcome::no_projects_hero(state, kit);
     }
     let project = state.thread.as_ref().and_then(|thread| {
         state
@@ -365,10 +365,15 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         ));
     }
     if let Some(project) = header_project {
+        let name = if state.is_scratch(&project.id) {
+            crate::scratch_ui::NO_PROJECT.to_owned()
+        } else {
+            project.name.clone()
+        };
         header = header
             .child(project_chip(state, kit, project, 14.0))
             .child(
-                text(project.name.clone())
+                text(name)
                     .font(kit.ty.small)
                     .color(kit.c.text_muted)
                     .truncate(),
@@ -429,20 +434,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
     let body = if state.thread.is_some() {
         timeline(state, kit)
     } else if state.draft_project.is_some() {
-        col()
-            .w_full()
-            .grow(1.0)
-            .center()
-            .padding(28.0)
-            .gap(8.0)
-            .child(
-                text(match draft_project {
-                    Some(p) => format!("What should we build in {}?", p.name),
-                    None => "What should we build?".to_owned(),
-                })
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base),
-            )
+        crate::scratch_ui::draft_hero(state, kit, draft_project)
     } else {
         col()
             .w_full()
@@ -2973,6 +2965,12 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         (None, Some(p)) => menu.item(PopupItem::new("filter", format!("Filter by {}", p.name))),
         (None, None) => menu,
     };
+    if state.can_turn_into_project(&summary.thread) {
+        menu = menu.item(
+            PopupItem::new("turn-into-project", "Turn into project")
+                .enabled(summary.activity == ThreadActivity::Idle),
+        );
+    }
     if !summary.thread.archived {
         menu = menu.submenu(
             "Auto-settle behavior",

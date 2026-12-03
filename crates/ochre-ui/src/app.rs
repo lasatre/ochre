@@ -97,6 +97,13 @@ pub(crate) enum Incoming {
         state: crate::welcome_terminal::Setup,
     },
     Resync,
+    /// "No project" is ready for a draft, or why not.
+    ScratchStarted(Result<ProjectId, String>),
+    /// "Turn into project" finished (the thread's title).
+    ProjectTurned {
+        title: String,
+        result: Result<(), String>,
+    },
     ProjectCreated(Result<ProjectId, String>),
     ThreadLaunched {
         result: Result<ThreadId, String>,
@@ -444,6 +451,8 @@ pub(crate) struct AppState {
     pub(crate) icon_picker: Option<crate::projects::IconPicker>,
     pub(crate) favicon_picker: Option<crate::projects::FaviconPicker>,
     pub(crate) remove_project_confirm: Option<ProjectId>,
+    /// Threads without a project: whether this home allows them, and their project.
+    pub(crate) scratch: crate::scratch_ui::Scratch,
     pub(crate) server_editor: Option<crate::tools_ui::ServerEditor>,
     /// Settings → Providers: the Add provider dialog, and each added ACP agent's text fields.
     pub(crate) acp_add: Option<crate::acp_ui::AcpAdd>,
@@ -681,6 +690,7 @@ impl AppState {
             icon_picker: None,
             favicon_picker: None,
             remove_project_confirm: None,
+            scratch: Default::default(),
             server_editor: None,
             acp_add: None,
             acp_edits,
@@ -725,6 +735,7 @@ impl AppState {
             palette_error: None,
         };
         state.refresh_endpoint();
+        state.probe_scratch();
         if let Some(model) = state
             .thread
             .as_ref()
@@ -974,6 +985,16 @@ impl AppState {
                     changed = true;
                     self.welcome_terminal_opened(&id, state);
                 }
+                Incoming::ScratchStarted(result) => {
+                    changed = true;
+                    self.scratch_started(result);
+                    refresh = true;
+                }
+                Incoming::ProjectTurned { title, result } => {
+                    changed = true;
+                    self.project_turned(title, result);
+                    refresh = true;
+                }
                 Incoming::ProjectCreated(result) => {
                     changed = true;
                     match result {
@@ -1204,6 +1225,7 @@ impl AppState {
 
     pub(crate) fn refresh(&mut self) {
         self.projects = self.ochre.list_projects();
+        self.sync_scratch_id();
         self.threads = self.ochre.list_threads(None, false);
         self.archived = archived_threads(&self.ochre);
         self.thread = self
@@ -2312,7 +2334,10 @@ impl AppState {
             .flatten();
         let model = self.picker_model_value();
         let options = self.picker_options.clone();
-        let worktree = if self.draft_worktree {
+        let scratch = self.is_scratch(&project_id);
+        let worktree = if scratch {
+            None
+        } else if self.draft_worktree {
             Some(ochre_engine::NewWorktree {
                 base_ref: self.draft_base_ref(),
                 branch: None,
@@ -3516,6 +3541,10 @@ impl AppState {
                 self.close_palette(tx);
                 self.new_thread(project_id);
             }
+            Target::MoveDraft(project_id) => {
+                self.close_palette(tx);
+                self.move_draft_to_project(project_id);
+            }
         }
     }
 
@@ -3524,6 +3553,9 @@ impl AppState {
         use crate::palette::PaletteAction;
         match action {
             PaletteAction::NewThread => self.start_new_thread(tx),
+            PaletteAction::NewScratchThread => {
+                self.start_scratch_thread();
+            }
             PaletteAction::ToggleTerminal => self.toggle_terminal(tx),
             PaletteAction::ToggleDiff => self.toggle_diff_panel(tx),
             PaletteAction::SearchContents => {
@@ -3939,6 +3971,7 @@ impl AppState {
             Some("unarchive") => self.unarchive_thread(thread_id),
             Some("fork") => self.fork_thread(thread_id),
             Some("tools") => self.thread_tools = Some(thread_id),
+            Some("turn-into-project") => self.turn_into_project(thread_id),
             Some("retitle") => {
                 let ochre = self.ochre.clone();
                 self.spawn_unit(async move {

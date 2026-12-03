@@ -368,3 +368,19 @@ report), import exclusion. Not ported: T3's workspace lease around removal, `Scr
 (promoting a scratch thread to a real project), the "remove it in Settings" path (the UI step adds
 a delete for the project), and the settings-page wording. The UI step adds the keybinding, palette,
 header, sidebar group and hides git controls for `is_scratch_project`.
+
+Scratch threads, UI step (roadmap 4.7 step 2; `ochre-ui/src/scratch_ui.rs`): Ctrl+Alt+N
+(`chat.newWithoutProject`), the palette's "New thread without a project" and its "No project" row
+in "New thread in..." (T3's `newThreadNoProjectIndex`), the empty home's "Start without a project",
+the draft hero (muted "or start without a project" link; on a No project draft "What should we
+work on?" with a "No project" selector, which opens a "Search projects..." palette view and moves
+the draft with its prompt), header "No project", git controls hidden for No project (strip, details
+card, refs, status), the scratch project left out of `pickable` project lists (still in Settings →
+Projects, with T3's reset of its name and icon, and Remove). Availability is probed once at start
+(`AppState::probe_scratch`). "Turn into project": core `Command::AdoptThreadFolder`
+(`thread.project.adopt-folder`), facade `Ochre::create_project_from_thread` (T3's
+`ScratchThreadPromotion`, errors verbatim), thread menu item and toasts. No MCP tool or CLI: T3 has
+none (only the RPC `projects.createFromThread`). Not ported: the draft selector is a palette view
+rather than an inline combobox with pin buttons; no "Add a project to start" / "<selector> to start"
+headings (an Ochre draft always has a project); the sidebar is flat, so "No project" is a project
+chip on each row rather than a group header; docs/user pages (Ochre has none).

@@ -521,7 +521,7 @@ fn search_row(state: &AppState, look: &Look) -> El {
         ("all".to_owned(), "All projects".to_owned()),
     ];
     items.extend(
-        crate::projects::pickable(&state.projects)
+        crate::projects::pickable(state)
             .into_iter()
             .map(|p| (format!("p:{}", p.id), p.name.clone())),
     );

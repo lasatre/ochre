@@ -247,6 +247,13 @@ impl AppState {
             "composer.sendAlternate" => self.send_composer_as(true),
             "composer.sendBackground" | "composer.sendAndNewThread" => self.send_and_new_thread(tx),
             "chat.new" => self.start_new_thread(tx),
+            "chat.newWithoutProject" => {
+                if !self.scratch.available {
+                    return false;
+                }
+                self.close_palette(tx);
+                self.start_scratch_thread();
+            }
             "chat.newLocal" => {
                 self.start_new_thread(tx);
                 self.draft_worktree = false;

@@ -16,6 +16,8 @@ use crate::{folders, fuzzy, icons, theme};
 pub(crate) enum View {
     Sources,
     NewThreadIn,
+    /// The draft's project selector: T3's "Search projects..." list.
+    DraftProject,
     NewProject,
     GitUrl,
     /// T3's "Go to file" (`filePicker.toggle`).
@@ -29,6 +31,8 @@ pub(crate) enum View {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteAction {
     NewThread,
+    /// T3's "New thread without a project" (`chat.newWithoutProject`).
+    NewScratchThread,
     SearchContents,
     ToggleTerminal,
     ToggleDiff,
@@ -49,6 +53,8 @@ pub(crate) enum Target {
     Thread(ThreadId),
     /// A new thread in this project.
     Project(ProjectId),
+    /// The open draft moves to this project.
+    MoveDraft(ProjectId),
     Open(View),
     LocalFolder,
     Theme(String),
@@ -101,10 +107,6 @@ impl Row {
         self.keywords = keywords.into();
         self
     }
-    fn shortcut(mut self, keys: impl Into<String>) -> Self {
-        self.shortcut = Some(keys.into());
-        self
-    }
 
     /// The shortcut bound to `command` right now (T3's `shortcutCommand`).
     fn bound(mut self, state: &AppState, command: &str) -> Self {
@@ -126,8 +128,8 @@ fn current_project(state: &AppState) -> Option<&Project> {
 
 fn actions(state: &AppState) -> Vec<Row> {
     let mut list = Vec::new();
-    if let Some(project) = current_project(state)
-        .or_else(|| crate::projects::pickable(&state.projects).first().copied())
+    if let Some(project) =
+        current_project(state).or_else(|| crate::projects::pickable(state).first().copied())
     {
         list.push(
             row_of(
@@ -169,6 +171,17 @@ fn actions(state: &AppState) -> Vec<Row> {
                 Target::Open(View::NewThreadIn),
             )
             .keywords("new thread project pick choose select"),
+        );
+    }
+    if state.scratch.available {
+        list.push(
+            row_of(
+                "New thread without a project",
+                Glyph::Icon(crate::scratch_ui::dashed_message()),
+                Target::Action(PaletteAction::NewScratchThread),
+            )
+            .keywords("new thread no project without project none chat")
+            .bound(state, "chat.newWithoutProject"),
         );
     }
     list.push(
@@ -314,7 +327,7 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
 
 /// Projects for a new thread: the current one first, then by latest thread activity; the first
 /// nine get T3's Ctrl+1..9.
-pub(crate) fn project_rows(state: &AppState) -> Vec<Row> {
+pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
     let current = current_project(state).map(|p| p.id.clone());
     let last_active = |id: &ProjectId| {
         state
@@ -327,7 +340,7 @@ pub(crate) fn project_rows(state: &AppState) -> Vec<Row> {
     };
     // T3's pickers leave archived projects out and put pinned ones first, the current one
     // ahead of all.
-    let mut projects = crate::projects::pickable(&state.projects);
+    let mut projects = crate::projects::pickable_with_scratch(state);
     projects.sort_by_key(|p| {
         (
             current.as_ref() != Some(&p.id),
@@ -335,28 +348,111 @@ pub(crate) fn project_rows(state: &AppState) -> Vec<Row> {
             std::cmp::Reverse(last_active(&p.id)),
         )
     });
-    projects
+    let no_project_at = (offer_scratch && state.scratch.available).then(|| {
+        no_project_index(
+            &projects
+                .iter()
+                .map(|p| {
+                    (
+                        state.is_scratch(&p.id),
+                        p.pinned_at.is_some(),
+                        current.as_ref() == Some(&p.id),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+    });
+    projects.retain(|p| !state.is_scratch(&p.id));
+    let mut rows: Vec<Row> = projects
         .into_iter()
-        .enumerate()
-        .map(|(index, project)| {
+        .map(|project| {
             let detail = match (current.as_ref() == Some(&project.id), project.pinned_at) {
                 (true, _) => format!("Current · {}", project.root),
                 (false, Some(_)) => format!("Pinned · {}", project.root),
                 (false, None) => project.root.clone(),
             };
-            let mut row = row_of(
+            row_of(
                 project.name.clone(),
                 Glyph::Project(project.clone()),
                 Target::Project(project.id.clone()),
             )
             .detail(detail)
-            .keywords(project.root.clone());
-            if index < 9 {
-                row = row.shortcut(format!("Ctrl+{}", index + 1));
-            }
-            row
+            .keywords(project.root.clone())
         })
-        .collect()
+        .collect();
+    if let Some(at) = no_project_at {
+        rows.insert(
+            at.min(rows.len()),
+            row_of(
+                crate::scratch_ui::NO_PROJECT,
+                Glyph::Icon(crate::scratch_ui::dashed_message()),
+                Target::Action(PaletteAction::NewScratchThread),
+            )
+            .keywords("no project without project none")
+            .bound(state, "chat.newWithoutProject"),
+        );
+    }
+    // Ctrl+1..9 number the rows as shown; the No project row keeps its own shortcut.
+    for (index, row) in rows.iter_mut().enumerate().take(9) {
+        if matches!(row.target, Target::Project(_)) {
+            row.shortcut = Some(format!("Ctrl+{}", index + 1));
+        }
+    }
+    rows
+}
+
+/// T3's `newThreadNoProjectIndex`: where "No project" goes among the new-thread picker's
+/// projects, given each one as (is No project, pinned, current): at its own place when it is
+/// pinned or current, else after the pinned projects and the first unpinned one.
+pub(crate) fn no_project_index(entries: &[(bool, bool, bool)]) -> usize {
+    let projects = entries.iter().filter(|e| !e.0).count();
+    if let Some(at) = entries.iter().position(|e| e.0)
+        && (entries[at].1 || entries[at].2)
+    {
+        return entries[..at].iter().filter(|e| !e.0).count();
+    }
+    let pinned = entries.iter().filter(|e| !e.0 && e.1).count();
+    (pinned + 1).min(projects)
+}
+
+/// The draft's project selector: every project but "No project", then Add project.
+fn draft_project_rows(state: &AppState) -> Vec<Row> {
+    let last_active = |id: &ProjectId| {
+        state
+            .threads
+            .iter()
+            .filter(|s| &s.thread.project_id == id)
+            .map(|s| s.thread.updated_at)
+            .max()
+            .unwrap_or(0)
+    };
+    let mut projects = crate::projects::pickable(state);
+    projects.sort_by_key(|p| (p.pinned_at.is_none(), std::cmp::Reverse(last_active(&p.id))));
+    let mut rows: Vec<Row> = projects
+        .into_iter()
+        .map(|project| {
+            row_of(
+                project.name.clone(),
+                Glyph::Project(project.clone()),
+                Target::MoveDraft(project.id.clone()),
+            )
+            .detail(if state.draft_project.as_ref() == Some(&project.id) {
+                format!("Current \u{b7} {}", project.root)
+            } else {
+                project.root.clone()
+            })
+            .keywords(project.root.clone())
+        })
+        .collect();
+    rows.push(
+        row_of(
+            "Add project",
+            Glyph::Icon(&icons::FOLDER_PLUS),
+            Target::Open(View::Sources),
+        )
+        .keywords("add project folder clone repository new"),
+    );
+    rows
 }
 
 fn theme_rows() -> Vec<Row> {
@@ -475,7 +571,11 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
             push(&mut groups, "Actions", ranked(&query, actions(state)));
             push(&mut groups, "Suggestions", ranked(&query, theme_rows()));
             push(&mut groups, "Threads", ranked(&query, thread_rows(state)));
-            push(&mut groups, "Projects", ranked(&query, project_rows(state)));
+            push(
+                &mut groups,
+                "Projects",
+                ranked(&query, project_rows(state, false)),
+            );
         }
         Some(View::Themes) => {
             push(
@@ -494,11 +594,26 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
         Some(View::Sources) => {
             push(&mut groups, "Sources", ranked(&query, source_rows()));
             if !query.is_empty() {
-                push(&mut groups, "Projects", ranked(&query, project_rows(state)));
+                push(
+                    &mut groups,
+                    "Projects",
+                    ranked(&query, project_rows(state, false)),
+                );
             }
         }
         Some(View::NewThreadIn) => {
-            push(&mut groups, "Projects", ranked(&query, project_rows(state)));
+            push(
+                &mut groups,
+                "Projects",
+                ranked(&query, project_rows(state, true)),
+            );
+        }
+        Some(View::DraftProject) => {
+            push(
+                &mut groups,
+                "Projects",
+                ranked(&query, draft_project_rows(state)),
+            );
         }
         Some(View::NewProject) => {
             if !query.is_empty() {
@@ -570,6 +685,7 @@ fn placeholder(view: Option<&View>) -> &'static str {
         Some(View::NewProject) => "Name the new project",
         Some(View::GitUrl) => "https://github.com/owner/repo.git",
         Some(View::Files) => "Search files…",
+        Some(View::DraftProject) => "Search projects...",
         Some(_) => "Search...",
     }
 }
@@ -589,6 +705,7 @@ fn empty_message(state: &AppState, view: Option<&View>) -> &'static str {
         }
         Some(View::Files) if query.is_empty() => "No files found.",
         Some(View::Files) => "No matching files.",
+        Some(View::DraftProject) => "No matching projects.",
         Some(View::NewProject) => "Type a name for the new repository.",
         Some(View::GitUrl) => "Paste the URL of a Git repository.",
         _ => "No matching commands, projects, or threads.",
@@ -1068,7 +1185,7 @@ fn hint(kit: &Kit, keys: &str, label: &str) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{PaletteAction, Target, View, groups, rows};
+    use super::{PaletteAction, Target, View, groups, no_project_index, rows};
     use crate::app::AppState;
     use ochre_core::{PermissionMode, Project, ProjectId, ProviderKind, ThreadActivity, ThreadId};
     use ochre_engine::{Config, Ochre, ThreadSummary};
@@ -1151,6 +1268,8 @@ mod tests {
         ];
         state.selected = None;
         state.thread = None;
+        // The temp home is outside any repository; tests choose for themselves.
+        state.scratch.available = false;
         state
     }
 
@@ -1203,6 +1322,96 @@ mod tests {
         assert_eq!(list[0].title, "vaultweb", "latest activity first");
         assert_eq!(list[0].shortcut.as_deref(), Some("Ctrl+1"));
         assert_eq!(list[1].title, "t3coderust");
+    }
+
+    fn with_scratch(state: &mut AppState) {
+        state.projects.push(project("s", "No project"));
+        state.scratch.available = true;
+        state.scratch.id = Some(ProjectId::from("s"));
+    }
+
+    fn titles(state: &AppState) -> Vec<String> {
+        rows(state).into_iter().map(|r| r.title).collect()
+    }
+
+    #[test]
+    fn no_project_is_left_out_of_project_lists_and_has_its_own_row() {
+        let mut state = state_with_threads();
+        with_scratch(&mut state);
+        state.palette_view = vec![View::NewThreadIn];
+        let list = rows(&state);
+        let names: Vec<&str> = list.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(names, ["vaultweb", "No project", "t3coderust"]);
+        assert_eq!(list[0].shortcut.as_deref(), Some("Ctrl+1"));
+        assert_eq!(
+            list[1].target,
+            Target::Action(PaletteAction::NewScratchThread)
+        );
+        assert_eq!(list[2].shortcut.as_deref(), Some("Ctrl+3"));
+        assert_eq!(crate::projects::pickable(&state).len(), 2);
+        // The root offers the action; the draft's selector offers only real projects.
+        state.palette_view.clear();
+        assert!(titles(&state).contains(&"New thread without a project".to_owned()));
+        state.palette_view = vec![View::DraftProject];
+        assert_eq!(titles(&state), ["vaultweb", "t3coderust", "Add project"]);
+    }
+
+    #[test]
+    fn without_scratch_there_is_no_no_project_anywhere() {
+        let mut state = state_with_threads();
+        state.palette_view = vec![View::NewThreadIn];
+        assert!(!titles(&state).contains(&"No project".to_owned()));
+        state.palette_view.clear();
+        assert!(!titles(&state).contains(&"New thread without a project".to_owned()));
+    }
+
+    #[test]
+    fn no_project_sits_where_t3_puts_it() {
+        // (is No project, pinned, current): after the pinned projects and one more.
+        assert_eq!(
+            no_project_index(&[(false, true, false), (false, false, false)]),
+            2
+        );
+        assert_eq!(
+            no_project_index(&[
+                (false, true, false),
+                (false, false, false),
+                (false, false, false)
+            ]),
+            2
+        );
+        assert_eq!(
+            no_project_index(&[(false, false, false), (false, false, false)]),
+            1
+        );
+        assert_eq!(no_project_index(&[(false, false, false)]), 1);
+        assert_eq!(no_project_index(&[]), 0);
+        // Pinned or current, it keeps its own place.
+        assert_eq!(
+            no_project_index(&[
+                (false, false, false),
+                (true, true, false),
+                (false, false, false)
+            ]),
+            1
+        );
+        assert_eq!(
+            no_project_index(&[(true, false, true), (false, false, false)]),
+            0
+        );
+    }
+
+    #[test]
+    fn git_controls_are_off_for_a_no_project_draft() {
+        let mut state = state_with_threads();
+        with_scratch(&mut state);
+        state.draft_project = Some(ProjectId::from("p1"));
+        assert!(state.is_git_folder());
+        state.draft_project = Some(ProjectId::from("s"));
+        assert!(state.in_scratch());
+        assert!(!state.is_git_folder());
+        state.set_draft_worktree(true);
+        assert!(!state.draft_worktree);
     }
 
     #[test]

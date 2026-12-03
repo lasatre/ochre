@@ -560,6 +560,9 @@ impl AppState {
 
     fn git_folder(&self) -> Option<PathBuf> {
         self.thread.as_ref()?;
+        if self.in_scratch() {
+            return None;
+        }
         self.workspace_root()
     }
 
@@ -1105,6 +1108,9 @@ fn row_label(t: String, color: Color, kit: &Kit) -> El {
 /// and the Changes row; "Initialize Git" outside a repository.
 pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
     state.thread.as_ref()?;
+    if state.in_scratch() {
+        return None;
+    }
     let st = state.git.status.as_ref();
     let hover = kit.c.text_base.alpha(0.08);
     if st.is_some_and(|s| !s.is_repo) || !state.is_git_folder() {

@@ -89,7 +89,6 @@ T3 default keybindings that wait for a feature Ochre does not have yet (all othe
 | Keys | T3 command | Waits for |
 |---|---|---|
 | Ctrl+Shift+H | `composer.host` (pick the machine a thread runs on) | remote environments (Phase 6) |
-| Ctrl+Alt+N | `chat.newWithoutProject` | scratch threads (4.7) |
 | Ctrl+Shift+D outside the terminal | `composer.dictation` | dictation (not planned yet) |
 | Ctrl+Shift+J; Ctrl+R, Ctrl+L, Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+F in a preview | `preview.toggle`, `preview.refresh` / `focusUrl` / `zoomIn` / `zoomOut` / `resetZoom` / `find` | the in-app browser preview (Phase 6) |
 | Ctrl+Alt+E | `rightPanel.toggleMaximized` | a maximized right panel |

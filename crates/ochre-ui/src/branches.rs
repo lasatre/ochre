@@ -166,15 +166,17 @@ impl AppState {
         }
     }
 
-    /// Whether the open folder is a git repository (unknown while loading counts as yes).
+    /// Whether the open folder is a git repository (unknown while loading counts as yes). A No
+    /// project folder never is, even while its refs load.
     pub(crate) fn is_git_folder(&self) -> bool {
-        !matches!(
-            self.refs,
-            Some(Refs {
-                load: RefLoad::Failed,
-                ..
-            })
-        )
+        !self.in_scratch()
+            && !matches!(
+                self.refs,
+                Some(Refs {
+                    load: RefLoad::Failed,
+                    ..
+                })
+            )
     }
 
     /// The branch the trigger names (for "Copy branch name"); `None` before refs load.
@@ -258,7 +260,8 @@ impl AppState {
 
     /// Lists the refs of the open draft or thread when it changed, or always with `force`.
     pub(crate) fn sync_refs(&mut self, force: bool) {
-        let Some(scope) = self.ref_scope() else {
+        let scope = self.ref_scope().filter(|_| !self.in_scratch());
+        let Some(scope) = scope else {
             self.refs = None;
             return;
         };
@@ -457,7 +460,7 @@ impl AppState {
     }
 
     pub(crate) fn set_draft_worktree(&mut self, worktree: bool) {
-        self.draft_worktree = worktree;
+        self.draft_worktree = worktree && !self.in_scratch();
         self.workspace_menu_open = false;
         if worktree {
             self.draft_worktree_path = None;

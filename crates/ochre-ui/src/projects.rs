@@ -293,9 +293,18 @@ fn icon_summary(project: &Project) -> String {
 
 // ---- Project pickers ----
 
-/// Projects as T3's pickers list them: archived ones left out, pinned ones first.
-pub(crate) fn pickable(projects: &[Project]) -> Vec<&Project> {
-    let mut out: Vec<&Project> = projects
+/// Projects as T3's pickers list them: archived ones left out, pinned ones first, and "No
+/// project" never among them (it has its own row where a picker offers it).
+pub(crate) fn pickable(state: &AppState) -> Vec<&Project> {
+    let mut out = pickable_with_scratch(state);
+    out.retain(|p| !state.is_scratch(&p.id));
+    out
+}
+
+/// [`pickable`] with "No project" in its place, for the pickers that position its row.
+pub(crate) fn pickable_with_scratch(state: &AppState) -> Vec<&Project> {
+    let mut out: Vec<&Project> = state
+        .projects
         .iter()
         .filter(|p| p.archived_at.is_none())
         .collect();
@@ -1064,7 +1073,8 @@ pub(crate) fn projects_page(
             rows,
         );
     };
-    let name = TextInput::new(&state.project_name_edit)
+    let scratch = state.is_scratch(&project.id);
+    let name_input = TextInput::new(&state.project_name_edit)
         .label("Project name")
         .width(Some(256.0))
         .on_edit(|state: &mut AppState| &mut state.project_name_edit)
@@ -1072,7 +1082,41 @@ pub(crate) fn projects_page(
         .on_blur(|state: &mut AppState, _| state.save_project_name())
         .build(kit)
         .key("settings-project-name");
-    let automatic = project.icon.is_none() && project.favicon_path.is_none();
+    // T3 brings back the built-in name of "No project" with a reset beside the field.
+    let name = if scratch && project.name != crate::scratch_ui::NO_PROJECT {
+        row().gap(8.0).center_y().child(name_input).child(
+            el().key("settings-project-name-reset")
+                .role("button")
+                .label("Reset project name to default")
+                .help("Reset project name to default")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .center()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(|state: &mut AppState| {
+                    state
+                        .project_name_edit
+                        .replace_text(crate::scratch_ui::NO_PROJECT);
+                    state.patch_settings_project(
+                        ProjectPatch {
+                            name: Some(crate::scratch_ui::NO_PROJECT.to_owned()),
+                            ..Default::default()
+                        },
+                        "Failed to rename project",
+                    )
+                })
+                .child(glyph(&icons::UNDO, 14.0, kit.c.icon_faint)),
+        )
+    } else {
+        name_input
+    };
+    let automatic = if scratch {
+        project.favicon_path.is_none()
+            && project.icon.as_ref() == Some(&crate::scratch_ui::default_icon())
+    } else {
+        project.icon.is_none() && project.favicon_path.is_none()
+    };
     let mut icon_controls = row()
         .gap(8.0)
         .center_y()
@@ -1324,9 +1368,13 @@ impl AppState {
     }
 
     pub(crate) fn reset_project_icon(&mut self) {
+        let scratch = self
+            .settings_project
+            .as_ref()
+            .is_some_and(|id| self.is_scratch(id));
         self.patch_settings_project(
             ProjectPatch {
-                icon: Some(None),
+                icon: Some(scratch.then(crate::scratch_ui::default_icon)),
                 favicon_path: Some(None),
                 ..Default::default()
             },
