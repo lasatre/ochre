@@ -680,6 +680,15 @@ const fn col_w(title: &'static str, weight: f32, right: bool) -> Column {
     }
 }
 
+const fn fixed_w(title: &'static str, width: f32, right: bool) -> Column {
+    Column {
+        title,
+        weight: 0.0,
+        fixed: Some(width),
+        right,
+    }
+}
+
 fn cell(column: &Column, child: El) -> El {
     let cell = el().min_w(0.0).px(8.0).py(8.0).center_y();
     let cell = match column.fixed {
@@ -733,7 +742,7 @@ fn mono(kit: &Kit, value: String, color: Color) -> El {
 fn history_table(kit: &Kit, history: Option<&History>) -> El {
     let columns = [
         col_w("Process", 24.0, false),
-        col_w("Category", 11.0, false),
+        fixed_w("Category", 104.0, false),
         col_w("CPU Time", 10.0, true),
         col_w("Peak CPU", 10.0, true),
         col_w("Peak Mem", 11.0, true),
@@ -959,7 +968,7 @@ fn kill_cell(state: &AppState, kit: &Kit, p: &ProcessEntry) -> El {
 fn tree_table(state: &AppState, kit: &Kit, snapshot: Option<&ProcessSnapshot>) -> El {
     let columns = [
         col_w("Process", 20.0, false),
-        col_w("Category", 11.0, false),
+        fixed_w("Category", 104.0, false),
         col_w("CPU", 6.0, true),
         col_w("CPU Time", 8.0, true),
         col_w("Memory", 8.0, true),
