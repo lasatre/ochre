@@ -44,6 +44,9 @@ enum Cmd {
         #[arg(long)]
         path: Option<String>,
     },
+    /// Claude Code's saved sessions: find the folders you worked in, and bring their threads in.
+    #[command(subcommand)]
+    Sessions(SessionsCmd),
     #[command(subcommand)]
     Provider(ProviderCmd),
     #[command(subcommand)]
@@ -228,6 +231,16 @@ enum ProviderCmd {
         /// Check again instead of using the cached result.
         #[arg(long)]
         refresh: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCmd {
+    /// The folders you worked in with Claude Code, newest first.
+    Scan {
+        /// Print the JSON result instead of a list.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -567,6 +580,15 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::ImportT3 { path } => (call("import_t3", json!({ "path": path })).await?, None),
+        Cmd::Sessions(SessionsCmd::Scan { json }) => {
+            let scan = call("agent_sessions_scan", json!({})).await?;
+            if json {
+                (scan, None)
+            } else {
+                print_scan(&scan);
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
         Cmd::Provider(ProviderCmd::Status { refresh }) => (
             call("provider_status", json!({ "refresh": refresh })).await?,
             None,
@@ -1149,5 +1171,31 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             "waiting-on-request" => ExitCode::from(exit::WAITING_ON_REQUEST),
             _ => ExitCode::from(exit::TIMEOUT),
         });
+    }
+}
+
+/// `ochre sessions scan` without `--json`: one line per folder.
+fn print_scan(scan: &Value) {
+    let candidates = scan["candidates"].as_array().cloned().unwrap_or_default();
+    for c in &candidates {
+        let when = c["last_active_at"].as_str().unwrap_or("-");
+        let count = c["thread_count"].as_u64().unwrap_or(0);
+        let mark = if c["already_imported"].as_bool().unwrap_or(false) {
+            "  (project)"
+        } else {
+            ""
+        };
+        println!(
+            "{}  {count:>4} session{}  {}{mark}",
+            when.get(..10).unwrap_or(when),
+            if count == 1 { " " } else { "s" },
+            c["path"].as_str().unwrap_or_default()
+        );
+    }
+    if candidates.is_empty() {
+        println!("No Claude Code sessions found.");
+    }
+    if scan["truncated"].as_bool().unwrap_or(false) {
+        println!("(Stopped early: there are more sessions than a scan reads.)");
     }
 }

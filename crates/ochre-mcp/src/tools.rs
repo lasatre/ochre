@@ -410,6 +410,13 @@ pub fn definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "agent_sessions_scan",
+            "List the folders you worked in with Claude Code on this machine, from its saved sessions (the Welcome page's \"Find my projects\"): path, title, session count, last activity, git remote, and whether Ochre already has the folder as a project. Reads only the start of each transcript.",
+            true,
+            json!({}),
+            &[],
+        ),
+        tool(
             "provider_status",
             "Which agent CLIs are installed and enabled (passive `--version` check; cached unless refresh).",
             true,
@@ -1930,6 +1937,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let path = args["path"].as_str().map(std::path::PathBuf::from);
             serde_json::to_value(ochre.import_t3(path).await?)?
         }
+        "agent_sessions_scan" => serde_json::to_value(ochre.agent_sessions_scan().await?)?,
         "provider_status" => {
             let refresh = args["refresh"].as_bool().unwrap_or(false);
             let mut providers = vec![];

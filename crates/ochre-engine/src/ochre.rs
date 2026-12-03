@@ -14,6 +14,8 @@ pub mod acp_auth;
 pub mod acp_registry;
 #[path = "acp_sessions.rs"]
 pub mod acp_sessions;
+#[path = "agent_sessions.rs"]
+pub mod agent_sessions;
 #[path = "agent_tools.rs"]
 pub mod agent_tools;
 #[path = "antigravity.rs"]
@@ -26,6 +28,8 @@ pub mod delegation;
 pub mod keybinding_service;
 #[path = "pr_watch.rs"]
 pub mod pr_watch;
+#[path = "remote_key.rs"]
+pub(crate) mod remote_key;
 #[path = "scheduled_tasks.rs"]
 pub mod scheduled_tasks;
 #[path = "scheduled_webhooks.rs"]
