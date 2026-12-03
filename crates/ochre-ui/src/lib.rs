@@ -31,6 +31,7 @@ mod model_picker;
 mod palette;
 mod plan_card;
 mod pr_watch_ui;
+mod pressure_notice;
 mod process_monitor_ui;
 mod projects;
 mod review;

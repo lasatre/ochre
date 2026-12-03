@@ -467,6 +467,8 @@ pub(crate) struct AppState {
     pub(crate) diagnostics: Box<crate::diagnostics_ui::DiagnosticsPage>,
     /// The thread details card's Machine load block.
     pub(crate) machine_load: Box<crate::machine_load::MachineLoad>,
+    /// The sidebar's machine-pressure notice.
+    pub(crate) pressure_notice: Box<crate::pressure_notice::PressureNotice>,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
     /// Diagrams showing their code (`scope#index`), and the one expanded.
     pub(crate) diagram_code: std::collections::HashSet<String>,
@@ -693,6 +695,7 @@ impl AppState {
             usage_page: Default::default(),
             diagnostics: Default::default(),
             machine_load: Default::default(),
+            pressure_notice: Default::default(),
             composer_limits: None,
             diagram_code: Default::default(),
             system_dark: Default::default(),
@@ -778,6 +781,7 @@ impl AppState {
         changed |= self.welcome_terminal_tick(clock, tx);
         changed |= self.process_monitor_tick(clock, tx);
         changed |= self.machine_load_tick(tx);
+        changed |= self.pressure_notice_tick(tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }

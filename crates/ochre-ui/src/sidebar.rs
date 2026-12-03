@@ -457,7 +457,10 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
                 .py(10.0),
         );
     }
-    content.child(viewport).child(footer(state, look))
+    content
+        .child(viewport)
+        .children(crate::pressure_notice::notice(state, look))
+        .child(footer(state, look))
 }
 
 fn header(state: &AppState, look: &Look) -> El {

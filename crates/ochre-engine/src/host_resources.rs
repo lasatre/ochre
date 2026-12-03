@@ -71,6 +71,18 @@ pub struct Pressure {
     pub disk: Level,
     /// When each severe kind became severe, in epoch milliseconds: a new time is a new episode.
     pub severe_since: BTreeMap<&'static str, u64>,
+    /// Free bytes on the fullest volume, coarsely rounded; none while disk is calm.
+    pub disk_free_bytes: Option<u64>,
+}
+
+/// Up to about an eighth coarser, so ordinary growth does not change the reading every sample
+/// (T3's `roundCoarsely`).
+pub fn round_coarsely(bytes: u64) -> u64 {
+    if bytes == 0 {
+        return 0;
+    }
+    let step = 1u64 << (bytes.ilog2().saturating_sub(3)).max(20);
+    bytes.div_ceil(step) * step
 }
 
 impl Pressure {
@@ -331,6 +343,10 @@ impl Tracker {
             io: next.io,
             disk: next.disk,
             severe_since: self.severe_since.clone(),
+            disk_free_bytes: match (next.disk, s.disk_free_bytes) {
+                (Level::None, _) | (_, None) => None,
+                (_, Some(free)) => Some(round_coarsely(free)),
+            },
         }
     }
 }
@@ -390,6 +406,31 @@ fn read_psi(name: &str) -> String {
     }
 }
 
+/// Debug builds only: `OCHRE_DEBUG_PRESSURE=memory,cpu,io,disk` feeds the grading a reading
+/// that is severe in those kinds, to look at the sidebar notice without a starved machine.
+#[cfg(debug_assertions)]
+fn debug_pressure(mut s: PressureSample) -> PressureSample {
+    let Ok(kinds) = std::env::var("OCHRE_DEBUG_PRESSURE") else {
+        return s;
+    };
+    for kind in kinds.split(',').map(str::trim) {
+        match kind {
+            "memory" => s.memory_full = Some(50.0),
+            "cpu" => {
+                s.cpu_some = Some(90.0);
+                s.cpu_idle = Some(0.0);
+            }
+            "io" => s.io_full = Some(50.0),
+            "disk" => {
+                s.disk_free_bytes = Some(3 * 1024 * 1024 * 1024);
+                s.disk_total_bytes = Some(500 * 1024 * 1024 * 1024);
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
 struct Sampler {
     system: System,
     disks: Disks,
@@ -442,6 +483,8 @@ impl Sampler {
             disk_free_bytes: disk.map(|d| d.0),
             disk_total_bytes: disk.map(|d| d.1),
         };
+        #[cfg(debug_assertions)]
+        let sample = debug_pressure(sample);
         let now = now_ms();
         let pressure = self.tracker.step(&sample, now);
         Reading {
@@ -467,7 +510,13 @@ struct Shared {
 }
 
 /// How many different readings have been taken, and the newest with when it was taken.
-type Latest = (u64, Option<(Instant, Arc<Reading>)>);
+#[derive(Default)]
+struct Latest {
+    seq: u64,
+    /// Counts the readings whose pressure differs from the one before.
+    pressure_seq: u64,
+    last: Option<(Instant, Arc<Reading>)>,
+}
 
 struct Inner {
     shared: Arc<Shared>,
@@ -523,7 +572,7 @@ impl HostResources {
                 }),
                 sampler: Mutex::new(Sampler::new()),
                 dirs: Mutex::new(vec![]),
-                latest: Mutex::new((0, None)),
+                latest: Mutex::new(Latest::default()),
                 thread: std::sync::Once::new(),
             }),
         }
@@ -558,21 +607,20 @@ impl HostResources {
         let dirs = lock(&self.inner.dirs).clone();
         let reading = Arc::new(lock(&self.inner.sampler).read(&dirs));
         let mut latest = lock(&self.inner.latest);
-        if latest
-            .1
-            .as_ref()
-            .is_none_or(|(_, before)| reading.differs(before))
-        {
-            latest.0 += 1;
-        }
-        latest.1 = Some((Instant::now(), reading.clone()));
+        let (changed, pressure_changed) = match latest.last.as_ref() {
+            Some((_, before)) => (reading.differs(before), reading.pressure != before.pressure),
+            None => (true, true),
+        };
+        latest.seq += u64::from(changed);
+        latest.pressure_seq += u64::from(pressure_changed);
+        latest.last = Some((Instant::now(), reading.clone()));
         reading
     }
 
     /// The latest reading while it is under 5 s old (T3's cache), else a new one. Blocks.
     pub fn current(&self) -> Arc<Reading> {
         let fresh = lock(&self.inner.latest)
-            .1
+            .last
             .as_ref()
             .filter(|(at, _)| at.elapsed() < SAMPLE_INTERVAL)
             .map(|(_, reading)| reading.clone());
@@ -582,14 +630,20 @@ impl HostResources {
     /// The latest reading without taking one.
     pub fn latest(&self) -> Option<Arc<Reading>> {
         lock(&self.inner.latest)
-            .1
+            .last
             .as_ref()
             .map(|(_, reading)| reading.clone())
     }
 
     /// Counts the readings that differ from the one before, so a viewer repaints only for those.
     pub fn seq(&self) -> u64 {
-        lock(&self.inner.latest).0
+        lock(&self.inner.latest).seq
+    }
+
+    /// Counts the readings whose pressure differs from the one before: the sidebar notice
+    /// repaints only for those.
+    pub fn pressure_seq(&self) -> u64 {
+        lock(&self.inner.latest).pressure_seq
     }
 }
 

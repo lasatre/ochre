@@ -343,6 +343,9 @@ pub struct Appearance {
     /// T3's `threadDetailsOrder`: the card's blocks in the user's order (empty: the default).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread_details_order: Vec<String>,
+    /// T3's `t3code:host-pressure-dismissals`: the machine warnings hidden on this device.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_pressure_dismissals: Vec<crate::host_pressure::Dismissal>,
     /// T3's `sidebarRowLayout`: lines (`top`, `middle`, `bottom`, `hidden`, `keep`) of item ids
     /// (`id` or `id:form`); empty is the default layout.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -418,6 +421,7 @@ impl Default for Appearance {
             typography: Typography::default(),
             thread_details_items: BTreeMap::new(),
             thread_details_order: Vec::new(),
+            host_pressure_dismissals: Vec::new(),
             sidebar_row_layout: BTreeMap::new(),
         }
     }
