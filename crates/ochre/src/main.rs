@@ -40,6 +40,18 @@ enum Cmd {
     /// Inspect the local server trace file.
     #[command(subcommand)]
     Trace(TraceCmd),
+    /// Inspect this Ochre data directory and repair it.
+    Doctor {
+        /// Apply the recommended repairs without prompting.
+        #[arg(long)]
+        fix: bool,
+        /// Show the repairs without changing anything, even with --fix.
+        #[arg(long)]
+        dry_run: bool,
+        /// The data directory to inspect, instead of OCHRE_HOME or the default.
+        #[arg(long)]
+        home: Option<std::path::PathBuf>,
+    },
     /// What Ochre is running: its process tree with CPU, memory and I/O, and ending a process.
     #[command(subcommand)]
     Diagnostics(DiagnosticsCmd),
@@ -608,12 +620,45 @@ fn main() -> ExitCode {
             .block_on(owner::stdio_bridge())
             .map(|_| ExitCode::SUCCESS),
         Some(Cmd::Trace(TraceCmd::Summary { since, limit })) => trace_summary(since, limit),
+        Some(Cmd::Doctor { fix, dry_run, home }) => doctor(fix, dry_run, home),
         Some(cmd) => rt.block_on(cli_command(cmd)),
     };
     result.unwrap_or_else(|e| {
         eprintln!("ochre: {e:#}");
         ExitCode::from(exit::ERROR)
     })
+}
+
+/// Repairs the database directly: it must run with no owner, and never starts one.
+fn doctor(fix: bool, dry_run: bool, home: Option<std::path::PathBuf>) -> anyhow::Result<ExitCode> {
+    use std::io::IsTerminal;
+    let home = home.unwrap_or_else(ochre_engine::paths::home);
+    let options = ochre_engine::doctor::Options {
+        fix,
+        dry_run,
+        interactive: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+    };
+    ochre_engine::doctor::run(&home, &options, &mut std::io::stdout(), |repairs| {
+        let items: Vec<String> = repairs
+            .iter()
+            .map(|r| {
+                format!(
+                    "{}{}",
+                    r.title,
+                    if r.recommended { " (recommended)" } else { "" }
+                )
+            })
+            .collect();
+        let defaults: Vec<bool> = repairs.iter().map(|r| r.recommended).collect();
+        let picked = dialoguer::MultiSelect::new()
+            .with_prompt("Choose repairs to run")
+            .items(&items)
+            .defaults(&defaults)
+            .interact_opt()
+            .ok()??;
+        Some(picked.into_iter().map(|i| repairs[i].id).collect())
+    })?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Reads the trace files directly: no owner is needed or started.
@@ -1248,7 +1293,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
-        Cmd::Serve { .. } | Cmd::Mcp | Cmd::Ui { .. } | Cmd::Trace(_) => {
+        Cmd::Serve { .. } | Cmd::Mcp | Cmd::Ui { .. } | Cmd::Trace(_) | Cmd::Doctor { .. } => {
             unreachable!("handled in main")
         }
     };

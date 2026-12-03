@@ -2,6 +2,7 @@
 //! that the UI, MCP server and CLI all call (ADR-007).
 
 pub mod checkpoints;
+pub mod doctor;
 pub mod favicon;
 pub mod github;
 pub mod keybindings;
