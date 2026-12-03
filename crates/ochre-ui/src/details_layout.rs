@@ -1,0 +1,121 @@
+//! Where T3's thread details card sits relative to the chat column
+//! (`chat/threadDetailsCardLayout.ts`, `chat/chatCanvasLayout.ts`, `chat/canvasStore.ts`).
+//!
+//! The card floats inline at the canvas's top-right only while the chat column still keeps its
+//! minimum width beside it; the column then shifts left so its edge clears the card by
+//! `CLEARANCE`. On a narrower canvas the card is a popover that opens over the chat on demand.
+
+use crate::app::AppState;
+
+pub(crate) const CARD_WIDTH: f32 = 280.0;
+pub(crate) const CARD_GAP: f32 = 12.0;
+const CLEARANCE: f32 = 32.0;
+/// T3's chat lane padding and the chat column's minimum width.
+pub(crate) const LANE_PADDING: f32 = 48.0;
+const MIN_CHAT_WIDTH: f32 = 640.0;
+
+/// T3's `resolveThreadDetailsCardLayout`: the card sits inline only when the chat column keeps
+/// its minimum width beside it.
+pub(crate) fn fits_inline(container_width: f32) -> bool {
+    container_width - CARD_WIDTH - CARD_GAP - CLEARANCE - LANE_PADDING >= MIN_CHAT_WIDTH
+}
+
+/// T3's `resolveChatCanvasLayout` with an inline card: the extra inset on the right that moves
+/// the centred chat column left of the card. `max_width` is the column's own cap.
+pub(crate) fn lane_inset_end(container_width: f32, max_width: f32) -> f32 {
+    let lane_right = container_width - CARD_WIDTH - CARD_GAP - CLEARANCE;
+    let centered = max_width.min(container_width - LANE_PADDING * 2.0).max(0.0);
+    let width = centered.min(lane_right - LANE_PADDING).max(0.0);
+    let center_left = (container_width - width) / 2.0;
+    let left = LANE_PADDING.max(center_left.min(lane_right - width));
+    (container_width - left * 2.0 - width).max(0.0)
+}
+
+impl AppState {
+    /// The chat canvas's width as last laid out, if known.
+    fn canvas_width(&self) -> Option<f32> {
+        self.row_rects.get("main-area").map(|r| r[2])
+    }
+
+    /// Whether the card would sit inline (T3 `detailsCardMode`); unmeasured counts as roomy.
+    pub(crate) fn details_inline(&self) -> bool {
+        self.canvas_width().is_none_or(fits_inline)
+    }
+
+    /// Whether the card is on screen: the setting when inline, the popover flag otherwise.
+    pub(crate) fn details_shown(&self) -> bool {
+        if self.details_inline() {
+            self.settings.appearance.thread_details
+        } else {
+            self.details_popover
+        }
+    }
+
+    /// The header button and `threadPanel.toggle`: T3 toggles the inline card or the popover,
+    /// whichever the canvas currently allows.
+    pub(crate) fn toggle_thread_details(&mut self) {
+        if self.details_inline() {
+            self.set_appearance(true, |a| a.thread_details = !a.thread_details);
+        } else {
+            self.details_popover = !self.details_popover;
+        }
+    }
+
+    /// Makes the card visible (a shortcut that needs it, such as the branch picker).
+    pub(crate) fn show_thread_details(&mut self) {
+        if self.details_inline() {
+            if !self.settings.appearance.thread_details {
+                self.set_appearance(true, |a| a.thread_details = true);
+            }
+        } else {
+            self.details_popover = true;
+        }
+    }
+
+    /// The right inset the timeline and composer lanes take so the chat clears an inline card.
+    pub(crate) fn details_lane_inset(&self, max_width: f32) -> f32 {
+        let Some(width) = self.canvas_width() else {
+            return 0.0;
+        };
+        if self.thread.is_some() && self.details_inline() && self.settings.appearance.thread_details
+        {
+            lane_inset_end(width, max_width)
+        } else {
+            0.0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_card_is_inline_only_with_room_for_the_chat_column() {
+        // 640 + 48 + 32 + 12 + 280
+        assert!(!fits_inline(1011.0));
+        assert!(fits_inline(1012.0));
+        assert!(!fits_inline(700.0));
+    }
+
+    #[test]
+    fn the_chat_column_clears_the_card() {
+        for container in [1012.0_f32, 1100.0, 1280.0, 1600.0, 1900.0] {
+            let max = 768.0;
+            let inset = lane_inset_end(container, max);
+            let card_left = container - CARD_WIDTH - CARD_GAP;
+            let width = max
+                .min(container - LANE_PADDING * 2.0)
+                .min(container - inset - LANE_PADDING * 2.0);
+            let left = (container - inset - width) / 2.0;
+            assert!(left + width <= card_left - CLEARANCE + 0.01, "{container}");
+            assert!(left >= LANE_PADDING - 0.01, "{container}");
+        }
+    }
+
+    #[test]
+    fn a_wide_canvas_keeps_the_column_centred() {
+        assert!(lane_inset_end(1900.0, 768.0) < 1.0);
+        assert!(lane_inset_end(1100.0, 768.0) > 100.0);
+    }
+}

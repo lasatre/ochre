@@ -199,9 +199,7 @@ impl AppState {
             "terminal.previous" => self.cycle_terminal(false, tx),
             "terminal.next" => self.cycle_terminal(true, tx),
             "rightPanel.toggle" => self.toggle_right_panel(),
-            "threadPanel.toggle" => {
-                self.set_appearance(true, |a| a.thread_details = !a.thread_details)
-            }
+            "threadPanel.toggle" => self.toggle_thread_details(),
             "rightPanel.new" => {
                 if !self.right_panel_open() {
                     return false;

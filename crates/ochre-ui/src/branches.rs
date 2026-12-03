@@ -506,9 +506,7 @@ impl AppState {
     /// Ctrl+Shift+G: the draft's strip picker, or the details card's for a thread.
     pub(crate) fn open_branch_picker_from_key(&mut self, tx: &mut Tx) {
         if self.thread.is_some() {
-            if !self.settings.appearance.thread_details {
-                self.set_appearance(true, |a| a.thread_details = true);
-            }
+            self.show_thread_details();
             self.open_branch_picker(Anchor::Card, tx);
         } else {
             self.open_branch_picker(Anchor::Strip, tx);

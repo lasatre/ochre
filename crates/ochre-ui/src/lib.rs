@@ -12,6 +12,7 @@ mod commands;
 mod composer_memory;
 mod database_notice_ui;
 mod details_items;
+mod details_layout;
 mod diagnostics_ui;
 mod diff_sources;
 mod diff_view;

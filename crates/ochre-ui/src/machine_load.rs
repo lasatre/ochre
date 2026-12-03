@@ -112,7 +112,7 @@ impl AppState {
     /// whether anything changed.
     pub(crate) fn machine_load_tick(&mut self, tx: &mut Tx) -> bool {
         let a = &self.settings.appearance;
-        let visible = a.thread_details
+        let visible = self.details_shown()
             && self.thread.is_some()
             && !self.settings_open
             && crate::details_items::visible(a, "machineLoad");

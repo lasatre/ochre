@@ -279,6 +279,8 @@ pub(crate) struct AppState {
     pub(crate) back: Vec<Location>,
     pub(crate) forward: Vec<Location>,
     pub(crate) sidebar_hidden: bool,
+    /// T3's details popover, used while the canvas is too narrow for the inline card.
+    pub(crate) details_popover: bool,
     /// The right panel shows T3's "Open a surface" launcher (when no diff fills it).
     pub(crate) surfaces_open: bool,
     /// The next launched thread stays in the background (T3's composer.sendBackground).
@@ -558,6 +560,7 @@ impl AppState {
             back: Vec::new(),
             forward: Vec::new(),
             sidebar_hidden: false,
+            details_popover: false,
             surfaces_open: false,
             launch_in_background: false,
             files: crate::files::Files::default(),

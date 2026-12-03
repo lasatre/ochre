@@ -410,7 +410,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
                 &icons::PANEL_TOP_RIGHT,
                 "Toggle thread details",
                 kit,
-                |state| state.set_appearance(true, |a| a.thread_details = !a.thread_details),
+                |state| state.toggle_thread_details(),
             )
             .key("toggle-thread-details")
         }))
@@ -462,9 +462,14 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .fill(kit.c.bg_base)
+        .on_layout_tx(|state: &mut AppState, rect, tx: &mut Tx| {
+            if state.row_rects.insert("main-area".into(), rect) == Some(rect) {
+                tx.live_only();
+            }
+        })
         .child(header)
         .child(body);
-    if state.settings.appearance.thread_details
+    if state.details_shown()
         && let Some(card) = state
             .thread
             .as_ref()
@@ -641,6 +646,15 @@ enum TimelineEntry {
     Streaming { item_id: ItemId, text: String },
 }
 
+/// T3's chat lane padding (48) while an inline details card narrows the column, else `normal`.
+fn lane_pad(state: &AppState, normal: f32) -> f32 {
+    if state.details_lane_inset(chat_width(state)) > 0.0 {
+        crate::details_layout::LANE_PADDING
+    } else {
+        normal
+    }
+}
+
 fn timeline(state: &AppState, kit: &Kit) -> El {
     let Some(thread) = &state.thread else {
         return el().grow(1.0);
@@ -695,6 +709,8 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
         })
         .scroll_edge_fade(12.0)
         .items_center()
+        .pl(24.0)
+        .pr(24.0 + state.details_lane_inset(chat_width(state)))
         .child(list)
         .scroll_bar(kit)
 }
@@ -2566,6 +2582,8 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .w_full()
         .items_center()
         .px(16.0)
+        .pl(lane_pad(state, 16.0))
+        .pr(lane_pad(state, 16.0) + state.details_lane_inset(chat_width(state)))
         .pt(4.0)
         .pb(16.0)
         .child(panel)
