@@ -35,6 +35,7 @@ mod pr_watch_ui;
 mod pressure_notice;
 mod process_monitor_ui;
 mod projects;
+mod relationships_ui;
 mod review;
 mod review_ui;
 mod row_layout;

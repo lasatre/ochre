@@ -10,22 +10,26 @@ use crate::app::AppState;
 use crate::icons;
 
 /// (item id, label, shown by default), in T3's menu order: the items Ochre's card has.
-pub(crate) const ITEMS: [(&str, &str, bool); 7] = [
+pub(crate) const ITEMS: [(&str, &str, bool); 9] = [
     ("environment", "Environment and worktree", true),
     ("scripts", "Project scripts", true),
     ("branch", "Branch and pull request", true),
     ("gitActions", "Git actions", true),
+    ("lineage", "Lineage", true),
+    ("sideChats", "Side chats", true),
     ("usage", "Usage limits", false),
     ("context", "Context window", false),
     ("machineLoad", "Machine load", false),
 ];
 
 /// The card's blocks in T3's default order, with their item and group.
-const BLOCKS: [(&str, &str, &str); 7] = [
+const BLOCKS: [(&str, &str, &str); 8] = [
     ("environment", "environment", "workspace"),
     ("scripts", "scripts", "workspace"),
     ("branch", "branch", "versionControl"),
     ("git", "gitActions", "versionControl"),
+    // Lineage and Side chats are two items of one block.
+    ("relationships", "lineage", ""),
     ("usage", "usage", ""),
     ("context", "context", ""),
     ("machineLoad", "machineLoad", ""),
@@ -70,8 +74,20 @@ fn item_of(block: &str) -> &'static str {
     BLOCKS.iter().find(|b| b.0 == block).map_or("", |b| b.1)
 }
 
+/// Whether a block shows: its item is on, or either of the two items of the relationships block.
+fn block_visible(a: &Appearance, block: &str) -> bool {
+    if block == "relationships" {
+        visible(a, "lineage") || visible(a, "sideChats")
+    } else {
+        visible(a, item_of(block))
+    }
+}
+
 fn label_of(block: &str) -> &'static str {
     let item = item_of(block);
+    if block == "relationships" {
+        return block_label(block);
+    }
     ITEMS
         .iter()
         .find(|i| i.0 == item)
@@ -81,6 +97,7 @@ fn label_of(block: &str) -> &'static str {
 fn block_label(block: &str) -> &'static str {
     match block {
         "git" => "Git actions",
+        "relationships" => "Lineage and side chats",
         _ => "Block",
     }
 }
@@ -185,7 +202,7 @@ pub(crate) fn compose(
     let a = &state.settings.appearance;
     let shown: Vec<(&str, El)> = ordered(a)
         .into_iter()
-        .filter(|b| visible(a, item_of(b)))
+        .filter(|b| block_visible(a, b))
         .filter_map(|b| block(b).map(|el| (b, el)))
         .collect();
     if shown.is_empty() {
@@ -300,6 +317,7 @@ mod tests {
                 "scripts",
                 "branch",
                 "git",
+                "relationships",
                 "usage",
                 "context",
                 "machineLoad"
@@ -315,9 +333,11 @@ mod tests {
                 "machineLoad",
                 "branch",
                 "git",
+                "relationships",
                 "usage"
             ]
         );
         assert!(!visible(&a, "usage") && visible(&a, "branch"));
+        assert!(visible(&a, "lineage") && visible(&a, "sideChats"));
     }
 }

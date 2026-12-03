@@ -905,8 +905,24 @@ fn section_row(
 }
 
 /// What a row's status slot says, and in which colour; `None` shows the time instead.
-fn status(summary: &ThreadSummary, now: Millis, look: &Look) -> (String, Color) {
+fn status(
+    summary: &ThreadSummary,
+    now: Millis,
+    look: &Look,
+    rolled: Option<crate::side_chat_ui::Need>,
+) -> (String, Color) {
+    use crate::side_chat_ui::Need;
     let c = &look.kit.c;
+    // A side chat's approval or question outranks everything else the row could say, as T3's
+    // `pendingSubagentRequest` does.
+    if summary.activity != ThreadActivity::WaitingOnRequest
+        && let Some(need) = rolled
+    {
+        return match need {
+            Need::Approval => ("Approval".into(), c.warning.fg),
+            Need::Input => ("Input".into(), input_color()),
+        };
+    }
     match summary.activity {
         ThreadActivity::Running => (
             format!(
@@ -983,9 +999,12 @@ fn thread_row(
     let thread_id = summary.thread.id.clone();
     let is_selected = selected == Some(&thread_id);
     // `shouldRecedeSidebarThread`: rows that need nothing from the user step back.
-    let receded =
-        !is_selected && summary.activity != ThreadActivity::WaitingOnRequest && !summary.plan_ready;
-    let (status_text, status_color) = status(summary, now, look);
+    let rolled = crate::side_chat_ui::rolled_need(state, &thread_id);
+    let receded = !is_selected
+        && summary.activity != ThreadActivity::WaitingOnRequest
+        && !summary.plan_ready
+        && rolled.is_none();
+    let (status_text, status_color) = status(summary, now, look, rolled);
     let title = non_empty_title(summary);
 
     let renaming = state.rename.as_ref() == Some(&thread_id);
@@ -1123,7 +1142,19 @@ fn thread_row(
     });
     let status_el = || -> El {
         let mut slot = row().gap(4.0).center_y();
+        let rolled_mark = rolled.filter(|_| summary.activity != ThreadActivity::WaitingOnRequest);
         match summary.activity {
+            _ if rolled_mark.is_some() => {
+                slot = slot.child(glyph(
+                    if rolled_mark == Some(crate::side_chat_ui::Need::Input) {
+                        &icons::MESSAGE
+                    } else {
+                        &icons::ALERT
+                    },
+                    12.0,
+                    status_color,
+                ))
+            }
             ThreadActivity::Running => {
                 slot = slot.child(Spinner::new().size(12.0).color(kit.c.info.icon).build(kit))
             }
