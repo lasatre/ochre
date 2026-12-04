@@ -448,6 +448,8 @@ pub(crate) struct AppState {
     pub(crate) branch_busy: bool,
     /// The result line of the last "Import from T3 Code".
     pub(crate) import_status: Option<String>,
+    /// A T3 Code import is running.
+    pub(crate) importing: bool,
     pub(crate) header_menu_open: bool,
     pub(crate) rename: Option<ThreadId>,
     pub(crate) rename_edit: TextEdit,
@@ -687,6 +689,7 @@ impl AppState {
             workspace_menu_open: false,
             branch_busy: false,
             import_status: None,
+            importing: false,
             header_menu_open: false,
             rename: None,
             rename_edit: TextEdit::default(),
@@ -1074,6 +1077,7 @@ impl AppState {
                 }
                 Incoming::ImportFinished(line) => {
                     changed = true;
+                    self.importing = false;
                     self.import_status = Some(line);
                 }
                 Incoming::WelcomeScan { seq, result } => {
@@ -4223,7 +4227,8 @@ fn non_empty(text: &str) -> Option<String> {
 impl AppState {
     /// Imports T3 Code's threads (a copy of its database) and reports the counts.
     pub(crate) fn import_t3(&mut self) {
-        self.import_status = Some(t!("Importing…"));
+        self.importing = true;
+        self.import_status = None;
         let ochre = self.ochre.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();

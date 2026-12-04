@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use ochre_core::{PROJECT_ICON_COLORS, Project, ProjectIcon, ProjectId, ProjectPatch};
-use ochre_i18n::t;
+use ochre_i18n::{jsx, t};
 use rune::{Color, El, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextInput,
@@ -288,7 +288,7 @@ fn icon_summary(project: &Project) -> String {
         (Some(ProjectIcon::Monogram { text, color }), _) => format!("{text} \u{b7} {color}"),
         (Some(ProjectIcon::Emoji { emoji }), _) => emoji.clone(),
         (None, Some(path)) => path.clone(),
-        (None, None) => "Automatic".into(),
+        (None, None) => t!("Automatic"),
     }
 }
 
@@ -485,15 +485,18 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
     let Some(p) = &state.icon_picker else {
         return;
     };
-    let tabs = SegmentedControl::new(&["Icons", "Emoji", "Monogram"], Some(p.tab))
-        .label("Icon type")
-        .fit()
-        .on_pick(|state: &mut AppState, i, _| {
-            if let Some(p) = picker_mut(state) {
-                p.tab = i;
-            }
-        })
-        .build(kit);
+    let tabs = SegmentedControl::new(
+        &[&jsx!("Icons"), &jsx!("Emoji"), &jsx!("Monogram")],
+        Some(p.tab),
+    )
+    .label(t!("Icon type"))
+    .fit()
+    .on_pick(|state: &mut AppState, i, _| {
+        if let Some(p) = picker_mut(state) {
+            p.tab = i;
+        }
+    })
+    .build(kit);
     let mut body = col().w_full().gap(12.0).px(16.0).child(tabs);
     if p.tab != 1 {
         let swatches: Vec<El> = PROJECT_ICON_COLORS
@@ -531,11 +534,17 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
                 .w_full()
                 .gap(6.0)
                 .child(
-                    text("Color")
+                    text(jsx!("Color"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_muted),
                 )
-                .child(row().label("Icon color").gap(2.0).wrap().children(swatches)),
+                .child(
+                    row()
+                        .label(t!("Icon color"))
+                        .gap(2.0)
+                        .wrap()
+                        .children(swatches),
+                ),
         );
     }
     let tint = icon_color(kit, &p.color);
@@ -573,7 +582,7 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
                 .collect();
             let list = if cells.is_empty() {
                 col().w_full().h(256.0).center().child(
-                    text("No icons found.")
+                    text(jsx!("No icons found."))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 )
@@ -588,8 +597,8 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
             body = body
                 .child(
                     TextInput::new(&p.search)
-                        .label("Search Lucide icons")
-                        .placeholder("Search all Lucide icons")
+                        .label(t!("Search Lucide icons"))
+                        .placeholder(t!("Search all Lucide icons"))
                         .width(None)
                         .on_edit(|state: &mut AppState| {
                             &mut state.icon_picker.as_mut().expect("icon picker").search
@@ -622,14 +631,14 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
                     .w_full()
                     .gap(6.0)
                     .child(
-                        text("Or paste any emoji")
+                        text(jsx!("Or paste any emoji"))
                             .font(kit.ty.small_medium)
                             .color(kit.c.text_muted),
                     )
                     .child(
                         TextInput::new(&p.custom_emoji)
-                            .label("Custom emoji")
-                            .placeholder("Paste an emoji")
+                            .label(t!("Custom emoji"))
+                            .placeholder(t!("Paste an emoji"))
                             .width(None)
                             .on_edit(|state: &mut AppState| {
                                 &mut state
@@ -664,13 +673,13 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
                             .grow(1.0)
                             .gap(6.0)
                             .child(
-                                text("Letters")
+                                text(jsx!("Letters"))
                                     .font(kit.ty.small_medium)
                                     .color(kit.c.text_base),
                             )
                             .child(
                                 TextInput::new(&p.letters)
-                                    .label("Letters")
+                                    .label(jsx!("Letters"))
                                     .width(None)
                                     .on_edit(|state: &mut AppState| {
                                         &mut state
@@ -683,7 +692,7 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
                                     .key("icon-letters"),
                             )
                             .child(
-                                text("One or two letters or numbers.")
+                                text(jsx!("One or two letters or numbers."))
                                     .font(kit.ty.small)
                                     .color(if p.valid_letters().is_some() {
                                         kit.c.text_muted
@@ -703,20 +712,20 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(t!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.icon_picker = None)
                 .build(kit),
         )
         .child(
-            Button::new("Save icon")
+            Button::new(jsx!("Save icon"))
                 .disabled(!can_save)
                 .on_press(|state: &mut AppState| state.save_project_icon())
                 .build(kit)
                 .key("icon-save"),
         );
-    Dialog::new("project-icon-picker", "Choose project icon")
-        .description("Choose an icon, emoji, or monogram.")
+    Dialog::new("project-icon-picker", t!("Choose project icon"))
+        .description(jsx!("Choose an icon, emoji, or monogram."))
         .width(512.0)
         .fit()
         .open(true)
@@ -764,9 +773,9 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
         list = list.child(
             el().w_full().padding(16.0).center().child(
                 text(if f.query.text.trim().is_empty() {
-                    "No image files found."
+                    t!("No image files found.")
                 } else {
-                    "No matching image files."
+                    t!("No matching image files.")
                 })
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
@@ -808,9 +817,9 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
         );
     }
     let explorer = if cfg!(target_os = "macos") {
-        "Open in Finder"
+        t!("Open in Finder")
     } else {
-        "Open in Explorer"
+        t!("Open in Explorer")
     };
     let dir = f.root.clone();
     let footer = row().w_full().padding(12.0).gap(8.0).justify_end().child(
@@ -819,7 +828,7 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
             .control_size(ControlSize::Small)
             .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
                 let options = rune::FileDialogOptions {
-                    title: "Choose project icon".into(),
+                    title: t!("Choose project icon"),
                     directory: Some(std::path::PathBuf::from(&dir)),
                     ..Default::default()
                 };
@@ -829,7 +838,7 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
                     }
                     Ok(None) => {}
                     Err(e) => state.toast(
-                        "Could not open image picker",
+                        t!("Could not open image picker"),
                         Some(e.to_string()),
                         true,
                         ochre_engine::source_control::Cta::None,
@@ -839,7 +848,7 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
             .build(kit)
             .key("favicon-browse"),
     );
-    Dialog::new("project-favicon-picker", "Choose project icon")
+    Dialog::new("project-favicon-picker", t!("Choose project icon"))
         .width(520.0)
         .fit()
         .open(true)
@@ -851,8 +860,8 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
                 .px(12.0)
                 .child(
                     TextInput::new(&f.query)
-                        .label("Choose project icon")
-                        .placeholder("Search image files\u{2026}")
+                        .label(t!("Choose project icon"))
+                        .placeholder(t!("Search image files\u{2026}"))
                         .width(None)
                         .on_edit(|state: &mut AppState| {
                             &mut state.favicon_picker.as_mut().expect("favicon picker").query
@@ -889,24 +898,24 @@ pub(crate) fn remove_project_dialog(state: &AppState, kit: &Kit, overlays: &mut 
             .count()
     });
     let title = match threads {
-        0 => format!("Remove project \u{201c}{}\u{201d}?", project.name),
-        1 => format!(
-            "Remove project \u{201c}{}\u{201d} and delete its 1 thread?",
-            project.name
-        ),
-        n => format!(
-            "Remove project \u{201c}{}\u{201d} and delete its {n} threads?",
-            project.name
+        0 => t!("Remove project \"{label}\"?", label = project.name),
+        count => t!(
+            "{count, plural, one {Remove project \"{label}\" and delete its {count} thread?} other {Remove project \"{label}\" and delete its {count} threads?}}",
+            count = count,
+            label = project.name
         ),
     };
     let threads_line = if threads > 0 {
-        "Those threads and any archived threads are deleted from Ochre. Provider sessions are kept."
+        t!(
+            "Those threads and any archived threads are deleted from Ochre. Provider sessions are kept."
+        )
     } else {
-        "Any archived threads are deleted from Ochre. Provider sessions are kept."
+        t!("Any archived threads are deleted from Ochre. Provider sessions are kept.")
     };
-    let description = format!(
-        "Path: {}\n{threads_line}\nThis removes only the project entries, not the files on disk.\nThis action cannot be undone.",
-        project.root
+    let description = t!(
+        "Path: {root}\n{threads_line}\nThis removes only the project entries, not the files on disk.\nThis action cannot be undone.",
+        root = project.root,
+        threads_line = threads_line
     );
     let actions = row()
         .w_full()
@@ -914,13 +923,13 @@ pub(crate) fn remove_project_dialog(state: &AppState, kit: &Kit, overlays: &mut 
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(t!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.remove_project_confirm = None)
                 .build(kit),
         )
         .child(
-            Button::new("Remove project")
+            Button::new(t!("Remove project"))
                 .variant(ButtonVariant::Danger)
                 .on_press(|state: &mut AppState| state.remove_project())
                 .build(kit)
@@ -1031,7 +1040,7 @@ pub(crate) fn projects_page(
         if state.projects.is_empty() {
             rows.push(
                 el().w_full().padding(16.0).child(
-                    text("Add a project from the sidebar to configure it here.")
+                    text(t!("Add a project from the sidebar to configure it here."))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 ),
@@ -1073,14 +1082,14 @@ pub(crate) fn projects_page(
         }
         return section(
             kit,
-            "Projects",
-            "Choose a project to manage its name, icon, checkouts and actions.",
+            &t!("Projects"),
+            &t!("Choose a project to manage its name, icon, checkouts and actions."),
             rows,
         );
     };
     let scratch = state.is_scratch(&project.id);
     let name_input = TextInput::new(&state.project_name_edit)
-        .label("Project name")
+        .label(t!("Project name"))
         .width(Some(256.0))
         .on_edit(|state: &mut AppState| &mut state.project_name_edit)
         .on_submit(|state: &mut AppState, _| state.save_project_name())
@@ -1092,8 +1101,8 @@ pub(crate) fn projects_page(
         row().gap(8.0).center_y().child(name_input).child(
             el().key("settings-project-name-reset")
                 .role("button")
-                .label("Reset project name to default")
-                .help("Reset project name to default")
+                .label(t!("Reset project name to default"))
+                .help(t!("Reset project name to default"))
                 .focusable(true)
                 .size(28.0, 28.0)
                 .center()
@@ -1108,7 +1117,7 @@ pub(crate) fn projects_page(
                             name: Some(crate::scratch_ui::NO_PROJECT.to_owned()),
                             ..Default::default()
                         },
-                        "Failed to rename project",
+                        t!("Failed to rename project"),
                     )
                 })
                 .child(glyph(&icons::UNDO, 14.0, kit.c.icon_faint)),
@@ -1127,29 +1136,29 @@ pub(crate) fn projects_page(
         .center_y()
         .child(project_icon(state, kit, project, 24.0))
         .child(
-            Button::new("Choose icon")
+            Button::new(t!("Choose icon"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .on_press(|state: &mut AppState| state.open_icon_picker())
                 .build(kit)
-                .label("Choose a project icon")
+                .label(t!("Choose a project icon"))
                 .key("settings-project-choose-icon"),
         )
         .child(
-            Button::new("Choose file")
+            Button::new(jsx!("Choose file"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .on_press(|state: &mut AppState| state.open_favicon_picker())
                 .build(kit)
-                .label("Choose a project icon file")
+                .label(t!("Choose a project icon file"))
                 .key("settings-project-choose-file"),
         );
     if !automatic {
         icon_controls = icon_controls.child(
             el().key("settings-project-icon-reset")
                 .role("button")
-                .label("Reset project icon to default")
-                .help("Reset project icon to default")
+                .label(t!("Reset project icon to default"))
+                .help(t!("Reset project icon to default"))
                 .focusable(true)
                 .size(28.0, 28.0)
                 .center()
@@ -1170,7 +1179,7 @@ pub(crate) fn projects_page(
         .fill(kit.c.layer_02)
         .child(glyph(&icons::INFO, 14.0, kit.c.icon_faint))
         .child(
-            text("Can't find a setting? Keep this project picked above and hop to any other settings page.")
+            text(jsx!("Can't find a setting? Keep this project picked above and hop to any other settings page."))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted)
                 .wrap()
@@ -1184,28 +1193,30 @@ pub(crate) fn projects_page(
         .child(note)
         .child(section(
             kit,
-            "Project",
-            "Its name, icon and place in project pickers.",
+            &t!("Project"),
+            &t!("Its name, icon and place in project pickers."),
             vec![
                 row_of(
                     kit,
-                    "Name",
-                    Some("The shared name for this project group in the sidebar and thread lists."),
+                    &t!("Name"),
+                    Some(&t!(
+                        "The shared name for this project group in the sidebar and thread lists."
+                    )),
                     name,
                 ),
                 row_of(
                     kit,
-                    "Project icon",
+                    &t!("Project icon"),
                     Some(&icon_summary(project)),
                     icon_controls,
                 ),
                 row_of(
                     kit,
-                    "Pin",
-                    Some("Pinned projects come first in project pickers."),
+                    &t!("Pin"),
+                    Some(&t!("Pinned projects come first in project pickers.")),
                     Switch::new(pinned)
                         .web()
-                        .label("Pin project")
+                        .label(t!("Pin project"))
                         .hide_label()
                         .on_toggle(move |state: &mut AppState| {
                             state.patch_settings_project(
@@ -1214,9 +1225,9 @@ pub(crate) fn projects_page(
                                     ..Default::default()
                                 },
                                 if pinned {
-                                    "Failed to unpin project"
+                                    t!("Failed to unpin project")
                                 } else {
-                                    "Failed to pin project"
+                                    t!("Failed to pin project")
                                 },
                             )
                         })
@@ -1225,42 +1236,48 @@ pub(crate) fn projects_page(
                 ),
                 row_of(
                     kit,
-                    "Archive",
-                    Some(if archived {
-                        "Hidden from project pickers. Threads and files are kept."
+                    &t!("Archive"),
+                    Some(&if archived {
+                        t!("Hidden from project pickers. Threads and files are kept.")
                     } else {
-                        "Hides the project from project pickers. Threads and files are kept."
+                        t!("Hides the project from project pickers. Threads and files are kept.")
                     }),
-                    Button::new(if archived { "Unarchive" } else { "Archive" })
-                        .variant(ButtonVariant::Outline)
-                        .control_size(ControlSize::Small)
-                        .on_press(move |state: &mut AppState| {
-                            state.patch_settings_project(
-                                ProjectPatch {
-                                    archived: Some(!archived),
-                                    ..Default::default()
-                                },
-                                if archived {
-                                    "Failed to unarchive project"
-                                } else {
-                                    "Failed to archive project"
-                                },
-                            )
-                        })
-                        .build(kit)
-                        .key("settings-project-archive"),
+                    Button::new(if archived {
+                        t!("Unarchive")
+                    } else {
+                        t!("Archive")
+                    })
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |state: &mut AppState| {
+                        state.patch_settings_project(
+                            ProjectPatch {
+                                archived: Some(!archived),
+                                ..Default::default()
+                            },
+                            if archived {
+                                t!("Failed to unarchive project")
+                            } else {
+                                t!("Failed to archive project")
+                            },
+                        )
+                    })
+                    .build(kit)
+                    .key("settings-project-archive"),
                 ),
             ],
         ))
         .child(section(
             kit,
-            "Danger",
-            "Removing a project cannot be undone.",
+            &t!("Danger"),
+            &t!("Removing a project cannot be undone."),
             vec![row_of(
                 kit,
-                "Remove project",
-                Some("Deletes the project entry and its threads. Files on disk are not touched."),
-                Button::new("Remove project")
+                &t!("Remove project"),
+                Some(&t!(
+                    "Deletes the project entry and its threads. Files on disk are not touched."
+                )),
+                Button::new(t!("Remove project"))
                     .variant(ButtonVariant::Danger)
                     .control_size(ControlSize::Small)
                     .on_press(|state: &mut AppState| {
@@ -1293,25 +1310,20 @@ impl AppState {
         self.projects.iter().find(|p| &p.id == id)
     }
 
-    pub(crate) fn patch_settings_project(&mut self, patch: ProjectPatch, failure: &'static str) {
+    pub(crate) fn patch_settings_project(&mut self, patch: ProjectPatch, failure: String) {
         let Some(id) = self.settings_project.clone() else {
             return;
         };
         self.patch_project(id, patch, failure);
     }
 
-    pub(crate) fn patch_project(
-        &mut self,
-        id: ProjectId,
-        patch: ProjectPatch,
-        failure: &'static str,
-    ) {
+    pub(crate) fn patch_project(&mut self, id: ProjectId, patch: ProjectPatch, failure: String) {
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             match ochre.update_project(&id, patch).await {
                 Ok(()) => Incoming::Done,
                 Err(e) => Incoming::Toast {
-                    title: failure.to_owned(),
+                    title: failure,
                     description: Some(e.to_string()),
                 },
             }
@@ -1330,7 +1342,7 @@ impl AppState {
         if typed.is_empty() {
             self.project_name_edit.replace_text(&current);
             self.toast(
-                "Project title cannot be empty",
+                t!("Project title cannot be empty"),
                 None,
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -1343,7 +1355,7 @@ impl AppState {
                 name: Some(typed),
                 ..Default::default()
             },
-            "Failed to rename project",
+            t!("Failed to rename project"),
         );
     }
 
@@ -1368,7 +1380,7 @@ impl AppState {
                 favicon_path: Some(None),
                 ..Default::default()
             },
-            "Failed to update project icon",
+            t!("Failed to update project icon"),
         );
     }
 
@@ -1383,7 +1395,7 @@ impl AppState {
                 favicon_path: Some(None),
                 ..Default::default()
             },
-            "Failed to update project icon",
+            t!("Failed to update project icon"),
         );
     }
 
@@ -1408,7 +1420,7 @@ impl AppState {
                 favicon_path: Some(path),
                 ..Default::default()
             },
-            "Failed to update project icon",
+            t!("Failed to update project icon"),
         );
     }
 
@@ -1424,7 +1436,7 @@ impl AppState {
             match ochre.delete_project(&id).await {
                 Ok(()) => Incoming::Done,
                 Err(e) => Incoming::Toast {
-                    title: "Failed to remove project".into(),
+                    title: t!("Failed to remove project"),
                     description: Some(e.to_string()),
                 },
             }
@@ -1445,9 +1457,9 @@ impl AppState {
                 ..Default::default()
             },
             if pinned {
-                "Failed to unpin project"
+                t!("Failed to unpin project")
             } else {
-                "Failed to pin project"
+                t!("Failed to pin project")
             },
         );
     }

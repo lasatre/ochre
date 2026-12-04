@@ -2,6 +2,7 @@
 //! `disabledSkills`, which T3 edits in `settings.json`; Ochre gives them a page).
 
 use ochre_engine::tools::{DefinedBy, McpTransport};
+use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextArea, TextInput,
@@ -158,7 +159,10 @@ pub(crate) fn tools_page(
         let on = s.enabled;
         let detail = match (&project, s.defined_by) {
             (Some(_), DefinedBy::Project) => {
-                format!("{} \u{b7} Defined by this project", s.summary)
+                t!(
+                    "{summary} \u{b7} Defined by this project",
+                    summary = s.summary
+                )
             }
             _ => s.summary.clone(),
         };
@@ -167,7 +171,7 @@ pub(crate) fn tools_page(
         let mut controls = row().gap(8.0).center_y();
         if editable {
             controls = controls.child(
-                Button::new("Edit")
+                Button::new(jsx!("Edit"))
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Small)
                     .on_press(move |state: &mut AppState| {
@@ -181,7 +185,7 @@ pub(crate) fn tools_page(
         controls = controls.child(
             Switch::new(on)
                 .web()
-                .label(format!("Use {}", s.name))
+                .label(t!("Use {model}", model = s.name))
                 .hide_label()
                 .on_toggle(move |state: &mut AppState| state.switch_mcp_server(&name, !on))
                 .build(kit)
@@ -192,7 +196,7 @@ pub(crate) fn tools_page(
     if servers.is_empty() {
         servers.push(
             el().w_full().padding(16.0).child(
-                text("No MCP servers yet. Add one to give it to every agent.")
+                text(t!("No MCP servers yet. Add one to give it to every agent."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -200,7 +204,7 @@ pub(crate) fn tools_page(
     }
     servers.push(
         row().w_full().px(16.0).py(10.0).child(
-            Button::new("Add MCP server")
+            Button::new(t!("Add MCP server"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .on_press(|state: &mut AppState| {
@@ -219,7 +223,7 @@ pub(crate) fn tools_page(
             None,
             Switch::new(on)
                 .web()
-                .label(format!("Use {}", skill.name))
+                .label(t!("Use {model}", model = skill.name))
                 .hide_label()
                 .on_toggle(move |state: &mut AppState| state.switch_skill(&name, !on))
                 .build(kit)
@@ -229,7 +233,7 @@ pub(crate) fn tools_page(
     if skills.is_empty() {
         skills.push(
             el().w_full().padding(16.0).child(
-                text("Skills appear once Claude Code has started a session.")
+                text(t!("Skills appear once Claude Code has started a session."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -240,14 +244,14 @@ pub(crate) fn tools_page(
         .gap(24.0)
         .child(section(
             kit,
-            "MCP servers",
-            "Servers every agent session gets, next to Ochre's own. Agents get a change when their next session starts.",
+            &t!("MCP servers"),
+            &t!("Servers every agent session gets, next to Ochre's own. Agents get a change when their next session starts."),
             servers,
         ))
         .child(section(
             kit,
-            "Skills",
-            "Skills agents may use. A turned-off skill is hidden from Claude Code; OpenCode has no way to hide one.",
+            &t!("Skills"),
+            &t!("Skills agents may use. A turned-off skill is hidden from Claude Code; OpenCode has no way to hide one."),
             skills,
         ))
 }
@@ -265,10 +269,10 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .w_full()
         .px(16.0)
         .gap(8.0)
-        .child(field("Name"))
+        .child(field(&t!("Name")))
         .child(
             TextInput::new(&e.name)
-                .label("Name")
+                .label(t!("Name"))
                 .placeholder("docs")
                 .width(None)
                 .on_edit(|state: &mut AppState| &mut editor(state).name)
@@ -276,8 +280,8 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .key("mcp-name"),
         )
         .child(
-            SegmentedControl::new(&["Command", "URL"], Some(e.kind))
-                .label("Transport")
+            SegmentedControl::new(&[&t!("Command"), &t!("URL")], Some(e.kind))
+                .label(t!("Transport"))
                 .fit()
                 .on_pick(|state: &mut AppState, i, _| editor(state).kind = i)
                 .build(kit),
@@ -290,20 +294,20 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     };
     if e.kind == 0 {
         body = body
-            .child(field("Command"))
+            .child(field(&t!("Command")))
             .child(
                 TextInput::new(&e.command)
-                    .label("Command")
+                    .label(t!("Command"))
                     .placeholder("npx")
                     .width(None)
                     .on_edit(|state: &mut AppState| &mut editor(state).command)
                     .build(kit)
                     .key("mcp-command"),
             )
-            .child(field("Arguments"))
+            .child(field(&t!("Arguments")))
             .child(
                 TextArea::new(&e.args)
-                    .label("Arguments")
+                    .label(t!("Arguments"))
                     .placeholder("-y\n@modelcontextprotocol/server-everything")
                     .width(None)
                     .auto_grow(2, 6)
@@ -311,11 +315,11 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     .build(kit)
                     .key("mcp-args"),
             )
-            .child(help("One argument per line."))
-            .child(field("Environment"))
+            .child(help(&t!("One argument per line.")))
+            .child(field(&t!("Environment")))
             .child(
                 TextArea::new(&e.env)
-                    .label("Environment")
+                    .label(t!("Environment"))
                     .placeholder("API_KEY=${API_KEY}")
                     .width(None)
                     .auto_grow(2, 6)
@@ -325,20 +329,20 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             );
     } else {
         body = body
-            .child(field("URL"))
+            .child(field(&t!("URL")))
             .child(
                 TextInput::new(&e.url)
-                    .label("URL")
+                    .label(t!("URL"))
                     .placeholder("https://example.com/mcp")
                     .width(None)
                     .on_edit(|state: &mut AppState| &mut editor(state).url)
                     .build(kit)
                     .key("mcp-url"),
             )
-            .child(field("Headers"))
+            .child(field(&t!("Headers")))
             .child(
                 TextArea::new(&e.headers)
-                    .label("Headers")
+                    .label(t!("Headers"))
                     .placeholder("Authorization: Bearer ${TOKEN}")
                     .width(None)
                     .auto_grow(2, 6)
@@ -348,10 +352,10 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             );
     }
     body = body
-        .child(help(if e.kind == 0 {
-            "One KEY=value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}."
+        .child(help(&if e.kind == 0 {
+            jsx!("One KEY=value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}.")
         } else {
-            "One Name: value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}."
+            jsx!("One Name: value per line. ${VAR} reads Ochre's environment; ${VAR:-default} falls back. A typed value is kept in Ochre's secret store and shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}.")
         }))
         .children(e.error.clone().map(|error| {
             text(error)
@@ -363,7 +367,7 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     let mut footer = row().w_full().padding(16.0).gap(8.0).center_y();
     if e.editing.is_some() {
         footer = footer.child(
-            Button::new("Delete")
+            Button::new(t!("Delete"))
                 .variant(ButtonVariant::Danger)
                 .on_press(|state: &mut AppState| state.delete_mcp_server())
                 .build(kit)
@@ -373,13 +377,13 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     footer = footer
         .child(el().grow(1.0))
         .child(
-            Button::new("Cancel")
+            Button::new(t!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.server_editor = None)
                 .build(kit),
         )
         .child(
-            Button::new("Save server")
+            Button::new(t!("Save server"))
                 .on_press(|state: &mut AppState| state.save_mcp_server())
                 .build(kit)
                 .key("mcp-save"),
@@ -387,15 +391,15 @@ pub(crate) fn server_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     Dialog::new(
         "mcp-server",
         if e.editing.is_some() {
-            "Edit MCP server"
+            t!("Edit MCP server")
         } else {
-            "Add MCP server"
+            t!("Add MCP server")
         },
     )
     .description(if state.settings_project.is_some() {
-        "This project's threads get it, on top of the servers every project gets."
+        t!("This project's threads get it, on top of the servers every project gets.")
     } else {
-        "Every agent session gets it, next to Ochre's own."
+        t!("Every agent session gets it, next to Ochre's own.")
     })
     .width(480.0)
     .fit()
@@ -519,19 +523,19 @@ pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Ve
     let tool_row = |key: String, name: String, on: bool, settings_on: bool, skill: bool| {
         let differs = on != settings_on;
         let detail = if differs {
-            format!(
-                "{} for this thread; the settings turn it {}",
-                if on { "On" } else { "Off" },
-                if settings_on { "on" } else { "off" }
-            )
+            if on {
+                t!("On for this thread; the settings turn it off.")
+            } else {
+                t!("Off for this thread; the settings turn it on.")
+            }
         } else {
-            "Follows the settings".to_owned()
+            t!("Follows the settings")
         };
         let (n1, n2) = (name.clone(), name.clone());
         let mut controls = row().gap(8.0).center_y();
         if differs {
             controls = controls.child(
-                Button::new("Follow settings")
+                Button::new(t!("Follow settings"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press(move |state: &mut AppState| state.set_thread_tool(&n1, skill, None))
@@ -541,7 +545,7 @@ pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Ve
         controls = controls.child(
             Switch::new(on)
                 .web()
-                .label(format!("Use {name}"))
+                .label(t!("Use {name}", name = name))
                 .hide_label()
                 .on_toggle(move |state: &mut AppState| {
                     // Back to the settings' value drops the switch, as T3's
@@ -582,18 +586,20 @@ pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Ve
     if busy {
         body = body.child(
             el().w_full().px(16.0).pb(6.0).child(
-                text("Tools can change once the thread's current work finishes.")
-                    .font(kit.ty.small)
-                    .color(kit.c.warning.fg)
-                    .wrap(),
+                text(t!(
+                    "Tools can change once the thread's current work finishes."
+                ))
+                .font(kit.ty.small)
+                .color(kit.c.warning.fg)
+                .wrap(),
             ),
         );
     }
-    body = body.child(heading("MCP servers"));
+    body = body.child(heading(&t!("MCP servers")));
     if list.mcp_servers.is_empty() {
         body = body.child(
             el().w_full().px(16.0).py(6.0).child(
-                text("No MCP servers in Settings > Tools.")
+                text(t!("No MCP servers in Settings > Tools."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -608,11 +614,11 @@ pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Ve
             false,
         ));
     }
-    body = body.child(heading("Skills"));
+    body = body.child(heading(&t!("Skills")));
     if list.skills.is_empty() {
         body = body.child(
             el().w_full().px(16.0).py(6.0).child(
-                text("Skills appear once Claude Code has started a session.")
+                text(t!("Skills appear once Claude Code has started a session."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -630,7 +636,7 @@ pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Ve
     let mut footer = row().w_full().padding(16.0).gap(8.0).center_y();
     if !overrides.is_empty() && !busy {
         footer = footer.child(
-            Button::new("Follow settings for all")
+            Button::new(t!("Follow settings for all"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.reset_thread_tools())
                 .build(kit)
@@ -638,13 +644,13 @@ pub(crate) fn thread_tools_dialog(state: &AppState, kit: &Kit, overlays: &mut Ve
         );
     }
     footer = footer.child(el().grow(1.0)).child(
-        Button::new("Done")
+        Button::new(t!("Done"))
             .on_press(|state: &mut AppState| state.thread_tools = None)
             .build(kit)
             .key("thread-tools-done"),
     );
-    Dialog::new("thread-tools", "Thread tools")
-        .description("Turn MCP servers and skills on or off for this thread only. The next turn starts a fresh agent session with them.")
+    Dialog::new("thread-tools", t!("Thread tools"))
+        .description(t!("Turn MCP servers and skills on or off for this thread only. The next turn starts a fresh agent session with them."))
         .width(480.0)
         .fit()
         .open(true)
@@ -692,7 +698,7 @@ impl AppState {
             match ochre.set_thread_tool_overrides(&thread_id, overrides).await {
                 Ok(()) => Incoming::Done,
                 Err(e) => Incoming::Toast {
-                    title: "Could not change the thread's tools".into(),
+                    title: t!("Could not change the thread's tools"),
                     description: Some(e.to_string()),
                 },
             }

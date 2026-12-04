@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 pub use catalog::Catalog;
-pub use icu::Arg;
+pub use icu::{Arg, ToArg, arg};
 pub use key::Format;
 pub use locale::{
     DEFAULT_LOCALE, LocaleSelection, SUPPORTED_LOCALES, SYSTEM_LANGUAGE, native_language_name,
@@ -219,14 +219,14 @@ macro_rules! t {
         $crate::translate(
             $source,
             ::core::option::Option::Some($context),
-            &[$((::core::stringify!($name), $crate::Arg::from($value))),*],
+            &[$((::core::stringify!($name), $crate::arg(&$value))),*],
         )
     };
     ($source:literal $(, $name:ident = $value:expr)* $(,)?) => {
         $crate::translate(
             $source,
             ::core::option::Option::None,
-            &[$((::core::stringify!($name), $crate::Arg::from($value))),*],
+            &[$((::core::stringify!($name), $crate::arg(&$value))),*],
         )
     };
 }

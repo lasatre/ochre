@@ -3,6 +3,7 @@
 //! the commit dialog, the default-branch confirmation, progress and success, "Initialize Git",
 //! "Publish repository", the branch's pull request row, and the toasts these raise.
 
+use ochre_i18n::{jsx, t};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -63,10 +64,16 @@ fn run(label: &str, action: StackedAction) -> QuickAction {
 /// T3's `resolveQuickAction`.
 pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
     if busy {
-        return hint("Commit", "Git action in progress.");
+        return hint(
+            &t!("Commit", context = "verb, git action"),
+            &t!("Git action in progress."),
+        );
     }
     let Some(st) = st else {
-        return hint("Commit", "Git status is unavailable.");
+        return hint(
+            &t!("Commit", context = "verb, git action"),
+            &t!("Git status is unavailable."),
+        );
     };
     let has_primary_remote = st.local.has_primary_remote;
     let is_default = st.local.is_default_ref;
@@ -76,23 +83,26 @@ pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
     let default_delta = st.ahead_of_default.unwrap_or(st.ahead) > 0;
     if st.local.ref_name.is_none() {
         return hint(
-            "Commit",
-            "Create and checkout a ref before pushing or opening a pull request.",
+            &t!("Commit", context = "verb, git action"),
+            &t!("Create and checkout a ref before pushing or opening a pull request."),
         );
     }
     if st.local.has_working_tree_changes {
         if behind || (!st.has_upstream && !has_primary_remote) {
-            return run("Commit", StackedAction::Commit);
+            return run(
+                &t!("Commit", context = "verb, git action"),
+                StackedAction::Commit,
+            );
         }
         if has_open_pr || is_default {
-            return run("Commit & push", StackedAction::CommitPush);
+            return run(&t!("Commit & push"), StackedAction::CommitPush);
         }
-        return run("Commit, push & PR", StackedAction::CommitPushPr);
+        return run(&t!("Commit, push & PR"), StackedAction::CommitPushPr);
     }
     if !st.has_upstream {
         if !has_primary_remote {
             return QuickAction {
-                label: "Publish repository".into(),
+                label: t!("Publish repository"),
                 disabled: false,
                 kind: QuickKind::Publish,
                 hint: None,
@@ -100,24 +110,33 @@ pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
         }
         if !ahead {
             if has_open_pr {
-                return hint("Commit", "Branch is up to date. No action needed.");
+                return hint(
+                    &t!("Commit", context = "verb, git action"),
+                    &t!("Branch is up to date. No action needed."),
+                );
             }
-            return hint("Push", "No local commits to push.");
+            return hint(
+                &t!("Push", context = "verb, git action"),
+                &t!("No local commits to push."),
+            );
         }
         if has_open_pr || is_default {
-            return run("Push", StackedAction::Push);
+            return run(
+                &t!("Push", context = "verb, git action"),
+                StackedAction::Push,
+            );
         }
-        return run("Push & create PR", StackedAction::CreatePr);
+        return run(&t!("Push & create PR"), StackedAction::CreatePr);
     }
     if ahead && behind {
         return hint(
-            "Sync ref",
-            "Branch has diverged from upstream. Rebase/merge first.",
+            &t!("Sync ref"),
+            &t!("Branch has diverged from upstream. Rebase/merge first."),
         );
     }
     if behind {
         return QuickAction {
-            label: "Pull".into(),
+            label: t!("Pull"),
             disabled: false,
             kind: QuickKind::Pull,
             hint: None,
@@ -125,17 +144,26 @@ pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
     }
     if ahead {
         if has_open_pr || is_default {
-            return run("Push", StackedAction::Push);
+            return run(
+                &t!("Push", context = "verb, git action"),
+                StackedAction::Push,
+            );
         }
-        return run("Push & create PR", StackedAction::CreatePr);
+        return run(&t!("Push & create PR"), StackedAction::CreatePr);
     }
     if has_open_pr {
-        return hint("Commit", "Branch is up to date. No action needed.");
+        return hint(
+            &t!("Commit", context = "verb, git action"),
+            &t!("Branch is up to date. No action needed."),
+        );
     }
     if default_delta && !is_default {
-        return run("Create PR", StackedAction::CreatePr);
+        return run(&t!("Create PR"), StackedAction::CreatePr);
     }
-    hint("Commit", "Branch is up to date. No action needed.")
+    hint(
+        &t!("Commit", context = "verb, git action"),
+        &t!("Branch is up to date. No action needed."),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +176,7 @@ pub(crate) enum MenuId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MenuItem {
     pub(crate) id: MenuId,
-    pub(crate) label: &'static str,
+    pub(crate) label: String,
     pub(crate) disabled: bool,
 }
 
@@ -165,7 +193,7 @@ pub(crate) fn menu_items(st: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
     let can_push_without_upstream = remote && !st.has_upstream;
     let commit = MenuItem {
         id: MenuId::Commit,
-        label: "Commit",
+        label: t!("Commit", context = "verb, git action"),
         disabled: busy || !st.local.has_working_tree_changes,
     };
     if !remote {
@@ -173,7 +201,7 @@ pub(crate) fn menu_items(st: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
     }
     let push = MenuItem {
         id: MenuId::Push,
-        label: "Push",
+        label: t!("Push", context = "verb, git action"),
         disabled: !(!busy
             && has_branch
             && !behind
@@ -185,7 +213,7 @@ pub(crate) fn menu_items(st: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
     }
     let pr = MenuItem {
         id: MenuId::Pr,
-        label: "Create PR",
+        label: t!("Create PR"),
         disabled: !(!busy
             && has_branch
             && default_delta
@@ -205,43 +233,40 @@ pub(crate) fn menu_disabled_reason(
         return None;
     }
     if busy {
-        return Some("Git action in progress.".into());
+        return Some(t!("Git action in progress."));
     }
     let Some(st) = st else {
-        return Some("Git status is unavailable.".into());
+        return Some(t!("Git status is unavailable."));
     };
     let has_branch = st.local.ref_name.is_some();
     let behind = st.behind > 0;
     let remote = st.local.has_primary_remote;
-    Some(
-        match item.id {
-            MenuId::Commit if !st.local.has_working_tree_changes => {
-                "Worktree is clean. Make changes before committing."
-            }
-            MenuId::Commit => "Commit is currently unavailable.",
-            MenuId::Push if !has_branch => "Detached HEAD: check out a branch before pushing.",
-            MenuId::Push if behind => "Branch is behind upstream. Pull/rebase before pushing.",
-            MenuId::Push if !st.has_upstream && !remote => {
-                "Add an \"origin\" remote before pushing."
-            }
-            MenuId::Push if st.ahead == 0 => "No local commits to push.",
-            MenuId::Push => "Push is currently unavailable.",
-            MenuId::Pr if !has_branch => {
-                "Detached HEAD: check out a branch before creating a pull request."
-            }
-            MenuId::Pr if !st.has_upstream && !remote => {
-                "Add an \"origin\" remote before creating a pull request."
-            }
-            MenuId::Pr if st.ahead_of_default.unwrap_or(st.ahead) == 0 => {
-                "No local commits to include in a pull request."
-            }
-            MenuId::Pr if behind => {
-                "Branch is behind upstream. Pull/rebase before creating a pull request."
-            }
-            MenuId::Pr => "Create pull request is currently unavailable.",
+    Some(match item.id {
+        MenuId::Commit if !st.local.has_working_tree_changes => {
+            t!("Worktree is clean. Make changes before committing.")
         }
-        .into(),
-    )
+        MenuId::Commit => t!("Commit is currently unavailable."),
+        MenuId::Push if !has_branch => t!("Detached HEAD: check out a branch before pushing."),
+        MenuId::Push if behind => t!("Branch is behind upstream. Pull/rebase before pushing."),
+        MenuId::Push if !st.has_upstream && !remote => {
+            t!("Add an \"origin\" remote before pushing.")
+        }
+        MenuId::Push if st.ahead == 0 => t!("No local commits to push."),
+        MenuId::Push => t!("Push is currently unavailable."),
+        MenuId::Pr if !has_branch => {
+            t!("Detached HEAD: check out a branch before creating a pull request.")
+        }
+        MenuId::Pr if !st.has_upstream && !remote => {
+            t!("Add an \"origin\" remote before creating a pull request.")
+        }
+        MenuId::Pr if st.ahead_of_default.unwrap_or(st.ahead) == 0 => {
+            t!("No local commits to include in a pull request.")
+        }
+        MenuId::Pr if behind => {
+            t!("Branch is behind upstream. Pull/rebase before creating a pull request.")
+        }
+        MenuId::Pr => t!("Create pull request is currently unavailable."),
+    })
 }
 
 /// T3's `requiresDefaultBranchConfirmation`.
@@ -258,32 +283,36 @@ pub(crate) fn default_branch_copy(
     let pushes_only = matches!(action, StackedAction::Push | StackedAction::CommitPush);
     match (pushes_only, commits) {
         (true, true) => (
-            "Commit & push to default ref?".into(),
-            format!(
-                "This action will commit and push changes on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+            t!("Commit & push to default ref?"),
+            t!(
+                "This action will commit and push changes on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
+                branch = branch
             ),
-            format!("Commit & push to {branch}"),
+            t!("Commit & push to {branch}", branch = branch),
         ),
         (true, false) => (
-            "Push to default ref?".into(),
-            format!(
-                "This action will push local commits on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+            t!("Push to default ref?"),
+            t!(
+                "This action will push local commits on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
+                branch = branch
             ),
-            format!("Push to {branch}"),
+            t!("Push to {branch}", branch = branch),
         ),
         (false, true) => (
-            "Commit, push & create PR from default ref?".into(),
-            format!(
-                "This action will commit, push, and create a pull request on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+            t!("Commit, push & create PR from default ref?"),
+            t!(
+                "This action will commit, push, and create a pull request on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
+                branch = branch
             ),
-            "Commit, push & create PR".into(),
+            t!("Commit, push & create PR"),
         ),
         (false, false) => (
-            "Push & create PR from default ref?".into(),
-            format!(
-                "This action will push local commits and create a pull request on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+            t!("Push & create PR from default ref?"),
+            t!(
+                "This action will push local commits and create a pull request on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there.",
+                branch = branch
             ),
-            "Push & create PR".into(),
+            t!("Push & create PR"),
         ),
     }
 }
@@ -295,13 +324,15 @@ pub(crate) fn feature_branch_unavailable(
     has_changes: bool,
 ) -> Option<String> {
     if !has_changes {
-        return Some(format!(
-            "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        return Some(t!(
+            "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}.",
+            branch = branch
         ));
     }
     if matches!(action, StackedAction::Push | StackedAction::CreatePr) {
-        return Some(format!(
-            "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        return Some(t!(
+            "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}.",
+            branch = branch
         ));
     }
     None
@@ -855,7 +886,7 @@ impl AppState {
             Ok(r) => {
                 // T3 shows the result in place of the quick action, a new PR as "Created PR".
                 let (title, description) = if r.pr_status.as_deref() == Some("created") {
-                    ("Created PR".to_owned(), None)
+                    (t!("Created PR"), None)
                 } else {
                     (r.title, r.description)
                 };
@@ -872,7 +903,7 @@ impl AppState {
                         excluded: BTreeSet::new(),
                     });
                 }
-                self.toast("Action failed", Some(e.message), true, Cta::None);
+                self.toast(t!("Action failed"), Some(e.message), true, Cta::None);
             }
         }
         self.refresh_git(true);
@@ -903,22 +934,24 @@ impl AppState {
             Ok(p) => {
                 let (title, description) = if p.pulled {
                     (
-                        "Pulled",
+                        &t!("Pulled"),
                         match &p.upstream {
-                            Some(u) => format!("Updated {} from {u}", p.ref_name),
-                            None => format!("Updated {} from upstream", p.ref_name),
+                            Some(u) => {
+                                t!("Updated {ref_name} from {u}", ref_name = p.ref_name, u = u)
+                            }
+                            None => t!("Updated {ref} from upstream", ref = p.ref_name),
                         },
                     )
                 } else {
                     (
-                        "Already up to date",
-                        format!("{} is already synchronized.", p.ref_name),
+                        &t!("Already up to date"),
+                        t!("{ref} is already synchronized.", ref = p.ref_name),
                     )
                 };
                 self.git.success =
                     Some((title.into(), Some(description), self.clock + SUCCESS_SECS));
             }
-            Err(e) => self.toast("Pull failed", Some(e), true, Cta::None),
+            Err(e) => self.toast(t!("Pull failed"), Some(e), true, Cta::None),
         }
         self.refresh_git(true);
     }
@@ -937,7 +970,7 @@ impl AppState {
     pub(crate) fn git_initialized(&mut self, result: Result<(), String>) {
         self.git.initializing = false;
         if let Err(e) = result {
-            self.toast("Git initialization failed", Some(e), true, Cta::None);
+            self.toast(t!("Git initialization failed"), Some(e), true, Cta::None);
         }
         self.sync_refs(true);
         self.refresh_git(true);
@@ -1116,12 +1149,12 @@ fn pr_icon(pr: &PullRequest) -> (&'static Icon, Color) {
     }
 }
 
-fn state_word(pr: &PullRequest) -> &'static str {
+fn state_word(pr: &PullRequest) -> String {
     match (pr.state, pr.is_draft) {
-        (PrState::Open, true) => "Draft",
-        (PrState::Open, false) => "Open",
-        (PrState::Closed, _) => "Closed",
-        (PrState::Merged, _) => "Merged",
+        (PrState::Open, true) => t!("Draft", context = "pull request state"),
+        (PrState::Open, false) => jsx!("Open"),
+        (PrState::Closed, _) => t!("Closed"),
+        (PrState::Merged, _) => t!("Merged", context = "pull request state"),
     }
 }
 
@@ -1164,7 +1197,7 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
         return Some(
             panel_row("git-init")
                 .role("button")
-                .label("Initialize Git")
+                .label(jsx!("Initialize Git"))
                 .focusable(true)
                 .hover(hover)
                 .opacity(if state.git.initializing { 0.64 } else { 1.0 })
@@ -1176,11 +1209,10 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
                 .child(glyph(&icons::GIT_BRANCH_PLUS, 16.0, kit.c.text_muted))
                 .child(row_label(
                     if state.git.initializing {
-                        "Initializing..."
+                        jsx!("Initializing...")
                     } else {
-                        "Initialize Git"
-                    }
-                    .into(),
+                        jsx!("Initialize Git")
+                    },
                     kit.c.text_base.alpha(0.8),
                     kit,
                 )),
@@ -1199,11 +1231,11 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
         rows = rows.child(
             panel_row("git-pr")
                 .role("link")
-                .label(format!(
-                    "Pull request #{}, {}: {}",
-                    pr.number,
-                    state_word(pr),
-                    pr.title
+                .label(t!(
+                    "Pull request #{number}, {state_word}: {title}",
+                    number = pr.number,
+                    state_word = state_word(pr),
+                    title = pr.title
                 ))
                 .focusable(true)
                 .hover(hover)
@@ -1236,13 +1268,13 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
     if let Some(changes) = &st.changes {
         let base = match &changes.base_ref {
             Some(b) => format!("vs {b}"),
-            None => "Uncommitted".into(),
+            None => t!("Uncommitted"),
         };
         let colored = |n: u64, c: Color| if n > 0 { c } else { kit.c.text_muted };
         rows = rows.child(
             panel_row("git-changes")
                 .role("button")
-                .label(format!("Changes {base}"))
+                .label(t!("Changes {base}", base = base))
                 .focusable(true)
                 .hover(hover)
                 .on_hover_change(|state: &mut AppState, over, _tx: &mut Tx| {
@@ -1251,7 +1283,7 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
                 .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_diff_panel(tx))
                 .child(glyph(&icons::FILE_DIFF, 16.0, kit.c.text_muted))
                 .child(
-                    text("Changes")
+                    text(t!("Changes"))
                         .font(kit.ty.ui_medium)
                         .color(kit.c.text_base.alpha(0.8)),
                 )
@@ -1287,9 +1319,9 @@ fn control(state: &AppState, st: &VcsStatus, kit: &Kit) -> El {
     let primary = if let Some(run) = &state.git.running {
         let status = run.label.clone().unwrap_or_else(|| {
             if run.pull {
-                "Pulling latest changes...".into()
+                t!("Pulling latest changes...")
             } else {
-                "Starting source control action...".into()
+                t!("Starting source control action...")
             }
         });
         let started = if run.pull {
@@ -1395,7 +1427,7 @@ fn control(state: &AppState, st: &VcsStatus, kit: &Kit) -> El {
     let mut group = row()
         .key("git-actions")
         .role("group")
-        .label("Git actions")
+        .label(t!("Git actions"))
         .w_full()
         .radius(8.0)
         .fill(if open || busy {
@@ -1408,8 +1440,8 @@ fn control(state: &AppState, st: &VcsStatus, kit: &Kit) -> El {
         group = group.child(
             el().key("git-menu-trigger")
                 .role("button")
-                .label("Git action options")
-                .help("Git action options")
+                .label(t!("Git action options"))
+                .help(t!("Git action options"))
                 .focusable(usable)
                 .size(32.0, 32.0)
                 .center()
@@ -1451,7 +1483,7 @@ fn menu(state: &AppState, kit: &Kit) -> El {
                     MenuId::Pr => "git-menu-pr",
                 })
                 .role("menuitem")
-                .label(item.label)
+                .label(&item.label)
                 .help(reason.unwrap_or_default())
                 .w_full()
                 .h(32.0)
@@ -1488,7 +1520,7 @@ fn menu(state: &AppState, kit: &Kit) -> El {
             row()
                 .key("git-menu-publish")
                 .role("menuitem")
-                .label("Publish repository...")
+                .label(jsx!("Publish repository..."))
                 .w_full()
                 .h(32.0)
                 .px(8.0)
@@ -1500,7 +1532,7 @@ fn menu(state: &AppState, kit: &Kit) -> El {
                 .on_press(|state: &mut AppState| state.open_publish())
                 .child(glyph(&icons::CLOUD_UPLOAD, 16.0, kit.c.text_muted))
                 .child(
-                    text("Publish repository...")
+                    text(jsx!("Publish repository..."))
                         .font(kit.ty.ui)
                         .color(kit.c.text_base),
                 ),
@@ -1518,12 +1550,12 @@ fn menu(state: &AppState, kit: &Kit) -> El {
     if let Some(st) = st {
         if st.local.ref_name.is_none() {
             list = list.child(notice(
-                "Detached HEAD: create and check out a branch to enable push and pull request actions.",
+                &t!("Detached HEAD: create and check out a branch to enable push and pull request actions."),
                 kit.c.warning.fg,
             ));
         } else if st.behind > 0 {
             list = list.child(notice(
-                "Behind upstream. Pull/rebase first.",
+                &jsx!("Behind upstream. Pull/rebase first."),
                 kit.c.warning.fg,
             ));
         }
@@ -1564,15 +1596,18 @@ fn breakdown_grid<'a>(
     total: Option<(u64, u64)>,
     kit: &Kit,
 ) -> El {
-    let mut sums: Vec<(&str, &str, u64, u64)> = [
-        ("code", "Code"),
-        ("tests", "Tests"),
-        ("mocks", "Mocks"),
-        ("generated", "Generated"),
-        ("docs", "Docs"),
+    let mut sums: Vec<(&str, String, u64, u64)> = [
+        ("code", t!("Code")),
+        ("tests", t!("Tests", context = "kind of changed file")),
+        ("mocks", t!("Mocks", context = "kind of changed file")),
+        (
+            "generated",
+            t!("Generated", context = "kind of changed file"),
+        ),
+        ("docs", jsx!("Docs")),
     ]
-    .iter()
-    .map(|(k, l)| (*k, *l, 0, 0))
+    .into_iter()
+    .map(|(k, l)| (k, l, 0, 0))
     .collect();
     for (path, a, d) in files {
         let kind = classify(path);
@@ -1615,7 +1650,7 @@ fn breakdown_grid<'a>(
     if let Some((a, d)) = total {
         grid = grid
             .child(el().w(232.0).h(1.0).fill(kit.c.border_muted))
-            .child(line("Total", a, d));
+            .child(line(&jsx!("Total"), a, d));
     }
     grid
 }
@@ -1700,7 +1735,7 @@ fn hover_cards(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                                 .color(kit.c.text_muted),
                         ),
                 )
-                .child(line(icon, color, state_word(pr).into()))
+                .child(line(icon, color, state_word(pr)))
                 .child(line(
                     &icons::GIT_BRANCH,
                     kit.c.text_muted,
@@ -1721,10 +1756,13 @@ fn hover_cards(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                             .gap(8.0)
                             .child(glyph(&icons::ALERT, 12.0, kit.c.danger.fg))
                             .child(
-                                text(format!("Merge conflicts with {}", pr.base_ref))
-                                    .font(kit.ty.small)
-                                    .color(kit.c.danger.fg)
-                                    .wrap(),
+                                text(t!(
+                                    "Merge conflicts with {base_ref}",
+                                    base_ref = pr.base_ref
+                                ))
+                                .font(kit.ty.small)
+                                .color(kit.c.danger.fg)
+                                .wrap(),
                             ),
                     );
                 }
@@ -1803,7 +1841,7 @@ fn checks_state(checks: &[CheckStatus]) -> &'static str {
 /// T3's `describePullRequestChecks`.
 pub(crate) fn describe_checks(checks: &[CheckStatus]) -> String {
     if checks.is_empty() {
-        return "No checks reported".into();
+        return t!("No checks reported");
     }
     let total = checks.len();
     let n = |f: &dyn Fn(&CheckStatus) -> bool| checks.iter().filter(|c| f(c)).count();
@@ -1813,23 +1851,39 @@ pub(crate) fn describe_checks(checks: &[CheckStatus]) -> String {
     let passed = n(&|c| *c == CheckStatus::Success);
     let mut parts = Vec::new();
     if pending > 0 {
-        parts.push(format!("{pending} of {total} running"));
+        parts.push(t!(
+            "{pending} of {total} running",
+            pending = pending,
+            total = total
+        ));
     }
     if action > 0 {
-        parts.push(format!("{action} of {total} awaiting action"));
+        parts.push(t!(
+            "{actionRequired} of {total} awaiting action",
+            actionRequired = action,
+            total = total
+        ));
     }
     if failed > 0 {
         parts.push(if parts.is_empty() {
-            format!("{failed} of {total} failing")
+            t!(
+                "{failed} of {total} failing",
+                failed = failed,
+                total = total
+            )
         } else {
-            format!("{failed} failed")
+            t!("{failed} failed", failed = failed)
         });
     }
     if parts.is_empty() {
         return if passed == total {
-            "All checks passed".into()
+            t!("All checks passed")
         } else {
-            format!("{passed} of {total} passing")
+            t!(
+                "{passed} of {total} passing",
+                passed = passed,
+                total = total
+            )
         };
     }
     parts.join(" · ")
@@ -1851,7 +1905,7 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .unwrap_or_default();
     let branch = st
         .and_then(|s| s.local.ref_name.clone())
-        .unwrap_or_else(|| "(detached HEAD)".into());
+        .unwrap_or_else(|| t!("(detached HEAD)"));
     let is_default = st.is_some_and(|s| s.local.is_default_ref);
     let close = |state: &mut AppState| state.git.commit = None;
     let fact = |label: &str, value: El| {
@@ -1889,7 +1943,7 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         if dialog.editing {
             r = r.child(
                 el().role("checkbox")
-                    .label(format!("Include {}", f.path))
+                    .label(t!("Include {path}", path = f.path))
                     .checked(!excluded)
                     .focusable(true)
                     .size(14.0, 14.0)
@@ -1924,7 +1978,11 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     .min_w(0.0),
             )
             .children(if excluded {
-                vec![text("Excluded").font(kit.ty.small).color(kit.c.text_muted)]
+                vec![
+                    text(jsx!("Excluded"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                ]
             } else {
                 vec![
                     text(format!("+{}", count(f.insertions)))
@@ -1943,9 +2001,13 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .iter()
         .fold((0, 0), |(i, d), f| (i + f.insertions, d + f.deletions));
     let files_title = if selected.len() == files.len() {
-        "Files".to_owned()
+        t!("Files")
     } else {
-        format!("Files ({} of {})", selected.len(), files.len())
+        t!(
+            "Files ({selected} of {files})",
+            selected = selected.len(),
+            files = files.len()
+        )
     };
     let all = dialog.excluded.is_empty();
     let none_selected = selected.is_empty();
@@ -1956,7 +2018,7 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .children(dialog.editing.then(|| {
             el().key("git-commit-all")
                 .role("checkbox")
-                .label("Include all files")
+                .label(t!("Include all files"))
                 .checked(all)
                 .focusable(true)
                 .size(14.0, 14.0)
@@ -1990,16 +2052,20 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .grow(1.0),
         )
         .child(
-            Button::new(if dialog.editing { "Done" } else { "Edit" })
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(|state: &mut AppState| {
-                    if let Some(d) = &mut state.git.commit {
-                        d.editing = !d.editing;
-                    }
-                })
-                .build(kit)
-                .key("git-commit-edit"),
+            Button::new(if dialog.editing {
+                t!("Done")
+            } else {
+                jsx!("Edit")
+            })
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(|state: &mut AppState| {
+                if let Some(d) = &mut state.git.commit {
+                    d.editing = !d.editing;
+                }
+            })
+            .build(kit)
+            .key("git-commit-edit"),
         );
     let card = col()
         .w_full()
@@ -2008,16 +2074,16 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .radius(kit.radius.md)
         .border(1.0, kit.c.border_muted)
         .child(fact(
-            "Folder",
+            &jsx!("Folder"),
             text(folder).font(kit.ty.small).color(kit.c.text_base),
         ))
         .child(fact(
-            "Branch",
+            &t!("Branch"),
             row()
                 .gap(6.0)
                 .child(text(branch).font(kit.ty.small).color(kit.c.text_base))
                 .children(is_default.then(|| {
-                    text("Default branch")
+                    text(jsx!("Default branch"))
                         .font(kit.ty.small)
                         .color(kit.c.warning.fg)
                 })),
@@ -2044,14 +2110,14 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(12.0)
         .child(card)
         .child(
-            text("Commit message (optional)")
+            text(jsx!("Commit message (optional)"))
                 .font(kit.ty.small_medium)
                 .color(kit.c.text_base),
         )
         .child(
             TextArea::new(&dialog.message)
-                .label("Commit message (optional)")
-                .placeholder("Leave empty to auto-generate")
+                .label(jsx!("Commit message (optional)"))
+                .placeholder(t!("Leave empty to auto-generate"))
                 .width(None)
                 .auto_grow(3, 8)
                 .on_edit(|state: &mut AppState| {
@@ -2083,13 +2149,13 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .center_y()
         .child(el().grow(1.0))
         .child(
-            Button::new("Cancel")
+            Button::new(t!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(close)
                 .build(kit),
         )
         .child(
-            Button::new("Commit on new branch")
+            Button::new(jsx!("Commit on new branch"))
                 .variant(ButtonVariant::Outline)
                 .disabled(!can_feature || none_selected)
                 .on_press(|state: &mut AppState| state.submit_commit(true))
@@ -2097,16 +2163,16 @@ fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .key("git-commit-new-branch"),
         )
         .child(
-            Button::new("Commit")
+            Button::new(t!("Commit", context = "verb, git action"))
                 .disabled(none_selected)
                 .on_press(|state: &mut AppState| state.submit_commit(false))
                 .build(kit)
                 .key("git-commit-submit"),
         );
-    Dialog::new("git-commit", "Commit changes")
-        .description(
-            "Review and confirm your commit. Leave the message blank to auto-generate one.",
-        )
+    Dialog::new("git-commit", t!("Commit changes"))
+        .description(t!(
+            "Review and confirm your commit. Leave the message blank to auto-generate one."
+        ))
         .width(480.0)
         .fit()
         .open(true)
@@ -2140,7 +2206,7 @@ fn confirm_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .center_y()
         .flex_wrap()
         .child(
-            Button::new("Abort")
+            Button::new(jsx!("Abort"))
                 .variant(ButtonVariant::Ghost)
                 .on_press(close)
                 .build(kit),
@@ -2154,7 +2220,7 @@ fn confirm_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .key("git-confirm-continue"),
         )
         .child(
-            Button::new("Check out feature branch & continue")
+            Button::new(jsx!("Check out feature branch & continue"))
                 .disabled(unavailable.is_some())
                 .help(unavailable.unwrap_or_default())
                 .on_press(|state: &mut AppState| state.confirm_default(true))
@@ -2176,7 +2242,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         return;
     };
     let close = |state: &mut AppState| state.git.publish = None;
-    let steps = ["Provider", "Repository", "Summary"];
+    let steps = [&t!("Provider"), &t!("Repository"), &t!("Summary")];
     let stepper = row()
         .w_full()
         .px(16.0)
@@ -2207,11 +2273,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .child(text("GitHub").font(kit.ty.ui_medium).color(kit.c.text_base)),
         ),
         1 => {
-            let card = |key: &'static str,
-                        label: &'static str,
-                        desc: &'static str,
-                        on: bool,
-                        private: bool| {
+            let card = |key: &'static str, label: &str, desc: &str, on: bool, private: bool| {
                 col()
                     .key(key)
                     .role("radio")
@@ -2243,13 +2305,13 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .px(16.0)
                 .gap(10.0)
                 .child(
-                    text("Repository")
+                    text(t!("Repository"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_base),
                 )
                 .child(
                     rune_kit::TextInput::new(&p.repo)
-                        .label("Repository")
+                        .label(t!("Repository"))
                         .placeholder("owner/repository")
                         .width(None)
                         .on_edit(|state: &mut AppState| {
@@ -2264,7 +2326,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .color(kit.c.text_muted),
                 )
                 .child(
-                    text("Visibility")
+                    text(jsx!("Visibility"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_base),
                 )
@@ -2274,15 +2336,15 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .gap(8.0)
                         .child(card(
                             "git-publish-private",
-                            "Private",
-                            "Only invited people",
+                            &t!("Private"),
+                            &t!("Only invited people"),
                             p.private,
                             true,
                         ))
                         .child(card(
                             "git-publish-public",
-                            "Public",
-                            "Anyone on the web",
+                            &t!("Public"),
+                            &t!("Anyone on the web"),
                             !p.private,
                             false,
                         )),
@@ -2291,7 +2353,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     row()
                         .key("git-publish-advanced")
                         .role("button")
-                        .label("Advanced")
+                        .label(t!("Advanced"))
                         .focusable(true)
                         .gap(6.0)
                         .center_y()
@@ -2310,7 +2372,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                             kit.c.text_muted,
                         ))
                         .child(
-                            text("Advanced")
+                            text(t!("Advanced"))
                                 .font(kit.ty.small_medium)
                                 .color(kit.c.text_muted),
                         ),
@@ -2346,13 +2408,13 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 };
                 c = c
                     .child(
-                        text("Remote")
+                        text(t!("Remote", context = "machine location"))
                             .font(kit.ty.small_medium)
                             .color(kit.c.text_base),
                     )
                     .child(
                         rune_kit::TextInput::new(&p.remote)
-                            .label("Remote")
+                            .label(t!("Remote", context = "machine location"))
                             .placeholder("origin")
                             .width(None)
                             .on_edit(|state: &mut AppState| {
@@ -2362,7 +2424,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                             .key("git-publish-remote"),
                     )
                     .child(
-                        text("Protocol")
+                        text(jsx!("Protocol"))
                             .font(kit.ty.small_medium)
                             .color(kit.c.text_base),
                     )
@@ -2375,7 +2437,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             }
             if p.running {
                 c = c.child(
-                    text("Publishing repository to GitHub...")
+                    text(t!("Publishing repository to GitHub..."))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 );
@@ -2390,7 +2452,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .radius(kit.radius.md)
                         .fill(kit.c.danger.bg)
                         .child(
-                            text("Publish failed")
+                            text(jsx!("Publish failed"))
                                 .font(kit.ty.small_medium)
                                 .color(kit.c.danger.fg),
                         )
@@ -2417,15 +2479,15 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                             .center_y()
                             .child(glyph(&icons::CHECK, 18.0, kit.c.success.fg))
                             .child(
-                                text(if pushed.is_some() { "Repository published" } else { "Repository created" })
+                                text(if pushed.is_some() { t!("Repository published") } else { t!("Repository created") })
                                     .font(kit.ty.ui_medium)
                                     .color(kit.c.text_base),
                             ),
                     )
                     .child(
                         text(match pushed {
-                            Some(b) => format!("{b} is now live on GitHub."),
-                            None => format!("Remote \"{remote}\" is set up. Make a commit and push it to share your code."),
+                            Some(b) => t!("{b} is now live on GitHub.", b = b),
+                            None => t!("Remote \"{remote}\" is set up. Make a commit and push it to share your code.", remote = remote),
                         })
                         .font(kit.ty.small)
                         .color(kit.c.text_muted)
@@ -2433,7 +2495,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     )
                     .child(text(name.clone()).font(kit.ty.mono).color(kit.c.text_base))
                     .child(
-                        Button::new("Open on GitHub")
+                        Button::new(t!("Open on GitHub"))
                             .variant(ButtonVariant::Outline)
                             .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
                                 let _ = tx.open_url(&url);
@@ -2442,7 +2504,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     )
             }
             None => col().px(16.0).child(
-                text("Publish result unavailable.")
+                text(jsx!("Publish result unavailable."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -2459,14 +2521,14 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         0 => {
             footer = footer
                 .child(
-                    Button::new("Cancel")
+                    Button::new(t!("Cancel"))
                         .variant(ButtonVariant::Outline)
                         .on_press(close)
                         .build(kit),
                 )
                 .child(el().grow(1.0))
                 .child(
-                    Button::new("Next")
+                    Button::new(jsx!("Next"))
                         .on_press(|state: &mut AppState| {
                             if let Some(p) = &mut state.git.publish {
                                 p.step = 1;
@@ -2479,7 +2541,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         1 => {
             footer = footer
                 .child(
-                    Button::new("Back")
+                    Button::new(t!("Back"))
                         .variant(ButtonVariant::Outline)
                         .disabled(p.running)
                         .on_press(|state: &mut AppState| {
@@ -2492,9 +2554,9 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .child(el().grow(1.0))
                 .child(
                     Button::new(if p.running {
-                        "Publishing..."
+                        jsx!("Publishing...")
                     } else {
-                        "Publish"
+                        t!("Publish")
                     })
                     .disabled(!valid || p.running)
                     .on_press(|state: &mut AppState| state.publish_repository())
@@ -2504,15 +2566,17 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         }
         _ => {
             footer = footer.child(el().grow(1.0)).child(
-                Button::new("Done")
+                Button::new(t!("Done"))
                     .on_press(close)
                     .build(kit)
                     .key("git-publish-done"),
             );
         }
     }
-    Dialog::new("git-publish", "Publish repository")
-        .description("Pick where to host it, then point us at a repo to push to.")
+    Dialog::new("git-publish", t!("Publish repository"))
+        .description(t!(
+            "Pick where to host it, then point us at a repo to push to."
+        ))
         .width(480.0)
         .fit()
         .open(true)
@@ -2530,7 +2594,7 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let mut region = col()
         .key("toast-region")
         .role("region")
-        .label("Notifications")
+        .label(t!("Notifications"))
         .pin(None, Some(16.0), Some(16.0), None)
         .gap(12.0);
     for t in &state.toasts {
@@ -2583,7 +2647,7 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     tx.copy_then(text.clone(), move |state: &mut AppState, result, _| {
                         if result.is_err() {
                             state.toast(
-                                format!("Could not copy. Type {command} instead."),
+                                t!("Could not copy. Type {command} instead.", command = command),
                                 None,
                                 true,
                                 Cta::None,
@@ -2674,7 +2738,7 @@ mod tests {
         let clean = status(|s| s.has_upstream = true);
         let items = menu_items(Some(&clean), false);
         assert_eq!(
-            items.iter().map(|i| i.label).collect::<Vec<_>>(),
+            items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
             ["Commit", "Push", "Create PR"]
         );
         assert_eq!(

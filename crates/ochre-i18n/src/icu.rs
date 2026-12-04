@@ -79,6 +79,65 @@ macro_rules! arg_from_number {
 
 arg_from_number!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64);
 
+/// A value a message argument can borrow from: `t!` takes its arguments by reference, so a
+/// `String` passed to it is still there afterwards.
+pub trait ToArg {
+    fn to_arg(&self) -> Arg;
+}
+
+impl ToArg for str {
+    fn to_arg(&self) -> Arg {
+        Arg::Text(self.to_owned())
+    }
+}
+
+impl ToArg for String {
+    fn to_arg(&self) -> Arg {
+        Arg::Text(self.clone())
+    }
+}
+
+impl ToArg for std::borrow::Cow<'_, str> {
+    fn to_arg(&self) -> Arg {
+        Arg::Text(self.to_string())
+    }
+}
+
+impl ToArg for std::path::Display<'_> {
+    fn to_arg(&self) -> Arg {
+        Arg::Text(self.to_string())
+    }
+}
+
+impl ToArg for std::io::Error {
+    fn to_arg(&self) -> Arg {
+        Arg::Text(self.to_string())
+    }
+}
+
+impl<T: ToArg + ?Sized> ToArg for &T {
+    fn to_arg(&self) -> Arg {
+        (**self).to_arg()
+    }
+}
+
+macro_rules! to_arg_number {
+    ($($ty:ty),*) => {$(
+        impl ToArg for $ty {
+            fn to_arg(&self) -> Arg {
+                Arg::Num(*self as f64)
+            }
+        }
+    )*};
+}
+
+to_arg_number!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64);
+
+/// The argument for a message variable.
+pub fn arg<T: ToArg + ?Sized>(value: &T) -> Arg {
+    value.to_arg()
+}
+
 /// A number as `String(n)` prints it in JavaScript for the values we pass.
 fn number_text(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {

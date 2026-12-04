@@ -2,6 +2,7 @@
 //! read-only file viewer (`FilePreviewPanel.tsx`): files open beside the chat from quick open,
 //! the tree, and `@` mentions.
 
+use ochre_i18n::{jsx, t};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -36,8 +37,8 @@ impl Tab {
 
     fn title(&self) -> String {
         match self {
-            Tab::Diff => "Diff".into(),
-            Tab::Files => "Files".into(),
+            Tab::Diff => t!("Diff"),
+            Tab::Files => t!("Files"),
             Tab::File(path) => path.rsplit('/').next().unwrap_or(path).to_owned(),
             Tab::Side(_) => crate::side_chat_ui::DEFAULT_TITLE.text(),
         }
@@ -296,22 +297,25 @@ impl AppState {
         let mut menu = rune::PopupMenu::new();
         if let Tab::File(_) = &tab {
             menu = menu
-                .item(rune::PopupItem::new("copy-path", "Copy path"))
+                .item(rune::PopupItem::new("copy-path", t!("Copy path")))
                 .separator();
         }
         if let Tab::Side(_) = &tab {
             menu = menu
-                .item(rune::PopupItem::new("open-in-main", "Open in main view"))
+                .item(rune::PopupItem::new(
+                    "open-in-main",
+                    t!("Open in main view"),
+                ))
                 .separator();
         }
         menu = menu
-            .item(rune::PopupItem::new("close", "Close"))
-            .item(rune::PopupItem::new("close-others", "Close others").enabled(count > 1))
+            .item(rune::PopupItem::new("close", t!("Close")))
+            .item(rune::PopupItem::new("close-others", t!("Close others")).enabled(count > 1))
             .item(
-                rune::PopupItem::new("close-right", "Close to the right")
+                rune::PopupItem::new("close-right", t!("Close to the right"))
                     .enabled(index + 1 < count),
             )
-            .item(rune::PopupItem::new("close-all", "Close all"));
+            .item(rune::PopupItem::new("close-all", t!("Close all")));
         tx.popup_menu(
             menu,
             press,
@@ -735,7 +739,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 .child(
                     el().key(format!("right-tab-close-{id}"))
                         .role("button")
-                        .label(format!("Close {title}"))
+                        .label(t!("Close {title}", title = title))
                         .size(16.0, 16.0)
                         .center()
                         .radius(kit.radius.sm)
@@ -792,8 +796,8 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         .child(
             el().key("right-panel-close")
                 .role("button")
-                .label("Close panel")
-                .help("Close panel")
+                .label(t!("Close panel"))
+                .help(t!("Close panel"))
                 .focusable(true)
                 .size(28.0, 28.0)
                 .center()
@@ -826,12 +830,12 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
 fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let has_thread = state.thread.is_some();
     Menu::new("right-panel-add")
-        .label("Add panel surface")
+        .label(t!("Add panel surface"))
         .trigger(
             el().key("right-panel-add-trigger")
                 .role("button")
-                .label("Add panel surface")
-                .help("Add panel surface")
+                .label(t!("Add panel surface"))
+                .help(t!("Add panel surface"))
                 .focusable(true)
                 .size(24.0, 24.0)
                 .center()
@@ -843,7 +847,7 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         .open(state.files.add_menu)
         .on_close(|state: &mut AppState| state.files.add_menu = false)
         .item(
-            MenuItem::new("Terminal")
+            MenuItem::new(t!("Terminal"))
                 .key("add-surface-terminal")
                 .icon(&icons::TERMINAL_SQUARE)
                 .shortcut("T")
@@ -856,14 +860,14 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 }),
         )
         .item(
-            MenuItem::new("Files")
+            MenuItem::new(t!("Files"))
                 .key("add-surface-files")
                 .icon(&icons::FOLDER)
                 .shortcut("F")
                 .on_select(|state: &mut AppState| state.open_files_tab()),
         )
         .item(
-            MenuItem::new("Diff")
+            MenuItem::new(t!("Diff"))
                 .key("add-surface-diff")
                 .icon(&icons::DIFF)
                 .shortcut("D")
@@ -877,7 +881,7 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 }),
         )
         .item(
-            MenuItem::new("Side chat")
+            MenuItem::new(t!("Side chat"))
                 .key("add-surface-side-chat")
                 .icon(&icons::MESSAGES_SQUARE)
                 .shortcut("S")
@@ -937,15 +941,15 @@ fn files_surface(state: &AppState, kit: &Kit) -> El {
         .child(action(
             "files-refresh".into(),
             &icons::REFRESH,
-            "Refresh files".into(),
+            t!("Refresh files"),
             kit,
             |state, _| state.load_tree(),
         ))
         .child(
             TextInput::new(&state.files.tree_query)
-                .label(format!(
-                    "Search {} files",
-                    state
+                .label(t!(
+                    "Search {projectName} files",
+                    projectName = state
                         .thread
                         .as_ref()
                         .and_then(|t| state
@@ -955,7 +959,7 @@ fn files_surface(state: &AppState, kit: &Kit) -> El {
                         .map(|p| p.name.clone())
                         .unwrap_or_default()
                 ))
-                .placeholder("Search files")
+                .placeholder(t!("Search files"))
                 .plain()
                 .width(None)
                 .on_edit(|state: &mut AppState| &mut state.files.tree_query)
@@ -976,14 +980,14 @@ fn files_surface(state: &AppState, kit: &Kit) -> El {
 fn tree_view(state: &AppState, kit: &Kit) -> El {
     let faint = kit.c.text_faint;
     match &state.files.tree {
-        None => centered("Loading files…".into(), kit),
-        Some(tree) if tree.is_empty() => centered("No matching files.".into(), kit),
+        None => centered(jsx!("Loading files…"), kit),
+        Some(tree) if tree.is_empty() => centered(t!("No matching files."), kit),
         Some(_) => Tree::new(
             |state: &AppState| state.files.tree.as_ref().expect("loaded tree"),
             |state: &mut AppState| state.files.tree.as_mut().expect("loaded tree"),
             |n: &FileNode<Ignored>| n.name.as_str(),
         )
-        .name("Files")
+        .name(t!("Files"))
         .row(move |n, r| {
             let item = TreeItem::file(n, r);
             match n.data {
@@ -1038,7 +1042,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
     let mut crumbs = row()
         .key("file-breadcrumbs")
         .role("navigation")
-        .label("File path")
+        .label(t!("File path"))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -1080,9 +1084,9 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                     &icons::TABLE
                 },
                 if view.rendered {
-                    "Show source".into()
+                    t!("Show source")
                 } else {
-                    "Show table".into()
+                    t!("Show table")
                 },
                 kit,
                 move |state, _| {
@@ -1102,9 +1106,9 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
                     &icons::EYE
                 },
                 if view.rendered {
-                    "Show markdown source".into()
+                    t!("Show markdown source")
                 } else {
-                    "Show rendered markdown".into()
+                    t!("Show rendered markdown")
                 },
                 kit,
                 move |state, _| {
@@ -1119,9 +1123,9 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             "file-wrap".into(),
             &icons::TEXT_WRAP,
             if view.wrap {
-                "Disable word wrap".into()
+                t!("Disable word wrap")
             } else {
-                "Enable word wrap".into()
+                t!("Enable word wrap")
             },
             kit,
             move |state, _| {
@@ -1140,9 +1144,9 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             "file-explorer-toggle".into(),
             &icons::FOLDER_TREE,
             if state.files.explorer {
-                "Hide file explorer".into()
+                t!("Hide file explorer")
             } else {
-                "Show file explorer".into()
+                t!("Show file explorer")
             },
             kit,
             |state, _| {
@@ -1156,9 +1160,9 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             "file-copy".into(),
             if copied { &icons::CHECK } else { &icons::COPY },
             if copied {
-                "Copied".into()
+                t!("Copied")
             } else {
-                "Copy contents".into()
+                t!("Copy contents")
             },
             kit,
             move |state, tx| {
@@ -1168,7 +1172,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         ));
     }
     let body = match &view.load {
-        FileLoad::Loading => centered("Loading file".into(), kit),
+        FileLoad::Loading => centered(t!("Loading file"), kit),
         FileLoad::Failed(error) => centered(error.clone(), kit),
         FileLoad::Image(full) => {
             let pixels = state.thumbs.get(full, 2000);
@@ -1220,9 +1224,9 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
     };
     let notice = match &view.load {
         FileLoad::Text(file) if file.truncated => Some(
-            text(format!(
-                "Preview limited to the first 1 MB of a {} byte file.",
-                file.byte_length
+            text(t!(
+                "Preview limited to the first 1 MB of a {byte_length} byte file.",
+                byte_length = file.byte_length
             ))
             .key("file-truncated")
             .font(kit.ty.small)
@@ -1276,7 +1280,7 @@ fn line_number(state: &AppState, path: &str, n: usize, current: bool, kit: &Kit)
     row()
         .key(format!("line-number-{n}"))
         .role("button")
-        .label(format!("Comment on line {n}"))
+        .label(t!("Comment on line {n}", n = n))
         .pr(12.0)
         .pl(4.0)
         .justify_end()
@@ -1314,7 +1318,7 @@ fn editor(state: &AppState, path: &str, view: &FileView, kit: &Kit) -> El {
         .shrink()
         .min_h(0.0)
         .children(view.save_error.clone().map(|e| {
-            text(format!("Couldn't save: {e}"))
+            text(t!("Couldn't save: {e}", e = e))
                 .key("file-save-error")
                 .font(kit.ty.small)
                 .color(kit.c.danger.fg)

@@ -3,6 +3,7 @@
 //! Remove, and new bindings. Edits go to `keybindings.json` through the engine.
 
 use ochre_engine::keybindings::{self, Rule};
+use ochre_i18n::{Msg, jsx, msg, t};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
@@ -66,39 +67,99 @@ impl Draft {
     }
 }
 
+/// T3's whole-label table: a command it knows is labelled by one translated message.
+fn known_label(command: &str) -> Option<Msg> {
+    Some(match command {
+        "workspace.focusNext" => msg!("Focus Next Workspace Area"),
+        "workspace.focusPrevious" => msg!("Focus Previous Workspace Area"),
+        "composer.sendAlternate" => msg!("Composer: Opposite Queue or Steer Action"),
+        "composer.sendBackground" => msg!("Composer: Start in Background"),
+        "composer.sendAndNewThread" => msg!("Composer: Send and Start New Thread"),
+        "composer.dictation" => msg!("Composer: Start or Finish Dictation"),
+        "thread.steerQueuedMessage" => msg!("Queue: Send First Queued Message"),
+        "thread.editQueuedMessage" => msg!("Queue: Edit Last Queued Message"),
+        "thread.copyReference" => msg!("Pull Request: Copy Link or Thread"),
+        "sidebar.toggle" => msg!("Sidebar: Toggle"),
+        "navigation.back" => msg!("Navigation: Back"),
+        "navigation.forward" => msg!("Navigation: Forward"),
+        "terminal.toggle" => msg!("Terminal: Toggle"),
+        "terminal.split" => msg!("Terminal: Split"),
+        "terminal.splitVertical" => msg!("Terminal: Split Vertical"),
+        "terminal.new" => msg!("Terminal: New"),
+        "terminal.close" => msg!("Terminal: Close"),
+        "terminal.previous" => msg!("Terminal: Previous"),
+        "terminal.next" => msg!("Terminal: Next"),
+        "rightPanel.toggle" => msg!("Right Panel: Toggle"),
+        "rightPanel.new" => msg!("Right Panel: New"),
+        "threadPanel.toggle" => msg!("Thread Panel: Toggle"),
+        "rightPanel.toggleMaximized" => msg!("Right Panel: Toggle Maximized"),
+        "rightPanel.close" => msg!("Right Panel: Close"),
+        "pullRequest.copyNumber" => msg!("Pull Request: Copy Number"),
+        "diff.toggle" => msg!("Diff: Toggle"),
+        "preview.toggle" => msg!("Preview: Toggle"),
+        "preview.refresh" => msg!("Preview: Refresh"),
+        "preview.zoomIn" => msg!("Preview: Zoom In"),
+        "preview.zoomOut" => msg!("Preview: Zoom Out"),
+        "preview.resetZoom" => msg!("Preview: Reset Zoom"),
+        "commandPalette.toggle" => msg!("Command Palette: Toggle"),
+        "filePicker.toggle" => msg!("File Picker: Toggle"),
+        "projectSearch.toggle" => msg!("Project Search: Toggle"),
+        "usage.open" => msg!("Usage: Toggle"),
+        "theme.select" => msg!("Theme: Select"),
+        "appearance.cycle" => msg!("Appearance: Cycle"),
+        "themeEditor.toggle" => msg!("Theme Editor: Toggle"),
+        "composer.stash" => msg!("Composer: Stash"),
+        "composer.host" => msg!("Composer: Host"),
+        "composer.cycleHost" => msg!("Composer: Cycle Host"),
+        "composer.effort" => msg!("Composer: Effort"),
+        "composer.increaseEffort" => msg!("Composer: Increase Effort"),
+        "composer.decreaseEffort" => msg!("Composer: Decrease Effort"),
+        "composer.mode" => msg!("Composer: Mode"),
+        "composer.workspace" => msg!("Composer: Workspace"),
+        "composer.previousWorktree" => msg!("Composer: Previous Worktree"),
+        "composer.branch" => msg!("Composer: Branch"),
+        "chat.new" => msg!("Chat: New"),
+        "chat.newLocal" => msg!("Chat: New Local"),
+        "chat.newWithoutProject" => msg!("Chat: New Without Project"),
+        "chat.find" => msg!("Chat: Find"),
+        "editor.openFavorite" => msg!("Editor: Open Favorite"),
+        "modelPicker.toggle" => msg!("Model Picker: Toggle"),
+        "modelPicker.previousProvider" => msg!("Model Picker: Previous Provider"),
+        "modelPicker.nextProvider" => msg!("Model Picker: Next Provider"),
+        "thread.stop" => msg!("Thread: Stop"),
+        "thread.previous" => msg!("Thread: Previous"),
+        "thread.next" => msg!("Thread: Next"),
+        "thread.settle" => msg!("Thread: Settle"),
+        "thread.pin" => msg!("Thread: Pin"),
+        "thread.regenerateTitle" => msg!("Thread: Regenerate Title"),
+        "thread.undo" => msg!("Thread: Undo"),
+        "usage.cost" => msg!("Usage: Cost"),
+        "usage.tokens" => msg!("Usage: Tokens"),
+        "usage.limits" => msg!("Usage: Limits"),
+        "usage.period.day" => msg!("Usage: Period: Past 24h"),
+        "usage.period.week" => msg!("Usage: Period: 7 days"),
+        "usage.period.month" => msg!("Usage: Period: 30 days"),
+        "usage.period.quarter" => msg!("Usage: Period: 90 days"),
+        "view.reopenClosed" => msg!("Reopen Closed Tab"),
+        "preview.focusUrl" => msg!("Preview: Focus URL"),
+        "preview.find" => msg!("Preview: Find on Page"),
+        _ => return None,
+    })
+}
+
 /// T3's `commandLabel`.
 pub(crate) fn command_label(command: &str) -> String {
-    let special = match command {
-        "workspace.focusNext" => "Focus Next Workspace Area",
-        "workspace.focusPrevious" => "Focus Previous Workspace Area",
-        "composer.sendAlternate" => "Composer: Opposite Queue or Steer Action",
-        "composer.sendBackground" => "Composer: Start in Background",
-        "composer.sendAndNewThread" => "Composer: Send and Start New Thread",
-        "composer.dictation" => "Composer: Start or Finish Dictation",
-        "thread.steerQueuedMessage" => "Queue: Send First Queued Message",
-        "thread.editQueuedMessage" => "Queue: Edit Last Queued Message",
-        "thread.copyReference" => "Pull Request: Copy Link or Thread",
-        "usage.open" => "Usage: Toggle",
-        "usage.period.day" => "Usage: Period: Past 24h",
-        "usage.period.week" => "Usage: Period: 7 days",
-        "usage.period.month" => "Usage: Period: 30 days",
-        "usage.period.quarter" => "Usage: Period: 90 days",
-        "view.reopenClosed" => "Reopen Closed Tab",
-        "preview.focusUrl" => "Preview: Focus URL",
-        "preview.find" => "Preview: Find on Page",
-        _ => "",
-    };
-    if !special.is_empty() {
-        return special.to_owned();
+    if let Some(label) = known_label(command) {
+        return label.text();
     }
     if let Some(n) = command.strip_prefix("thread.jump.") {
-        return format!("Thread: Jump: {n}");
+        return t!("Thread: Jump: {n}", n = n);
     }
     if let Some(n) = command.strip_prefix("modelPicker.jump.") {
-        return format!("Model Picker: Jump: {n}");
+        return t!("Model Picker: Jump: {n}", n = n);
     }
     if let Some(id) = keybindings::script_of(command) {
-        return format!("Run Script: {}", title_case(id));
+        return t!("Run Script: {name}", name = title_case(id));
     }
     command
         .split('.')
@@ -133,9 +194,9 @@ fn title_case(segment: &str) -> String {
 }
 
 /// T3's groups, by command prefix.
-const GROUPS: [(&str, &[&str]); 7] = [
+const GROUPS: [(Msg, &[&str]); 7] = [
     (
-        "Navigation",
+        msg!("Navigation"),
         &[
             "navigation",
             "sidebar",
@@ -146,21 +207,23 @@ const GROUPS: [(&str, &[&str]); 7] = [
             "editor",
         ],
     ),
-    ("Threads", &["thread", "chat", "pullRequest"]),
-    ("Composer", &["composer", "modelPicker"]),
-    ("Terminal", &["terminal"]),
-    ("Preview & diff", &["preview", "diff"]),
-    ("Appearance", &["theme", "appearance", "themeEditor"]),
-    ("Project scripts", &["script"]),
+    (msg!("Threads"), &["thread", "chat", "pullRequest"]),
+    (msg!("Composer"), &["composer", "modelPicker"]),
+    (msg!("Terminal"), &["terminal"]),
+    (msg!("Preview & diff"), &["preview", "diff"]),
+    (msg!("Appearance"), &["theme", "appearance", "themeEditor"]),
+    (msg!("Project scripts"), &["script"]),
 ];
 
-fn group_of(command: &str) -> &'static str {
+fn group_of(command: &str) -> Msg {
     let prefix = command.split('.').next().unwrap_or_default();
     GROUPS
         .iter()
         .find(|g| g.1.contains(&prefix))
-        .map_or("Other", |g| g.0)
+        .map_or(OTHER_GROUP, |g| g.0)
 }
+
+const OTHER_GROUP: Msg = msg!("Other");
 
 const USAGE_ORDER: [&str; 8] = [
     "usage.open",
@@ -268,11 +331,17 @@ fn conflicts(all: &[RowData], rule: &Rule) -> Vec<String> {
 
 fn conflict_text(labels: &[String]) -> String {
     let head = match labels.len() {
-        1 => format!("Conflicts with {}.", labels[0]),
-        2..=3 => format!("Conflicts with {}.", labels.join(", ")),
-        _ => format!("Conflicts with {}, and more.", labels[..3].join(", ")),
+        1 => t!("Conflicts with {command}.", command = labels[0]),
+        2..=3 => t!("Conflicts with {command}.", command = labels.join(", ")),
+        _ => t!(
+            "Conflicts with {commands}, and more.",
+            commands = labels[..3].join(", ")
+        ),
     };
-    format!("{head} The most recent matching binding wins when both conditions can apply.")
+    t!(
+        "{head} The most recent matching binding wins when both conditions can apply.",
+        head = head
+    )
 }
 
 /// The `when` variables T3's editor offers, then every other one a default rule uses.
@@ -379,7 +448,7 @@ impl AppState {
                     self.keybindings_page.edit = None;
                 }
             }
-            Err(e) => self.toast("Unable to save keybinding", Some(e), true, Cta::None),
+            Err(e) => self.toast(t!("Unable to save keybinding"), Some(e), true, Cta::None),
         }
     }
 
@@ -398,14 +467,14 @@ impl AppState {
             }
             Some("remove") => {
                 if let Err(e) = self.ochre.remove_keybinding(&rule) {
-                    self.toast("Unable to remove keybinding", Some(e), true, Cta::None);
+                    self.toast(t!("Unable to remove keybinding"), Some(e), true, Cta::None);
                 }
                 None
             }
             _ => None,
         };
         if let Some(Err(e)) = result {
-            self.toast("Unable to save keybinding", Some(e), true, Cta::None);
+            self.toast(t!("Unable to save keybinding"), Some(e), true, Cta::None);
         }
     }
 
@@ -466,26 +535,30 @@ fn pill(
         .and_then(|d| d.command.clone())
         .or_else(|| rule.map(|r| r.command.clone()));
     let label = if recording {
-        "Press shortcut".to_owned()
+        t!("Press shortcut")
     } else if unassigned && d.is_none_or(|d| d.original.as_ref().is_some_and(|o| o.key == d.key)) {
-        "Unassigned".to_owned()
+        t!("Unassigned")
     } else {
         shown
             .as_deref()
             .filter(|k| !k.is_empty())
-            .map_or("Unassigned".to_owned(), label_of)
+            .map_or(t!("Unassigned"), label_of)
     };
     let name = command
         .as_deref()
-        .map_or("new keybinding".to_owned(), command_label);
+        .map_or_else(|| t!("New keybinding"), command_label);
     let rule_c = rule.cloned();
     row()
         .key(key)
         .role("button")
         .label(if recording {
-            format!("Keybinding for {name}")
+            t!("Keybinding for {command}", command = name)
         } else {
-            format!("Edit shortcut for {name}: {label}")
+            t!(
+                "Edit shortcut for {name}: {label}",
+                name = name,
+                label = label
+            )
         })
         .focusable(true)
         .min_w(120.0)
@@ -531,8 +604,8 @@ fn pill(
 
 fn when_field(d: &Draft, adding: bool, kit: &Kit) -> El {
     let input = TextInput::new(&d.when)
-        .label("When expression")
-        .placeholder("Always")
+        .label(t!("When expression"))
+        .placeholder(t!("Always"))
         .width(None);
     let input = if adding {
         input.on_edit(|state: &mut AppState| {
@@ -566,7 +639,7 @@ fn when_field(d: &Draft, adding: bool, kit: &Kit) -> El {
         match keybindings::parse_when(w) {
             None => {
                 out = out.child(
-                    text("Use variables with !, &&, ||, and parentheses.")
+                    text(t!("Use variables with !, &&, ||, and parentheses."))
                         .font(kit.ty.small)
                         .color(kit.c.danger.fg),
                 )
@@ -579,15 +652,18 @@ fn when_field(d: &Draft, adding: bool, kit: &Kit) -> El {
                     names.into_iter().filter(|n| !known.contains(n)).collect();
                 if !unknown.is_empty() {
                     let said = if unknown.len() == 1 {
-                        format!("Unknown condition: {}", unknown[0])
+                        t!("Unknown condition: {condition}", condition = unknown[0])
                     } else {
-                        format!("Unknown conditions: {}", unknown.join(", "))
+                        t!(
+                            "Unknown conditions: {conditions}",
+                            conditions = unknown.join(", ")
+                        )
                     };
                     out = out.child(
                         text(said)
                             .font(kit.ty.small)
                             .color(kit.c.warning.fg)
-                            .help("Ochre does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it."),
+                            .help(t!("Ochre does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it.")),
                     );
                 }
             }
@@ -598,7 +674,7 @@ fn when_field(d: &Draft, adding: bool, kit: &Kit) -> El {
 
 fn save_button(d: &Draft, adding: bool, kit: &Kit) -> El {
     let ok = d.command.is_some() && !d.key.trim().is_empty() && d.when_valid();
-    let mut b = Button::new("Save")
+    let mut b = Button::new(t!("Save"))
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Submit);
     if ok {
@@ -627,13 +703,13 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
         .map(|d| d.when.text.trim().to_owned())
         .or_else(|| rule.when.clone())
         .filter(|w| !w.is_empty())
-        .unwrap_or_else(|| "Always".into());
+        .unwrap_or_else(|| t!("Always"));
     let project = r.source == Source::Project;
     let rule_w = rule.clone();
     let when_button = row()
         .key(format!("kb-when-{index}"))
         .role("button")
-        .label(format!("Edit when clause for {title}"))
+        .label(t!("Edit when clause for {title}", title = title))
         .focusable(!project)
         .px(6.0)
         .h(22.0)
@@ -665,23 +741,25 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
                     .truncate(),
             )
             .children(match r.source {
-                Source::Custom if !r.unassigned => Some(badge("Custom", kit)),
-                Source::Project => Some(badge("Project", kit)),
+                Source::Custom if !r.unassigned => Some(badge(&t!("Custom"), kit)),
+                Source::Project => Some(badge(&t!("Project"), kit)),
                 _ => None,
             }),
     );
     if r.unassigned && editing.is_none() {
         left = left.child(
-            text("No keyboard shortcut assigned. Click Unassigned to set one.")
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
+            text(jsx!(
+                "No keyboard shortcut assigned. Click Unassigned to set one."
+            ))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
         );
     } else {
         left = left.child(
             row()
                 .gap(4.0)
                 .center_y()
-                .child(text("When").font(kit.ty.small).color(kit.c.text_faint))
+                .child(text(t!("When")).font(kit.ty.small).color(kit.c.text_faint))
                 .child(when_button),
         );
     }
@@ -700,20 +778,26 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
             .any(|d| d.command == rule.command);
         let mut menu = rune::PopupMenu::new();
         if r.source == Source::Custom && default_exists {
-            menu = menu.item(rune::PopupItem::new("reset", "Reset to default"));
+            menu = menu.item(rune::PopupItem::new("reset", t!("Reset to default")));
         }
         if r.source == Source::Default {
-            menu = menu.item(rune::PopupItem::new("unassign", "Unassign"));
+            menu = menu.item(rune::PopupItem::new(
+                "unassign",
+                t!(
+                    "Unassign",
+                    context = "verb, removes the key from a keyboard shortcut"
+                ),
+            ));
         }
         if r.source == Source::Custom && !r.unassigned {
-            menu = menu.item(rune::PopupItem::new("remove", "Remove"));
+            menu = menu.item(rune::PopupItem::new("remove", jsx!("Remove")));
         }
         let anchor = format!("kb-menu-{index}");
         let anchor2 = anchor.clone();
         let rule_m = rule.clone();
         right = right.child(
             IconButton::new(&icons::ELLIPSIS)
-                .label(format!("Actions for {title}"))
+                .label(t!("Actions for {title}", title = title))
                 .control_size(ControlSize::Small)
                 .variant(IconButtonVariant::Ghost)
                 .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
@@ -746,7 +830,7 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
                 .center()
                 .radius(kit.radius.md)
                 .border(1.0, kit.c.border_muted)
-                .help("Change it in the project's action")
+                .help(t!("Change it in the project's action"))
                 .child(
                     text(label_of(&rule.key))
                         .font(kit.ty.mono)
@@ -771,7 +855,7 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
     let title = d
         .command
         .as_deref()
-        .map_or("New keybinding".to_owned(), command_label);
+        .map_or(t!("New keybinding"), command_label);
     let mut body = col().w_full().px(14.0).py(10.0).gap(8.0).child(
         row()
             .w_full()
@@ -785,13 +869,13 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
             )
             .child(
                 IconButton::new(&icons::CLOSE)
-                    .label("Cancel new keybinding")
+                    .label(t!("Cancel new keybinding"))
                     .control_size(ControlSize::Small)
                     .variant(IconButtonVariant::Ghost)
                     .on_press(|state: &mut AppState| state.keybindings_page.add = None)
                     .build(kit)
                     .key("kb-new-cancel")
-                    .help("Cancel"),
+                    .help(t!("Cancel")),
             ),
     );
     if d.command.is_none() {
@@ -815,7 +899,7 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
         let mut list = col().w_full().gap(2.0);
         if matches.is_empty() {
             list = list.child(
-                text("No results found.")
+                text(t!("No results found."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
@@ -862,8 +946,8 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
         body = body
             .child(
                 TextInput::new(&d.query)
-                    .label("Command")
-                    .placeholder("Search")
+                    .label(t!("Command"))
+                    .placeholder(t!("Search"))
                     .width(None)
                     .on_edit(|state: &mut AppState| {
                         &mut state
@@ -882,7 +966,11 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
             .w_full()
             .gap(8.0)
             .center_y()
-            .child(text("Shortcut").font(kit.ty.small).color(kit.c.text_muted))
+            .child(
+                text(jsx!("Shortcut"))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            )
             .child(pill(Some(d), None, false, true, kit, "kb-new-pill".into()))
             .child(el().grow(1.0));
         if let Some(r) = d.rule() {
@@ -901,7 +989,7 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
             row()
                 .w_full()
                 .gap(8.0)
-                .child(text("When").font(kit.ty.small).color(kit.c.text_muted))
+                .child(text(t!("When")).font(kit.ty.small).color(kit.c.text_muted))
                 .child(when_field(d, true, kit).grow(1.0)),
         );
     }
@@ -918,8 +1006,8 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         .center_y()
         .child(
             TextInput::new(&page.search)
-                .label("Search keybindings")
-                .placeholder("Search keybindings")
+                .label(t!("Search keybindings"))
+                .placeholder(t!("Search keybindings"))
                 .width(None)
                 .on_edit(|state: &mut AppState| &mut state.keybindings_page.search)
                 .build(kit)
@@ -927,7 +1015,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 .grow(1.0),
         )
         .child({
-            let mut b = Button::new("Add keybinding")
+            let mut b = Button::new(jsx!("Add keybinding"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
                 .icon(&icons::PLUS);
@@ -940,16 +1028,16 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         })
         .child(
             IconButton::new(&icons::FILE)
-                .label("Open keybindings.json")
+                .label(t!("Open keybindings.json"))
                 .control_size(ControlSize::Small)
                 .variant(IconButtonVariant::Ghost)
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
                     if let Err(e) = tx.open_url(&url) {
                         state.toast(
-                            "Unable to open keybindings file",
+                            t!("Unable to open keybindings file"),
                             Some(if e.to_string().is_empty() {
-                                "The keybindings file was not opened.".into()
+                                t!("The keybindings file was not opened.")
                             } else {
                                 e.to_string()
                             }),
@@ -960,7 +1048,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 })
                 .build(kit)
                 .key("kb-open-file")
-                .help("Open keybindings.json"),
+                .help(t!("Open keybindings.json")),
         );
     let mut out = col().w_full().gap(16.0).child(toolbar);
     if !kb.issues.is_empty() {
@@ -972,8 +1060,12 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             .fill(kit.c.warning.bg);
         for i in &kb.issues {
             let said = match i.index {
-                Some(n) => format!("keybindings.json, rule {}: {}", n + 1, i.message),
-                None => format!("keybindings.json: {}", i.message),
+                Some(n) => t!(
+                    "keybindings.json, rule {n}: {message}",
+                    n = n + 1,
+                    message = i.message
+                ),
+                None => t!("keybindings.json: {message}", message = i.message),
             };
             issues = issues.child(text(said).font(kit.ty.small).color(kit.c.warning.fg).wrap());
         }
@@ -1018,7 +1110,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         .collect();
     if shown.is_empty() {
         return out.child(
-            text("No keybindings match your search.")
+            text(jsx!("No keybindings match your search."))
                 .font(kit.ty.ui)
                 .color(kit.c.text_muted),
         );
@@ -1029,7 +1121,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
             .position(|u| *u == c)
             .unwrap_or(usize::MAX)
     };
-    for g in GROUPS.iter().map(|g| g.0).chain(["Other"]) {
+    for g in GROUPS.iter().map(|g| g.0).chain([OTHER_GROUP]) {
         let mut items: Vec<&(usize, &RowData)> = shown
             .iter()
             .filter(|(_, r)| group_of(&r.rule.command) == g)
@@ -1060,7 +1152,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                 .w_full()
                 .gap(8.0)
                 .child(
-                    text(g)
+                    text(g.text())
                         .font(kit.ty.ui_medium)
                         .color(kit.c.text_muted)
                         .px(4.0),
@@ -1087,8 +1179,8 @@ mod tests {
             "Run Script: Dev Server"
         );
         assert_eq!(command_label("usage.period.week"), "Usage: Period: 7 days");
-        assert_eq!(group_of("composer.stash"), "Composer");
-        assert_eq!(group_of("usage.cost"), "Other");
+        assert_eq!(group_of("composer.stash").text(), "Composer");
+        assert_eq!(group_of("usage.cost").text(), "Other");
         let a = Rule {
             key: "mod+k".into(),
             command: "a.b".into(),

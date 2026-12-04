@@ -2,6 +2,7 @@
 //! branch, Uncommitted, the latest turn, one turn or one commit, with whitespace hidden or not.
 //! Loads run off the UI thread and land in [`AppState::diffs`], keyed by [`DiffScope`].
 
+use ochre_i18n::t;
 use std::sync::Arc;
 
 use ochre_core::{Millis, ThreadId, Turn, TurnId};
@@ -394,16 +395,16 @@ impl AppState {
             return String::new();
         };
         match &panel.source {
-            DiffSource::Changes { .. } => "Changes".to_owned(),
-            DiffSource::Uncommitted => "Uncommitted".to_owned(),
-            DiffSource::LatestTurn => "Latest turn".to_owned(),
+            DiffSource::Changes { .. } => t!("Changes"),
+            DiffSource::Uncommitted => t!("Uncommitted"),
+            DiffSource::LatestTurn => t!("Latest turn"),
             DiffSource::Turn(id) => self
                 .turn_choices()
                 .iter()
                 .find(|c| &c.id == id)
-                .map_or_else(|| "Turn".to_owned(), |c| format!("Turn {}", c.number)),
+                .map_or_else(|| t!("Turn"), |c| t!("Turn {count}", count = c.number)),
             DiffSource::Commit { sha, subject } if subject.is_empty() => {
-                format!("Commit {}", short_sha(sha))
+                t!("Commit {sha}", sha = short_sha(sha))
             }
             DiffSource::Commit { subject, .. } => subject.clone(),
         }
@@ -668,17 +669,17 @@ pub(crate) fn relative_time(committed_at: &str, now: Millis) -> String {
 pub(crate) fn relative_ms(at: Millis, now: Millis) -> String {
     let seconds = (now - at).max(0) / 1000;
     if seconds < 60 {
-        return "just now".to_owned();
+        return t!("just now");
     }
     let minutes = seconds / 60;
     if minutes < 60 {
-        return format!("{minutes}m ago");
+        return t!("{minutes}m ago", minutes = minutes);
     }
     let hours = minutes / 60;
     if hours < 24 {
-        return format!("{hours}h ago");
+        return t!("{hours}h ago", hours = hours);
     }
-    format!("{}d ago", hours / 24)
+    t!("{count}d ago", count = hours / 24)
 }
 
 /// T3's `formatShortTimestamp`: the time of day, "1:08 AM".

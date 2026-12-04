@@ -3,6 +3,7 @@
 //! and a match opening its file at the line.
 
 use ochre_engine::workspace::{ContentOptions, ContentSearch};
+use ochre_i18n::{jsx, t};
 use rune::{Color, El, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 
@@ -84,7 +85,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .map(|p| p.name.clone())
         .unwrap_or_default();
     let toggle = |key: &'static str,
-                  label: &'static str,
+                  label: &str,
                   glyph_text: &'static str,
                   on: bool,
                   flip: fn(&mut ContentOptions)| {
@@ -125,8 +126,8 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .child(glyph(&icons::SEARCH, 16.0, kit.c.icon_muted))
         .child(
             TextInput::new(&search.query)
-                .label(format!("Search in {project}"))
-                .placeholder(format!("Search in {project}"))
+                .label(t!("Search in {project}", project = project))
+                .placeholder(t!("Search in {project}", project = project))
                 .plain()
                 .width(None)
                 .on_edit(|state: &mut AppState| {
@@ -149,21 +150,21 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         )
         .child(toggle(
             "search-case",
-            "Match case",
+            &t!("Match case"),
             "Aa",
             search.options.case_sensitive,
             |o| o.case_sensitive = !o.case_sensitive,
         ))
         .child(toggle(
             "search-word",
-            "Match whole word",
+            &t!("Match whole word"),
             "ab",
             search.options.whole_word,
             |o| o.whole_word = !o.whole_word,
         ))
         .child(toggle(
             "search-regex",
-            "Use regular expression",
+            &t!("Use regular expression"),
             ".*",
             search.options.regex,
             |o| o.regex = !o.regex,
@@ -176,17 +177,25 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let typed = !search.query.text.is_empty();
     let status = match current {
         _ if !typed => None,
-        None => Some("Searching…".to_owned()),
-        Some(r) if r.regex_error => Some("Invalid regular expression".to_owned()),
+        None => Some(t!("Searching…")),
+        Some(r) if r.regex_error => Some(jsx!("Invalid regular expression")),
         Some(r) => {
             let mut files: Vec<&str> = r.matches.iter().map(|m| m.path.as_str()).collect();
             files.dedup();
-            Some(format!(
-                "{}{} results in {} files",
-                r.matches.len(),
-                if r.truncated { "+" } else { "" },
-                files.len()
-            ))
+            let (results, files) = (r.matches.len(), files.len());
+            Some(if r.truncated {
+                t!(
+                    "{results}+ results in {files} files",
+                    results = results,
+                    files = files
+                )
+            } else {
+                t!(
+                    "{results} results in {files} files",
+                    results = results,
+                    files = files
+                )
+            })
         }
     };
     let mut list = col().w_full();
@@ -280,11 +289,11 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             list = list.child(
                 col().w_full().py(40.0).center().child(
                     text(if typed && current.is_some() {
-                        "No results found."
+                        t!("No results found.")
                     } else if typed {
-                        ""
+                        String::new()
                     } else {
-                        "Type to search across your project."
+                        t!("Type to search across your project.")
                     })
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
@@ -295,7 +304,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let panel = col()
         .key("project-search")
         .role("dialog")
-        .label("Project search")
+        .label(t!("Project search"))
         .w(576.0)
         .h(420.0)
         .radius(16.0)

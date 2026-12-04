@@ -998,7 +998,7 @@ fn projects_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
         rows.push(
             alert(
                 kit,
-                format!("Could not check projects again. {error}"),
+                t!("Could not check projects again. {error}", error = error),
                 "welcome-projects-error",
                 false,
             )
@@ -1396,7 +1396,7 @@ fn other_folders(
 }
 
 fn t3_rows(state: &AppState, kit: &Kit) -> Vec<El> {
-    let busy = state.import_status.as_deref() == Some("Importing…");
+    let busy = state.importing;
     let button = Button::new(if busy {
         t!("Importing…")
     } else {

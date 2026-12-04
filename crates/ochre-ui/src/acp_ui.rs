@@ -928,7 +928,7 @@ pub(crate) fn custom_models_row(state: &AppState, kit: &Kit, agent: &AcpAgent) -
     crate::settings_view::settings_row(
         kit,
         &t!("Custom models"),
-        Some(&t!("Custom models are always shown in the picker.")),
+        Some(&t!("Custom models are always shown in the picker")),
         col().gap(6.0).child(chips).child(
             row().gap(6.0).center_y().child(input).child(
                 Button::new(t!("Add"))
@@ -1060,7 +1060,10 @@ impl AppState {
         let problem = if slug.is_empty() {
             Some(t!("Enter a model slug."))
         } else if slug.len() > 256 {
-            Some(t!("Model slugs must be 256 characters or less."))
+            Some(t!(
+                "Model slugs must be {max} characters or less.",
+                max = 256
+            ))
         } else if self
             .settings
             .acp_agents

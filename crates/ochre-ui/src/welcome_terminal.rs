@@ -83,7 +83,7 @@ fn login_command(kind: ProviderKind, binary: Option<&Path>, os: Os) -> Option<St
         )
     };
     match kind {
-        ProviderKind::ClaudeCode => Some(format!("{} auth login", binary("claude"))),
+        ProviderKind::ClaudeCode => Some(t!("{binary} auth login", binary = binary("claude"))),
         _ => None,
     }
 }

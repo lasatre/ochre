@@ -1,3 +1,4 @@
+use ochre_i18n::{jsx, t};
 use std::collections::BTreeMap;
 
 use ochre_core::TurnId;
@@ -24,7 +25,7 @@ pub(crate) fn changed_files_card(
     match &cache.load {
         DiffLoad::Loading => card_shell(kit).child(
             row().w_full().h(36.0).px(12.0).center_y().child(
-                text("Reading changed files…")
+                text(t!("Reading changed files…"))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -38,7 +39,7 @@ pub(crate) fn changed_files_card(
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text(format!("Couldn't read the turn diff: {error}"))
+                    text(t!("Couldn't read the turn diff: {error}", error = error))
                         .font(kit.ty.small)
                         .color(kit.c.danger.fg)
                         .grow(1.0)
@@ -46,7 +47,7 @@ pub(crate) fn changed_files_card(
                         .min_w(0.0)
                         .wrap(),
                 )
-                .child(open_diff_button(turn_id.clone(), None, "Retry", kit)),
+                .child(open_diff_button(turn_id.clone(), None, true, kit)),
         ),
         DiffLoad::Loaded(files) if files.is_empty() => el(),
         DiffLoad::Loaded(files) => {
@@ -60,10 +61,9 @@ pub(crate) fn changed_files_card(
                     .gap(7.0)
                     .center_y()
                     .child(
-                        text(format!(
-                            "{} changed {}",
-                            files.len(),
-                            if files.len() == 1 { "file" } else { "files" }
+                        text(t!(
+                            "{count, plural, one {{count} changed file} other {{count} changed files}}",
+                            count = files.len()
                         ))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_base),
@@ -71,7 +71,7 @@ pub(crate) fn changed_files_card(
                     .child(stat(additions, true, kit))
                     .child(stat(deletions, false, kit))
                     .child(el().grow(1.0))
-                    .child(open_diff_button(turn_id.clone(), None, "Open diff", kit)),
+                    .child(open_diff_button(turn_id.clone(), None, false, kit)),
             );
             card = card.child(render_tree(turn_id, &tree, files, "", 0, expanded, kit));
             card
@@ -89,11 +89,16 @@ fn card_shell(kit: &Kit) -> El {
         .clip_rounded(kit.radius.md)
 }
 
-fn open_diff_button(turn_id: TurnId, file: Option<usize>, label: &'static str, kit: &Kit) -> El {
+fn open_diff_button(turn_id: TurnId, file: Option<usize>, retry: bool, kit: &Kit) -> El {
+    let label = if retry {
+        t!("Retry")
+    } else {
+        jsx!("Open diff")
+    };
     row()
         .role("button")
-        .label(label)
-        .help(label)
+        .label(&label)
+        .help(&label)
         .h(28.0)
         .px(5.0)
         .gap(5.0)
@@ -102,7 +107,7 @@ fn open_diff_button(turn_id: TurnId, file: Option<usize>, label: &'static str, k
         .hover(kit.c.hover)
         .focusable(true)
         .on_press_tx(move |state: &mut AppState, tx| {
-            if label == "Retry" {
+            if retry {
                 state.retry_turn_diff(&turn_id);
             } else {
                 state.open_diff(Some(DiffSource::Turn(turn_id.clone())), file, tx);
@@ -337,14 +342,16 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
     let header = panel_header(state, panel, files.as_deref(), kit, overlays);
 
     let loading_label = match &panel.source {
-        DiffSource::Changes { .. } => "Loading changes...",
-        DiffSource::Uncommitted => "Loading uncommitted changes...",
-        DiffSource::Commit { .. } => "Loading commit...",
-        DiffSource::LatestTurn | DiffSource::Turn(_) => "Loading checkpoint diff...",
+        DiffSource::Changes { .. } => t!("Loading changes..."),
+        DiffSource::Uncommitted => t!("Loading uncommitted changes..."),
+        DiffSource::Commit { .. } => t!("Loading commit..."),
+        DiffSource::LatestTurn | DiffSource::Turn(_) => t!("Loading checkpoint diff..."),
     };
     let body = match cache.map(|cache| &cache.load) {
-        _ if state.panel_scope().is_none() => centered_message("No completed turns yet.", kit),
-        Some(DiffLoad::Loading) | None if files.is_none() => centered_message(loading_label, kit),
+        _ if state.panel_scope().is_none() => {
+            centered_message(&jsx!("No completed turns yet."), kit)
+        }
+        Some(DiffLoad::Loading) | None if files.is_none() => centered_message(&loading_label, kit),
         Some(DiffLoad::Failed(error)) => col()
             .w_full()
             .grow(1.0)
@@ -360,7 +367,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
             .child(
                 row()
                     .role("button")
-                    .label("Retry diff")
+                    .label(t!("Retry diff"))
                     .h(30.0)
                     .px(12.0)
                     .center()
@@ -369,13 +376,13 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                     .focusable(true)
                     .on_press(|state: &mut AppState| state.retry_diff())
                     .child(
-                        text("Retry")
+                        text(t!("Retry"))
                             .font(kit.ty.small_medium)
                             .color(kit.c.text_base),
                     ),
             ),
         _ if files.as_deref().is_none_or(Vec::is_empty) => {
-            centered_message("No net changes in this selection.", kit)
+            centered_message(&t!("No net changes in this selection."), kit)
         }
         _ => {
             let files = files.unwrap_or_default();
@@ -532,7 +539,11 @@ fn panel_header(
         right = right.child(
             row()
                 .key("diff-totals")
-                .label(format!("{additions} additions, {deletions} deletions"))
+                .label(t!(
+                    "{additions} additions, {deletions} deletions",
+                    additions = additions,
+                    deletions = deletions
+                ))
                 .gap(4.0)
                 .mr(4.0)
                 .child(stat(additions, true, kit))
@@ -548,10 +559,10 @@ fn panel_header(
         right = right.child(tool(
             "diff-refresh",
             &icons::REFRESH,
-            if refreshing {
-                "Refreshing diff…"
+            &if refreshing {
+                t!("Refreshing diff…")
             } else {
-                "Refresh diff"
+                t!("Refresh diff")
             },
             false,
             kit,
@@ -567,10 +578,10 @@ fn panel_header(
             } else {
                 &icons::CHEVRONS_DOWN_UP
             },
-            if collapsed {
-                "Expand all files"
+            &if collapsed {
+                t!("Expand all files")
             } else {
-                "Collapse all files"
+                t!("Collapse all files")
             },
             false,
             kit,
@@ -578,41 +589,40 @@ fn panel_header(
         ));
     }
     let layout = state.settings.diffs.layout;
-    let segment =
-        |key: &'static str, icon: &'static Icon, label: &'static str, value: DiffLayout| {
-            let pressed = layout == value;
-            el().key(key)
-                .role("radio")
-                .label(label)
-                .help(label)
-                .checked(pressed)
-                .focusable(true)
-                .h(24.0)
-                .px(10.0)
-                .center()
-                .radius(kit.radius.md)
-                .fill(if pressed {
-                    kit.c.bg_base
+    let segment = |key: &'static str, icon: &'static Icon, label: &str, value: DiffLayout| {
+        let pressed = layout == value;
+        el().key(key)
+            .role("radio")
+            .label(label)
+            .help(label)
+            .checked(pressed)
+            .focusable(true)
+            .h(24.0)
+            .px(10.0)
+            .center()
+            .radius(kit.radius.md)
+            .fill(if pressed {
+                kit.c.bg_base
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press(move |state: &mut AppState| state.set_diff_layout(value))
+            .child(glyph(
+                icon,
+                14.0,
+                if pressed {
+                    kit.c.text_base
                 } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(move |state: &mut AppState| state.set_diff_layout(value))
-                .child(glyph(
-                    icon,
-                    14.0,
-                    if pressed {
-                        kit.c.text_base
-                    } else {
-                        kit.c.text_muted
-                    },
-                ))
-        };
+                    kit.c.text_muted
+                },
+            ))
+    };
     right = right
         .child(
             row()
                 .key("diff-layout")
                 .role("radiogroup")
-                .label("Diff layout")
+                .label(t!("Diff layout"))
                 .gap(2.0)
                 .padding(2.0)
                 .radius(kit.radius.lg)
@@ -620,23 +630,23 @@ fn panel_header(
                 .child(segment(
                     "diff-layout-stacked",
                     &icons::ROWS_3,
-                    "Stacked diff view",
+                    &t!("Stacked diff view"),
                     DiffLayout::Stacked,
                 ))
                 .child(segment(
                     "diff-layout-split",
                     &icons::COLUMNS_2,
-                    "Split diff view",
+                    &t!("Split diff view"),
                     DiffLayout::Split,
                 )),
         )
         .child(tool(
             "diff-wrap",
             &icons::TEXT_WRAP,
-            if state.diff_wrap {
-                "Disable line wrapping"
+            &if state.diff_wrap {
+                t!("Disable line wrapping")
             } else {
-                "Enable line wrapping"
+                t!("Enable line wrapping")
             },
             state.diff_wrap,
             kit,
@@ -645,10 +655,10 @@ fn panel_header(
         .child(tool(
             "diff-whitespace",
             &icons::PILCROW,
-            if state.diff_ignore_whitespace() {
-                "Show whitespace changes"
+            &if state.diff_ignore_whitespace() {
+                t!("Show whitespace changes")
             } else {
-                "Hide whitespace changes"
+                t!("Hide whitespace changes")
             },
             state.diff_ignore_whitespace(),
             kit,
@@ -671,7 +681,7 @@ fn panel_header(
 fn tool(
     key: &'static str,
     icon: &'static Icon,
-    label: &'static str,
+    label: &str,
     pressed: bool,
     kit: &Kit,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -758,12 +768,12 @@ fn scope_menu(state: &AppState, panel: &DiffPanel, kit: &Kit, overlays: &mut Vec
             })
     };
     let mut menu = Menu::new("diff-scope")
-        .label("Diff scope")
+        .label(t!("Diff scope"))
         .trigger(
             menu_trigger(
                 "diff-scope-trigger",
                 label.clone(),
-                format!("Diff scope: {label}"),
+                t!("Diff scope: {label}", label = label),
                 true,
                 kit,
             )
@@ -779,18 +789,18 @@ fn scope_menu(state: &AppState, panel: &DiffPanel, kit: &Kit, overlays: &mut Vec
     if panel.git {
         menu = menu
             .item(pick(
-                "Changes",
+                &t!("Changes"),
                 matches!(panel.source, DiffSource::Changes { .. }),
                 DiffSource::Changes { base: None },
             ))
             .item(pick(
-                "Uncommitted",
+                &t!("Uncommitted"),
                 panel.source == DiffSource::Uncommitted,
                 DiffSource::Uncommitted,
             ));
     }
     menu = menu.item(pick(
-        "Latest turn",
+        &t!("Latest turn"),
         panel.source == DiffSource::LatestTurn,
         DiffSource::LatestTurn,
     ));
@@ -802,7 +812,7 @@ fn scope_menu(state: &AppState, panel: &DiffPanel, kit: &Kit, overlays: &mut Vec
             let checked = panel.source == DiffSource::Turn(choice.id.clone());
             MenuEntry::item(
                 pick(
-                    &format!("Turn {}", choice.number),
+                    &t!("Turn {count}", count = choice.number),
                     checked,
                     DiffSource::Turn(choice.id),
                 )
@@ -811,7 +821,7 @@ fn scope_menu(state: &AppState, panel: &DiffPanel, kit: &Kit, overlays: &mut Vec
         })
         .collect();
     menu = menu.item(
-        MenuItem::new("Turn")
+        MenuItem::new(t!("Turn"))
             .key("diff-scope-turn")
             .submenu(turns, menus.turns)
             .on_submenu(move |state: &mut AppState, open| {
@@ -825,7 +835,7 @@ fn scope_menu(state: &AppState, panel: &DiffPanel, kit: &Kit, overlays: &mut Vec
 
     if panel.git {
         menu = menu.item(
-            MenuItem::new("Commits")
+            MenuItem::new(jsx!("Commits"))
                 .key("diff-scope-commits")
                 .submenu(commit_entries(panel), menus.commits)
                 .submenu_min_width(240.0)
@@ -850,11 +860,9 @@ fn commit_entries(panel: &DiffPanel) -> Vec<MenuEntry> {
     };
     let (commits, status) = match &panel.commits {
         CommitsLoad::Loaded(commits) => (Some(commits), None),
-        CommitsLoad::Loading(previous) => {
-            (previous.as_ref(), Some("Loading commits...".to_owned()))
-        }
+        CommitsLoad::Loading(previous) => (previous.as_ref(), Some(jsx!("Loading commits..."))),
         CommitsLoad::Failed(error) => (None, Some(error.clone())),
-        CommitsLoad::Idle => (None, Some("Loading commits...".to_owned())),
+        CommitsLoad::Idle => (None, Some(jsx!("Loading commits..."))),
     };
     let now = crate::app::now_ms();
     let mut entries: Vec<MenuEntry> = commits
@@ -881,9 +889,12 @@ fn commit_entries(panel: &DiffPanel) -> Vec<MenuEntry> {
     let status = status.or_else(|| {
         commits.and_then(|c| {
             if c.commits.is_empty() {
-                Some("No commits on this branch.".to_owned())
+                Some(jsx!("No commits on this branch."))
             } else if c.truncated {
-                Some(format!("Showing latest {} commits", c.commits.len()))
+                Some(t!(
+                    "Showing latest {commits} commits",
+                    commits = c.commits.len()
+                ))
             } else {
                 None
             }
@@ -904,7 +915,7 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
     let shown = base
         .map(str::to_owned)
         .or(resolved)
-        .unwrap_or_else(|| "Automatic".to_owned());
+        .unwrap_or_else(|| t!("Automatic"));
     let open = state.diff_panel.as_ref().is_some_and(|p| p.menus.base);
     let pick = |label: String, checked: bool, base: Option<String>| {
         MenuItem::new(label).checked(checked).on_select_tx(
@@ -914,13 +925,13 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
         )
     };
     let mut menu = Menu::new("diff-base")
-        .label("Comparison target")
+        .label(t!("Comparison target"))
         .min_width(220.0)
         .trigger(
             menu_trigger(
                 "diff-base-trigger",
                 shown.clone(),
-                format!("Change comparison target. Currently {shown}"),
+                t!("Change comparison target. Currently {base}", base = shown),
                 false,
                 kit,
             )
@@ -934,7 +945,7 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
         )
         .open(open)
         .on_close(|state: &mut AppState| state.set_diff_menus(DiffMenus::default()))
-        .item(pick("Automatic".to_owned(), base.is_none(), None));
+        .item(pick(t!("Automatic"), base.is_none(), None));
     // The branch toolbar's list of the thread folder's refs.
     let refs = state.listed_refs().unwrap_or(&[]);
     let (local, remote): (Vec<_>, Vec<_>) = refs
@@ -942,7 +953,7 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
         .filter(|r| Some(&r.name) != head.as_ref())
         .partition(|r| !r.remote);
     if !local.is_empty() {
-        menu = menu.group_label("Branch");
+        menu = menu.group_label(t!("Branch"));
         for r in local.iter().take(100) {
             menu = menu.item(pick(
                 r.name.clone(),
@@ -952,7 +963,7 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
         }
     }
     if !remote.is_empty() {
-        menu = menu.group_label("Remote");
+        menu = menu.group_label(t!("Remote", context = "machine location"));
         for r in remote.iter().take(100) {
             menu = menu.item(pick(
                 r.name.clone(),
@@ -986,7 +997,7 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
     out.child(menu.build(kit, overlays))
 }
 
-fn centered_message(message: &'static str, kit: &Kit) -> El {
+fn centered_message(message: &str, kit: &Kit) -> El {
     col()
         .w_full()
         .grow(1.0)

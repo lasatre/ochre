@@ -3,6 +3,7 @@
 //! assistant text (`AssistantSelectionToolbar.tsx`). Saved comments live only as composer
 //! chips: the cards show the chips, so deleting either removes both, as in T3.
 
+use ochre_i18n::t;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{El, Key, SelectionChange, TextEdit, Tx, col, el, row, text};
@@ -418,7 +419,7 @@ pub(crate) fn card(state: &AppState, id: &str, kit: &Kit) -> El {
         .child(
             row().group_opacity(0.0, 1.0).child(
                 IconButton::new(&icons::TRASH)
-                    .label("Delete comment")
+                    .label(t!("Delete comment"))
                     .control_size(ControlSize::Small)
                     .variant(rune_kit::IconButtonVariant::Ghost)
                     .on_press(move |state: &mut AppState| state.delete_review_comment(&context_id))
@@ -465,8 +466,8 @@ fn draft_card(state: &AppState, kit: &Kit) -> El {
         .keeps_text_selection()
         .child(
             TextArea::new(&draft.edit)
-                .label(format!("Comment on lines {range}"))
-                .placeholder("Add a comment…")
+                .label(t!("Comment on lines {rangeLabel}", rangeLabel = range))
+                .placeholder(t!("Add a comment…"))
                 .width(None)
                 .auto_grow(2, 8)
                 .on_edit(|state: &mut AppState| {
@@ -508,7 +509,7 @@ fn draft_card(state: &AppState, kit: &Kit) -> El {
                         .grow(1.0),
                 )
                 .child(
-                    Button::new("Cancel")
+                    Button::new(t!("Cancel"))
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
                         .on_press(|state: &mut AppState| state.cancel_review_draft())
@@ -516,7 +517,7 @@ fn draft_card(state: &AppState, kit: &Kit) -> El {
                         .key("review-cancel"),
                 )
                 .child(
-                    Button::new("Comment")
+                    Button::new(t!("Comment", context = "verb, submit button"))
                         .control_size(ControlSize::Regular)
                         .disabled(empty)
                         .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
@@ -573,9 +574,18 @@ pub(crate) fn cite_button(
     let y = (last[1] + last[3] + 6.0).clamp(8.0, (window.1 - h - 8.0).max(8.0));
     // T3 disables it past 8,000 characters.
     let (label, help) = if *too_long {
-        ("Shorten selection", "Selection is too long to cite")
+        (
+            &t!("Shorten selection"),
+            &t!("Selection is too long to cite"),
+        )
     } else {
-        ("Cite", "Cite selection in composer")
+        (
+            &t!(
+                "Cite",
+                context = "verb, button that quotes the selected text"
+            ),
+            &t!("Cite selection in composer"),
+        )
     };
     Some(
         el().key("cite-layer")
@@ -621,20 +631,20 @@ pub(crate) fn cite_editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .key("cite-editor")
         .role("dialog")
         .label(if editing {
-            "Edit citation comment"
+            t!("Edit citation comment")
         } else {
-            "Add comment to citation"
+            t!("Add comment to citation")
         })
         .w(320.0)
         .padding(8.0)
         .gap(8.0)
         .child(
             TextArea::new(&editor.edit)
-                .label("Comment on selected text")
+                .label(t!("Comment on selected text"))
                 .description(
-                    "Enter to save the citation comment; Command/Ctrl+Enter to save and send; Shift+Enter for a new line.",
+                    t!("Enter to save the citation comment; Command/Ctrl+Enter to save and send; Shift+Enter for a new line."),
                 )
-                .placeholder("Add an optional comment...")
+                .placeholder(t!("Add an optional comment..."))
                 .plain()
                 .width(None)
                 .auto_grow(2, 8)
@@ -666,10 +676,7 @@ pub(crate) fn cite_editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .key(CITE_INPUT),
         )
         .children(too_long.then(|| {
-            text(format!(
-                "Comments can contain up to {} characters.",
-                "8,000"
-            ))
+            text(t!("Comments can contain up to {value} characters.", value = "8,000"))
             .key("cite-comment-error")
             .role("status")
             .font(kit.ty.small)
@@ -681,7 +688,7 @@ pub(crate) fn cite_editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .gap(8.0)
                 .justify_end()
                 .child(
-                    Button::new("Cancel")
+                    Button::new(t!("Cancel"))
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
                         .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
@@ -692,7 +699,7 @@ pub(crate) fn cite_editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .key("cite-comment-cancel"),
                 )
                 .child(
-                    Button::new(if too_long { "Shorten comment" } else { "Save" })
+                    Button::new(if too_long { t!("Shorten comment") } else { t!("Save") })
                         .control_size(ControlSize::Regular)
                         .disabled(too_long)
                         .on_press_tx(|state: &mut AppState, tx: &mut Tx| {

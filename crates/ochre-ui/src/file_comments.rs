@@ -8,6 +8,7 @@
 //! field, a gutter lays each line out again, invisibly and at the field's width, so the line
 //! numbers sit beside wrapped lines and the cards can be placed over the gaps above the field.
 
+use ochre_i18n::t;
 use rune::{
     Color, Drag, El, InlineImage, Key, KeyEvent, LineFill, Mark, MarkRange, Phase, Pixels,
     ScrollSpec, TextEdit, Tx, col, el, row, text,
@@ -484,7 +485,7 @@ pub(crate) fn editor_view(
     );
     let mut field = rune::text_input(edit, mono)
         .key(format!("file-editor-{path}"))
-        .label(format!("Edit {path}"))
+        .label(t!("Edit {path}", path = path))
         .focusable(true)
         .color(kit.c.text_base)
         .spans(spans)

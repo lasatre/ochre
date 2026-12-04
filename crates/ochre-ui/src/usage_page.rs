@@ -1748,7 +1748,7 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .center_y()
                 .child(
                     text(t!(
-                        "{tokens} {n, plural, one {token has no known price} other {tokens have no known price}}",
+                        "{n, plural, one {{tokens} token has no known price} other {{tokens} tokens have no known price}}",
                         tokens = tokens(m.unpriced_tokens as f64),
                         n = m.unpriced_tokens
                     ))

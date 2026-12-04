@@ -3,6 +3,7 @@
 //! the whole app previewing the draft while the editor is open.
 
 use ochre_engine::themes::{self, Colors, Mode, palette, vscode};
+use ochre_i18n::{Msg, jsx, msg, t};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ColorPicker, ControlSize, Dialog, Hsv, IconButton, IconButtonVariant,
@@ -22,90 +23,102 @@ const FILE_LIMIT: u64 = 256 * 1024;
 /// The editor's Advanced groups: (group, [(field label, the role it edits)]). A field edits its
 /// role's whole family (`palette::update_family`); the extra words make the filter find it.
 /// A field: its label, the role it edits, and the other roles of its family.
-type Field = (&'static str, &'static str, &'static str);
+type Field = (Msg, &'static str, &'static str);
 
-const GROUPS: [(&str, &[Field]); 5] = [
+const GROUPS: [(Msg, &[Field]); 5] = [
     (
-        "Foundation",
+        msg!("Foundation"),
         &[
-            ("Background", "canvas", "chrome toolbar"),
-            ("Surface", "surface", ""),
-            ("Raised surface", "surfaceRaised", ""),
-            ("Overlay", "surfaceOverlay", ""),
-            ("Text", "text", "toolbarForeground toolbarControlForeground"),
+            (msg!("Background"), "canvas", "chrome toolbar"),
+            (msg!("Surface"), "surface", ""),
+            (msg!("Raised surface"), "surfaceRaised", ""),
+            (msg!("Overlay"), "surfaceOverlay", ""),
             (
-                "Muted text",
+                msg!("Text"),
+                "text",
+                "toolbarForeground toolbarControlForeground",
+            ),
+            (
+                msg!("Muted text"),
                 "mutedForeground",
                 "textMuted placeholder secondaryLabel iconMuted sidebarMutedForeground",
             ),
-            ("Border", "border", "toolbarBorder sidebarBorder"),
-            ("Input", "input", ""),
+            (msg!("Border"), "border", "toolbarBorder sidebarBorder"),
+            (msg!("Input"), "input", ""),
         ],
     ),
     (
-        "Brand & content",
+        msg!("Brand & content"),
         &[
             (
-                "Subtle surface",
+                msg!("Subtle surface"),
                 "secondary",
                 "secondaryForeground muted toolbarControl",
             ),
             (
-                "Highlight surface",
+                msg!("Highlight surface"),
                 "accentSurface",
                 "accentSurfaceForeground toolbarControlHover",
             ),
             (
-                "Accent",
+                msg!("Accent"),
                 "accent",
                 "accentForeground focus update updateForeground updateSurface terminalCursor",
             ),
             (
-                "Action",
+                msg!("Action"),
                 "messageAction",
                 "messageActionForeground messageActionHover",
             ),
-            ("Message surface", "messageSurface", "messageForeground"),
-            ("Code surface", "codeBackground", "codeForeground"),
+            (
+                msg!("Message surface"),
+                "messageSurface",
+                "messageForeground",
+            ),
+            (msg!("Code surface"), "codeBackground", "codeForeground"),
         ],
     ),
     (
-        "Search",
+        msg!("Search"),
         &[
             (
-                "Search matches",
+                msg!("Search matches"),
                 "searchMatchBackground",
                 "searchMatchForeground",
             ),
             (
-                "Current match",
+                msg!("Current match"),
                 "searchMatchActiveBackground",
                 "searchMatchActiveForeground",
             ),
         ],
     ),
     (
-        "Context",
+        msg!("Context"),
         &[
-            ("Sidebar background", "sidebar", "sidebarForeground"),
-            ("Sidebar controls", "sidebarControlSurface", ""),
+            (msg!("Sidebar background"), "sidebar", "sidebarForeground"),
+            (msg!("Sidebar controls"), "sidebarControlSurface", ""),
             (
-                "Sidebar selection",
+                msg!("Sidebar selection"),
                 "sidebarRowSelected",
                 "sidebarRowHover sidebarRowActive",
             ),
             (
-                "Terminal background",
+                msg!("Terminal background"),
                 "terminalBackground",
                 "terminalForeground terminalSelection terminalScrollbar terminalScrollbarHover",
             ),
         ],
     ),
     (
-        "Status",
+        msg!("Status"),
         &[
-            ("Error", "error", "errorForeground errorSurface"),
-            ("Warning", "warning", "warningForeground warningSurface"),
+            (msg!("Error"), "error", "errorForeground errorSurface"),
+            (
+                msg!("Warning"),
+                "warning",
+                "warningForeground warningSurface",
+            ),
         ],
     ),
 ];
@@ -329,7 +342,7 @@ impl AppState {
         let Some(t) = self.ochre.theme(id) else {
             return;
         };
-        let name = format!("{} copy", t.label);
+        let name = t!("{label} copy", label = t.label);
         self.open_theme_editor(Some(t), false, name);
     }
 
@@ -363,7 +376,7 @@ impl AppState {
         };
         let name = d.name.text.trim().to_owned();
         if name.is_empty() {
-            self.set_draft_error("Name your theme first.");
+            self.set_draft_error(&t!("Name your theme first."));
             return;
         }
         let mode = d.mode;
@@ -401,23 +414,23 @@ impl AppState {
             // T3's "Add light palette" / "Merge into": the draft becomes the target's other half.
             if modes.len() != 1 || target.modes().len() != 1 {
                 let msg = if target.modes().len() == 2 {
-                    format!(
-                        "\u{201c}{}\u{201d} already has light and dark palettes. Pick another name.",
-                        target.label
+                    t!(
+                        "\u{201c}{label}\u{201d} already has light and dark palettes. Pick another name.",
+                        label = target.label
                     )
                 } else {
-                    format!(
-                        "\u{201c}{}\u{201d} already has a {} palette. Pick another name.",
-                        target.label,
-                        target.appearance.as_str()
+                    t!(
+                        "\u{201c}{label}\u{201d} already has a {appearance} palette. Pick another name.",
+                        label = target.label,
+                        appearance = target.appearance.as_str()
                     )
                 };
                 Err(msg)
             } else if target.appearance == modes[0] {
-                Err(format!(
-                    "\u{201c}{}\u{201d} already has a {} palette. Pick another name.",
-                    target.label,
-                    modes[0].as_str()
+                Err(t!(
+                    "\u{201c}{label}\u{201d} already has a {modes} palette. Pick another name.",
+                    label = target.label,
+                    modes = modes[0].as_str()
                 ))
             } else {
                 let mut f = themes::to_file(&target);
@@ -461,7 +474,7 @@ impl AppState {
                 self.close_theme_editor();
                 if let Err(e) = self.ochre.use_theme(&t.id) {
                     self.toast(
-                        "Theme saved, but it could not be made active. Try again.",
+                        t!("Theme saved, but it could not be made active. Try again."),
                         Some(e),
                         true,
                         Cta::None,
@@ -486,16 +499,20 @@ impl AppState {
         let body = themes::serialize(&t);
         tx.save_file(
             rune::FileDialogOptions {
-                title: "Export theme file".into(),
+                title: jsx!("Export theme file"),
                 file_name: Some(format!("{}.json", t.id)),
                 ..Default::default()
             }
-            .filter("Theme file", &["json"]),
+            .filter(jsx!("Theme file"), &["json"]),
             move |state: &mut AppState, picked, _| {
                 if let Ok(Some(path)) = picked
                     && let Err(e) = std::fs::write(&path, &body)
                 {
-                    state.error = Some(format!("Could not save {}: {e}", path.display()));
+                    state.error = Some(t!(
+                        "Could not save {display}: {e}",
+                        display = path.display(),
+                        e = e
+                    ));
                 }
             },
         );
@@ -504,7 +521,7 @@ impl AppState {
     fn remove_theme_confirmed(&mut self, id: String) {
         self.theme_remove = None;
         if let Err(e) = self.ochre.remove_themes(&[id]) {
-            self.toast("Couldn\u{2019}t remove theme", Some(e), true, Cta::None);
+            self.toast(t!("Couldn\u{2019}t remove theme"), Some(e), true, Cta::None);
         }
     }
 
@@ -513,7 +530,7 @@ impl AppState {
         let mut parsed = Vec::new();
         let mut errors = Vec::new();
         for (file, text) in sources {
-            let label = file.clone().unwrap_or_else(|| "Theme JSON".into());
+            let label = file.clone().unwrap_or_else(|| t!("Theme JSON"));
             match text.and_then(|t| vscode::parse_import(&t)) {
                 Ok(t) => parsed.push((t, file)),
                 Err(e) if file.is_some() => errors.push(format!("{label}: {e}")),
@@ -581,23 +598,23 @@ impl AppState {
         let all: Vec<&themes::Theme> = done_added.iter().chain(&done_updated).collect();
         if let [only] = all[..] {
             let title = if done_added.is_empty() {
-                format!("{} updated", only.label)
+                t!("{provider} updated", provider = only.label)
             } else {
-                format!("{} added", only.label)
+                t!("{label} added", label = only.label)
             };
             let id = only.id.clone();
             let modes = only.modes();
             match self.ochre.use_theme(&id) {
                 Ok(_) => {
                     let said = match modes[..] {
-                        [Mode::Light] => "It\u{2019}s now your light theme.",
-                        [Mode::Dark] => "It\u{2019}s now your dark theme.",
-                        _ => "It\u{2019}s now active.",
+                        [Mode::Light] => t!("It\u{2019}s now your light theme."),
+                        [Mode::Dark] => t!("It\u{2019}s now your dark theme."),
+                        _ => t!("It\u{2019}s now active."),
                     };
-                    self.toast(title, Some(said.into()), false, Cta::None);
+                    self.toast(title, Some(said), false, Cta::None);
                 }
                 Err(_) => self.toast(
-                    "Theme added, but it could not be selected. Try again.",
+                    t!("Theme added, but it could not be selected. Try again."),
                     None,
                     true,
                     Cta::None,
@@ -612,10 +629,16 @@ impl AppState {
             .join(", ");
         let mut parts = Vec::new();
         if !done_added.is_empty() {
-            parts.push(format!("{} themes added", done_added.len()));
+            parts.push(t!(
+                "{done_added} themes added",
+                done_added = done_added.len()
+            ));
         }
         if !done_updated.is_empty() {
-            parts.push(format!("{} themes updated", done_updated.len()));
+            parts.push(t!(
+                "{done_updated} themes updated",
+                done_updated = done_updated.len()
+            ));
         }
         self.toast(parts.join(", "), Some(labels), false, Cta::None);
     }
@@ -623,10 +646,10 @@ impl AppState {
     fn pick_theme_files(tx: &mut Tx) {
         tx.open_files(
             rune::FileDialogOptions {
-                title: "Choose theme files".into(),
+                title: t!("Choose theme files"),
                 ..Default::default()
             }
-            .filter("Theme file", &["json"]),
+            .filter(jsx!("Theme file"), &["json"]),
             |state: &mut AppState, picked, _| {
                 let Ok(Some(paths)) = picked else {
                     return;
@@ -646,7 +669,7 @@ impl AppState {
                             ))
                         } else {
                             std::fs::read_to_string(&p).map_err(|_| {
-                                "Could not read that file. Paste the JSON below instead.".to_owned()
+                                t!("Could not read that file. Paste the JSON below instead.")
                             })
                         };
                         (name, text)
@@ -667,7 +690,7 @@ fn swatch(color: &str, size: f32, kit: &Kit) -> El {
         .border(1.0, kit.c.border_base)
 }
 
-fn field(d: &ThemeDraft, kit: &Kit, label: &'static str, role: &'static str) -> El {
+fn field(d: &ThemeDraft, kit: &Kit, label: &str, role: &'static str) -> El {
     let value = d.current().get(role).cloned().unwrap_or_default();
     let open = d.open == Some(role);
     let head = row()
@@ -706,7 +729,7 @@ fn field(d: &ThemeDraft, kit: &Kit, label: &'static str, role: &'static str) -> 
     }
     let rgb = palette::to_rgba8(&value).unwrap_or([0, 0, 0, 255]);
     let picker = ColorPicker::new(Hsv::from_srgb8([rgb[0], rgb[1], rgb[2]]))
-        .label(format!("Choose a color for {label}"))
+        .label(t!("Choose a color for {label}", label = label))
         .size(296.0, 150.0)
         .on_change(move |state: &mut AppState, hsv: Hsv, _| {
             if let Some(d) = draft(state) {
@@ -723,7 +746,7 @@ fn field(d: &ThemeDraft, kit: &Kit, label: &'static str, role: &'static str) -> 
         })
         .build(kit);
     let css = TextInput::new(&d.css)
-        .label("CSS color")
+        .label(t!("CSS color"))
         .placeholder("oklch(0.62 0.2 280)")
         .width(None)
         .on_edit(|state: &mut AppState| {
@@ -744,7 +767,7 @@ fn field(d: &ThemeDraft, kit: &Kit, label: &'static str, role: &'static str) -> 
                         Hsv::from_hex(&hex_of(&now)).unwrap_or_default(),
                     );
                 } else {
-                    d.error = Some(format!("\u{201c}{v}\u{201d} is not a CSS color."));
+                    d.error = Some(t!("\u{201c}{v}\u{201d} is not a CSS color.", v = v));
                 }
             }
         })
@@ -767,9 +790,9 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     };
     let creating = d.editing.is_none();
     let title = if creating {
-        "Create theme"
+        t!("Create theme")
     } else {
-        "Edit theme"
+        t!("Edit theme")
     };
     let merge = d.merge_target(state);
     let subtitle = match d.open {
@@ -777,9 +800,8 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .iter()
             .flat_map(|g| g.1.iter())
             .find(|f| f.1 == role)
-            .map_or("Background", |f| f.0)
-            .to_owned(),
-        None => "Select a color below".to_owned(),
+            .map_or_else(|| t!("Background"), |f| f.0.text()),
+        None => t!("Select a color below"),
     };
     let header = row()
         .key("theme-editor-header")
@@ -805,7 +827,7 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
+                .child(text(&title).font(kit.ty.ui_medium).color(kit.c.text_base))
                 .child(
                     text(subtitle)
                         .font(kit.ty.small)
@@ -820,9 +842,9 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 &icons::MINIMIZE
             })
             .label(if d.minimized {
-                "Expand the theme editor"
+                t!("Expand the theme editor")
             } else {
-                "Minimize the theme editor"
+                t!("Minimize the theme editor")
             })
             .control_size(ControlSize::Small)
             .variant(IconButtonVariant::Ghost)
@@ -836,7 +858,7 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         )
         .child(
             IconButton::new(&icons::CLOSE)
-                .label("Close the theme editor")
+                .label(t!("Close the theme editor"))
                 .control_size(ControlSize::Small)
                 .variant(IconButtonVariant::Ghost)
                 .on_press(|state: &mut AppState| state.close_theme_editor())
@@ -873,11 +895,11 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     }
 
     let name = TextInput::new(&d.name)
-        .label("Theme name")
+        .label(t!("Theme name"))
         .placeholder(if creating {
-            "e.g. Aurora"
+            t!("e.g. Aurora")
         } else {
-            "Theme name"
+            t!("Theme name")
         })
         .width(None)
         .on_edit(|state: &mut AppState| {
@@ -897,8 +919,8 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .key("theme-editor-name");
 
     let label = d.name.text.trim().to_owned();
-    let mut modes = SegmentedControl::new(&["Light", "Dark"], Some(index(d.mode)))
-        .label("Theme appearance")
+    let mut modes = SegmentedControl::new(&[&t!("Light"), &t!("Dark")], Some(index(d.mode)))
+        .label(t!("Theme appearance"))
         .fit()
         .on_pick(|state: &mut AppState, i, _| {
             if let Some(d) = draft(state) {
@@ -915,16 +937,14 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .segment_state(i, rune_kit::State::Disabled)
                 .help(
                     i,
-                    format!(
-                        "\u{201c}{label}\u{201d} has no {m} palette. Create a theme with the same name to add one."
-                    ),
+                    t!("\u{201c}{label}\u{201d} has no {m} palette. Create a theme with the same name to add one.", label = label, m = m),
                 );
         }
     }
 
     let advanced = Switch::new(d.advanced)
         .web()
-        .label("Use advanced theme colors")
+        .label(t!("Use advanced theme colors"))
         .hide_label()
         .on_toggle(|state: &mut AppState| {
             if let Some(d) = draft(state) {
@@ -941,9 +961,13 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let mut colors_head = row().w_full().gap(8.0).center_y().child(
         col()
             .grow(1.0)
-            .child(text("Colors").font(kit.ty.ui_medium).color(kit.c.text_base))
+            .child(
+                text(jsx!("Colors"))
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base),
+            )
             .children((!d.advanced).then(|| {
-                text("Two colors, rest derived")
+                text(jsx!("Two colors, rest derived"))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted)
             })),
@@ -951,8 +975,8 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     if d.advanced {
         colors_head = colors_head.child(
             TextInput::new(&d.filter)
-                .label("Filter colors")
-                .placeholder("Filter colors")
+                .label(t!("Filter colors"))
+                .placeholder(t!("Filter colors"))
                 .width(Some(120.0))
                 .on_edit(|state: &mut AppState| {
                     &mut state
@@ -966,7 +990,11 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         );
     }
     colors_head = colors_head
-        .child(text("Advanced").font(kit.ty.small).color(kit.c.text_muted))
+        .child(
+            text(t!("Advanced"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        )
         .child(advanced);
 
     let mut fields = col().w_full().gap(2.0);
@@ -978,7 +1006,7 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .iter()
                 .filter(|(l, r, more)| {
                     q.is_empty()
-                        || l.to_lowercase().contains(&q)
+                        || l.text().to_lowercase().contains(&q)
                         || r.to_lowercase().contains(&q)
                         || more.to_lowercase().contains(&q)
                 })
@@ -988,19 +1016,19 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             }
             any = true;
             fields = fields.child(
-                text(group)
+                text(group.text())
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_muted)
                     .px(8.0)
                     .pt(8.0),
             );
             for (l, r, _) in shown {
-                fields = fields.child(field(d, kit, l, r));
+                fields = fields.child(field(d, kit, &l.text(), r));
             }
         }
         if !any {
             fields = fields.child(
-                text("No matches.")
+                text(jsx!("No matches."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted)
                     .px(8.0),
@@ -1008,17 +1036,17 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         }
     } else {
         fields = fields
-            .child(field(d, kit, "Background", "canvas"))
-            .child(field(d, kit, "Accent", "accent"));
+            .child(field(d, kit, &t!("Background"), "canvas"))
+            .child(field(d, kit, &t!("Accent"), "accent"));
     }
 
     let primary = match (&merge, creating) {
         (Some(t), true) if t.modes().len() == 1 && t.appearance != d.mode => {
-            format!("Add {} palette", d.mode.as_str())
+            t!("Add {mode} palette", mode = d.mode.as_str())
         }
-        (Some(t), false) => format!("Merge into \u{201c}{}\u{201d}", t.label),
-        (_, true) => "Create theme".to_owned(),
-        (_, false) => "Save changes".to_owned(),
+        (Some(t), false) => t!("Merge into \u{201c}{label}\u{201d}", label = t.label),
+        (_, true) => t!("Create theme"),
+        (_, false) => t!("Save changes"),
     };
     let mut save = Button::new(primary)
         .control_size(ControlSize::Small)
@@ -1037,7 +1065,7 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(t!("Cancel"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .on_press(|state: &mut AppState| state.close_theme_editor())
@@ -1065,7 +1093,7 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .w_full()
                 .center_y()
                 .child(
-                    text("Appearance")
+                    text(t!("Appearance"))
                         .font(kit.ty.ui)
                         .color(kit.c.text_base)
                         .grow(1.0),
@@ -1097,8 +1125,9 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .padding(16.0)
             .gap(14.0)
             .child(
-                text(format!(
-                    "{names} is already installed. Update it, or keep both?"
+                text(t!(
+                    "{names} is already installed. Update it, or keep both?",
+                    names = names
                 ))
                 .font(kit.ty.ui)
                 .color(kit.c.text_base)
@@ -1110,7 +1139,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     .gap(8.0)
                     .justify_end()
                     .child(
-                        Button::new("Cancel")
+                        Button::new(t!("Cancel"))
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Ghost)
                             .on_press(close)
@@ -1118,7 +1147,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                             .key("theme-import-cancel"),
                     )
                     .child(
-                        Button::new("Back")
+                        Button::new(t!("Back"))
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Ghost)
                             .on_press(|state: &mut AppState| {
@@ -1131,7 +1160,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                             .key("theme-import-back"),
                     )
                     .child(
-                        Button::new("Keep both")
+                        Button::new(jsx!("Keep both"))
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Outline)
                             .on_press(|state: &mut AppState| {
@@ -1161,7 +1190,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                             .key("theme-import-keep"),
                     )
                     .child(
-                        Button::new("Update existing")
+                        Button::new(jsx!("Update existing"))
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Submit)
                             .on_press(|state: &mut AppState| {
@@ -1176,7 +1205,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                             .key("theme-import-update"),
                     ),
             );
-        Dialog::new("theme-import", "Already installed")
+        Dialog::new("theme-import", jsx!("Already installed"))
             .width(480.0)
             .fit()
             .open(true)
@@ -1186,7 +1215,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         return;
     }
     let empty = dialog.text.text.trim().is_empty();
-    let mut add = Button::new("Add theme")
+    let mut add = Button::new(jsx!("Add theme"))
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Submit);
     if !empty {
@@ -1219,18 +1248,18 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     col()
                         .grow(1.0)
                         .child(
-                            text("Theme file")
+                            text(jsx!("Theme file"))
                                 .font(kit.ty.ui_medium)
                                 .color(kit.c.text_base),
                         )
                         .child(
-                            text("T3 Code, Ochre or VS Code .json files")
+                            text(t!("T3 Code, Ochre or VS Code .json files"))
                                 .font(kit.ty.small)
                                 .color(kit.c.text_muted),
                         ),
                 )
                 .child(
-                    Button::new("Choose files")
+                    Button::new(t!("Choose files"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Outline)
                         .on_press_tx(|_: &mut AppState, tx: &mut Tx| AppState::pick_theme_files(tx))
@@ -1240,7 +1269,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         )
         .child(
             TextArea::new(&dialog.text)
-                .label("Theme JSON")
+                .label(t!("Theme JSON"))
                 .placeholder("{ \"version\": 1, \"name\": \"Aurora\", ... }")
                 .width(None)
                 .auto_grow(6, 12)
@@ -1263,7 +1292,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .gap(8.0)
                 .justify_end()
                 .child(
-                    Button::new("Cancel")
+                    Button::new(t!("Cancel"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .on_press(close)
@@ -1272,7 +1301,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 )
                 .child(add.disabled(empty).build(kit).key("theme-import-add")),
         );
-    Dialog::new("theme-import", "Add a theme")
+    Dialog::new("theme-import", jsx!("Add a theme"))
         .width(520.0)
         .fit()
         .open(true)
@@ -1291,10 +1320,12 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .padding(16.0)
         .gap(14.0)
         .child(
-            text("You can bring it back anytime by importing its JSON file.")
-                .font(kit.ty.ui)
-                .color(kit.c.text_muted)
-                .wrap(),
+            text(t!(
+                "You can bring it back anytime by importing its JSON file."
+            ))
+            .font(kit.ty.ui)
+            .color(kit.c.text_muted)
+            .wrap(),
         )
         .child(
             row()
@@ -1302,7 +1333,7 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .gap(8.0)
                 .justify_end()
                 .child(
-                    Button::new("Cancel")
+                    Button::new(t!("Cancel"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .on_press(|state: &mut AppState| state.theme_remove = None)
@@ -1310,7 +1341,7 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                         .key("theme-remove-cancel"),
                 )
                 .child(
-                    Button::new("Remove theme")
+                    Button::new(t!("Remove theme"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Danger)
                         .on_press(move |state: &mut AppState| {
@@ -1320,13 +1351,16 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                         .key("theme-remove-confirm"),
                 ),
         );
-    Dialog::new("theme-remove", format!("Remove \u{201c}{label}\u{201d}?"))
-        .width(420.0)
-        .fit()
-        .open(true)
-        .on_close(|state: &mut AppState| state.theme_remove = None)
-        .child(body)
-        .build(kit, overlays);
+    Dialog::new(
+        "theme-remove",
+        t!("Remove \u{201c}{label}\u{201d}?", label = label),
+    )
+    .width(420.0)
+    .fit()
+    .open(true)
+    .on_close(|state: &mut AppState| state.theme_remove = None)
+    .child(body)
+    .build(kit, overlays);
 }
 
 /// The Themes section's header buttons: Create theme and Add theme.
@@ -1334,7 +1368,7 @@ pub(crate) fn section_actions(kit: &Kit) -> El {
     row()
         .gap(6.0)
         .child(
-            Button::new("Create theme")
+            Button::new(t!("Create theme"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .icon(&icons::PAINTBRUSH)
@@ -1347,7 +1381,7 @@ pub(crate) fn section_actions(kit: &Kit) -> El {
                 .key("theme-create"),
         )
         .child(
-            Button::new("Add theme")
+            Button::new(jsx!("Add theme"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .icon(&icons::PLUS)
@@ -1368,37 +1402,37 @@ pub(crate) fn card_actions(t: &theme::Theme, kit: &Kit) -> El {
     let id = t.id.clone();
     let mut out = row().gap(2.0).child({
         let id2 = id.clone();
-        button(&icons::COPY, format!("Duplicate {}", t.label))
+        button(&icons::COPY, t!("Duplicate {label}", label = t.label))
             .on_press(move |state: &mut AppState| state.duplicate_theme(&id2))
             .build(kit)
             .key(format!("theme-{id}-duplicate"))
-            .help("Duplicate theme")
+            .help(jsx!("Duplicate theme"))
     });
     if t.custom.is_some() {
         let (e, x, r) = (id.clone(), id.clone(), id.clone());
         out = out
             .child(
-                button(&icons::PEN_LINE, format!("Edit {}", t.label))
+                button(&icons::PEN_LINE, t!("Edit {name}", name = t.label))
                     .on_press(move |state: &mut AppState| state.edit_theme(&e))
                     .build(kit)
                     .key(format!("theme-{id}-edit"))
-                    .help("Edit theme"),
+                    .help(t!("Edit theme")),
             )
             .child(
-                button(&icons::UPLOAD, format!("Export {}", t.label))
+                button(&icons::UPLOAD, t!("Export {label}", label = t.label))
                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                         state.export_theme(&x, tx)
                     })
                     .build(kit)
                     .key(format!("theme-{id}-export"))
-                    .help("Export theme file"),
+                    .help(jsx!("Export theme file")),
             )
             .child(
-                button(&icons::TRASH, format!("Remove {}", t.label))
+                button(&icons::TRASH, t!("Remove {name}", name = t.label))
                     .on_press(move |state: &mut AppState| state.theme_remove = Some(r.clone()))
                     .build(kit)
                     .key(format!("theme-{id}-remove"))
-                    .help("Remove theme"),
+                    .help(t!("Remove theme")),
             );
     }
     out

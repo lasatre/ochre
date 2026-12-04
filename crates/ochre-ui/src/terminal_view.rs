@@ -1,3 +1,4 @@
+use ochre_i18n::{jsx, t};
 use std::rc::Rc;
 
 use ochre_engine::terminal::{
@@ -32,12 +33,12 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
             .fill(kit.c.bg_deep)
             .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
             .child(
-                text("No terminal sessions for this thread yet.")
+                text(jsx!("No terminal sessions for this thread yet."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             )
             .child(
-                Button::new("New Terminal")
+                Button::new(t!("New Terminal"))
                     .variant(ButtonVariant::Outline)
                     .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.new_terminal(tx))
                     .build(kit),
@@ -132,12 +133,27 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
         .terminal_layout()
         .and_then(|l| l.active_group())
         .is_some_and(|g: &Group| g.terminal_ids.len() >= MAX_PER_GROUP);
-    let split_label = |name: &str, keys: &str| {
-        if full {
-            format!("{name} (max {MAX_PER_GROUP} per group)")
-        } else {
-            format!("{name} ({keys})")
-        }
+    let horizontal = if full {
+        t!(
+            "Split Terminal Horizontally (max {max} per group)",
+            max = MAX_PER_GROUP
+        )
+    } else {
+        t!(
+            "Split Terminal Horizontally ({shortcut})",
+            shortcut = "Ctrl+D"
+        )
+    };
+    let vertical = if full {
+        t!(
+            "Split Terminal Vertically (max {max} per group)",
+            max = MAX_PER_GROUP
+        )
+    } else {
+        t!(
+            "Split Terminal Vertically ({shortcut})",
+            shortcut = "Ctrl+Shift+D"
+        )
     };
     let button = |key: &'static str,
                   icon: &'static rune::Icon,
@@ -177,7 +193,7 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
         .child(button(
             "terminal-split",
             &icons::SQUARE_SPLIT_HORIZONTAL,
-            split_label("Split Terminal Horizontally", "Ctrl+D"),
+            horizontal,
             !full,
             true,
             |state, tx| state.split_terminal(Split::Horizontal, tx),
@@ -186,7 +202,7 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
         .child(button(
             "terminal-split-vertical",
             &icons::SQUARE_SPLIT_VERTICAL,
-            split_label("Split Terminal Vertically", "Ctrl+Shift+D"),
+            vertical,
             !full,
             false,
             |state, tx| state.split_terminal(Split::Vertical, tx),
@@ -195,7 +211,7 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
         .child(button(
             "terminal-new",
             &icons::PLUS,
-            "New Terminal (Ctrl+N)".to_owned(),
+            t!("New Terminal ({shortcut})", shortcut = "Ctrl+N"),
             true,
             false,
             |state, tx| state.new_terminal(tx),
@@ -204,7 +220,7 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
         .child(button(
             "terminal-close",
             &icons::TRASH,
-            "Close Terminal (Ctrl+W)".to_owned(),
+            t!("Close Terminal ({shortcut})", shortcut = "Ctrl+W"),
             true,
             false,
             |state, tx| {
@@ -237,9 +253,18 @@ fn terminal_list(state: &AppState, kit: &Kit) -> El {
         let mut block = col().w_full().gap(2.0).pb(2.0);
         if headers {
             let (name, icon) = match (group.terminal_ids.len(), group.split) {
-                (1, _) => ("Single", &icons::SQUARE),
-                (_, Split::Vertical) => ("Stacked", &icons::SQUARE_SPLIT_VERTICAL),
-                (_, Split::Horizontal) => ("Side by side", &icons::SQUARE_SPLIT_HORIZONTAL),
+                (1, _) => (
+                    &t!("Single", context = "terminal group with one terminal"),
+                    &icons::SQUARE,
+                ),
+                (_, Split::Vertical) => (
+                    &t!("Stacked", context = "terminals split vertically"),
+                    &icons::SQUARE_SPLIT_VERTICAL,
+                ),
+                (_, Split::Horizontal) => (
+                    &t!("Side by side", context = "terminals split horizontally"),
+                    &icons::SQUARE_SPLIT_HORIZONTAL,
+                ),
             };
             let is_active = active_group.as_deref() == Some(group.id.as_str());
             let first = group.terminal_ids.first().cloned().unwrap_or_default();
@@ -295,9 +320,13 @@ fn terminal_list(state: &AppState, kit: &Kit) -> El {
             let is_active = *terminal_id == layout.active;
             let name = label(terminal_id);
             let close_label = if is_active {
-                format!("Close {name} (Ctrl+W)")
+                t!(
+                    "Close {terminal} ({shortcut})",
+                    terminal = name,
+                    shortcut = "Ctrl+W"
+                )
             } else {
-                format!("Close {name}")
+                t!("Close {terminal}", terminal = name)
             };
             let (pick, close) = (terminal_id.clone(), terminal_id.clone());
             block = block.child(
@@ -404,13 +433,13 @@ pub(crate) fn close_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) 
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(t!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.terminal_close_confirm = None)
                 .build(kit),
         )
         .child(
-            Button::new("Close terminal")
+            Button::new(t!("Close terminal"))
                 .variant(ButtonVariant::Danger)
                 .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                     state.close_terminal(&terminal_id, tx)
@@ -419,9 +448,9 @@ pub(crate) fn close_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) 
         );
     Dialog::new(
         "close-terminal",
-        format!("Close terminal \u{201c}{name}\u{201d}?"),
+        t!("Close terminal \"{label}\"?", label = name),
     )
-    .description("This stops the running process and clears its history.")
+    .description(t!("This stops the running process and clears its history."))
     .width(440.0)
     .fit()
     .open(true)
@@ -453,7 +482,7 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
             .h_full()
             .center()
             .child(
-                text("Starting terminal…")
+                text(t!("Starting terminal…"))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
@@ -499,7 +528,7 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
         rows,
     )
     .key(input_key(terminal_id))
-    .label("Terminal output. Type to send keys to the shell.")
+    .label(t!("Terminal output. Type to send keys to the shell."))
     .w(screen.cols as f32 * cell_w)
     .h(screen.rows_cells.len() as f32 * cell_h)
     .focusable(true)

@@ -1797,7 +1797,7 @@ fn delegated_child(item: &Item) -> Option<ThreadId> {
 /// A [`subagent_status`] key in the active language.
 fn subagent_status_label(status: &str) -> String {
     match status {
-        "Queued" => t!("Queued"),
+        "Queued" => t!("Queued", context = "subagent status"),
         "Waiting" => t!("Waiting"),
         "Running" => t!("Running"),
         "Completed" => t!("Completed"),
@@ -1944,7 +1944,7 @@ fn render_subagent(item: &Item, state: &AppState, kit: &Kit) -> El {
         })
         .map_or_else(|| t!("Subagent"), str::to_owned);
     let status = if output.is_some() {
-        t!("Finished")
+        t!("Finished", context = "subagent task outcome")
     } else {
         t!("Working")
     };
@@ -2705,7 +2705,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .fill(kit.c.layer_01)
                 .border(1.0, kit.c.border_muted)
                 .child(
-                    text(t!("Plan ready"))
+                    text(t!("Plan Ready"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_muted),
                 )
@@ -3260,7 +3260,7 @@ pub(crate) fn now_millis() -> Millis {
 pub(crate) fn compact_elapsed(millis: Millis) -> String {
     let seconds = (millis.max(0) / 1000) as u64;
     if seconds < 60 {
-        t!("now")
+        t!("now", context = "relative time")
     } else if seconds < 3600 {
         t!(
             "{count}m",

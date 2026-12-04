@@ -3,6 +3,7 @@
 //! context; each row's reset button shows only while its value differs from the default.
 
 use ochre_engine::settings::{Appearance, EffortDisplay};
+use ochre_i18n::{Msg, msg, t};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::{Kit, Slider, Switch};
 
@@ -21,7 +22,7 @@ pub(crate) fn reset_button(
         row()
             .role("button")
             .label(label)
-            .help("Reset to default")
+            .help(t!("Reset to default"))
             .focusable(true)
             .size(24.0, 24.0)
             .center()
@@ -50,7 +51,7 @@ pub(crate) fn glass_row(state: &AppState, kit: &Kit) -> El {
         .center_y()
         .children(reset_button(
             v != 80,
-            "Reset glass opacity to default",
+            t!("Reset glass opacity to default"),
             kit,
             |a| {
                 a.glass_opacity = 80;
@@ -61,7 +62,7 @@ pub(crate) fn glass_row(state: &AppState, kit: &Kit) -> El {
             Slider::new("appearance-glass", f32::from(v))
                 .range(40.0..=100.0)
                 .step(5.0)
-                .label("Glass opacity")
+                .label(t!("Glass opacity"))
                 .hide_label()
                 .width(208.0)
                 .on_change(|state: &mut AppState, value, done| {
@@ -71,8 +72,10 @@ pub(crate) fn glass_row(state: &AppState, kit: &Kit) -> El {
         );
     settings_row(
         kit,
-        "Glass opacity",
-        Some("Higher values make menus, dialogs, and the composer more solid."),
+        &t!("Glass opacity"),
+        Some(&t!(
+            "Higher values make menus, dialogs, and the composer more solid."
+        )),
         control,
     )
 }
@@ -80,13 +83,16 @@ pub(crate) fn glass_row(state: &AppState, kit: &Kit) -> El {
 pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
     let current = state.settings.appearance.effort_display;
     let items = vec![
-        ("word".to_owned(), "Word (default)".to_owned()),
-        ("bars".to_owned(), "Bars".to_owned()),
+        ("word".to_owned(), t!("Word (default)")),
+        (
+            "bars".to_owned(),
+            t!("Bars", context = "show effort as bars"),
+        ),
     ];
     let shown = if current == EffortDisplay::Bars {
-        "Bars"
+        t!("Bars", context = "show effort as bars")
     } else {
-        "Word"
+        t!("Word", context = "show effort as a word")
     };
     let selected = if current == EffortDisplay::Bars {
         "bars"
@@ -96,7 +102,7 @@ pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
     let select = row()
         .key("appearance-effort-display")
         .role("button")
-        .label("Effort display")
+        .label(t!("Effort display"))
         .focusable(true)
         .w(160.0)
         .h(28.0)
@@ -125,14 +131,16 @@ pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
         .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
     settings_row(
         kit,
-        "Effort display",
-        Some("Show reasoning effort in the composer as its name, such as High, or as bars."),
+        &t!("Effort display"),
+        Some(&t!(
+            "Show reasoning effort in the composer as its name, such as High, or as bars."
+        )),
         row()
             .gap(8.0)
             .center_y()
             .children(reset_button(
                 current != EffortDisplay::Word,
-                "Reset effort display to default",
+                t!("Reset effort display to default"),
                 kit,
                 |a| a.effort_display = EffortDisplay::Word,
             ))
@@ -147,7 +155,7 @@ pub(crate) fn advanced(state: &AppState, kit: &Kit) -> El {
         row()
             .key("appearance-advanced")
             .role("button")
-            .label("Advanced")
+            .label(t!("Advanced"))
             .focusable(true)
             .w_full()
             .min_h(40.0)
@@ -171,7 +179,7 @@ pub(crate) fn advanced(state: &AppState, kit: &Kit) -> El {
                 .color(kit.c.icon_muted),
             )
             .child(
-                text("Advanced")
+                text(t!("Advanced"))
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_muted),
             ),
@@ -227,7 +235,7 @@ fn preview(state: &AppState, kit: &Kit) -> El {
         row()
             .key("panel-preview")
             .role("button")
-            .label("Replay panel animation preview")
+            .label(t!("Replay panel animation preview"))
             .focusable(true)
             .w(112.0)
             .h(40.0)
@@ -265,7 +273,7 @@ fn panel_animations_row(state: &AppState, kit: &Kit) -> El {
         .center_y()
         .children(reset_button(
             v != 0,
-            "Reset panel animations to default",
+            t!("Reset panel animations to default"),
             kit,
             |a| {
                 a.panel_animation_ms = 0;
@@ -277,7 +285,7 @@ fn panel_animations_row(state: &AppState, kit: &Kit) -> El {
             Slider::new("appearance-panel-animations", f32::from(v))
                 .range(0.0..=400.0)
                 .step(25.0)
-                .label("Panel animation duration")
+                .label(t!("Panel animation duration"))
                 .hide_label()
                 .width(160.0)
                 .on_change(|state: &mut AppState, value, done| {
@@ -287,8 +295,8 @@ fn panel_animations_row(state: &AppState, kit: &Kit) -> El {
         );
     settings_row(
         kit,
-        "Panel animations",
-        Some("Set how fast panels open and close."),
+        &t!("Panel animations"),
+        Some(&t!("Set how fast panels open and close.")),
         control,
     )
 }
@@ -297,14 +305,16 @@ fn composer_context_row(state: &AppState, kit: &Kit) -> El {
     let on = state.settings.appearance.composer_context;
     settings_row(
         kit,
-        "Composer context",
-        Some("Keep branch and worktree controls below the composer after a thread starts."),
+        &t!("Composer context"),
+        Some(&t!(
+            "Keep branch and worktree controls below the composer after a thread starts."
+        )),
         row()
             .gap(8.0)
             .center_y()
             .children(reset_button(
                 on,
-                "Reset composer context to default",
+                t!("Reset composer context to default"),
                 kit,
                 |a| {
                     a.composer_context = false;
@@ -313,7 +323,7 @@ fn composer_context_row(state: &AppState, kit: &Kit) -> El {
             .child(
                 Switch::new(on)
                     .web()
-                    .label("Keep composer context visible in active threads")
+                    .label(t!("Keep composer context visible in active threads"))
                     .hide_label()
                     .on_toggle(|state: &mut AppState| {
                         state.set_appearance(true, |a| a.composer_context = !a.composer_context)
@@ -391,9 +401,9 @@ pub(crate) fn effort_bars(levels: &[String], current: &str, color: Color) -> Opt
 #[derive(Clone, Copy)]
 struct FontRow {
     slot: usize,
-    title: &'static str,
-    description: &'static str,
-    reset: &'static str,
+    title: Msg,
+    description: Msg,
+    reset: Msg,
     min: u8,
     max: u8,
     default: u8,
@@ -401,42 +411,42 @@ struct FontRow {
 
 const INTERFACE: FontRow = FontRow {
     slot: 0,
-    title: "Interface font",
-    description: "Everything outside code blocks and the terminal.",
-    reset: "Reset interface font to default",
+    title: msg!("Interface font"),
+    description: msg!("Everything outside code blocks and the terminal."),
+    reset: msg!("Reset interface font to default"),
     min: 12,
     max: 20,
     default: 16,
 };
 const PROMPT: FontRow = FontRow {
     slot: 1,
-    title: "Prompt font",
-    description: "Only the box you write prompts in. Mono works well here.",
-    reset: "Reset prompt font to default",
+    title: msg!("Prompt font"),
+    description: msg!("Only the box you write prompts in. Mono works well here."),
+    reset: msg!("Reset prompt font to default"),
     min: 12,
     max: 20,
     default: 14,
 };
 const CODE: FontRow = FontRow {
     slot: 2,
-    title: "Code font",
-    description: "Code blocks, diffs, and file previews.",
-    reset: "Reset code font to default",
+    title: msg!("Code font"),
+    description: msg!("Code blocks, diffs, and file previews."),
+    reset: msg!("Reset code font to default"),
     min: 10,
     max: 18,
     default: 13,
 };
 const MONOSPACE: FontRow = FontRow {
-    title: "Monospace font",
-    description: "Code blocks, diffs, file previews, and the terminal.",
-    reset: "Reset monospace font to default",
+    title: msg!("Monospace font"),
+    description: msg!("Code blocks, diffs, file previews, and the terminal."),
+    reset: msg!("Reset monospace font to default"),
     ..CODE
 };
 const TERMINAL: FontRow = FontRow {
     slot: 3,
-    title: "Terminal font",
-    description: "Terminal output, independent from code blocks and diffs.",
-    reset: "Reset terminal font to default",
+    title: msg!("Terminal font"),
+    description: msg!("Terminal output, independent from code blocks and diffs."),
+    reset: msg!("Reset terminal font to default"),
     min: 8,
     max: 20,
     default: 12,
@@ -469,11 +479,11 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow) -> El {
     let changed = !family_of(t, f.slot).is_empty() || size != f.default;
     let slot = f.slot;
     let family = rune_kit::TextInput::new(&state.font_edits[slot])
-        .label(format!("{} family", f.title))
+        .label(t!("{title} family", title = f.title.text()))
         .placeholder(if slot == 0 || slot == 1 {
-            "System default"
+            t!("System default")
         } else {
-            "System monospace"
+            t!("System monospace")
         })
         .width(Some(176.0))
         .on_edit(move |state: &mut AppState| &mut state.font_edits[slot])
@@ -496,10 +506,10 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow) -> El {
         .key(anchor)
         .role("button")
         .label(match slot {
-            0 => "Interface font size",
-            1 => "Prompt font size",
-            2 => "Code font size",
-            _ => "Terminal font size",
+            0 => t!("Interface font size"),
+            1 => t!("Prompt font size"),
+            2 => t!("Code font size"),
+            _ => t!("Terminal font size"),
         })
         .focusable(true)
         .w(88.0)
@@ -533,7 +543,7 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow) -> El {
     let control = row()
         .gap(8.0)
         .center_y()
-        .children(reset_button(changed, f.reset, kit, move |a| {
+        .children(reset_button(changed, f.reset.text(), kit, move |a| {
             *size_of(&mut a.typography, slot) = default;
             match slot {
                 0 => a.typography.interface_font.clear(),
@@ -546,7 +556,12 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow) -> El {
         .child(size_select);
     col()
         .w_full()
-        .child(settings_row(kit, f.title, Some(f.description), control))
+        .child(settings_row(
+            kit,
+            &f.title.text(),
+            Some(&f.description.text()),
+            control,
+        ))
         .child(preview_line(state, kit, f))
 }
 
@@ -560,9 +575,9 @@ fn preview_line(state: &AppState, kit: &Kit, f: FontRow) -> El {
         _ => crate::theme::terminal_style(kit, t),
     };
     let sample = match f.slot {
-        0 | 1 => "The quick brown fox jumps over the lazy dog.",
-        2 => "fn main() { println!(\"0O 1lI {} []\", 42); }",
-        _ => "$ cargo test --workspace",
+        0 | 1 => t!("The quick brown fox jumps over the lazy dog."),
+        2 => "fn main() { println!(\"0O 1lI {} []\", 42); }".to_owned(),
+        _ => "$ cargo test --workspace".to_owned(),
     };
     row()
         .w_full()
@@ -584,14 +599,16 @@ pub(crate) fn typography_section(state: &AppState, kit: &Kit) -> Vec<El> {
     let wrap = t.word_wrap;
     rows.push(settings_row(
         kit,
-        "Word wrapping",
-        Some("Wrap long lines in code blocks, diffs, and file previews by default."),
+        &t!("Word wrap"),
+        Some(&t!(
+            "Wrap long lines in code blocks, diffs, and file previews by default."
+        )),
         row()
             .gap(8.0)
             .center_y()
             .children(reset_button(
                 !wrap,
-                "Reset word wrapping to default",
+                t!("Reset word wrapping to default"),
                 kit,
                 |a| {
                     a.typography.word_wrap = true;
@@ -600,7 +617,7 @@ pub(crate) fn typography_section(state: &AppState, kit: &Kit) -> Vec<El> {
             .child(
                 Switch::new(wrap)
                     .web()
-                    .label("Wrap code, diffs, and file previews by default")
+                    .label(t!("Wrap code, diffs, and file previews by default"))
                     .hide_label()
                     .on_toggle(|state: &mut AppState| {
                         state.set_appearance(true, |a| {
@@ -616,7 +633,7 @@ pub(crate) fn typography_section(state: &AppState, kit: &Kit) -> Vec<El> {
         row()
             .key("typography-advanced")
             .role("button")
-            .label("Advanced")
+            .label(t!("Advanced"))
             .focusable(true)
             .w_full()
             .min_h(40.0)
@@ -640,7 +657,7 @@ pub(crate) fn typography_section(state: &AppState, kit: &Kit) -> Vec<El> {
                 .color(kit.c.icon_muted),
             )
             .child(
-                text("Advanced")
+                text(t!("Advanced"))
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_muted),
             ),
@@ -648,11 +665,13 @@ pub(crate) fn typography_section(state: &AppState, kit: &Kit) -> Vec<El> {
     if open {
         fold = fold.child(settings_row(
             kit,
-            "Separate fonts",
-            Some("Set the prompt, code, and terminal fonts separately instead of one monospace font."),
+            &t!("Separate fonts"),
+            Some(&t!(
+                "Set the prompt, code, and terminal fonts separately instead of one monospace font."
+            )),
             Switch::new(t.separate_fonts)
                 .web()
-                .label("Separate fonts")
+                .label(t!("Separate fonts"))
                 .hide_label()
                 .on_toggle(|state: &mut AppState| {
                     state.set_appearance(true, |a| {

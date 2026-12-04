@@ -2,6 +2,7 @@
 //! {name}" row in the thread details card with its menu of actions, the `t3.json` scripts to
 //! import, and the Add / Edit Action dialog with its shortcut capture.
 
+use ochre_i18n::{jsx, t};
 use std::collections::HashMap;
 
 use ochre_core::{ProjectId, ProjectScript, ScriptIcon};
@@ -17,7 +18,7 @@ use crate::view::glyph;
 /// One of T3's switch rows in the action editor; dimmed and off while `enabled` is false.
 fn option_row(
     kit: &Kit,
-    label: &'static str,
+    label: &str,
     on: bool,
     enabled: bool,
     toggle: fn(&mut ActionEditor),
@@ -125,7 +126,7 @@ pub(crate) fn icon(icon: ScriptIcon) -> &'static Icon {
 /// T3's `projectScriptMenuLabel`: the setup action says so.
 fn menu_label(script: &ProjectScript) -> String {
     if script.run_on_worktree_create {
-        format!("{} (setup)", script.name)
+        t!("{name} (setup)", name = script.name)
     } else {
         script.name.clone()
     }
@@ -287,7 +288,7 @@ impl AppState {
         }) && let Err(e) = tx.open_url(&url)
         {
             self.toast(
-                "Could not open preview",
+                t!("Could not open preview"),
                 Some(e.to_string()),
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -381,11 +382,11 @@ impl AppState {
         let name = editor.name.text.trim().to_owned();
         let command = editor.command.text.trim().to_owned();
         if name.is_empty() {
-            editor.error = Some("Name is required.".into());
+            editor.error = Some(t!("Name is required."));
             return;
         }
         if command.is_empty() {
-            editor.error = Some("Command is required.".into());
+            editor.error = Some(t!("Command is required."));
             return;
         }
         let setup = editor.run_on_worktree_create;
@@ -505,7 +506,7 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
             .focusable(true)
             .role("button")
     };
-    let chevron = |label: &'static str| {
+    let chevron = |label: &str| {
         el().key("details-actions-menu")
             .role("button")
             .label(label)
@@ -541,7 +542,7 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
     let body = match (primary, importable) {
         (Some(script), _) => {
             let id = script.id.clone();
-            let run = format!("Run {}", script.name);
+            let run = t!("Run {name}", name = script.name);
             row()
                 .w_full()
                 .gap(2.0)
@@ -561,14 +562,14 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
                         .child(glyph(icon(script.icon), 16.0, kit.c.text_muted))
                         .child(label(script.name.clone())),
                 )
-                .child(chevron("Script actions"))
+                .child(chevron(&t!("Script actions")))
         }
         (None, true) => row()
             .w_full()
             .gap(2.0)
             .child(
                 base("details-actions-run")
-                    .label("Actions")
+                    .label(t!("Actions"))
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
@@ -577,16 +578,16 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
                         state.actions.menu_open = true;
                     })
                     .child(glyph(&icons::WRENCH, 16.0, kit.c.text_muted))
-                    .child(label("Actions".into())),
+                    .child(label(t!("Actions"))),
             )
-            .child(chevron("Choose project action")),
+            .child(chevron(&t!("Choose project action"))),
         (None, false) => base("details-actions-add")
             .w_full()
-            .label("Add project script")
-            .help("Add project script")
+            .label(t!("Add project script"))
+            .help(t!("Add project script"))
             .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.open_action_editor(None, tx))
             .child(glyph(&icons::PLUS, 14.0, kit.c.text_muted))
-            .child(label("Add project script".into())),
+            .child(label(t!("Add project script"))),
     };
     Some(col().key("details-actions").w_full().child(body))
 }
@@ -652,8 +653,8 @@ fn menu(state: &AppState, kit: &Kit) -> El {
                 .child(
                     el().key(format!("actions-edit-{}", script.id))
                         .role("button")
-                        .label(format!("Edit {}", script.name))
-                        .help(format!("Edit {}", script.name))
+                        .label(t!("Edit {name}", name = script.name))
+                        .help(t!("Edit {name}", name = script.name))
                         .focusable(true)
                         .size(24.0, 24.0)
                         .center()
@@ -682,7 +683,7 @@ fn menu(state: &AppState, kit: &Kit) -> El {
             list = list.child(
                 item(format!("actions-import-{index}"))
                     .role("menuitem")
-                    .label(format!("Import {name}"))
+                    .label(t!("Import {name}", name = name))
                     .on_press(move |state: &mut AppState| state.import_action(file.clone()))
                     .child(glyph(icon(icon_kind), 14.0, kit.c.text_muted))
                     .child(
@@ -701,22 +702,22 @@ fn menu(state: &AppState, kit: &Kit) -> El {
     list.child(
         item("actions-add".into())
             .role("menuitem")
-            .label("Add project script")
+            .label(t!("Add project script"))
             .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.open_action_editor(None, tx))
             .child(glyph(&icons::PLUS, 14.0, kit.c.text_muted))
             .child(
-                text("Add project script")
+                text(t!("Add project script"))
                     .font(kit.ty.ui)
                     .color(kit.c.text_base),
             ),
     )
 }
 
-fn field_label(label: &'static str, kit: &Kit) -> El {
+fn field_label(label: &str, kit: &Kit) -> El {
     text(label).font(kit.ty.small_medium).color(kit.c.text_base)
 }
 
-fn helper(t: &'static str, kit: &Kit) -> El {
+fn helper(t: &str, kit: &Kit) -> El {
     text(t).font(kit.ty.small).color(kit.c.text_muted).wrap()
 }
 
@@ -730,9 +731,9 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         let name = editor.name.text.trim().to_owned();
         Dialog::new(
             "delete-action",
-            format!("Delete action \u{201c}{name}\u{201d}?"),
+            t!("Delete action \u{201c}{name}\u{201d}?", name = name),
         )
-        .description("This action cannot be undone.")
+        .description(t!("This action cannot be undone."))
         .width(420.0)
         .fit()
         .open(true)
@@ -744,7 +745,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .gap(8.0)
                 .justify_end()
                 .child(
-                    Button::new("Cancel")
+                    Button::new(t!("Cancel"))
                         .variant(ButtonVariant::Outline)
                         .on_press(|state: &mut AppState| {
                             if let Some(e) = &mut state.actions.editor {
@@ -754,7 +755,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .build(kit),
                 )
                 .child(
-                    Button::new("Delete action")
+                    Button::new(jsx!("Delete action"))
                         .variant(ButtonVariant::Danger)
                         .on_press(|state: &mut AppState| state.delete_action())
                         .build(kit),
@@ -767,8 +768,8 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let icon_button = el()
         .key("action-icon")
         .role("button")
-        .label("Choose icon")
-        .help("Choose icon")
+        .label(t!("Choose icon"))
+        .help(t!("Choose icon"))
         .focusable(true)
         .size(36.0, 36.0)
         .center()
@@ -782,7 +783,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         })
         .child(glyph(icon(editor.icon), 18.0, kit.c.text_base));
     let name_input = TextInput::new(&editor.name)
-        .label("Name")
+        .label(t!("Name"))
         .placeholder("Test")
         .width(None)
         .on_edit(|state: &mut AppState| {
@@ -800,7 +801,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .px(20.0)
         .pb(4.0)
         .gap(8.0)
-        .child(field_label("Name", kit))
+        .child(field_label(&t!("Name"), kit))
         .child(
             row()
                 .w_full()
@@ -852,12 +853,12 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     }
     let shortcut = editor.keybinding.as_deref().map(shortcut_label);
     body = body
-        .child(field_label("Keybinding", kit))
+        .child(field_label(&jsx!("Keybinding"), kit))
         .child(
             row()
                 .key("action-keybinding")
                 .role("textbox")
-                .label("Keybinding")
+                .label(jsx!("Keybinding"))
                 .focusable(true)
                 .w_full()
                 .h(32.0)
@@ -869,17 +870,17 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .on_key(|state: &mut AppState, event, _tx| state.capture_keybinding(event))
                 .child(match shortcut {
                     Some(label) => text(label).font(kit.ty.ui).color(kit.c.text_base),
-                    None => text("Press shortcut").font(kit.ty.ui).color(kit.c.text_faint),
+                    None => text(t!("Press shortcut")).font(kit.ty.ui).color(kit.c.text_faint),
                 }),
         )
         .child(helper(
-            "Press a shortcut. Use Backspace to clear. Shortcuts apply wherever this project's threads are open.",
+            &t!("Press a shortcut. Use Backspace to clear. Shortcuts apply wherever this project's threads are open."),
             kit,
         ))
-        .child(field_label("Command", kit))
+        .child(field_label(&t!("Command"), kit))
         .child(
             TextInput::new(&editor.command)
-                .label("Command")
+                .label(t!("Command"))
                 .placeholder("bun test")
                 .width(None)
                 .on_edit(|state: &mut AppState| {
@@ -892,10 +893,10 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .build(kit)
                 .key("action-command"),
         )
-        .child(field_label("Preview URL (optional)", kit))
+        .child(field_label(&jsx!("Preview URL (optional)"), kit))
         .child(
             TextInput::new(&editor.preview_url)
-                .label("Preview URL (optional)")
+                .label(jsx!("Preview URL (optional)"))
                 .placeholder("http://localhost:5173")
                 .width(None)
                 .on_edit(|state: &mut AppState| {
@@ -909,7 +910,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .key("action-preview-url"),
         )
         .child(helper(
-            "Open this URL in your browser when this action runs.",
+            &t!("Open this URL in your browser when this action runs."),
             kit,
         ))
         .child(
@@ -922,7 +923,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .radius(kit.radius.md)
                 .border(1.0, kit.c.border_muted)
                 .child(
-                    text("Run automatically on worktree creation")
+                    text(jsx!("Run automatically on worktree creation"))
                         .font(kit.ty.ui)
                         .color(kit.c.text_base)
                         .grow(1.0),
@@ -930,7 +931,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .child(
                     Switch::new(editor.run_on_worktree_create)
                         .web()
-                        .label("Run automatically on worktree creation")
+                        .label(jsx!("Run automatically on worktree creation"))
                         .hide_label()
                         .on_toggle(|state: &mut AppState| {
                             if let Some(e) = &mut state.actions.editor {
@@ -942,28 +943,28 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         )
         .child(option_row(
             kit,
-            "Wait for it to finish before the agent starts",
+            &jsx!("Wait for it to finish before the agent starts"),
             editor.wait_for_setup,
             editor.run_on_worktree_create,
             |e| e.wait_for_setup = !e.wait_for_setup,
         ))
         .child(option_row(
             kit,
-            "Run in the thread's worktree when the thread settles",
+            &jsx!("Run in the thread's worktree when the thread settles"),
             editor.run_on_settle,
             true,
             |e| e.run_on_settle = !e.run_on_settle,
         ))
         .child(option_row(
             kit,
-            "Stop this action when the thread settles",
+            &jsx!("Stop this action when the thread settles"),
             editor.stop_on_settle,
             true,
             |e| e.stop_on_settle = !e.stop_on_settle,
         ))
         .child(option_row(
             kit,
-            "Open preview automatically when this action runs",
+            &jsx!("Open preview automatically when this action runs"),
             editor.auto_open_preview,
             !editor.preview_url.text.trim().is_empty(),
             |e| e.auto_open_preview = !e.auto_open_preview,
@@ -976,16 +977,16 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .wrap()
         }));
     let save = if editor.saving {
-        "Saving…"
+        t!("Saving…")
     } else if editing {
-        "Save changes"
+        t!("Save changes")
     } else {
-        "Save action"
+        jsx!("Save action")
     };
     let mut footer = row().w_full().padding(16.0).gap(8.0).center_y();
     if editing {
         footer = footer.child(
-            Button::new("Delete")
+            Button::new(jsx!("Delete", context = "verb, delete the action"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| {
                     if let Some(e) = &mut state.actions.editor {
@@ -999,7 +1000,7 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     footer = footer
         .child(el().grow(1.0))
         .child(
-            Button::new("Cancel")
+            Button::new(t!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(close)
                 .build(kit),
@@ -1012,9 +1013,9 @@ fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         );
     Dialog::new(
         "action-editor",
-        if editing { "Edit Action" } else { "Add Action" },
+        if editing { jsx!("Edit Action") } else { jsx!("Add Action") },
     )
-    .description("Actions are project-scoped commands you can run from the thread details panel or keybindings.")
+    .description(t!("Actions are project-scoped commands you can run from the thread details panel or keybindings."))
     .width(480.0)
     .fit()
     .open(true)

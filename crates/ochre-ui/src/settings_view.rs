@@ -102,7 +102,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .label(page_label(name))
                 .focusable(true)
                 .w_full()
-                .h(30.0)
+                .min_h(30.0)
+                .py(4.0)
                 .px(10.0)
                 .center_y()
                 .radius(kit.radius.md)
@@ -117,11 +118,19 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     state.close_diagnostics();
                     state.refresh_database_storage();
                 })
-                .child(text(page_label(name)).font(kit.ty.ui).color(if selected {
-                    kit.c.text_base
-                } else {
-                    kit.c.text_muted
-                })),
+                .child(
+                    text(page_label(name))
+                        .font(kit.ty.ui)
+                        .color(if selected {
+                            kit.c.text_base
+                        } else {
+                            kit.c.text_muted
+                        })
+                        .wrap()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                ),
         );
     }
     let body = col()
@@ -611,7 +620,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
 
 fn webhook_section(state: &AppState, kit: &Kit) -> El {
     let url = TextInput::new(&state.settings_edits.webhook_url)
-        .label("Webhook URL")
+        .label(t!("Webhook URL"))
         .placeholder("http://127.0.0.1:18789/hooks/wake")
         .width(Some(240.0))
         .on_edit(|state: &mut AppState| &mut state.settings_edits.webhook_url)
@@ -619,8 +628,8 @@ fn webhook_section(state: &AppState, kit: &Kit) -> El {
         .build(kit);
 
     let token = TextInput::new(&state.settings_edits.webhook_token)
-        .label("Webhook token")
-        .placeholder("Optional")
+        .label(t!("Webhook token"))
+        .placeholder(t!("Optional"))
         .width(Some(240.0))
         .secure()
         .revealed(state.reveal_webhook_token)
@@ -630,7 +639,7 @@ fn webhook_section(state: &AppState, kit: &Kit) -> El {
             } else {
                 &icons::EYE
             },
-            "Reveal webhook token",
+            &t!("Reveal webhook token"),
             kit,
             |state: &mut AppState, _| state.reveal_webhook_token = !state.reveal_webhook_token,
         ))
@@ -639,7 +648,7 @@ fn webhook_section(state: &AppState, kit: &Kit) -> El {
         .build(kit);
 
     let idle = switch_row(
-        "Notify when a thread finishes",
+        &t!("Notify when a thread finishes"),
         state
             .settings
             .webhook
@@ -649,7 +658,7 @@ fn webhook_section(state: &AppState, kit: &Kit) -> El {
     )
     .build(kit);
     let waiting = switch_row(
-        "Notify when a thread needs a response",
+        &t!("Notify when a thread needs a response"),
         state
             .settings
             .webhook
@@ -661,31 +670,33 @@ fn webhook_section(state: &AppState, kit: &Kit) -> El {
 
     section(
         kit,
-        "Webhook",
-        "POSTs a short notice when a thread finishes or needs a response. Only thread ids and statuses are sent, never thread content — for example to OpenClaw's /hooks/wake.",
+        &t!("Webhook"),
+        &t!(
+            "POSTs a short notice when a thread finishes or needs a response. Only thread ids and statuses are sent, never thread content — for example to OpenClaw's /hooks/wake."
+        ),
         vec![
             settings_row(
                 kit,
-                "Webhook URL",
-                Some("Empty turns notifications off."),
+                &t!("Webhook URL"),
+                Some(&t!("Empty turns notifications off.")),
                 url,
             ),
             settings_row(
                 kit,
-                "Bearer token",
-                Some("Sent as Authorization: Bearer <token>."),
+                &t!("Bearer token"),
+                Some(&t!("Sent as Authorization: Bearer <token>.")),
                 token,
             ),
             settings_row(
                 kit,
-                "Thread finished",
-                Some("Notify when a thread goes idle."),
+                &t!("Thread finished"),
+                Some(&t!("Notify when a thread goes idle.")),
                 idle,
             ),
             settings_row(
                 kit,
-                "Needs a response",
-                Some("Notify when a thread waits on an approval."),
+                &t!("Needs a response"),
+                Some(&t!("Notify when a thread waits on an approval.")),
                 waiting,
             ),
         ],
@@ -706,12 +717,14 @@ fn connect_section(state: &AppState, kit: &Kit) -> El {
     let Some(endpoint) = &state.endpoint else {
         return section(
             kit,
-            "Connect an agent",
-            "Point an MCP client at Ochre to let an agent drive threads.",
+            &t!("Connect an agent"),
+            &t!("Point an MCP client at Ochre to let an agent drive threads."),
             vec![settings_row(
                 kit,
-                "Endpoint",
-                Some("Not written yet; it appears once this Ochre owns its data folder."),
+                &t!("Endpoint"),
+                Some(&t!(
+                    "Not written yet; it appears once this Ochre owns its data folder."
+                )),
                 text("").font(kit.ty.small).color(kit.c.text_muted),
             )],
         );
@@ -737,7 +750,7 @@ fn connect_section(state: &AppState, kit: &Kit) -> El {
             } else {
                 &icons::EYE
             },
-            "Reveal token",
+            &t!("Reveal token"),
             kit,
             |state: &mut AppState, _| state.reveal_endpoint_token = !state.reveal_endpoint_token,
         )),
@@ -751,22 +764,29 @@ fn connect_section(state: &AppState, kit: &Kit) -> El {
 
     section(
         kit,
-        "Connect an agent",
-        "Point an MCP client at Ochre to let an agent drive threads. Agents that launch a command use `ochre mcp`; agents that dial a URL use the endpoint below with the token as its bearer.",
+        &t!("Connect an agent"),
+        &t!(
+            "Point an MCP client at Ochre to let an agent drive threads. Agents that launch a command use `ochre mcp`; agents that dial a URL use the endpoint below with the token as its bearer."
+        ),
         vec![
             settings_row(
                 kit,
-                "Command",
-                Some("Run in the agent's own shell."),
+                &t!("Command"),
+                Some(&t!("Run in the agent's own shell.")),
                 command,
             ),
             settings_row(
                 kit,
-                "URL",
-                Some("Ochre's MCP endpoint on this machine."),
+                &t!("URL"),
+                Some(&t!("Ochre's MCP endpoint on this machine.")),
                 url,
             ),
-            settings_row(kit, "Token", Some("Also in <home>/endpoint.json."), token),
+            settings_row(
+                kit,
+                &jsx!("Token"),
+                Some(&t!("Also in <home>/endpoint.json.")),
+                token,
+            ),
         ],
     )
 }
@@ -793,9 +813,12 @@ fn value_chip(kit: &Kit, value: &str, leading: Option<El>, copy: impl Fn(&mut Tx
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(icon_action_tx(&icons::COPY, "Copy", kit, move |_, tx| {
-            copy(tx)
-        }))
+        .child(icon_action_tx(
+            &icons::COPY,
+            &t!("Copy"),
+            kit,
+            move |_, tx| copy(tx),
+        ))
 }
 
 /// Unused today but kept for the section titles' hover-free look.
@@ -805,22 +828,26 @@ fn faint_text(kit: &Kit, value: &str) -> El {
 }
 
 fn import_section(state: &AppState, kit: &Kit) -> El {
-    let busy = state.import_status.as_deref() == Some("Importing…");
-    let button = Button::new(if busy { "Importing…" } else { "Import" })
-        .variant(if busy {
-            ButtonVariant::Loading
-        } else {
-            ButtonVariant::Outline
-        })
-        .disabled(busy)
-        .on_press(|state: &mut AppState| state.import_t3())
-        .build(kit);
+    let busy = state.importing;
+    let button = Button::new(if busy {
+        t!("Importing…")
+    } else {
+        t!("Import", context = "verb")
+    })
+    .variant(if busy {
+        ButtonVariant::Loading
+    } else {
+        ButtonVariant::Outline
+    })
+    .disabled(busy)
+    .on_press(|state: &mut AppState| state.import_t3())
+    .build(kit);
     let mut rows = vec![settings_row(
         kit,
-        "Import from T3 Code",
-        Some(
-            "Copies projects and threads from T3 Code on this machine. Reads a copy of its database; importing again adds only what is new.",
-        ),
+        &t!("Import from T3 Code"),
+        Some(&t!(
+            "Copies projects and threads from T3 Code on this machine. Reads a copy of its database; importing again adds only what is new."
+        )),
         button,
     )];
     if let Some(line) = state.import_status.as_ref().filter(|_| !busy) {
@@ -836,7 +863,12 @@ fn import_section(state: &AppState, kit: &Kit) -> El {
             ),
         );
     }
-    section(kit, "Import", "Bring your existing history along.", rows)
+    section(
+        kit,
+        &t!("Import"),
+        &t!("Bring your existing history along."),
+        rows,
+    )
 }
 
 // ---- Providers (T3's settings.providers) ----
@@ -860,22 +892,22 @@ fn advanced_providers_section(state: &AppState, kit: &Kit) -> El {
     };
     section(
         kit,
-        "Advanced",
-        "Defaults every provider follows unless it overrides them.",
+        &t!("Advanced"),
+        &t!("Defaults every provider follows unless it overrides them."),
         vec![settings_row(
             kit,
-            "Compact idle threads",
-            Some(
-                "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.",
-            ),
+            &t!("Compact idle threads"),
+            Some(&t!(
+                "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this."
+            )),
             menu_select(
                 kit,
                 "settings-idle-compaction",
-                "Compact idle threads",
+                &t!("Compact idle threads"),
                 &[
-                    ("onReturn", "When you return"),
-                    ("beforeCacheExpires", "Before the cache expires (beta)"),
-                    ("off", "Never"),
+                    ("onReturn", &t!("When you return")),
+                    ("beforeCacheExpires", &t!("Before the cache expires (beta)")),
+                    ("off", &t!("Never")),
                 ],
                 current,
                 |state, id| {
@@ -894,9 +926,9 @@ fn projects_import_row(kit: &Kit) -> El {
         kit,
         vec![plain_row(
             kit,
-            "Import projects and their threads",
-            Some("This computer"),
-            Button::new("Open")
+            &t!("Import projects and their threads"),
+            Some(&t!("This computer")),
+            Button::new(jsx!("Open"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.open_welcome_projects())
@@ -910,22 +942,22 @@ fn projects_import_row(kit: &Kit) -> El {
 fn about_section(kit: &Kit) -> El {
     section(
         kit,
-        "About",
+        &t!("About"),
         "",
         vec![
             settings_row(
                 kit,
-                "Version",
-                Some("Current version of the application."),
+                &t!("Version"),
+                Some(&t!("Current version of the application.")),
                 text(env!("CARGO_PKG_VERSION"))
                     .font(kit.ty.ui)
                     .color(kit.c.text_muted),
             ),
             settings_row(
                 kit,
-                "Welcome page",
-                Some("See your agents and import projects."),
-                Button::new("Open")
+                &t!("Welcome page"),
+                Some(&t!("See your agents and import projects.")),
+                Button::new(jsx!("Open"))
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Outline)
                     .on_press(|state: &mut AppState| state.open_welcome())
@@ -942,47 +974,49 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
         let settings = state.settings.provider(kind);
         let status = state.provider_status.get(&kind);
         let (dot, line) = match status {
-            None => (kit.c.text_faint, "Checking…".to_owned()),
-            Some(s) if !s.enabled => (kit.c.text_faint, "Turned off".to_owned()),
+            None => (kit.c.text_faint, t!("Checking…")),
+            Some(s) if !s.enabled => (kit.c.text_faint, t!("Turned off")),
             Some(s) if s.needs_sign_in => (
                 kit.c.warning.fg,
-                format!(
-                    "Not authenticated · {}",
-                    s.message.clone().unwrap_or_default()
+                t!(
+                    "Not authenticated · {method}",
+                    method = s.message.clone().unwrap_or_default()
                 ),
             ),
             Some(s) => match (&s.version, &s.message) {
                 (Some(v), None) => (kit.c.success.fg, format!("{v} · {}", s.binary)),
                 (_, Some(m)) => (kit.c.danger.fg, m.clone()),
-                (None, None) => (kit.c.warning.fg, "Installed; version unknown".to_owned()),
+                (None, None) => (kit.c.warning.fg, t!("Installed; version unknown")),
             },
         };
         let Some([binary, args, env]) = state.settings_edits.providers.get(&kind) else {
             continue;
         };
-        let field =
-            |edit: &rune::TextEdit, label: &'static str, hint: &'static str, slot: usize| {
-                TextInput::new(edit)
-                    .label(label)
-                    .placeholder(hint)
-                    .width(Some(280.0))
-                    .on_edit(move |state: &mut AppState| {
-                        &mut state.settings_edits.providers.entry(kind).or_default()[slot]
-                    })
-                    .on_change(|state: &mut AppState, _| state.save_settings())
-                    .build(kit)
-            };
+        let field = |edit: &rune::TextEdit, label: &str, hint: &str, slot: usize| {
+            TextInput::new(edit)
+                .label(label)
+                .placeholder(hint)
+                .width(Some(280.0))
+                .on_edit(move |state: &mut AppState| {
+                    &mut state.settings_edits.providers.entry(kind).or_default()[slot]
+                })
+                .on_change(|state: &mut AppState, _| state.save_settings())
+                .build(kit)
+        };
         let antigravity = kind == ProviderKind::Antigravity;
         let (env_help, env_hint) = match kind {
             ProviderKind::ClaudeCode => (
-                "One KEY=VALUE per line; CLAUDE_CONFIG_DIR picks another Claude account.",
+                &t!("One KEY=VALUE per line; CLAUDE_CONFIG_DIR picks another Claude account."),
                 r"CLAUDE_CONFIG_DIR=C:\Users\me\.claude-work",
             ),
-            _ => ("One KEY=VALUE per line, passed to the CLI.", "KEY=value"),
+            _ => (
+                &t!("One KEY=VALUE per line, passed to the CLI."),
+                "KEY=value",
+            ),
         };
         let enabled = Switch::new(settings.enabled)
             .web()
-            .label("Enabled")
+            .label(t!("Enabled"))
             .hide_label()
             .on_toggle(move |state: &mut AppState| state.toggle_provider_enabled(kind))
             .build(kit);
@@ -1000,7 +1034,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                     .min_w(0.0),
             )
             .child(
-                Button::new("Refresh")
+                Button::new(t!("Refresh"))
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Outline)
                     .on_press(|state: &mut AppState| state.check_providers(true))
@@ -1016,19 +1050,19 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
             };
             compaction_row = Some(settings_row(
                 kit,
-                "Compact idle threads",
-                Some(
-                    "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
-                ),
+                &t!("Compact idle threads"),
+                Some(&t!(
+                    "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced."
+                )),
                 menu_select(
                     kit,
                     "settings-claude-idle-compaction",
-                    "Compact idle threads",
+                    &t!("Compact idle threads"),
                     &[
-                        ("default", "Use default"),
-                        ("onReturn", "When you return"),
-                        ("beforeCacheExpires", "Before the cache expires (beta)"),
-                        ("off", "Never"),
+                        ("default", &t!("Use default")),
+                        ("onReturn", &t!("When you return")),
+                        ("beforeCacheExpires", &t!("Before the cache expires (beta)")),
+                        ("off", &t!("Never")),
                     ],
                     current,
                     |state, id| {
@@ -1048,37 +1082,39 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 row().w_full().px(16.0).py(10.0).child(status_row.w_full()),
                 settings_row(
                     kit,
-                    "Enabled",
-                    Some("Turned-off providers cannot start threads."),
+                    &t!("Enabled"),
+                    Some(&t!("Turned-off providers cannot start threads.")),
                     enabled,
                 ),
                 if antigravity {
                     settings_row(
                         kit,
-                        "Binary path",
-                        Some("Custom ACP executable. Leave empty to select automatically."),
-                        field(binary, "Binary path", "Automatic", 0),
+                        &t!("Binary path"),
+                        Some(&t!(
+                            "Custom ACP executable. Leave empty to select automatically."
+                        )),
+                        field(binary, &t!("Binary path"), &t!("Automatic"), 0),
                     )
                 } else {
                     settings_row(
                         kit,
-                        "Executable",
-                        Some("Empty finds it on PATH."),
-                        field(binary, "Executable", "On PATH", 0),
+                        &t!("Executable"),
+                        Some(&t!("Empty finds it on PATH.")),
+                        field(binary, &t!("Executable"), &t!("On PATH"), 0),
                     )
                 },
                 settings_row(
                     kit,
-                    "Extra arguments",
-                    Some("Added to every launch."),
-                    field(args, "Extra arguments", "--flag value", 1),
+                    &t!("Extra arguments"),
+                    Some(&t!("Added to every launch.")),
+                    field(args, &t!("Extra arguments"), &t!("--flag value"), 1),
                 ),
                 settings_row(
                     kit,
-                    "Environment",
+                    &t!("Environment"),
                     Some(env_help),
                     rune_kit::TextArea::new(env)
-                        .label("Environment")
+                        .label(t!("Environment"))
                         .placeholder(env_hint)
                         .width(Some(280.0))
                         .auto_grow(1, 4)
@@ -1392,7 +1428,8 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
                 kit,
                 &t!("Follow-up behavior"),
                 Some(&t!(
-                    "Queue follow-ups while the agent runs or steer the current run. Press Ctrl + Enter to do the opposite for one message."
+                    "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter to do the opposite for one message.",
+                    modifier = "Ctrl"
                 )),
                 menu_select(
                     kit,
@@ -1459,31 +1496,35 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     let (current, description) = match sc.writing_style {
         WritingStyle::RepoConventions => (
             "repo_conventions",
-            "Commit messages and pull request titles and descriptions match each project's history.",
+            &t!(
+                "Commit messages and pull request titles and descriptions match each project's history."
+            ),
         ),
         WritingStyle::ConventionalCommits => (
             "conventional_commits",
-            "Conventional Commit prefixes, with short pull request titles and descriptions.",
+            &t!("Conventional Commit prefixes, with short pull request titles and descriptions."),
         ),
         WritingStyle::Custom => (
             "custom",
-            "Your instructions shape commit messages and pull request titles and descriptions.",
+            &t!(
+                "Your instructions shape commit messages and pull request titles and descriptions."
+            ),
         ),
     };
     let mut rows = vec![scoped_row(
         state,
         kit,
         Scoped::WritingStyle,
-        "Commit and pull request writing",
+        &t!("Commit and pull request writing"),
         Some(description),
         menu_select(
             kit,
             "settings-writing-style",
-            "Commit and pull request writing",
+            &t!("Commit and pull request writing"),
             &[
-                ("repo_conventions", "Repository conventions"),
-                ("conventional_commits", "Conventional Commits"),
-                ("custom", "Custom instructions"),
+                ("repo_conventions", &t!("Repository conventions")),
+                ("conventional_commits", &t!("Conventional Commits")),
+                ("custom", &t!("Custom instructions")),
             ],
             current,
             |state, id| {
@@ -1500,10 +1541,10 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         rows.push(
             inert_in_project_scope(col().w_full().px(16.0).py(12.0)).child(
                 rune_kit::TextArea::new(&state.settings_edits.custom_instructions)
-                    .label("Custom commit and pull request instructions")
-                    .placeholder(
-                        "Describe how commit messages and pull requests should be written.",
-                    )
+                    .label(t!("Custom commit and pull request instructions"))
+                    .placeholder(t!(
+                        "Describe how commit messages and pull requests should be written."
+                    ))
                     .width(None)
                     .auto_grow(3, 10)
                     .on_edit(|state: &mut AppState| &mut state.settings_edits.custom_instructions)
@@ -1515,10 +1556,12 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     }
     rows.push(settings_row(
         kit,
-        "Follow pull request templates",
-        Some("Use the repository's pull request template when it has one."),
+        &t!("Follow pull request templates"),
+        Some(&t!(
+            "Use the repository's pull request template when it has one."
+        )),
         switch_row(
-            "Follow pull request templates",
+            &t!("Follow pull request templates"),
             sc.follow_templates,
             |state: &mut AppState| {
                 state.settings.source_control.follow_templates =
@@ -1560,7 +1603,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 .appearance(SelectAppearance::Field)
                 .width(220.0)
                 .menu_width(260.0)
-                .label("Source control writer model")
+                .label(t!("Source control writer model"))
                 .current(current)
                 .open(state.writer_select_open)
                 .on_toggle(|state: &mut AppState| {
@@ -1588,7 +1631,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     }
     writer = writer.child(
         switch_row(
-            "Use a separate source control writer model",
+            &t!("Use a separate source control writer model"),
             separate,
             |state: &mut AppState| {
                 // On, it starts at the text generation model: Claude's Haiku.
@@ -1613,17 +1656,17 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         state,
         kit,
         Scoped::Writer,
-        "Source control writer model",
-        Some(
+        &t!("Source control writer model"),
+        Some(&t!(
             "Model for commit messages, pull request text, and branch or bookmark names. When \
-             disabled, use the text generation model configured for this environment.",
-        ),
+             disabled, use the text generation model configured for this environment."
+        )),
         writer,
     ));
     section(
         kit,
-        "Commits & pull requests",
-        "How Ochre writes commits and pull requests.",
+        &t!("Commits & pull requests"),
+        &t!("How Ochre writes commits and pull requests."),
         rows,
     )
 }
@@ -1632,7 +1675,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
 
 fn maintenance_section(state: &AppState, kit: &Kit) -> El {
     let seconds = state.settings.source_control.fetch_interval_secs;
-    let step = |label: &'static str, key: &'static str, delta: i64| {
+    let step = |label: &str, key: &'static str, delta: i64| {
         el().key(key)
             .role("button")
             .label(label)
@@ -1657,8 +1700,8 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
     let keep_awake_reset = (!keep_awake).then(|| {
         el().key("settings-keep-awake-reset")
             .role("button")
-            .label("Reset keep awake while agents work to default")
-            .help("Reset to default")
+            .label(t!("Reset keep awake while agents work to default"))
+            .help(t!("Reset to default"))
             .focusable(true)
             .size(24.0, 24.0)
             .center()
@@ -1672,18 +1715,18 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
     });
     section(
         kit,
-        "Background activity",
-        "Work Ochre does on its own while it runs.",
+        &t!("Background activity"),
+        &t!("Work Ochre does on its own while it runs."),
         vec![
             settings_row(
                 kit,
-                "Keep awake while agents work",
-                Some(
-                    "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
-                ),
+                &t!("Keep awake while agents work"),
+                Some(&t!(
+                    "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep."
+                )),
                 row().gap(8.0).center_y().children(keep_awake_reset).child(
                     switch_row(
-                        "Keep awake while agents work",
+                        &t!("Keep awake while agents work"),
                         keep_awake,
                         |state: &mut AppState| {
                             state.settings.keep_awake_while_agents_work =
@@ -1697,21 +1740,22 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
             ),
             settings_row(
                 kit,
-                "Git fetch interval",
-                Some("Refresh remote branch status in the background."),
+                &t!("Git fetch interval"),
+                Some(&jsx!("Refresh remote branch status in the background.")),
                 row()
                     .gap(6.0)
                     .center_y()
                     .child(step(
-                        "Decrease Git fetch interval",
+                        &t!("Decrease Git fetch interval"),
                         "settings-fetch-less",
                         -5,
                     ))
                     .child(
-                        readout(kit, &seconds.to_string()).label("Git fetch interval in seconds"),
+                        readout(kit, &seconds.to_string())
+                            .label(t!("Git fetch interval in seconds")),
                     )
                     .child(step(
-                        "Increase Git fetch interval",
+                        &t!("Increase Git fetch interval"),
                         "settings-fetch-more",
                         5,
                     ))
@@ -1730,12 +1774,12 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
             state,
             kit,
             Scoped::SettleOnMerge,
-            "Auto-settle merged threads",
-            Some(
-                "Settle a thread when its pull request merges. Closed pull requests still settle automatically.",
-            ),
+            &t!("Auto-settle merged threads"),
+            Some(&t!(
+                "Settle a thread when its pull request merges. Closed pull requests still settle automatically."
+            )),
             switch_row(
-                "Auto-settle merged threads",
+                &t!("Auto-settle merged threads"),
                 scoped.auto_settle_on_merge,
                 |state: &mut AppState| {
                     state.edit_scoped(|s| s.auto_settle_on_merge = !s.auto_settle_on_merge)
@@ -1748,10 +1792,12 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
             state,
             kit,
             Scoped::SettleAfterDays,
-            "Auto-settle inactive threads",
-            Some("Sidebar threads with no activity for this long settle automatically."),
+            &t!("Auto-settle inactive threads"),
+            Some(&t!(
+                "Sidebar threads with no activity for this long settle automatically."
+            )),
             switch_row(
-                "Auto-settle inactive threads",
+                &t!("Auto-settle inactive threads"),
                 scoped.auto_settle_after_days.is_some(),
                 |state: &mut AppState| {
                     state.edit_scoped(|s| {
@@ -1774,10 +1820,11 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
                     "settings-settle-days-{}",
                     if minus { "less" } else { "more" }
                 ),
-                format!(
-                    "{} days of inactivity before auto-settle",
-                    if minus { "Decrease" } else { "Increase" }
-                ),
+                if minus {
+                    t!("Decrease days of inactivity before auto-settle")
+                } else {
+                    t!("Increase days of inactivity before auto-settle")
+                },
                 minus,
                 move |state: &mut AppState| {
                     state.edit_scoped(|s| {
@@ -1795,14 +1842,15 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
             state,
             kit,
             Scoped::SettleAfterDays,
-            "Days of inactivity before auto-settle",
-            Some("Any new activity un-settles a thread automatically."),
+            &t!("Days of inactivity before auto-settle"),
+            Some(&t!("Any new activity un-settles a thread automatically.")),
             row()
                 .gap(6.0)
                 .center_y()
                 .child(stepper(true))
                 .child(
-                    readout(kit, &days.to_string()).label("Days of inactivity before auto-settle"),
+                    readout(kit, &days.to_string())
+                        .label(t!("Days of inactivity before auto-settle")),
                 )
                 .child(stepper(false)),
         ));
@@ -1810,12 +1858,12 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
             state,
             kit,
             Scoped::SettleKeepPrs,
-            "Keep threads with a PR",
-            Some(
-                "Inactivity does not settle threads with a pull request. Merge and close still do.",
-            ),
+            &t!("Keep threads with a PR"),
+            Some(&t!(
+                "Inactivity does not settle threads with a pull request. Merge and close still do."
+            )),
             switch_row(
-                "Keep threads with a PR",
+                &t!("Keep threads with a PR"),
                 scoped.auto_settle_keep_prs,
                 |state: &mut AppState| {
                     state.edit_scoped(|s| s.auto_settle_keep_prs = !s.auto_settle_keep_prs)
@@ -1830,21 +1878,21 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
         .gap(24.0)
         .child(section(
             kit,
-            "Auto-settle",
-            "When threads move to Settled on their own.",
+            &t!("Auto-settle"),
+            &t!("When threads move to Settled on their own."),
             settle,
         ))
         .child(section(
         kit,
-        "Usage limits",
-        "What happens when a provider's usage limit stops a thread.",
+        &t!("Usage limits"),
+        &t!("What happens when a provider's usage limit stops a thread."),
         vec![
             settings_row(
                 kit,
-                "Resume after usage limits",
-                Some("Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread."),
+                &t!("Resume after usage limits"),
+                Some(&t!("Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.")),
                 switch_row(
-                    "Resume after usage limits",
+                    &t!("Resume after usage limits"),
                     state.settings.auto_resume_limited,
                     |state: &mut AppState| {
                         state.settings.auto_resume_limited = !state.settings.auto_resume_limited;
@@ -1856,10 +1904,10 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
             ),
             settings_row(
                 kit,
-                "Snooze until limits reset",
-                Some("Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset."),
+                &t!("Snooze until limits reset"),
+                Some(&t!("Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.")),
                 switch_row(
-                    "Snooze until limits reset",
+                    &t!("Snooze until limits reset"),
                     state.settings.snooze_limited,
                     |state: &mut AppState| {
                         state.settings.snooze_limited = !state.settings.snooze_limited;
@@ -1877,7 +1925,7 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
 
 fn worktrees_page(state: &AppState, kit: &Kit) -> El {
     let folder = TextInput::new(&state.settings_edits.worktrees)
-        .label("Worktrees folder")
+        .label(t!("Worktrees folder"))
         .placeholder(r"C:\src\ochre-worktrees")
         .width(Some(240.0))
         .on_edit(|state: &mut AppState| &mut state.settings_edits.worktrees)
@@ -1888,13 +1936,13 @@ fn worktrees_page(state: &AppState, kit: &Kit) -> El {
         .gap(24.0)
         .child(section(
             kit,
-            "Creation",
-            "How Ochre creates thread worktrees.",
+            &t!("Creation", context = "settings section about creating worktrees"),
+            &t!("How Ochre creates thread worktrees."),
             vec![settings_row(
                 kit,
-                "Worktrees folder",
+                &t!("Worktrees folder"),
                 Some(
-                    "Where thread worktrees are created. Empty uses the default inside Ochre's data folder.",
+                    &t!("Where thread worktrees are created. Empty uses the default inside Ochre's data folder."),
                 ),
                 folder,
             ), start_from_remote_row(state, kit)],
@@ -1908,12 +1956,12 @@ fn start_from_remote_row(state: &AppState, kit: &Kit) -> El {
         state,
         kit,
         Scoped::StartFromOrigin,
-        "Start from remote",
-        Some(
-            "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
-        ),
+        &t!("Start from remote"),
+        Some(&t!(
+            "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."
+        )),
         switch_row(
-            "Start new worktrees from remote by default",
+            &t!("Start new worktrees from remote by default"),
             on,
             |state: &mut AppState| {
                 state.edit_scoped(|s| {
@@ -1993,7 +2041,7 @@ type DaysField = fn(&mut ochre_engine::settings::WorktreeCleanup) -> &mut Option
 fn retention(
     kit: &Kit,
     key: &'static str,
-    label: &'static str,
+    label: &str,
     value: Option<u32>,
     minimum: u32,
     first: u32,
@@ -2005,7 +2053,7 @@ fn retention(
             .child(step_button(
                 kit,
                 format!("{key}-less"),
-                format!("Decrease {label}"),
+                t!("Decrease {label}", label = label),
                 true,
                 move |state| {
                     edit_rules(state, |r| {
@@ -2014,11 +2062,11 @@ fn retention(
                     })
                 },
             ))
-            .child(readout(kit, &days.to_string()).label(format!("{label} in days")))
+            .child(readout(kit, &days.to_string()).label(t!("{label} in days", label = label)))
             .child(step_button(
                 kit,
                 format!("{key}-more"),
-                format!("Increase {label}"),
+                t!("Increase {label}", label = label),
                 false,
                 move |state| {
                     edit_rules(state, |r| {
@@ -2033,7 +2081,7 @@ fn retention(
                     .color(kit.c.text_muted),
             );
     } else {
-        control = control.child(text("Off").font(kit.ty.small).color(kit.c.text_muted));
+        control = control.child(text(t!("Off")).font(kit.ty.small).color(kit.c.text_muted));
     }
     control.child(
         switch_row(label, value.is_some(), move |state: &mut AppState| {
@@ -2099,24 +2147,33 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
             .get(project.as_str())
             .and_then(|o| o.worktree_cleanup.as_ref())
         {
-            None => ("inherit", "Use each machine's worktree cleanup settings."),
+            None => (
+                "inherit",
+                &t!("Use each machine's worktree cleanup settings."),
+            ),
             Some(ProjectCleanup::Off) => (
                 "off",
-                "Keep this project's worktrees until you delete them manually.",
+                &t!("Keep this project's worktrees until you delete them manually."),
             ),
-            Some(ProjectCleanup::Custom { .. }) => ("custom", "Use these rules for this project."),
+            Some(ProjectCleanup::Custom { .. }) => {
+                ("custom", &t!("Use these rules for this project."))
+            }
         };
         rows.push(scoped_row(
             state,
             kit,
             Scoped::Cleanup,
-            "Automatic worktree cleanup",
+            &t!("Automatic worktree cleanup"),
             Some(description),
             menu_select(
                 kit,
                 "settings-cleanup-mode",
-                "Automatic worktree cleanup",
-                &[("inherit", "Inherit"), ("off", "Off"), ("custom", "Custom")],
+                &t!("Automatic worktree cleanup"),
+                &[
+                    ("inherit", &t!("Inherit")),
+                    ("off", &t!("Off")),
+                    ("custom", &t!("Custom")),
+                ],
                 mode,
                 |state, id| {
                     let Some(project) = state.settings_project.clone() else {
@@ -2147,32 +2204,32 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
     if let Some(rules) = shown_rules(state) {
         rows.push(plain_row(
             kit,
-            "Delete worktrees with deleted threads",
-            Some("Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept."),
-            switch_row("Delete worktrees with deleted threads", rules.on_delete, |state: &mut AppState| {
+            &t!("Delete worktrees with deleted threads"),
+            Some(&t!("Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.")),
+            switch_row(&t!("Delete worktrees with deleted threads"), rules.on_delete, |state: &mut AppState| {
                 edit_rules(state, |r| r.on_delete = !r.on_delete)
             })
             .build(kit),
         ));
         rows.push(plain_row(
             kit,
-            "Delete merged worktrees",
-            Some("Remove worktrees whose pull request is merged and whose commits are included in the default branch."),
-            switch_row("Delete merged worktrees", rules.on_merge, |state: &mut AppState| {
+            &t!("Delete merged worktrees"),
+            Some(&t!("Remove worktrees whose pull request is merged and whose commits are included in the default branch.")),
+            switch_row(&t!("Delete merged worktrees"), rules.on_merge, |state: &mut AppState| {
                 edit_rules(state, |r| r.on_merge = !r.on_merge)
             })
             .build(kit),
         ));
         rows.push(plain_row(
             kit,
-            "Delete inactive worktrees",
-            Some("Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."),
-            retention(kit, "settings-cleanup-inactive", "Delete inactive worktrees", rules.after_days, 1, 8, |r| &mut r.after_days),
+            &t!("Delete inactive worktrees"),
+            Some(&t!("Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.")),
+            retention(kit, "settings-cleanup-inactive", &t!("Delete inactive worktrees"), rules.after_days, 1, 8, |r| &mut r.after_days),
         ));
         rows.push(fold_row(
             kit,
             "settings-cleanup-advanced",
-            "Advanced",
+            &t!("Advanced"),
             "",
             state.cleanup_advanced_open,
             |state| state.cleanup_advanced_open = !state.cleanup_advanced_open,
@@ -2181,16 +2238,18 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
             use ochre_git::cleanup::KeepWhen;
             rows.push(plain_row(
                 kit,
-                "Delete settled worktrees",
-                Some("Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept."),
-                retention(kit, "settings-cleanup-settled", "Delete settled worktrees", rules.settled_after_days, 0, 8, |r| &mut r.settled_after_days),
+                &t!("Delete settled worktrees"),
+                Some(&t!("Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.")),
+                retention(kit, "settings-cleanup-settled", &t!("Delete settled worktrees"), rules.settled_after_days, 0, 8, |r| &mut r.settled_after_days),
             ));
             rows.push(plain_row(
                 kit,
-                "Delete unchanged worktrees",
-                Some("Remove worktrees with no commits beyond the default branch."),
+                &t!("Delete unchanged worktrees"),
+                Some(&t!(
+                    "Remove worktrees with no commits beyond the default branch."
+                )),
                 switch_row(
-                    "Delete unchanged worktrees",
+                    &t!("Delete unchanged worktrees"),
                     rules.unchanged,
                     |state: &mut AppState| edit_rules(state, |r| r.unchanged = !r.unchanged),
                 )
@@ -2199,29 +2258,29 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
             let (current, description) = match rules.keep_when {
                 KeepWhen::AnyLocalFiles => (
                     "any-local-files",
-                    "Includes ignored files, except node_modules.",
+                    &t!("Includes ignored files, except node_modules."),
                 ),
                 KeepWhen::UncommittedChanges => (
                     "uncommitted-changes",
-                    "Keeps edits and untracked files. Deletes ignored files, including .env.",
+                    &t!("Keeps edits and untracked files. Deletes ignored files, including .env."),
                 ),
                 KeepWhen::TrackedChanges => (
                     "tracked-changes",
-                    "Deletes untracked and ignored files, including .env.",
+                    &t!("Deletes untracked and ignored files, including .env."),
                 ),
             };
             rows.push(plain_row(
                 kit,
-                "Keep worktrees with local changes",
+                &t!("Keep worktrees with local changes"),
                 Some(description),
                 menu_select(
                     kit,
                     "settings-cleanup-keep",
-                    "Keep worktrees with local changes",
+                    &t!("Keep worktrees with local changes"),
                     &[
-                        ("any-local-files", "Any local files"),
-                        ("uncommitted-changes", "Uncommitted changes"),
-                        ("tracked-changes", "Edited tracked files"),
+                        ("any-local-files", &t!("Any local files")),
+                        ("uncommitted-changes", &t!("Uncommitted changes")),
+                        ("tracked-changes", &t!("Edited tracked files")),
                     ],
                     current,
                     |state, id| {
@@ -2238,8 +2297,10 @@ fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
     }
     section(
         kit,
-        "Cleanup",
-        "When Ochre deletes thread worktrees on its own. Branches and thread history are kept.",
+        &t!("Cleanup"),
+        &t!(
+            "When Ochre deletes thread worktrees on its own. Branches and thread history are kept."
+        ),
         rows,
     )
 }
@@ -2277,27 +2338,33 @@ fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
     let report = state.ochre.cleanup_report();
     let now = chrono::Utc::now().timestamp_millis();
     let description = if !has_rules {
-        "Turn on a cleanup rule to use this.".to_owned()
+        t!("Turn on a cleanup rule to use this.")
     } else {
         match &report {
-            None => "Cleanup hasn't run yet.".to_owned(),
+            None => t!("Cleanup hasn't run yet."),
             Some(r) => {
                 let when = crate::diff_sources::relative_ms(r.finished_at, now);
                 let bytes = format_bytes(r.bytes_freed);
                 match r.failed {
-                    0 => format!("Last run {when}. {bytes} recovered."),
-                    1 => format!("Last run {when}. {bytes} recovered. 1 item couldn't be removed."),
-                    n => format!(
-                        "Last run {when}. {bytes} recovered. {n} items couldn't be removed."
+                    0 => t!(
+                        "Last run {when}. {bytes} recovered.",
+                        when = when,
+                        bytes = bytes
+                    ),
+                    count => t!(
+                        "{count, plural, one {Last run {when}. {bytes} recovered. {count} item couldn't be removed.} other {Last run {when}. {bytes} recovered. {count} items couldn't be removed.}}",
+                        count = count,
+                        when = when,
+                        bytes = bytes
                     ),
                 }
             }
         }
     };
     let button = Button::new(if state.cleanup_pending {
-        "Deleting\u{2026}"
+        t!("Deleting\u{2026}")
     } else {
-        "Delete now"
+        t!("Delete now")
     })
     .variant(ButtonVariant::Outline)
     .control_size(ControlSize::Small)
@@ -2307,23 +2374,34 @@ fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
     .key("settings-cleanup-run");
     let mut page = col().w_full().gap(8.0).child(section(
         kit,
-        "Cleanup",
-        "Worktrees the cleanup rules removed or kept.",
-        vec![settings_row(kit, "Delete now", Some(&description), button)],
+        &t!("Cleanup"),
+        &t!("Worktrees the cleanup rules removed or kept."),
+        vec![settings_row(
+            kit,
+            &t!("Delete now"),
+            Some(&description),
+            button,
+        )],
     ));
     if let Some(r) = report {
         let counts = if r.failed > 0 {
-            format!(
-                "{} removed, {} kept, {} failed",
-                r.removed, r.kept, r.failed
+            t!(
+                "{removed} removed, {kept} kept, {failed} failed",
+                removed = r.removed,
+                kept = r.kept,
+                failed = r.failed
             )
         } else {
-            format!("{} removed, {} kept", r.removed, r.kept)
+            t!(
+                "{removed} removed, {kept} kept",
+                removed = r.removed,
+                kept = r.kept
+            )
         };
         let mut rows = vec![fold_row(
             kit,
             "settings-cleanup-last-run",
-            "Last run",
+            &t!("Last run"),
             &counts,
             state.cleanup_last_run_open,
             |state| state.cleanup_last_run_open = !state.cleanup_last_run_open,
@@ -2336,7 +2414,7 @@ fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
                     .child(text(s).font(kit.ty.small).color(kit.c.text_muted).wrap())
             };
             if r.entries.is_empty() && r.omitted == 0 {
-                rows.push(note("Nothing needed cleanup.".into()));
+                rows.push(note(t!("Nothing needed cleanup.")));
             }
             for (i, e) in r.entries.iter().enumerate() {
                 let name = if e.thread_title.is_some() {
@@ -2374,11 +2452,11 @@ fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
                     .pl(12.0)
                     .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted);
                 if let Some(p) = &e.project_path {
-                    facts = facts.child(fact("Project", p, true));
+                    facts = facts.child(fact(&t!("Project"), p, true));
                 }
-                facts = facts.child(fact("Folder", &e.path, true));
+                facts = facts.child(fact(&jsx!("Folder"), &e.path, true));
                 if let Some(t) = &e.thread_title {
-                    facts = facts.child(fact("Thread", t, false));
+                    facts = facts.child(fact(&t!("Thread"), t, false));
                 }
                 let size = (e.outcome == CleanupOutcome::Removed
                     || (e.outcome == CleanupOutcome::Kept && e.bytes.is_some()))
@@ -2420,11 +2498,10 @@ fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
                 );
             }
             if r.omitted > 0 {
-                rows.push(note(if r.omitted == 1 {
-                    "1 more result.".into()
-                } else {
-                    format!("{} more results.", r.omitted)
-                }));
+                rows.push(note(t!(
+                    "{count, plural, one {{count} more result.} other {{count} more results.}}",
+                    count = r.omitted
+                )));
             }
         }
         page = page.child(section_card(kit, rows));
@@ -2440,21 +2517,24 @@ fn diffs_section(state: &AppState, kit: &Kit) -> El {
     use ochre_engine::settings::DiffLayout;
     section(
         kit,
-        "Diffs",
-        "How the diff panel shows changes.",
+        &t!("Diffs"),
+        &t!("How the diff panel shows changes."),
         vec![
             settings_row(
                 kit,
-                "Diff layout",
-                Some(
+                &t!("Diff layout"),
+                Some(&t!(
                     "Show diffs stacked or side by side. The toggle in the diff toolbar changes \
-                     this too.",
-                ),
+                     this too."
+                )),
                 menu_select(
                     kit,
                     "settings-diff-layout",
-                    "Diff layout",
-                    &[("stacked", "Stacked"), ("split", "Split")],
+                    &t!("Diff layout"),
+                    &[
+                        ("stacked", &t!("Stacked", context = "diff layout")),
+                        ("split", &t!("Split", context = "diff layout")),
+                    ],
                     match state.settings.diffs.layout {
                         DiffLayout::Stacked => "stacked",
                         DiffLayout::Split => "split",
@@ -2470,10 +2550,12 @@ fn diffs_section(state: &AppState, kit: &Kit) -> El {
             ),
             settings_row(
                 kit,
-                "Hide whitespace changes",
-                Some("Set whether the diff panel ignores whitespace-only edits by default."),
+                &t!("Hide whitespace changes"),
+                Some(&t!(
+                    "Set whether the diff panel ignores whitespace-only edits by default."
+                )),
                 switch_row(
-                    "Hide whitespace changes by default",
+                    &t!("Hide whitespace changes by default"),
                     state.settings.diffs.ignore_whitespace,
                     |state: &mut AppState| {
                         state.settings.diffs.ignore_whitespace =
@@ -2490,9 +2572,9 @@ fn diffs_section(state: &AppState, kit: &Kit) -> El {
 fn appearance_section(state: &AppState, kit: &Kit) -> El {
     let a = &state.settings.appearance;
     let schemes = [
-        (ColorScheme::System, "System"),
-        (ColorScheme::Light, "Light"),
-        (ColorScheme::Dark, "Dark"),
+        (ColorScheme::System, &t!("System")),
+        (ColorScheme::Light, &t!("Light")),
+        (ColorScheme::Dark, &t!("Dark")),
     ];
     let mut scheme_row = row().w_full().gap(12.0);
     for (scheme, label) in schemes {
@@ -2521,7 +2603,7 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
             Slider::new("appearance-contrast", f32::from(contrast))
                 .range(50.0..=200.0)
                 .step(5.0)
-                .label("Contrast")
+                .label(t!("Contrast"))
                 .hide_label()
                 .width(208.0)
                 .on_change(|state: &mut AppState, value, done| {
@@ -2531,30 +2613,31 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
         );
 
     let widths = [
-        (ChatWidth::Comfortable, "Comfortable"),
-        (ChatWidth::Wide, "Wide"),
-        (ChatWidth::Full, "Full"),
+        (ChatWidth::Comfortable, "comfortable", t!("Comfortable")),
+        (ChatWidth::Wide, "wide", t!("Wide")),
+        (ChatWidth::Full, "full", t!("Full", context = "chat width")),
     ];
     let width_items: Vec<(String, String)> = widths
         .iter()
-        .map(|(w, label)| {
+        .map(|(w, id, label)| {
             let shown = if *w == ChatWidth::Comfortable {
-                "Comfortable (default)".to_owned()
+                t!("Comfortable (default)")
             } else {
-                (*label).to_owned()
+                label.clone()
             };
-            (label.to_lowercase(), shown)
+            ((*id).to_owned(), shown)
         })
         .collect();
-    let current_width = widths
+    let (_, selected_width, current_width) = widths
         .iter()
-        .find(|(w, _)| *w == a.chat_width)
-        .map_or("Comfortable", |(_, label)| label);
-    let selected_width = current_width.to_lowercase();
+        .find(|(w, _, _)| *w == a.chat_width)
+        .unwrap_or(&widths[0]);
+    let selected_width = (*selected_width).to_owned();
+    let current_width = current_width.clone();
     let width_control = row()
         .key("appearance-chat-width")
         .role("button")
-        .label("Chat width")
+        .label(t!("Chat width"))
         .focusable(true)
         .w(160.0)
         .h(28.0)
@@ -2591,7 +2674,7 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
     col()
         .w_full()
         .gap(24.0)
-        .child(group_title(kit, "Color scheme").child(scheme_row))
+        .child(group_title(kit, &t!("Color scheme")).child(scheme_row))
         .child(
             col()
                 .w_full()
@@ -2601,7 +2684,7 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                         .w_full()
                         .center_y()
                         .child(
-                            text("Themes")
+                            text(t!("Themes"))
                                 .font(TextStyle::new(16.0, 600.0).lh(24.0))
                                 .color(kit.c.text_base)
                                 .px(4.0)
@@ -2611,19 +2694,19 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                 )
                 .child(grid),
         )
-        .child(group_title(kit, "Interface").child(section_card(
+        .child(group_title(kit, &t!("Interface")).child(section_card(
             kit,
             vec![
                 settings_row(
                     kit,
-                    "Contrast",
-                    Some("Adjust the contrast of colors and borders across the interface."),
+                    &t!("Contrast"),
+                    Some(&t!("Adjust the contrast of colors and borders across the interface.")),
                     row()
                         .gap(8.0)
                         .center_y()
                         .children(crate::appearance_ui::reset_button(
                             a.contrast != 100,
-                            "Reset contrast to default",
+                            t!("Reset contrast to default"),
                             kit,
                             |a| a.contrast = 100,
                         ))
@@ -2632,14 +2715,14 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                 crate::appearance_ui::glass_row(state, kit),
                 settings_row(
                     kit,
-                    "Chat width",
-                    Some("Set how wide messages and the composer can grow on large screens."),
+                    &t!("Chat width"),
+                    Some(&t!("Set how wide messages and the composer can grow on large screens.")),
                     row()
                         .gap(8.0)
                         .center_y()
                         .children(crate::appearance_ui::reset_button(
                             a.chat_width != ChatWidth::Comfortable,
-                            "Reset chat width to default",
+                            t!("Reset chat width to default"),
                             kit,
                             |a| a.chat_width = ChatWidth::Comfortable,
                         ))
@@ -2647,24 +2730,24 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                 ),
                 settings_row(
                     kit,
-                    "Thread details",
-                    Some("Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it."),
+                    &t!("Thread details"),
+                    Some(&t!("Choose what the thread details card shows. On the card, right-click for this list or drag an item to move it.")),
                     crate::details_items::settings_control(state, kit),
                 ),
                 settings_row(
                     kit,
-                    "Sidebar thread rows",
-                    Some("Choose what sidebar thread cards show, and where."),
+                    &t!("Sidebar thread rows"),
+                    Some(&t!("Choose what sidebar thread cards show, and where.")),
                     crate::row_layout::settings_control(state, kit),
                 ),
                 crate::appearance_ui::effort_row(state, kit),
                 settings_row(
                     kit,
-                    "Render math",
-                    Some(r"Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable."),
+                    &t!("Render math"),
+                    Some(&t!(r"Typeset LaTeX math, such as $x^2$ or \[x^2\], in messages and Markdown previews. The composer keeps TeX source editable.")),
                     Switch::new(a.render_math)
                         .web()
-                        .label("Render math")
+                        .label(t!("Render math"))
                         .hide_label()
                         .on_toggle(|state: &mut AppState| {
                             state.set_appearance(true, |a| a.render_math = !a.render_math)
@@ -2675,7 +2758,7 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                 crate::appearance_ui::advanced(state, kit),
             ],
         )))
-        .child(group_title(kit, "Typography").child(section_card(
+        .child(group_title(kit, &t!("Typography")).child(section_card(
             kit,
             crate::appearance_ui::typography_section(state, kit),
         )))
@@ -2914,7 +2997,7 @@ fn preview_circle(kit: &Kit, t: &theme::Theme, dark: bool, on: bool) -> El {
         );
     let id = t.id.clone();
     let half = if dark { "dark" } else { "light" };
-    let label = format!("Use {} for {half} mode", t.label);
+    let label = t!("Use {label} for {half} mode", label = t.label, half = half);
     el().key(format!("theme-{}-{half}", t.id))
         .role("button")
         .label(label.clone())

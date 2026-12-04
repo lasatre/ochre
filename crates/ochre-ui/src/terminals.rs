@@ -3,6 +3,7 @@
 //! terminal, kept per thread in `<home>/terminal-state.json` so they come back after a
 //! restart with their history.
 
+use ochre_i18n::t;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -187,7 +188,10 @@ pub(crate) fn label(terminal_id: &str) -> String {
         .strip_prefix("term-")
         .and_then(|n| n.split('-').next())
         .filter(|n| n.parse::<u32>().is_ok())
-        .map_or_else(|| terminal_id.to_owned(), |n| format!("Terminal {n}"))
+        .map_or_else(
+            || terminal_id.to_owned(),
+            |n| t!("Terminal {number}", number = n),
+        )
 }
 
 /// The layouts of every thread that has terminals, saved as the user changes them.

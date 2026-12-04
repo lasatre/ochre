@@ -81,7 +81,7 @@ pub(crate) fn trigger_label(names: &[String]) -> String {
         [] => CHOOSE_MODELS.text(),
         [_, _] | [_] => names.join(", "),
         _ => t!(
-            "{names}, {count} more",
+            "{names} and {count} more",
             names = names[..2].join(", "),
             count = names.len() - 2
         ),
@@ -127,7 +127,10 @@ pub(crate) fn resolve_targets(
         .iter()
         .map(|pick| {
             if !available(pick) {
-                return Err(t!("Provider for {name} is unavailable.", name = name(pick)));
+                return Err(t!(
+                    "Provider for {model} is unavailable.",
+                    model = name(pick)
+                ));
             }
             Ok(Target {
                 pick: pick.clone(),
@@ -846,11 +849,11 @@ mod tests {
         );
         assert_eq!(
             trigger_label(&n(&["Opus 5.5", "Sonnet 5.5", "Haiku 5"])),
-            "Opus 5.5, Sonnet 5.5, 1 more"
+            "Opus 5.5, Sonnet 5.5 and 1 more"
         );
         assert_eq!(
             trigger_label(&n(&["a", "b", "c", "d", "e"])),
-            "a, b, 3 more"
+            "a, b and 3 more"
         );
         assert_eq!(all_names(&n(&["a", "b", "c"])), "a, b, c");
         assert_eq!(all_names(&[]), "Choose models");

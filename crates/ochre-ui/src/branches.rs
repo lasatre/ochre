@@ -4,6 +4,7 @@
 
 use ochre_core::{ProjectId, ThreadId};
 use ochre_engine::git::{GitRef, sanitize_new_ref_name};
+use ochre_i18n::{jsx, t};
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, Switch, TextInput, popover};
 
@@ -129,12 +130,12 @@ pub(crate) fn trigger_label(
     is_remote: Option<bool>,
 ) -> String {
     match branch {
-        None => "Select ref".to_owned(),
+        None => t!("Select ref"),
         Some(b) if selecting_base => {
             if start_from_origin && is_remote == Some(false) {
-                format!("From {b} (remote)")
+                t!("From {branch} (remote)", branch = b)
             } else {
-                format!("From {b}")
+                t!("From {branch}", branch = b)
             }
         }
         Some(b) => b.to_owned(),
@@ -148,9 +149,9 @@ pub(crate) fn locked_workspace_label(worktree_path: Option<&str>) -> String {
         Some(path) => path
             .split(['/', '\\'])
             .rfind(|s| !s.is_empty())
-            .unwrap_or("Worktree")
+            .unwrap_or(&t!("Worktree"))
             .to_owned(),
-        None => "Local checkout".to_owned(),
+        None => t!("Local checkout"),
     }
 }
 
@@ -455,9 +456,9 @@ impl AppState {
             self.error = Some(format!(
                 "{} {error}",
                 if create {
-                    "Failed to create and switch ref."
+                    t!("Failed to create and switch ref.")
                 } else {
-                    "Failed to switch ref."
+                    t!("Failed to switch ref.")
                 }
             ));
         }
@@ -558,25 +559,25 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
                 strip_control(
                     kit,
                     "workspace-locked",
-                    "New worktree".to_owned(),
+                    t!("New worktree"),
                     &icons::FOLDER_GIT_2,
                 )
-                .label("Workspace")
+                .label(t!("Workspace"))
                 .help(crate::fanout::LOCKED_WORKSPACE.text()),
             );
         }
         let (label, icon) = if state.draft_worktree {
-            ("New worktree", &icons::FOLDER_GIT_2)
+            (&t!("New worktree"), &icons::FOLDER_GIT_2)
         } else if state.draft_worktree_path.is_some() {
-            ("Current worktree", &icons::FOLDER_GIT)
+            (&t!("Current worktree"), &icons::FOLDER_GIT)
         } else {
-            ("Current checkout", &icons::CHECKOUT)
+            (&t!("Current checkout"), &icons::CHECKOUT)
         };
         let multi = state.multi_models().is_some();
         strip = strip
             .children((!multi).then(|| {
                 strip_control(kit, "workspace-trigger", label.to_owned(), icon)
-                    .label("Workspace")
+                    .label(t!("Workspace"))
                     .help(format!("{label} \u{b7} Ctrl+Shift+X"))
                     .fill(if state.workspace_menu_open {
                         kit.c.hover
@@ -592,7 +593,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
         let branch = state.branch_label();
         strip = strip.child(
             strip_control(kit, "branch-trigger", branch.clone(), &icons::GIT_BRANCH)
-                .label(format!("Branch: {branch}"))
+                .label(t!("Branch: {branch}", branch = branch))
                 .fill(
                     if state
                         .branch_picker
@@ -638,13 +639,13 @@ fn started_strip(state: &AppState, thread: &ochre_engine::ThreadView, kit: &Kit)
             .center_y()
             .child(
                 strip_control(kit, "workspace-locked", label.clone(), icon)
-                    .label(format!("Run context: {label}"))
+                    .label(t!("Run context: {label}", label = label))
                     .focusable(false),
             )
             .child(el().grow(1.0))
             .child(
                 strip_control(kit, "branch-trigger", branch.clone(), &icons::GIT_BRANCH)
-                    .label(format!("Branch: {branch}"))
+                    .label(t!("Branch: {branch}", branch = branch))
                     .opacity(if state.branch_busy { 0.64 } else { 1.0 })
                     .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
                         if !state.branch_busy {
@@ -704,7 +705,7 @@ fn details_part(state: &AppState, kit: &Kit, workspace_part: bool) -> Option<El>
         return Some(
             card_row("details-workspace")
                 .role("text")
-                .label(format!("Workspace: {workspace}"))
+                .label(t!("Workspace: {workspace}", workspace = workspace))
                 .help(path)
                 .child(glyph(
                     if worktree.is_some() {
@@ -729,7 +730,7 @@ fn details_part(state: &AppState, kit: &Kit, workspace_part: bool) -> Option<El>
         card_row("details-branch")
             .role("button")
             .focusable(true)
-            .label(format!("Branch: {branch}"))
+            .label(t!("Branch: {branch}", branch = branch))
             .fill(if open {
                 kit.c.text_base.alpha(0.08)
             } else {
@@ -800,7 +801,7 @@ fn dismiss(key: &'static str, on: impl Fn(&mut AppState) + 'static) -> El {
 
 /// T3's workspace Select: a "Workspace" group with Current checkout and New worktree.
 fn workspace_menu(state: &AppState, kit: &Kit) -> El {
-    let option = |key: &'static str, label: &'static str, icon, worktree: bool| {
+    let option = |key: &'static str, label: &str, icon, worktree: bool| {
         let selected = state.draft_worktree == worktree;
         row()
             .key(key)
@@ -827,7 +828,7 @@ fn workspace_menu(state: &AppState, kit: &Kit) -> El {
         row()
             .key("workspace-previous")
             .role("option")
-            .label(format!("Previous worktree ({branch})"))
+            .label(t!("Previous worktree ({branch})", branch = branch))
             .help("Ctrl+Shift+L")
             .focusable(true)
             .w_full()
@@ -847,7 +848,7 @@ fn workspace_menu(state: &AppState, kit: &Kit) -> El {
                     .shrink()
                     .min_w(0.0)
                     .child(
-                        text("Previous worktree")
+                        text(t!("Previous worktree"))
                             .font(kit.ty.ui)
                             .color(kit.c.text_base),
                     )
@@ -860,18 +861,18 @@ fn workspace_menu(state: &AppState, kit: &Kit) -> El {
             )
     });
     let current = if state.draft_worktree_path.is_some() {
-        ("Current worktree", &icons::FOLDER_GIT)
+        (&t!("Current worktree"), &icons::FOLDER_GIT)
     } else {
-        ("Current checkout", &icons::CHECKOUT)
+        (&t!("Current checkout"), &icons::CHECKOUT)
     };
     col()
         .key("workspace-menu")
         .role("listbox")
-        .label("Workspace")
+        .label(t!("Workspace"))
         .w(if previous.is_some() { 336.0 } else { 196.0 })
         .padding(4.0)
         .child(
-            text("Workspace")
+            text(t!("Workspace"))
                 .font(kit.ty.small_medium)
                 .color(kit.c.text_muted)
                 .px(8.0)
@@ -880,7 +881,7 @@ fn workspace_menu(state: &AppState, kit: &Kit) -> El {
         .child(option("workspace-local", current.0, current.1, false))
         .child(option(
             "workspace-worktree",
-            "New worktree",
+            &t!("New worktree"),
             &icons::FOLDER_GIT_2,
             true,
         ))
@@ -902,8 +903,8 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
             ))
             .child(
                 TextInput::new(&picker.query)
-                    .label("Search refs")
-                    .placeholder("Search refs...")
+                    .label(t!("Search refs"))
+                    .placeholder(t!("Search refs..."))
                     .plain()
                     .width(None)
                     .on_edit(|state: &mut AppState| {
@@ -938,7 +939,7 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
     if shown.is_empty() && !loading {
         list = list.child(
             row().w_full().padding(8.0).center().child(
-                text("No refs found.")
+                text(jsx!("No refs found."))
                     .font(kit.ty.ui)
                     .color(kit.c.text_muted),
             ),
@@ -957,7 +958,7 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
     let mut body = col()
         .key("branch-picker")
         .role("dialog")
-        .label("Branch picker")
+        .label(t!("Branch picker"))
         .w(width)
         .child(search)
         .child(
@@ -983,17 +984,17 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
                 .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
                 .child(glyph(&icons::REFRESH, 12.0, kit.c.text_muted))
                 .child(
-                    text("Start from remote")
+                    text(t!("Start from remote"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_muted)
-                        .help("Uses the latest commit of the base branch's tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."),
+                        .help(t!("Uses the latest commit of the base branch\u{2019}s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.")),
                 )
                 .child(el().grow(1.0)
                 )
                 .child(
                     Switch::new(state.draft_start_from_origin)
                         .web()
-                        .label("Start worktree from remote")
+                        .label(t!("Start worktree from remote"))
                         .hide_label()
                         .on_toggle(|state: &mut AppState| {
                             state.draft_start_from_origin = !state.draft_start_from_origin
@@ -1005,7 +1006,7 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
     }
     // T3's notice above the status line when a pick is blocked.
     let notice = blocked.then(|| {
-        text("Stop the current turn to switch branches.")
+        text(t!("Stop the current turn to switch branches."))
             .key("branch-notice")
             .font(kit.ty.small)
             .color(kit.c.text_muted)
@@ -1014,9 +1015,13 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
     });
     let body = body.children(notice);
     let status = if loading && total == 0 {
-        Some("Loading refs...".to_owned())
+        Some(t!("Loading refs..."))
     } else if total > shown_refs {
-        Some(format!("Showing {shown_refs} of {total} refs"))
+        Some(t!(
+            "Showing {shown_refs} of {total} refs",
+            shown_refs = shown_refs,
+            total = total
+        ))
     } else {
         None
     };
@@ -1033,7 +1038,7 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
 fn picker_row(kit: &Kit, index: usize, active: bool, blocked: bool, item: Item) -> El {
     let (label, trailing) = match &item {
         Item::Ref(r) => (r.name.clone(), badge(r)),
-        Item::Create(name) => (format!("Create new ref \"{name}\""), None),
+        Item::Create(name) => (t!("Create new ref \"{name}\"", name = name), None),
     };
     let name = text(label.clone())
         .font(kit.ty.ui)
@@ -1095,8 +1100,10 @@ fn copy_branch_menu(
         let Some(branch) = branch.clone() else {
             return;
         };
-        let menu = rune::PopupMenu::new()
-            .item(rune::PopupItem::new("copy-branch-name", "Copy branch name"));
+        let menu = rune::PopupMenu::new().item(rune::PopupItem::new(
+            "copy-branch-name",
+            t!("Copy branch name"),
+        ));
         tx.popup_menu(menu, press, move |_: &mut AppState, picked, tx: &mut Tx| {
             if picked == Some("copy-branch-name") {
                 tx.copy(branch.clone());
