@@ -577,3 +577,32 @@ Not ported: favicons are recorded but not drawn; the `browserLinkTarget`/search-
 find, annotate, capture, float and the More menu (2b and later); terminal links (Ochre has none);
 configured `previewUrl` servers in the empty state; incognito/profiles; the tab strip has no
 per-surface duplicate; Download reveals the saved file's folder rather than re-downloading.
+
+## Phase 6 step 2b: browser tools (2026-12-04)
+`fix(preview)` d7a... first: `previewFocus` is the page's own focus report (page script posts focus
+and blur) or a `browser-*` toolbar key; every overlay builder is tracked (`Browser::track`): modals
+hide the page, other overlay roots report their rects and hide it only when one intersects the page
+rect (a root as large as the window is a dismiss layer and does not count; unmeasured counts).
+Then: `ochre-webview` has a CDP session per page (`cdp.rs`: target found by the page script's
+`window.__ochreTab`; emulated media, device metrics override, hard reload, clear cookies and cache),
+wry zoom and DevTools. `browser_tools.rs`/`browser_tools_view.rs`: native More menu, zoom (T3's
+levels), appearance, find bar (page script, count by text nodes), device toolbar with T3's presets
+and viewport layout math (the page's native window is letterboxed and the override is told the CSS
+size times the zoom). `browser_settings.rs`: Settings > Browser (agent access, link target,
+floating preview, search engine + custom URL, default size/zoom/appearance). `browser_float.rs`:
+the floating player (header drag, top-left resize, Open in right panel, close; closing the panel
+floats the tab when Auto-show floating preview is on). Favicons are fetched once per origin
+(`<home>/browser/favicons`) and drawn in tabs and cards; project-script `previewUrl`s order and
+address the empty state's servers.
+Debug-only dev hooks: `OCHRE_DEBUG_OPEN_BROWSER`, `OCHRE_DEBUG_BROWSER_SETUP`
+(`zoom=1.5;device=iphone-se;appearance=dark`), `OCHRE_DEBUG_BROWSER_LOG`, `OCHRE_FAKE_WEBVIEW`.
+Not ported: browser profiles (Default/Incognito, add/remove/clear, default profile; one profile
+folder only), `browserArtifactsAfterDays` and the Recordings section (with recording), cookie import
+and passkeys, the per-project agent-access override has an engine field but no UI row, the separate
+preview window ("Open separate preview window"), annotate/capture buttons, the device toolbar's
+aspect lock and drag-resize rails, the floating player's obstacle avoidance and snapping (it is
+placed above the composer once and can be dragged), the find bar sits under the toolbar instead of
+floating over the page (a native window covers rune), the Zoom row of the More menu is three items
+(native menus have no inline buttons) and Appearance is a flat radio list, `browserLinkTarget` is
+saved but chat and terminal links are not intercepted (rune opens markdown links itself, Ochre has no
+terminal links), configured `previewUrl`s are not probed when no server listens there.

@@ -84,6 +84,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         } else if state.surfaces_open {
             root = root.child(surface_launcher(state, &kit));
         }
+        root = root.children(crate::browser_float::player(state, &kit));
     }
     {
         let from = overlays.len();

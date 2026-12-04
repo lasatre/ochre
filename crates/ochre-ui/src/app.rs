@@ -84,6 +84,11 @@ pub(crate) enum Incoming {
     ProcessRead,
     /// Stopping a thread's dev server finished.
     ServerStopped(Result<(), ochre_engine::port_scanner::StopError>),
+    /// A page's icon was fetched (`None`: it could not be).
+    FaviconReady {
+        origin: String,
+        path: Option<std::path::PathBuf>,
+    },
     /// A web view of a Browser tab reported something.
     BrowserEvent(String, ochre_webview::ViewEvent),
     /// A web view has results waiting for the UI thread.
@@ -1011,6 +1016,10 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::BrowserPending(tab) => self.browser_pending(&tab),
+                Incoming::FaviconReady { origin, path } => {
+                    self.favicon_ready(origin, path);
+                    changed = true;
+                }
                 Incoming::TraceIdCopyDone(cell) => {
                     self.trace_id_copy_done(cell);
                     changed = true;

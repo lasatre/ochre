@@ -262,6 +262,7 @@ impl AppState {
 
     /// Hides the panel; its tabs, and the side chats among them, stay.
     pub(crate) fn hide_right_panel(&mut self) {
+        self.float_on_panel_close();
         self.files.hidden = true;
         self.surfaces_open = false;
         self.files.add_menu = false;
@@ -713,6 +714,11 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             Tab::Side(_) => &icons::MESSAGES_SQUARE,
             Tab::Browser(_) => &icons::GLOBE,
         };
+        let favicon = match tab {
+            Tab::Browser(browser) => state.browser_favicon_el(browser),
+            _ => None,
+        };
+        let tab_favicon_missing = favicon.is_none();
         let hover_id = id.clone();
         strip = strip.child(
             row()
@@ -773,15 +779,22 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                         .center()
                         .radius(kit.radius.sm)
                         .on_press(move |state: &mut AppState| state.close_tab(index))
-                        .child(glyph(
-                            if hovered { &icons::CLOSE } else { tab_icon },
-                            12.0,
-                            if active {
-                                kit.c.text_base
-                            } else {
-                                kit.c.text_muted
-                            },
-                        ))
+                        .children(
+                            favicon
+                                .filter(|_| !hovered)
+                                .map(|favicon| favicon.size(14.0, 14.0)),
+                        )
+                        .children((hovered || tab_favicon_missing).then(|| {
+                            glyph(
+                                if hovered { &icons::CLOSE } else { tab_icon },
+                                12.0,
+                                if active {
+                                    kit.c.text_base
+                                } else {
+                                    kit.c.text_muted
+                                },
+                            )
+                        }))
                         .children(dot.filter(|_| !hovered).map(|(dot, _)| dot)),
                 )
                 .children(

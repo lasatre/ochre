@@ -780,6 +780,32 @@ impl Ochre {
         });
     }
 
+    /// The icon a page named, saved under `<home>/browser/favicons`; fetched once. Blocks, so
+    /// call it off the UI thread. `href` is an http(s) or `data:` address.
+    pub fn browser_favicon(&self, href: &str) -> Option<PathBuf> {
+        use sha2::{Digest, Sha256};
+        let name: String = Sha256::digest(href.as_bytes())
+            .iter()
+            .take(12)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let dir = self.inner.config.home.join("browser").join("favicons");
+        for ext in crate::preview::FAVICON_EXTENSIONS {
+            let path = dir.join(format!("{name}.{ext}"));
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        let bytes = crate::preview::fetch_favicon(href)?;
+        let path = dir.join(format!(
+            "{name}.{}",
+            crate::preview::sniff_image_extension(&bytes)
+        ));
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&path, bytes).ok()?;
+        Some(path)
+    }
+
     /// T3's "Recently used": the pages a project's previews visited, newest first.
     pub fn browser_history(&self, project_id: &ProjectId) -> Vec<crate::preview::HistoryEntry> {
         self.with_browser_history(|h| h.entries(project_id.as_str()).to_vec())

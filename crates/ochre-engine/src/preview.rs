@@ -304,6 +304,12 @@ pub fn resolve_address_bar_input(raw: &str, search_template: &str) -> Result<Str
     Ok(fill_search_template(search_template, trimmed))
 }
 
+/// `scheme://host[:port]` of an address: what a page's icon stands for.
+pub fn url_origin(url: &str) -> Option<String> {
+    let origin = Url::parse(url).ok()?.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
 /// `host:port` of an address, as JavaScript's `URL.host`.
 pub fn url_host(url: &str) -> Option<String> {
     let parsed = Url::parse(url).ok()?;
@@ -334,6 +340,120 @@ pub fn history_label(url: &str) -> String {
         "{}{path}{query}{fragment}",
         url_host(url).unwrap_or_default()
     )
+}
+
+pub const FAVICON_EXTENSIONS: [&str; 6] = ["png", "ico", "jpg", "gif", "webp", "svg"];
+
+/// The file extension an icon's bytes call for, so a decoder finds its format.
+pub fn sniff_image_extension(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else if bytes.starts_with(&[0, 0, 1, 0]) {
+        "ico"
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        "jpg"
+    } else if bytes.starts_with(b"GIF8") {
+        "gif"
+    } else if bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else if bytes.windows(4).take(256).any(|w| w == b"<svg") {
+        "svg"
+    } else {
+        "png"
+    }
+}
+
+/// An icon's bytes from a `data:` or http(s) address; none when it is large or does not answer.
+pub fn fetch_favicon(href: &str) -> Option<Vec<u8>> {
+    const MAX: usize = 512 * 1024;
+    if let Some(rest) = href.strip_prefix("data:") {
+        let (meta, data) = rest.split_once(',')?;
+        if !meta.ends_with(";base64") {
+            return None;
+        }
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data.trim())
+            .ok()?;
+        return (bytes.len() <= MAX).then_some(bytes);
+    }
+    if !(href.starts_with("http://") || href.starts_with("https://")) {
+        return None;
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(4)))
+        .build()
+        .into();
+    let mut response = agent.get(href).call().ok()?;
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(MAX as u64)
+        .read_to_vec()
+        .ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+/// A local server the empty state offers (T3's `PreviewableServer`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewableServer {
+    pub server: crate::port_scanner::DiscoveredLocalServer,
+    /// A project script names its address (`previewUrl`).
+    pub configured: bool,
+    /// The address that opens it, and keys its history.
+    pub requested_url: String,
+}
+
+fn canonical_server_key(host: &str, port: u16) -> String {
+    let host = host.to_lowercase();
+    let host = if is_local_loopback_host(&host) || host == "0.0.0.0" || host == "[::1]" {
+        "loopback".to_owned()
+    } else {
+        host
+    };
+    format!("{host}:{port}")
+}
+
+/// T3's `parseLocalUrl`: a loopback http(s) address, with its port.
+fn parse_local_url(raw: &str) -> Option<(String, u16, String)> {
+    let parsed = Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if !is_local_loopback_host(host) {
+        return None;
+    }
+    let port = parsed.port_or_known_default()?;
+    Some((host.to_owned(), port, parsed.to_string()))
+}
+
+/// T3's `mergeServers`: the live servers, those a project script names first, then by port.
+pub fn merge_servers(
+    scanner: &[crate::port_scanner::DiscoveredLocalServer],
+    configured_urls: &[String],
+) -> Vec<PreviewableServer> {
+    let mut configured: std::collections::HashMap<String, String> = Default::default();
+    for raw in configured_urls {
+        if let Some((host, port, url)) = parse_local_url(raw) {
+            configured
+                .entry(canonical_server_key(&host, port))
+                .or_insert(url);
+        }
+    }
+    let mut live: Vec<PreviewableServer> = scanner
+        .iter()
+        .map(|server| {
+            let named = configured.get(&canonical_server_key(&server.host, server.port));
+            PreviewableServer {
+                server: server.clone(),
+                configured: named.is_some(),
+                requested_url: named.cloned().unwrap_or_else(|| server.url.clone()),
+            }
+        })
+        .collect();
+    live.sort_by_key(|s| (!s.configured, s.server.port));
+    live
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1310,6 +1430,58 @@ mod tests {
             registry.get(&thread, &tab.tab_id).map(|t| t.zoom),
             Some(1.5)
         );
+    }
+
+    #[test]
+    fn configured_servers_come_first_and_keep_their_address() {
+        let server = |host: &str, port: u16| crate::port_scanner::DiscoveredLocalServer {
+            host: host.into(),
+            port,
+            url: format!("http://{host}:{port}/"),
+            process_name: None,
+            pid: None,
+            terminal: None,
+            agent: None,
+        };
+        let merged = merge_servers(
+            &[
+                server("127.0.0.1", 9000),
+                server("localhost", 5173),
+                server("127.0.0.1", 3000),
+            ],
+            &[
+                "http://localhost:5173/app".into(),
+                "ftp://localhost:3000".into(),
+                "https://example.com".into(),
+            ],
+        );
+        let ports: Vec<u16> = merged.iter().map(|s| s.server.port).collect();
+        assert_eq!(ports, [5173, 3000, 9000]);
+        assert!(merged[0].configured && !merged[1].configured);
+        assert_eq!(merged[0].requested_url, "http://localhost:5173/app");
+        assert_eq!(merged[1].requested_url, "http://127.0.0.1:3000/");
+    }
+
+    #[test]
+    fn icons_are_named_for_what_they_are() {
+        assert_eq!(sniff_image_extension(&[0x89, b'P', b'N', b'G', 1]), "png");
+        assert_eq!(sniff_image_extension(&[0, 0, 1, 0, 1, 0]), "ico");
+        assert_eq!(
+            sniff_image_extension(b"<?xml version='1.0'?><svg xmlns=''/>"),
+            "svg"
+        );
+        assert_eq!(
+            url_origin("https://a.dev:8443/x?y").as_deref(),
+            Some("https://a.dev:8443")
+        );
+        assert_eq!(url_origin("about:blank"), None);
+        // A data address needs no network.
+        assert_eq!(
+            fetch_favicon("data:image/png;base64,iVBORw0=").map(|b| b.len()),
+            Some(5)
+        );
+        assert_eq!(fetch_favicon("data:image/png,raw"), None);
+        assert_eq!(fetch_favicon("ftp://x/y"), None);
     }
 
     #[test]

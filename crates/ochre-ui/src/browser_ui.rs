@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ochre_core::ThreadId;
-use ochre_engine::port_scanner::{DiscoveredLocalServer, PortScannerGuard};
+use ochre_engine::port_scanner::PortScannerGuard;
 use ochre_engine::preview::{
     Download, HistoryEntry, NavStatus, PreviewTab, TabReport, resolve_address_bar_input,
 };
@@ -175,7 +175,7 @@ pub(crate) struct Browser {
     address_for: Option<(String, String)>,
     pub(crate) address_focused: bool,
     /// The tab whose placeholder the last frame laid out.
-    shown: RefCell<Option<String>>,
+    shown: RefCell<Vec<String>>,
     /// The overlays built this frame, and where each root last laid out.
     overlay_entries: RefCell<Vec<OverlayEntry>>,
     overlay_rects: Rc<RefCell<HashMap<String, [f32; 4]>>>,
@@ -186,8 +186,11 @@ pub(crate) struct Browser {
     pub(crate) recent: Vec<HistoryEntry>,
     guard: Option<PortScannerGuard>,
     servers_seq: u64,
-    pub(crate) servers: Vec<DiscoveredLocalServer>,
+    pub(crate) servers: Vec<ochre_engine::preview::PreviewableServer>,
     next_check: f64,
+    /// Icons by origin, saved to disk, and the origins being fetched.
+    favicons: HashMap<String, std::path::PathBuf>,
+    favicons_fetching: std::collections::HashSet<String>,
     /// Unreachable page: details shown.
     pub(crate) details: bool,
     pub(crate) tools: crate::browser_tools::BrowserTools,
@@ -231,6 +234,10 @@ impl Browser {
     #[cfg(test)]
     pub(crate) fn has_page(&self, id: &str) -> bool {
         self.pages.contains_key(id)
+    }
+
+    pub(crate) fn window_size(&self) -> [f32; 2] {
+        self.window_size.get()
     }
 
     /// A new frame starts building overlays.
@@ -287,7 +294,10 @@ impl Browser {
 
     /// Marks this tab's placeholder as laid out in this frame.
     pub(crate) fn mark_shown(&self, id: &str) {
-        *self.shown.borrow_mut() = Some(id.to_owned());
+        let mut shown = self.shown.borrow_mut();
+        if !shown.iter().any(|s| s == id) {
+            shown.push(id.to_owned());
+        }
     }
 
     /// The page's stage in a load, for the toolbar's bar.
@@ -730,7 +740,11 @@ impl AppState {
     /// Brings the open thread's browser tabs back into the panel.
     pub(crate) fn restore_browser_tabs(&mut self) {
         if let Some(thread) = self.browser_thread() {
+            let floating = self.browser.tools.float.as_ref().map(|f| f.tab.clone());
             for tab in self.ochre.preview_tabs(&thread) {
+                if floating.as_deref() == Some(tab.tab_id.as_str()) {
+                    continue;
+                }
                 let id = Tab::Browser(tab.tab_id);
                 if !self.files.tabs.contains(&id) {
                     self.files.tabs.push(id);
@@ -761,7 +775,11 @@ impl AppState {
                 .any(|t| t.tab_id == *id)
         });
         // A tab someone else opened (an agent, the CLI) shows up in the panel.
+        let floating = self.browser.tools.float.as_ref().map(|f| f.tab.clone());
         for tab in self.browser.tabs.clone() {
+            if floating.as_deref() == Some(tab.tab_id.as_str()) {
+                continue;
+            }
             let id = Tab::Browser(tab.tab_id);
             if !self.files.tabs.contains(&id) {
                 self.show_tab(id);
@@ -987,7 +1005,14 @@ impl AppState {
             },
             ViewEvent::Favicon(href) => {
                 self.ochre.preview_set_favicon(&thread, tab, &href);
-                None
+                if let Some(origin) = current
+                    .nav
+                    .url()
+                    .and_then(ochre_engine::preview::url_origin)
+                {
+                    self.fetch_favicon(origin, href);
+                }
+                return None;
             }
             ViewEvent::NewWindow(url) => {
                 if let Ok(url) = ochre_engine::preview::normalize_preview_url(&url) {
@@ -1079,6 +1104,50 @@ impl AppState {
         self.run_command(&command, tx);
     }
 
+    /// Fetches a page's icon off the UI thread, once per origin.
+    fn fetch_favicon(&mut self, origin: String, href: String) {
+        if self.browser.favicons.contains_key(&origin)
+            || !self.browser.favicons_fetching.insert(origin.clone())
+        {
+            return;
+        }
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let path = tokio::task::spawn_blocking(move || ochre.browser_favicon(&href))
+                .await
+                .ok()
+                .flatten();
+            Incoming::FaviconReady { origin, path }
+        });
+    }
+
+    pub(crate) fn favicon_ready(&mut self, origin: String, path: Option<std::path::PathBuf>) {
+        self.browser.favicons_fetching.remove(&origin);
+        if let Some(path) = path {
+            self.browser.favicons.insert(origin, path);
+        }
+    }
+
+    /// The icon saved for an address's origin, as an element `size` points square.
+    pub(crate) fn favicon_for(&self, url: &str, size: f32) -> Option<rune::El> {
+        let path = self
+            .browser
+            .favicons
+            .get(&ochre_engine::preview::url_origin(url)?)?;
+        let pixels = self.thumbs.get(path, 64);
+        (pixels.size().0 > 0).then(|| {
+            rune::el()
+                .size(size, size)
+                .radius(size * 0.2)
+                .pixels_fit(&pixels, rune::SurfaceFit::Fit)
+        })
+    }
+
+    /// The icon of a browser tab's page.
+    pub(crate) fn browser_favicon_el(&self, tab: &str) -> Option<rune::El> {
+        self.favicon_for(self.browser.tab(tab)?.nav.url()?, 14.0)
+    }
+
     /// Delivers what a page collected off its callbacks' thread.
     pub(crate) fn browser_pending(&mut self, tab: &str) {
         if let Some(page) = self.browser.pages.get(tab) {
@@ -1105,10 +1174,10 @@ impl AppState {
     /// the end of every view with whether an overlay is open.
     pub(crate) fn browser_sync_visibility(&self) {
         self.browser.prune_overlay_rects();
-        let shown = self.browser.shown.borrow_mut().take();
+        let shown = std::mem::take(&mut *self.browser.shown.borrow_mut());
         let stamp = self.browser.stamp.get() + 1;
         for (id, page) in &self.browser.pages {
-            let placeholder_shown = shown.as_deref() == Some(id.as_str());
+            let placeholder_shown = shown.contains(id);
             let bounds = self.browser.rects.get(id).map(|(b, _)| b);
             let overlay_open =
                 bounds.is_some_and(|b| self.browser.overlays_block([b.x, b.y, b.width, b.height]));
@@ -1131,7 +1200,7 @@ impl AppState {
                 page.view.focus();
             }
         }
-        if shown.is_some() {
+        if !shown.is_empty() {
             self.browser.stamp.set(stamp);
         }
     }
@@ -1225,7 +1294,16 @@ impl AppState {
         let (seq, latest) = self.ochre.polled_servers();
         if seq != self.browser.servers_seq {
             self.browser.servers_seq = seq;
-            let list: Vec<DiscoveredLocalServer> = latest.iter().cloned().collect();
+            let configured: Vec<String> = self
+                .thread_project()
+                .map(|p| {
+                    p.scripts
+                        .iter()
+                        .filter_map(|s| s.preview_url.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let list = ochre_engine::preview::merge_servers(&latest, &configured);
             if list != self.browser.servers {
                 self.browser.servers = list;
                 changed = true;
@@ -1639,5 +1717,46 @@ mod tests {
         state.browser_find_close(&id);
         assert!(!state.browser.tools.finds.contains_key(&id));
         assert!(view.calls().contains(&"stop find".to_owned()));
+    }
+
+    #[test]
+    fn a_tab_floats_out_of_the_panel_and_comes_back() {
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        state.browser_float(&id);
+        assert!(state.files.tabs.is_empty());
+        assert!(!state.right_panel_open());
+        // The registry still has it; a refresh does not put it back in the panel.
+        state.browser.seen_revision = u64::MAX;
+        state.browser_refresh_tabs();
+        assert!(state.files.tabs.is_empty());
+        assert!(state.browser.has_page(&id));
+        state.browser_unfloat(&id);
+        assert_eq!(state.files.tabs, vec![Tab::Browser(id.clone())]);
+        assert!(state.browser.tools.float.is_none());
+        state.browser_float(&id);
+        state.browser_close_float(&id);
+        assert!(!state.browser.has_page(&id));
+        assert!(state.browser.tabs.is_empty());
+    }
+
+    #[test]
+    fn closing_the_panel_floats_the_browser_tab_when_asked_to() {
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        state.settings.browser.auto_show_floating_preview = false;
+        state.hide_right_panel();
+        assert!(state.browser.tools.float.is_none());
+        state.files.hidden = false;
+        state.settings.browser.auto_show_floating_preview = true;
+        state.hide_right_panel();
+        assert_eq!(
+            state.browser.tools.float.as_ref().map(|f| f.tab.clone()),
+            Some(id)
+        );
     }
 }

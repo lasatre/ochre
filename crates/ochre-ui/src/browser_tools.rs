@@ -36,6 +36,8 @@ pub(crate) struct BrowserTools {
     pub(crate) width: TextEdit,
     pub(crate) height: TextEdit,
     pub(crate) preset_open: bool,
+    /// The tab floating over the chat, if any.
+    pub(crate) float: Option<crate::browser_float::Float>,
     /// The Settings select that is open.
     pub(crate) select_open: Option<&'static str>,
     /// The custom search engine's template field.

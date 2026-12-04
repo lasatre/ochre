@@ -204,7 +204,7 @@ pub(crate) fn shortcut_label(binding: &str) -> String {
 }
 
 impl AppState {
-    fn thread_project(&self) -> Option<&ochre_core::Project> {
+    pub(crate) fn thread_project(&self) -> Option<&ochre_core::Project> {
         let thread = self.thread.as_ref()?;
         self.projects
             .iter()

@@ -2,9 +2,9 @@
 //! (`PreviewEmptyState.tsx`) and the pages that stand in for a page that cannot be shown
 //! (`PreviewUnreachable.tsx`).
 
-use ochre_engine::port_scanner::DiscoveredLocalServer;
 use ochre_engine::preview::{
-    Download, HistoryEntry, NavStatus, PreviewTab, RECENT_URL_LIMIT, history_label, url_host,
+    Download, HistoryEntry, NavStatus, PreviewTab, PreviewableServer, RECENT_URL_LIMIT,
+    history_label, url_host,
 };
 use ochre_i18n::{jsx, t};
 use rune::{Align, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
@@ -188,6 +188,15 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
         },
     )
     .group_opacity(0.0, 1.0);
+    let float_id = tab.tab_id.clone();
+    let float = icon_button(
+        "browser-float",
+        &icons::PANEL_TOP_RIGHT,
+        t!("Float preview over chat"),
+        !idle,
+        kit,
+        move |state, _| state.browser_float(&float_id),
+    );
     let menu_id = tab.tab_id.clone();
     let more = icon_button(
         "browser-menu",
@@ -253,6 +262,7 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
                 .child(nav)
                 .child(address)
                 .child(open_external)
+                .child(float)
                 .child(more),
         )
         .child(bar)
@@ -260,6 +270,13 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
 
 fn empty_title() -> TextStyle {
     TextStyle::new(17.0, 600.0).lh(24.0)
+}
+
+/// The page's own icon, else the globe.
+fn page_icon(state: &AppState, url: &str, kit: &Kit, size: f32) -> El {
+    state
+        .favicon_for(url, size)
+        .unwrap_or_else(|| globe_box(kit, size))
 }
 
 fn globe_box(kit: &Kit, size: f32) -> El {
@@ -304,7 +321,7 @@ fn empty_state(state: &AppState, tab_id: &str, kit: &Kit) -> El {
     if !recents.is_empty() {
         let mut list = list_box(kit);
         for entry in recents {
-            list = list.child(recent_row(entry, tab_id, kit));
+            list = list.child(recent_row(state, entry, tab_id, kit));
         }
         content = content.child(
             col()
@@ -317,7 +334,7 @@ fn empty_state(state: &AppState, tab_id: &str, kit: &Kit) -> El {
     if !servers.is_empty() {
         let mut list = list_box(kit);
         for server in servers {
-            list = list.child(server_row(server, tab_id, kit));
+            list = list.child(server_row(state, server, tab_id, kit));
         }
         content = content.child(
             col()
@@ -390,7 +407,7 @@ fn card_text(title: String, detail: String, kit: &Kit) -> El {
         )
 }
 
-fn recent_row(entry: &HistoryEntry, tab_id: &str, kit: &Kit) -> El {
+fn recent_row(state: &AppState, entry: &HistoryEntry, tab_id: &str, kit: &Kit) -> El {
     let label = history_label(&entry.url);
     let visited = compact_elapsed(now_millis() - entry.last_visited_at);
     let (title, detail) = match &entry.title {
@@ -421,7 +438,7 @@ fn recent_row(entry: &HistoryEntry, tab_id: &str, kit: &Kit) -> El {
                 .center_y()
                 .hover(kit.c.text_base.alpha(0.06))
                 .on_press(move |state: &mut AppState| state.browser_load(&id, &open_url))
-                .child(globe_box(kit, 28.0))
+                .child(page_icon(state, &entry.url, kit, 28.0))
                 .child(card_text(title, detail, kit)),
         )
         .child(
@@ -441,7 +458,8 @@ fn recent_row(entry: &HistoryEntry, tab_id: &str, kit: &Kit) -> El {
         )
 }
 
-fn server_row(server: &DiscoveredLocalServer, tab_id: &str, kit: &Kit) -> El {
+fn server_row(state: &AppState, entry: &PreviewableServer, tab_id: &str, kit: &Kit) -> El {
+    let server = &entry.server;
     let title = server
         .process_name
         .clone()
@@ -452,7 +470,7 @@ fn server_row(server: &DiscoveredLocalServer, tab_id: &str, kit: &Kit) -> El {
                 context = "a local server is listening on a port"
             )
         });
-    let (url, id) = (server.url.clone(), tab_id.to_owned());
+    let (url, id) = (entry.requested_url.clone(), tab_id.to_owned());
     row()
         .key(format!("browser-server-{}:{}", server.host, server.port))
         .role("button")
@@ -470,7 +488,7 @@ fn server_row(server: &DiscoveredLocalServer, tab_id: &str, kit: &Kit) -> El {
                 state.browser_load(&id, &url);
             }
         })
-        .child(globe_box(kit, 28.0))
+        .child(page_icon(state, &entry.requested_url, kit, 28.0))
         .child(card_text(
             title,
             format!("{}:{}", server.host, server.port),
