@@ -22,6 +22,8 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     resume: true,
     rollback: true,
     steer: true,
+    inline_context: true,
+    injects_history: false,
 };
 
 pub fn args(config: &SessionConfig) -> Vec<String> {

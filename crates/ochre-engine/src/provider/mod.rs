@@ -25,6 +25,13 @@ pub struct Capabilities {
     pub rollback: bool,
     /// A message can join the running turn (T3's steer).
     pub steer: bool,
+    /// Synthetic user context can lead a prompt: the inline context handoff. Every provider
+    /// takes plain prompt text, so all are true; a provider that could not would be no
+    /// handoff target.
+    pub inline_context: bool,
+    /// The provider takes history through its own protocol (T3's Codex `injectHistory`)
+    /// instead of in the prompt. None of Ochre's does.
+    pub injects_history: bool,
 }
 
 pub fn capabilities(kind: ProviderKind) -> Capabilities {
@@ -58,6 +65,8 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
             resume: false,
             rollback: false,
             steer: false,
+            inline_context: true,
+            injects_history: false,
         },
     }
 }

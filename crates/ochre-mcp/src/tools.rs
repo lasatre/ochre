@@ -301,9 +301,16 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_read",
-            "Read a thread: turns and items. `after_item` returns only newer items.",
+            "Read a thread: turns and items. `after_item` returns only newer items. Cut-off text: `item_id`, then `text_offset=next_text_offset`.",
             true,
-            json!({ "thread_id": thread, "after_item": { "type": "string" }, "last": { "type": "integer", "description": "Only the last N items" } }),
+            json!({
+                "thread_id": thread,
+                "after_item": { "type": "string" },
+                "last": { "type": "integer", "description": "Only the last N items" },
+                "item_id": { "type": "string", "description": "Read just this item, its text cut to `max_chars_per_item` from `text_offset`; returns `next_text_offset` (null at the end)" },
+                "text_offset": { "type": "integer", "minimum": 0 },
+                "max_chars_per_item": { "type": "integer", "minimum": 1, "maximum": 20000, "description": "Max 20000." }
+            }),
             &["thread_id"],
         ),
         tool(
@@ -486,10 +493,12 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "thread_configure",
-            "Read a thread's provider, model, options and permission mode, or set its model and options (from provider_models). The permission mode stays; a thread's provider cannot change.",
+            "Read a thread's provider, model, options and permission mode, or set its provider, model and options (from provider_models). The permission mode stays. A new provider (`instance` names an added ACP agent) takes over with the thread's next message and is given the conversation so far; it fails while a turn runs.",
             false,
             json!({
                 "thread_id": thread,
+                "provider": { "type": "string" },
+                "instance": { "type": "string", "description": "With provider `acp`: the added agent" },
                 "model": { "type": "string" },
                 "model_options": { "type": "object" }
             }),
@@ -1821,6 +1830,19 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let mut view = ochre
                 .read_thread(&thread)
                 .ok_or_else(|| ToolError(format!("not found: thread {thread}")))?;
+            if let Some(id) = args["item_id"].as_str() {
+                let item = view
+                    .items
+                    .iter()
+                    .find(|i| i.id.as_str() == id)
+                    .ok_or_else(|| ToolError(format!("not found: item {id}")))?;
+                let offset = args["text_offset"].as_u64().unwrap_or(0) as usize;
+                let max = args["max_chars_per_item"]
+                    .as_u64()
+                    .map_or(20_000, |n| n.clamp(1, 20_000)) as usize;
+                let (item, next) = ochre_core::handoff::read_item_text(item, offset, max);
+                return Ok(json!({ "item": item, "next_text_offset": next }));
+            }
             if let Some(after) = args["after_item"].as_str() {
                 view.items.retain(|i| i.id.as_str() > after);
             }
@@ -2073,27 +2095,49 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let current = ochre
                 .read(|s| s.threads.get(&thread).cloned())
                 .ok_or_else(|| ToolError("The thread was not found.".into()))?;
-            if args.get("provider").is_some_and(|p| !p.is_null()) {
-                let wanted: ProviderKind = serde_json::from_value(args["provider"].clone())
-                    .map_err(|e| ToolError(format!("`provider`: {e}")))?;
-                if wanted != current.provider {
-                    return Err(ToolError("A thread's provider cannot change in Ochre; fork the thread or launch a new one with that provider.".into()));
-                }
-            }
             let model = args["model"].as_str().map(str::to_owned);
-            let options = args["model_options"].as_object().map(|o| {
-                o.iter()
-                    .map(|(k, v)| {
-                        (
-                            k.clone(),
-                            v.as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| v.to_string()),
-                        )
-                    })
-                    .collect()
+            let options: Option<std::collections::BTreeMap<String, String>> =
+                args["model_options"].as_object().map(|o| {
+                    o.iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                v.as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| v.to_string()),
+                            )
+                        })
+                        .collect()
+                });
+            let instance = args["instance"].as_str().map(str::to_owned);
+            let wanted: Option<ProviderKind> = if args.get("provider").is_some_and(|p| !p.is_null())
+            {
+                Some(
+                    serde_json::from_value(args["provider"].clone())
+                        .map_err(|e| ToolError(format!("`provider`: {e}")))?,
+                )
+            } else {
+                None
+            };
+            // The model and options belong to the provider; a new one starts on what is asked
+            // for, else its defaults.
+            let selection = wanted.map(|provider| ProviderSelection {
+                provider,
+                instance: instance.clone().or_else(|| {
+                    current
+                        .provider_instance
+                        .clone()
+                        .filter(|_| provider == current.provider)
+                }),
+                model: model.clone(),
+                model_options: options.clone().unwrap_or_default(),
             });
-            if model.is_some() || options.is_some() {
+            if let Some(selection) = selection.filter(|s| {
+                (s.provider, s.instance.as_deref())
+                    != (current.provider, current.provider_instance.as_deref())
+            }) {
+                ochre.switch_provider(&thread, selection).await?;
+            } else if model.is_some() || options.is_some() {
                 ochre
                     .set_thread_settings(
                         &thread,
@@ -2109,6 +2153,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({
                 "thread_id": t.id,
                 "provider": t.provider,
+                "provider_instance": t.provider_instance,
                 "model": t.model,
                 "model_options": t.model_options,
                 "permission_mode": t.permission_mode,

@@ -1,5 +1,6 @@
 use crate::provider::{self, SessionConfig, SessionInput, SessionOutput};
 use crate::store::{Store, StoreError};
+use ochre_core::handoff;
 use ochre_core::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -418,6 +419,8 @@ struct Inner {
     scratch: scratch::State,
     /// The `provider.turn` trace span of each open turn, closed when the turn finishes.
     turn_spans: Mutex<HashMap<TurnId, tracing::Span>>,
+    /// The handoffs each started turn's prompt carries, recorded once the provider starts it.
+    deliveries: Mutex<HashMap<TurnId, Vec<HandoffDeliveryRecord>>>,
     /// Woken when settings are saved, for tasks that follow a setting.
     settings_changed: tokio::sync::Notify,
     /// T3's resource monitor: the owner's process tree, sampled while someone watches.
@@ -510,6 +513,7 @@ impl Ochre {
                 settle_slot: tokio::sync::Mutex::new(()),
                 scratch: Default::default(),
                 turn_spans: Mutex::new(HashMap::new()),
+                deliveries: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
                 process_monitor: crate::process_monitor::ProcessMonitor::new(std::process::id()),
                 host_resources: crate::host_resources::HostResources::new(),
@@ -741,6 +745,40 @@ impl Ochre {
                 turn_id,
                 text,
             } => {
+                // A thread whose provider changed carries the conversation so far ahead of the
+                // user's text (T3's inline handoff); a slash command keeps it for the next one.
+                let delivery = self.read(|s| {
+                    let t = s.threads.get(&thread_id)?;
+                    let turn = s.turns.get(&turn_id)?;
+                    provider::capabilities(t.provider)
+                        .inline_context
+                        .then(|| handoff::deliver_for_turn(s, t, turn, &text))
+                });
+                let text = match delivery {
+                    Some(handoff::Delivery::Context { context, delivered }) => {
+                        self.inner
+                            .deliveries
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(
+                                turn_id.clone(),
+                                delivered
+                                    .into_iter()
+                                    .map(|(item_id, d)| HandoffDeliveryRecord {
+                                        item_id,
+                                        item_ids: d.item_ids,
+                                        omitted_item_ids: d.omitted_item_ids,
+                                    })
+                                    .collect(),
+                            );
+                        handoff::with_inline_context(&context, &text)
+                    }
+                    Some(handoff::Delivery::BudgetExhausted) => {
+                        self.recover_context(thread_id, turn_id, text);
+                        return;
+                    }
+                    _ => text,
+                };
                 // A side chat's first prompt carries the parent's activity (the user's own
                 // message is what the transcript shows).
                 let text = self
@@ -996,6 +1034,22 @@ impl Ochre {
                     if let Some(span) = self.turn_spans().get(&turn_id) {
                         tracing::info!(parent: span, "turn started");
                     }
+                    let delivered = self
+                        .inner
+                        .deliveries
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&turn_id);
+                    if let Some(delivered) = delivered
+                        && let Err(e) = self
+                            .dispatch(Command::RecordHandoffDelivery {
+                                turn_id: turn_id.clone(),
+                                delivered,
+                            })
+                            .await
+                    {
+                        tracing::debug!(error = %e, "dropped handoff delivery");
+                    }
                     Command::MarkTurnStarted { turn_id }
                 }
                 SessionOutput::Catalog(catalog) => {
@@ -1033,6 +1087,11 @@ impl Ochre {
                     continue;
                 }
                 SessionOutput::TurnFinished { turn_id, status } => {
+                    self.inner
+                        .deliveries
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&turn_id);
                     if let Some(span) = self.turn_spans().remove(&turn_id) {
                         match &status {
                             TurnStatus::Failed { message } => {
@@ -1655,6 +1714,32 @@ impl Ochre {
         text: &str,
         scheduled_task_id: Option<String>,
     ) -> Result<TurnId, OchreError> {
+        self.send_with(thread_id, text, scheduled_task_id, None)
+            .await
+    }
+
+    /// A message to another provider than the thread's runs the thread there first (T3 switches
+    /// when a message's model selection names another instance); the new provider is handed
+    /// the conversation so far with it.
+    pub async fn send_to(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        selection: ProviderSelection,
+    ) -> Result<TurnId, OchreError> {
+        self.send_with(thread_id, text, None, Some(selection)).await
+    }
+
+    async fn send_with(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        scheduled_task_id: Option<String>,
+        selection: Option<ProviderSelection>,
+    ) -> Result<TurnId, OchreError> {
+        if let Some(selection) = &selection {
+            self.check_selection(thread_id, selection)?;
+        }
         let turn_id = TurnId::new();
         self.dispatch(Command::SendMessage {
             thread_id: thread_id.clone(),
@@ -1663,11 +1748,106 @@ impl Ochre {
             text: text.into(),
             scheduled_task_id,
             notification: None,
-            selection: None,
+            selection,
         })
         .await?;
         self.title_side_chat_from(thread_id, text).await;
         Ok(turn_id)
+    }
+
+    /// T3's `provider.switch`: the thread runs on `selection`'s provider from its next message,
+    /// which carries the conversation so far. The provider it leaves keeps its session for a
+    /// switch back. Refused while a turn runs.
+    pub async fn switch_provider(
+        &self,
+        thread_id: &ThreadId,
+        selection: ProviderSelection,
+    ) -> Result<(), OchreError> {
+        self.check_selection(thread_id, &selection)?;
+        self.dispatch(Command::SwitchProvider {
+            thread_id: thread_id.clone(),
+            selection,
+        })
+        .await
+    }
+
+    /// A provider that cannot start (not set up, turned off) is not a target.
+    fn check_selection(
+        &self,
+        thread_id: &ThreadId,
+        selection: &ProviderSelection,
+    ) -> Result<(), CommandError> {
+        let Some((provider, instance)) = self.read(|s| {
+            s.threads
+                .get(thread_id)
+                .map(|t| (t.provider, t.provider_instance.clone()))
+        }) else {
+            return Err(CommandError::NotFound(format!("thread {thread_id}")));
+        };
+        if (provider, instance.as_deref()) == (selection.provider, selection.instance.as_deref()) {
+            return Ok(());
+        }
+        if !provider::capabilities(selection.provider).inline_context {
+            return Err(CommandError::Invalid(format!(
+                "{} cannot take the conversation so far from another provider.",
+                selection.provider.label()
+            )));
+        }
+        let launch = self.launch_spec_for(selection.provider, selection.instance.as_deref());
+        if let Some(error) = launch.error {
+            return Err(CommandError::Invalid(error));
+        }
+        if !launch.enabled {
+            return Err(CommandError::Invalid(format!(
+                "{} is turned off in Settings.",
+                selection.provider.label()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The prompt did not fit the provider's context window (T3's `ContextHandoffBudgetError`):
+    /// its session is dropped and the turn starts a fresh one, handed the thread as a bounded
+    /// "Recovered context". When even that does not fit, the turn fails with T3's message.
+    fn recover_context(&self, thread_id: ThreadId, turn_id: TurnId, text: String) {
+        let spent = self.read(|s| {
+            s.threads
+                .get(&thread_id)
+                .zip(s.turns.get(&turn_id))
+                .is_none_or(|(t, turn)| {
+                    handoff::pending(s, t, turn)
+                        .iter()
+                        .any(|(_, h)| h.is_recovery())
+                })
+        });
+        let ochre = self.clone();
+        tokio::spawn(async move {
+            if !spent {
+                let recovered = ochre
+                    .dispatch(Command::RecoverContext {
+                        thread_id: thread_id.clone(),
+                        turn_id: turn_id.clone(),
+                    })
+                    .await;
+                if recovered.is_ok() {
+                    ochre.run_effect(Effect::StartTurn {
+                        thread_id,
+                        turn_id,
+                        text,
+                    });
+                    return;
+                }
+            }
+            let _ = ochre.inner.outputs.send((
+                thread_id,
+                SessionOutput::TurnFinished {
+                    turn_id,
+                    status: TurnStatus::Failed {
+                        message: handoff::BUDGET_ERROR.into(),
+                    },
+                },
+            ));
+        });
     }
 
     /// T3's title rule for a side chat: its first message replaces the title it started with,

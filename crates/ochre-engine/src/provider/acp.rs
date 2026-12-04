@@ -33,6 +33,8 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     resume: true,
     rollback: false,
     steer: false,
+    inline_context: true,
+    injects_history: false,
 };
 
 /// Something the translator wants done: report to the engine or write to the agent's stdin.
