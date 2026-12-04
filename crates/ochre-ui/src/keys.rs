@@ -108,7 +108,7 @@ impl AppState {
             ("terminalOpen", self.terminal_open),
             ("rightPanelOpen", self.right_panel_open()),
             ("editableFocus", editable),
-            ("modelPickerOpen", self.picker_open),
+            ("modelPickerOpen", self.cs().picker.open),
             ("composerFocus", composer),
             (
                 "draftThreadRoute",
@@ -117,7 +117,7 @@ impl AppState {
             ("turnRunning", self.is_running()),
             (
                 "composerEmpty",
-                self.composer.text.trim().is_empty() && self.pending.is_empty(),
+                self.cs().edit.text.trim().is_empty() && self.cs().pending.is_empty(),
             ),
             ("usagePageOpen", usage),
             ("isDesktop", true),
@@ -234,7 +234,7 @@ impl AppState {
             "thread.steerQueuedMessage" => self.steer_next_queued(),
             "thread.editQueuedMessage" => {
                 // T3: with the caret at the very start of the prompt.
-                if self.composer.anchor != 0 || self.composer.focus != 0 {
+                if self.cs().edit.anchor != 0 || self.cs().edit.focus != 0 {
                     return false;
                 }
                 let Some((turn_id, text, _)) = self.queued().last().cloned() else {
@@ -264,7 +264,8 @@ impl AppState {
             }
             "modelPicker.toggle" | "composer.mode" | "composer.effort" => {
                 if in_thread {
-                    self.picker_open = !self.picker_open || command != "modelPicker.toggle";
+                    self.cs_mut().picker.open =
+                        !self.cs().picker.open || command != "modelPicker.toggle";
                 }
             }
             "modelPicker.previousProvider" | "modelPicker.nextProvider" => {
@@ -275,7 +276,7 @@ impl AppState {
                 };
                 if let Some((kind, instance)) = crate::model_picker::adjacent_provider(self, step) {
                     self.show_picker_tab(kind, instance);
-                    self.picker_query = Default::default();
+                    self.cs_mut().picker.query = Default::default();
                 }
             }
             "composer.workspace" => {

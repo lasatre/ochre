@@ -2090,8 +2090,7 @@ impl AppState {
     /// The usage provider of the thread (or new thread) the composer writes to.
     pub(crate) fn composer_usage_provider(&self) -> Option<Provider> {
         let kind = self
-            .thread
-            .as_ref()
+            .view()
             .map_or(self.draft_provider, |t| t.summary.thread.provider);
         match kind {
             ochre_core::ProviderKind::ClaudeCode => Some(Provider::Claude),

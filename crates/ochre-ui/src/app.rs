@@ -27,7 +27,10 @@ pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, 
 
 pub(crate) enum Incoming {
     /// Files saved as attachments, or why not.
-    Attached(Result<Vec<crate::attachments::Pending>, String>),
+    Attached(
+        crate::composer::Pane,
+        Result<Vec<crate::attachments::Pending>, String>,
+    ),
     Update(Update),
     ImportFinished(String),
     /// A Welcome project scan finished (`seq` drops an answer to an older one).
@@ -190,6 +193,7 @@ pub(crate) enum Incoming {
         entries: Vec<String>,
     },
     MentionsFound {
+        pane: crate::composer::Pane,
         query: String,
         entries: Vec<ochre_engine::workspace::Entry>,
     },
@@ -270,18 +274,12 @@ pub(crate) struct Browse {
 }
 
 pub(crate) struct AppState {
-    /// The highlighted row of the command menu.
-    pub(crate) command_active: usize,
-    /// The menu token Esc dismissed (it stays closed until the token changes).
-    pub(crate) command_dismissed: Option<String>,
     /// Threads whose next message starts a fresh provider session (T3's `/clear`).
     pub(crate) fresh_armed: BTreeSet<ThreadId>,
     /// Threads where the idle-compaction offer was turned to "Keep".
     pub(crate) keep_history: BTreeSet<ThreadId>,
     /// Skill descriptions for the open project, read from `SKILL.md` files.
     pub(crate) skill_descriptions: Option<(String, std::collections::HashMap<String, String>)>,
-    /// Files saved for the next message (T3's composer attachments).
-    pub(crate) pending: Vec<crate::attachments::Pending>,
     pub(crate) thumbs: crate::attachments::Thumbnails,
     /// The lightbox: `(file, label)` of each image and the one shown.
     pub(crate) lightbox: Option<(Vec<(String, String)>, usize)>,
@@ -289,9 +287,6 @@ pub(crate) struct AppState {
     pub(crate) drop_hover: bool,
     /// Drafts and the stash (T3's composer memory).
     pub(crate) memory: crate::composer_memory::ComposerMemory,
-    /// ↑/↓ browsing: how far back from the newest prompt, and the text recalled there.
-    pub(crate) history: Option<(usize, String)>,
-    pub(crate) stash_open: bool,
     pub(crate) back: Vec<Location>,
     pub(crate) forward: Vec<Location>,
     pub(crate) sidebar_hidden: bool,
@@ -330,8 +325,6 @@ pub(crate) struct AppState {
     pub(crate) file_line_drag: Option<(String, usize, usize)>,
     /// T3's project content search dialog, while open.
     pub(crate) project_search: Option<crate::search::ProjectSearch>,
-    /// The composer's `@` menu: the query searched and what it found.
-    pub(crate) mention_search: Option<(String, Vec<ochre_engine::workspace::Entry>)>,
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
     pub(crate) project_scope: Option<ProjectId>,
     pub(crate) ochre: Ochre,
@@ -359,8 +352,11 @@ pub(crate) struct AppState {
     pub(crate) question_step: std::collections::HashMap<RequestId, usize>,
     pub(crate) question_folded: std::collections::HashSet<RequestId>,
     pub(crate) draft_project: Option<ProjectId>,
+    /// The main thread's composer; each open side chat has its own beside its pane.
+    pub(crate) main_composer: Box<crate::composer::ComposerState>,
+    /// The side chat whose composer is being drawn or handled (`None`: the main thread's).
+    pub(crate) subject: std::cell::RefCell<crate::composer::Pane>,
     pub(crate) permission_mode: PermissionMode,
-    pub(crate) composer: TextEdit,
     pub(crate) search: TextEdit,
     /// The sidebar's undo notice after a settle, snooze, unpin or archive.
     pub(crate) undo: Option<crate::shelf::Undo>,
@@ -442,18 +438,6 @@ pub(crate) struct AppState {
     pub(crate) branch_busy: bool,
     /// The result line of the last "Import from T3 Code".
     pub(crate) import_status: Option<String>,
-    pub(crate) picker_model: TextEdit,
-    /// The picker's per-model options (catalog ids, e.g. `effort` = `high`).
-    pub(crate) picker_options: BTreeMap<String, String>,
-    pub(crate) picker_open: bool,
-    pub(crate) picker_query: TextEdit,
-    /// The provider tab the picker shows; `None` follows the thread's or draft's provider.
-    pub(crate) picker_tab: Option<ProviderKind>,
-    /// The added ACP agent the picker shows, with `picker_tab` set to it.
-    pub(crate) picker_tab_instance: Option<String>,
-    /// "Show more": older models are listed too.
-    pub(crate) picker_more: bool,
-    pub(crate) permissions_open: bool,
     pub(crate) header_menu_open: bool,
     pub(crate) rename: Option<ThreadId>,
     pub(crate) rename_edit: TextEdit,
@@ -566,18 +550,13 @@ impl AppState {
         let memory = crate::composer_memory::ComposerMemory::open(&ochre.config().home);
         let terminal_layouts = crate::terminals::Layouts::open(&ochre.config().home);
         let mut state = Self {
-            command_active: 0,
-            command_dismissed: None,
             fresh_armed: BTreeSet::new(),
             keep_history: BTreeSet::new(),
             skill_descriptions: None,
-            pending: Vec::new(),
             thumbs: Default::default(),
             lightbox: None,
             drop_hover: false,
             memory,
-            history: None,
-            stash_open: false,
             back: Vec::new(),
             forward: Vec::new(),
             sidebar_hidden: false,
@@ -587,7 +566,6 @@ impl AppState {
             files: crate::files::Files::default(),
             side_chats: Box::default(),
             file_search: None,
-            mention_search: None,
             project_search: None,
             review_draft: None,
             cite_source: None,
@@ -621,7 +599,14 @@ impl AppState {
             question_folded: Default::default(),
             draft_project: None,
             permission_mode,
-            composer: TextEdit::default(),
+            main_composer: Box::new(crate::composer::ComposerState {
+                picker: crate::composer::Picker {
+                    model: picker_model,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            subject: Default::default(),
             search: TextEdit::default(),
             find: None,
             undo: None,
@@ -695,14 +680,6 @@ impl AppState {
             workspace_menu_open: false,
             branch_busy: false,
             import_status: None,
-            picker_model,
-            picker_options: BTreeMap::new(),
-            picker_open: false,
-            picker_query: TextEdit::default(),
-            picker_tab: None,
-            picker_tab_instance: None,
-            picker_more: false,
-            permissions_open: false,
             header_menu_open: false,
             rename: None,
             rename_edit: TextEdit::default(),
@@ -766,10 +743,10 @@ impl AppState {
             .as_ref()
             .and_then(|thread| thread.summary.thread.model.as_deref())
         {
-            state.picker_model.replace_text(model);
+            state.main_composer.picker.model.replace_text(model);
         }
         if let Some(thread) = &state.thread {
-            state.picker_options = thread.summary.thread.model_options.clone();
+            state.main_composer.picker.options = thread.summary.thread.model_options.clone();
         }
         state.load_draft();
         state.restore_side_tabs();
@@ -1063,42 +1040,9 @@ impl AppState {
                         },
                     }
                 }
-                Incoming::Attached(result) => {
+                Incoming::Attached(pane, result) => {
                     changed = true;
-                    match result {
-                        Ok(mut files) => {
-                            // T3's PROVIDER_SEND_TURN_MAX_ATTACHMENTS.
-                            let room = 100usize.saturating_sub(self.pending.len());
-                            if files.len() > room {
-                                files.truncate(room);
-                                self.error = Some(
-                                    "You can attach up to 100 files per message or question response."
-                                        .into(),
-                                );
-                            }
-                            // T3's 80 MiB budget for a message's images.
-                            const IMAGES_MAX: u64 = 80 * 1024 * 1024;
-                            let mut images: u64 = self
-                                .pending
-                                .iter()
-                                .filter(|p| p.image())
-                                .map(|p| p.size)
-                                .sum();
-                            files.retain(|f| {
-                                if !f.image() {
-                                    return true;
-                                }
-                                if images + f.size > IMAGES_MAX {
-                                    self.error = Some("Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.".into());
-                                    return false;
-                                }
-                                images += f.size;
-                                true
-                            });
-                            self.pending.append(&mut files)
-                        }
-                        Err(error) => self.error = Some(error),
-                    }
+                    self.as_pane(&pane, |state| state.attached(result));
                 }
                 Incoming::ProviderStatus(status) => {
                     changed = true;
@@ -1134,8 +1078,8 @@ impl AppState {
                             refresh = true;
                         }
                         Err(error) => {
-                            if self.composer.text.is_empty() {
-                                crate::commands::restore(&mut self.composer, &prompt);
+                            if self.cs().edit.text.is_empty() {
+                                crate::commands::restore(&mut self.cs_mut().edit, &prompt);
                             }
                             self.error = Some(error);
                         }
@@ -1150,7 +1094,7 @@ impl AppState {
                             self.rollback_error = None;
                             // T3: the prompt returns to the composer.
                             if let Some(prompt) = self.rollback_prompt.take() {
-                                self.composer.replace_text(&prompt);
+                                self.cs_mut().edit.replace_text(&prompt);
                             }
                         }
                         Err(error) => {
@@ -1183,9 +1127,13 @@ impl AppState {
                     changed = true;
                     self.content_found(key, result);
                 }
-                Incoming::MentionsFound { query, entries } => {
+                Incoming::MentionsFound {
+                    pane,
+                    query,
+                    entries,
+                } => {
                     changed = true;
-                    self.mention_search = Some((query, entries));
+                    self.cs_mut_of(&pane).mention_search = Some((query, entries));
                 }
                 Incoming::FilesFound { query, entries } => {
                     changed = true;
@@ -1574,12 +1522,14 @@ impl AppState {
             .as_ref()
             .and_then(|thread| thread.summary.thread.model.as_deref())
         {
-            self.picker_model.replace_text(model);
+            self.main_composer.picker.model.replace_text(model);
         }
         if let Some(thread) = &self.thread {
-            self.picker_model
+            self.main_composer
+                .picker
+                .model
                 .replace_text(thread.summary.thread.model.as_deref().unwrap_or(""));
-            self.picker_options = thread.summary.thread.model_options.clone();
+            self.main_composer.picker.options = thread.summary.thread.model_options.clone();
         }
         self.actions.menu_open = false;
         self.refresh_project_file();
@@ -1634,9 +1584,11 @@ impl AppState {
         };
         self.draft_provider = defaults.default_provider;
         self.permission_mode = defaults.default_permission_mode;
-        self.picker_model
+        self.cs_mut()
+            .picker
+            .model
             .replace_text(defaults.default_model.as_deref().unwrap_or(""));
-        self.picker_options.clear();
+        self.cs_mut().picker.options.clear();
     }
 
     /// Where a new thread goes when nothing is drafted: the current thread's project, else the
@@ -1883,7 +1835,7 @@ impl AppState {
     /// The open thread's pending tool approval, which a typed message declines with feedback
     /// (T3's composer while an approval waits).
     pub(crate) fn pending_approval(&self) -> Option<RequestId> {
-        self.thread.as_ref()?.requests.iter().find_map(|r| {
+        self.view()?.requests.iter().find_map(|r| {
             (r.decision.is_none() && matches!(r.kind, ochre_core::RequestKind::ToolApproval { .. }))
                 .then(|| r.id.clone())
         })
@@ -1898,7 +1850,7 @@ impl AppState {
 
     /// Where the composer's draft belongs: the open thread, or the new-thread draft's project.
     fn draft_key(&self) -> Option<String> {
-        match (&self.selected, &self.draft_project) {
+        match (self.subject_id(), &self.draft_project) {
             (Some(thread), _) => Some(thread.to_string()),
             (None, Some(project)) => Some(format!("draft:{project}")),
             _ => None,
@@ -1911,17 +1863,18 @@ impl AppState {
             .draft_key()
             .map(|key| self.memory.draft(&key))
             .unwrap_or_default();
-        crate::commands::restore(&mut self.composer, &text);
-        self.history = None;
-        self.stash_open = false;
+        crate::commands::restore(&mut self.cs_mut().edit, &text);
+        self.cs_mut().history = None;
+        self.cs_mut().stash_open = false;
     }
 
     /// Called on every composer edit: keeps the draft, and typing leaves history browsing.
     pub(crate) fn composer_changed(&mut self) {
         // T3 closes the stash list on any prompt change.
-        self.stash_open = false;
-        self.command_active = 0;
-        if let Some((_, token)) = crate::commands::trigger(&self.composer.text, self.composer.focus)
+        self.cs_mut().stash_open = false;
+        self.cs_mut().command_active = 0;
+        if let Some((_, token)) =
+            crate::commands::trigger(&self.cs().edit.text, self.cs().edit.focus)
         {
             if let Some(query) = token.strip_prefix('@') {
                 self.search_mentions(query.to_owned());
@@ -1929,30 +1882,31 @@ impl AppState {
                 self.load_skill_descriptions();
             }
         } else {
-            self.command_dismissed = None;
+            self.cs_mut().command_dismissed = None;
         }
         if let Some(key) = self.draft_key() {
-            let text = crate::commands::serialize(&self.composer);
+            let text = crate::commands::serialize(&self.cs().edit);
             self.memory.set_draft(&key, &text);
         }
         if self
+            .cs()
             .history
             .as_ref()
-            .is_some_and(|(_, recalled)| *recalled != self.composer.text)
+            .is_some_and(|(_, recalled)| *recalled != self.cs().edit.text)
         {
-            self.history = None;
+            self.cs_mut().history = None;
         }
     }
 
     /// ↑/↓ through this thread's prompts (T3: from an empty composer, caret on the edge line).
     pub(crate) fn history_key(&mut self, up: bool) -> bool {
-        let Some(thread) = &self.thread else {
+        let Some(thread) = self.view() else {
             return false;
         };
-        let text = &self.composer.text;
-        let browsing = self.history.as_ref().is_some_and(|(_, r)| r == text);
+        let text = &self.cs().edit.text;
+        let browsing = self.cs().history.as_ref().is_some_and(|(_, r)| r == text);
         if !(text.is_empty() || browsing)
-            || !crate::composer_memory::caret_on_edge(text, self.composer.focus, up)
+            || !crate::composer_memory::caret_on_edge(text, self.cs().edit.focus, up)
         {
             return false;
         }
@@ -1971,12 +1925,12 @@ impl AppState {
                     _ => None,
                 }),
         );
-        let position = self.history.as_ref().map(|(p, _)| *p);
+        let position = self.cs().history.as_ref().map(|(p, _)| *p);
         let Some((next, recalled)) = crate::composer_memory::step(&entries, position, up) else {
             return false;
         };
-        crate::commands::restore(&mut self.composer, &recalled);
-        self.history = next.map(|p| (p, recalled));
+        crate::commands::restore(&mut self.cs_mut().edit, &recalled);
+        self.cs_mut().history = next.map(|p| (p, recalled));
         true
     }
 
@@ -1984,14 +1938,15 @@ impl AppState {
     pub(crate) fn command_menu(
         &self,
     ) -> Option<(std::ops::Range<usize>, Vec<crate::commands::Entry>)> {
-        let text = &self.composer.text;
-        let (range, token) = crate::commands::trigger(text, self.composer.focus)?;
-        if self.command_dismissed.as_deref() == Some(token.as_str()) {
+        let text = &self.cs().edit.text;
+        let (range, token) = crate::commands::trigger(text, self.cs().edit.focus)?;
+        if self.cs().command_dismissed.as_deref() == Some(token.as_str()) {
             return None;
         }
         if let Some(query) = token.strip_prefix('@') {
             self.workspace_root()?;
             let files = self
+                .cs()
                 .mention_search
                 .as_ref()
                 .filter(|(q, _)| q == query)
@@ -2017,8 +1972,8 @@ impl AppState {
             })
             .collect();
         let at_start = text[..range.start].trim().is_empty();
-        let alone = text[range.end..].trim().is_empty() && at_start && self.pending.is_empty();
-        let has_messages = self.thread.as_ref().is_some_and(|t| !t.items.is_empty());
+        let alone = text[range.end..].trim().is_empty() && at_start && self.cs().pending.is_empty();
+        let has_messages = self.view().is_some_and(|t| !t.items.is_empty());
         // T3 offers `/usage-limits` for a provider whose limits it has.
         let mut commands = catalog.commands.clone();
         if self.composer_usage_provider().is_some_and(|p| {
@@ -2045,8 +2000,7 @@ impl AppState {
     /// Loads skill descriptions for the open project once a menu token appears.
     fn load_skill_descriptions(&mut self) {
         let root = self
-            .thread
-            .as_ref()
+            .view()
             .map(|t| t.summary.thread.project_id.clone())
             .or_else(|| self.draft_project.clone())
             .and_then(|id| self.projects.iter().find(|p| p.id == id))
@@ -2080,26 +2034,28 @@ impl AppState {
                     .rsplit('/')
                     .next()
                     .unwrap_or(path);
-                self.composer
+                self.cs_mut()
+                    .edit
                     .replace_with_pill(range, crate::commands::file_link(path), name);
-                self.composer.insert(" ");
+                self.cs_mut().edit.insert(" ");
             }
             crate::commands::Pick::Thread(element, label) => {
-                self.composer
+                self.cs_mut()
+                    .edit
                     .replace_with_pill(range, element.clone(), label);
-                self.composer.insert(" ");
+                self.cs_mut().edit.insert(" ");
             }
             crate::commands::Pick::Insert(s) => {
-                self.composer.set_selection(range.start, range.end);
-                self.composer.insert(s);
+                self.cs_mut().edit.set_selection(range.start, range.end);
+                self.cs_mut().edit.insert(s);
             }
             _ => {
-                self.composer.set_selection(range.start, range.end);
-                self.composer.insert("");
+                self.cs_mut().edit.set_selection(range.start, range.end);
+                self.cs_mut().edit.insert("");
             }
         }
         self.composer_changed();
-        self.command_active = 0;
+        self.cs_mut().command_active = 0;
         match pick {
             crate::commands::Pick::Model => self.toggle_picker(),
             crate::commands::Pick::Clear => self.arm_fresh(),
@@ -2108,7 +2064,7 @@ impl AppState {
             | crate::commands::Pick::Thread(..)
             | crate::commands::Pick::Disabled => {}
         }
-        tx.focus("composer", false);
+        tx.focus(self.ckey("composer"), false);
     }
 
     /// Up/Down/Enter/Tab/Esc while the command menu is open.
@@ -2118,21 +2074,24 @@ impl AppState {
         };
         match event.key {
             RuneKey::Up => {
-                self.command_active = self.command_active.saturating_sub(1);
+                self.cs_mut().command_active = self.cs().command_active.saturating_sub(1);
                 true
             }
             RuneKey::Down => {
-                self.command_active = (self.command_active + 1).min(list.len().saturating_sub(1));
+                self.cs_mut().command_active =
+                    (self.cs().command_active + 1).min(list.len().saturating_sub(1));
                 true
             }
             RuneKey::Enter | RuneKey::Tab if !list.is_empty() => {
-                let pick = list[self.command_active.min(list.len() - 1)].pick.clone();
+                let pick = list[self.cs().command_active.min(list.len() - 1)]
+                    .pick
+                    .clone();
                 self.pick_command(pick, tx);
                 true
             }
             RuneKey::Escape => {
-                self.command_dismissed =
-                    crate::commands::trigger(&self.composer.text, self.composer.focus)
+                self.cs_mut().command_dismissed =
+                    crate::commands::trigger(&self.cs().edit.text, self.cs().edit.focus)
                         .map(|(_, token)| token);
                 true
             }
@@ -2142,7 +2101,7 @@ impl AppState {
 
     /// T3's `/clear`: arms the open thread; its next message starts a fresh session.
     pub(crate) fn arm_fresh(&mut self) {
-        if let Some(thread_id) = self.selected.clone() {
+        if let Some(thread_id) = self.subject_id() {
             self.fresh_armed.insert(thread_id);
         }
     }
@@ -2150,7 +2109,7 @@ impl AppState {
     /// T3's idle compaction offer ("When you return"): a big context left idle past the
     /// prompt cache's life. Returns the context size.
     pub(crate) fn idle_compaction(&self) -> Option<u64> {
-        let thread = self.thread.as_ref()?;
+        let thread = self.view()?;
         let t = &thread.summary.thread;
         let context = t.context.as_ref()?;
         // The prompt cache's life as Claude reported it; T3's fallback is 70 minutes.
@@ -2172,13 +2131,12 @@ impl AppState {
     pub(crate) fn compacts_first(&self) -> bool {
         self.idle_compaction().is_some()
             && self
-                .selected
-                .as_ref()
-                .is_some_and(|t| !self.keep_history.contains(t))
+                .subject_id()
+                .is_some_and(|t| !self.keep_history.contains(&t))
     }
 
     pub(crate) fn toggle_keep_history(&mut self) {
-        if let Some(thread_id) = self.selected.clone()
+        if let Some(thread_id) = self.subject_id()
             && !self.keep_history.remove(&thread_id)
         {
             self.keep_history.insert(thread_id);
@@ -2187,12 +2145,14 @@ impl AppState {
 
     /// T3's Ctrl+S: stash what's typed; with nothing typed, restore a lone entry or open the list.
     pub(crate) fn stash_key(&mut self) {
-        let text = crate::commands::serialize(&self.composer).trim().to_owned();
+        let text = crate::commands::serialize(&self.cs().edit)
+            .trim()
+            .to_owned();
         if !text.is_empty() {
             if self.memory.stash(&text, now_ms()) {
-                self.composer.replace_text("");
+                self.cs_mut().edit.replace_text("");
                 self.composer_changed();
-                self.stash_open = false;
+                self.cs_mut().stash_open = false;
             } else {
                 self.error = Some("Stash is full".into());
             }
@@ -2200,23 +2160,23 @@ impl AppState {
             let id = self.memory.stash[0].id.clone();
             self.restore_stashed(&id);
         } else {
-            self.stash_open = !self.stash_open;
+            self.cs_mut().stash_open = !self.cs().stash_open;
         }
     }
 
     pub(crate) fn restore_stashed(&mut self, id: &str) {
         if let Some(entry) = self.memory.take_stashed(id) {
-            let text = crate::composer_memory::restored(&self.composer.text, &entry.prompt);
-            crate::commands::restore(&mut self.composer, &text);
+            let text = crate::composer_memory::restored(&self.cs().edit.text, &entry.prompt);
+            crate::commands::restore(&mut self.cs_mut().edit, &text);
             self.composer_changed();
         }
-        self.stash_open = false;
+        self.cs_mut().stash_open = false;
     }
 
     pub(crate) fn delete_stashed(&mut self, id: &str) {
         self.memory.take_stashed(id);
         if self.memory.stash.is_empty() {
-            self.stash_open = false;
+            self.cs_mut().stash_open = false;
         }
     }
 
@@ -2224,8 +2184,7 @@ impl AppState {
     pub(crate) fn steers(&self, opposite: bool) -> bool {
         let steer = self.settings.follow_up == ochre_engine::settings::FollowUp::Steer;
         let capable = self
-            .thread
-            .as_ref()
+            .view()
             .is_some_and(|t| ochre_engine::provider::capabilities(t.summary.thread.provider).steer);
         capable && (steer != opposite)
     }
@@ -2272,14 +2231,64 @@ impl AppState {
         });
     }
 
+    /// Files saved for the subject composer join its pending ones, within T3's limits.
+    fn attached(&mut self, result: Result<Vec<crate::attachments::Pending>, String>) {
+        let mut files = match result {
+            Ok(files) => files,
+            Err(error) => return self.say(error),
+        };
+        // T3's PROVIDER_SEND_TURN_MAX_ATTACHMENTS.
+        let room = 100usize.saturating_sub(self.cs().pending.len());
+        if files.len() > room {
+            files.truncate(room);
+            self.say("You can attach up to 100 files per message or question response.".into());
+        }
+        // T3's 80 MiB budget for a message's images.
+        const IMAGES_MAX: u64 = 80 * 1024 * 1024;
+        let mut images: u64 = self
+            .cs()
+            .pending
+            .iter()
+            .filter(|p| p.image())
+            .map(|p| p.size)
+            .sum();
+        let mut over = false;
+        files.retain(|f| {
+            if !f.image() {
+                return true;
+            }
+            if images + f.size > IMAGES_MAX {
+                over = true;
+                return false;
+            }
+            images += f.size;
+            true
+        });
+        if over {
+            self.say("Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.".into());
+        }
+        self.cs_mut().pending.append(&mut files);
+    }
+
+    /// Shows `error` where the subject composer's errors go: the banner for the main thread,
+    /// the pane's own line for a side chat.
+    pub(crate) fn say(&mut self, error: String) {
+        if self.subject.get_mut().is_some() {
+            self.cs_mut().error = Some(error);
+        } else {
+            self.error = Some(error);
+        }
+    }
+
     fn save_attachments(
         &mut self,
         work: impl FnOnce() -> Result<Vec<crate::attachments::Pending>, String> + Send + 'static,
     ) {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
+        let pane = self.subject_pane();
         let _save = self.rt.spawn_blocking(move || {
-            if sender.send(Incoming::Attached(work())).is_ok() {
+            if sender.send(Incoming::Attached(pane, work())).is_ok() {
                 wake();
             }
         });
@@ -2298,7 +2307,7 @@ impl AppState {
         }
         let text = content.text();
         if text.len() >= crate::attachments::LARGE_PASTE {
-            let name = crate::attachments::pasted_name(&self.pending);
+            let name = crate::attachments::pasted_name(&self.cs().pending);
             self.attach_bytes(name, text.as_bytes().to_vec());
             return true;
         }
@@ -2315,18 +2324,18 @@ impl AppState {
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
         // T3's `/side` and `/btw` beat an open approval or plan follow-up, which would send the
         // text to the main thread.
-        let typed = crate::commands::serialize(&self.composer);
+        let typed = crate::commands::serialize(&self.cs().edit);
         if let Some(prompt) = crate::side_chat_ui::parse_command(&typed) {
             self.send_side_command(prompt);
             return;
         }
         // T3: a message typed while an approval waits declines it, with the message as feedback.
         if let Some(request) = self.pending_approval() {
-            let text = self.composer.text.trim().to_owned();
+            let text = self.cs().edit.text.trim().to_owned();
             if text.is_empty() {
                 return;
             }
-            self.composer.replace_text("");
+            self.cs_mut().edit.replace_text("");
             self.respond(
                 request,
                 RequestDecision::Deny {
@@ -2335,23 +2344,29 @@ impl AppState {
             );
             return;
         }
-        let typed = crate::commands::serialize(&self.composer);
-        if (typed.trim().is_empty() && self.pending.is_empty()) || self.launching {
+        let typed = crate::commands::serialize(&self.cs().edit);
+        if (typed.trim().is_empty() && self.cs().pending.is_empty())
+            || (self.launching && self.subject.get_mut().is_none())
+        {
             return;
         }
         // T3's `/usage-limits`: a snapshot of the provider's limits, nothing sent.
-        if typed.trim().eq_ignore_ascii_case("/usage-limits") && self.pending.is_empty() {
-            self.composer.replace_text("");
+        if typed.trim().eq_ignore_ascii_case("/usage-limits") && self.cs().pending.is_empty() {
+            self.cs_mut().edit.replace_text("");
             self.composer_changed();
             self.open_composer_limits();
             return;
         }
-        let prompt = crate::attachments::message_with(&typed, &self.pending);
-        self.pending.clear();
-        self.composer.replace_text("");
+        let prompt = crate::attachments::message_with(&typed, &self.cs().pending);
+        self.cs_mut().pending.clear();
+        self.cs_mut().edit.replace_text("");
         self.composer_changed();
-        self.error = None;
-        if let Some(thread_id) = self.selected.clone() {
+        if self.subject.get_mut().is_some() {
+            self.cs_mut().error = None;
+        } else {
+            self.error = None;
+        }
+        if let Some(thread_id) = self.subject_id() {
             if prompt.trim() == "/clear" {
                 // T3 sends nothing: the next message starts the fresh session.
                 self.fresh_armed.insert(thread_id);
@@ -2395,7 +2410,7 @@ impl AppState {
             return;
         }
         let Some(project_id) = self.draft_project.clone() else {
-            crate::commands::restore(&mut self.composer, &prompt);
+            crate::commands::restore(&mut self.cs_mut().edit, &prompt);
             return;
         };
         self.launching = true;
@@ -2408,7 +2423,7 @@ impl AppState {
             .then(|| self.draft_provider_instance.clone())
             .flatten();
         let model = self.picker_model_value();
-        let options = self.picker_options.clone();
+        let options = self.cs().picker.options.clone();
         let scratch = self.is_scratch(&project_id);
         let worktree = if scratch {
             None
@@ -2456,7 +2471,7 @@ impl AppState {
     }
 
     pub(crate) fn interrupt(&mut self) {
-        let Some(thread_id) = self.selected.clone() else {
+        let Some(thread_id) = self.subject_id() else {
             return;
         };
         let ochre = self.ochre.clone();
@@ -2584,12 +2599,12 @@ impl AppState {
             .map(|t| t.text.trim().to_owned())
             .unwrap_or_default();
         if !typed.is_empty() {
-            let mut draft = self.composer.text.clone();
+            let mut draft = self.cs().edit.text.clone();
             if !draft.trim().is_empty() {
                 draft.push_str("\n\n");
             }
             draft.push_str(&typed);
-            self.composer.replace_text(&draft);
+            self.cs_mut().edit.replace_text(&draft);
             self.question_answers.remove(&key);
             self.toast(
                 "Your typed text was set aside",
@@ -3098,20 +3113,23 @@ impl AppState {
     // ---- The composer's provider/model/permission picker. ----
 
     pub(crate) fn picker_tab(&self) -> ProviderKind {
-        self.picker_tab.unwrap_or_else(|| self.picker_provider())
+        self.cs()
+            .picker
+            .tab
+            .unwrap_or_else(|| self.picker_provider())
     }
 
     /// The added ACP agent of the tab the picker shows.
     pub(crate) fn picker_tab_instance(&self) -> Option<String> {
-        match self.picker_tab {
-            Some(_) => self.picker_tab_instance.clone(),
+        match self.cs().picker.tab {
+            Some(_) => self.cs().picker.tab_instance.clone(),
             None => self.picker_instance(),
         }
     }
 
     /// The added ACP agent the picker configures: the open thread's, else the draft's.
     pub(crate) fn picker_instance(&self) -> Option<String> {
-        match &self.thread {
+        match self.view() {
             Some(t) => t.summary.thread.provider_instance.clone(),
             None => (self.draft_provider == ProviderKind::Acp)
                 .then(|| self.draft_provider_instance.clone())
@@ -3121,46 +3139,46 @@ impl AppState {
 
     /// Shows a provider's (or added agent's) tab in the picker.
     pub(crate) fn show_picker_tab(&mut self, kind: ProviderKind, instance: Option<String>) {
-        self.picker_tab = Some(kind);
-        self.picker_tab_instance = instance;
+        self.cs_mut().picker.tab = Some(kind);
+        self.cs_mut().picker.tab_instance = instance;
     }
 
     pub(crate) fn close_picker(&mut self) {
-        self.picker_open = false;
-        self.permissions_open = false;
+        self.cs_mut().picker.open = false;
+        self.cs_mut().picker.permissions_open = false;
     }
 
     /// A catalog model from the picker; on a draft, a model from another provider's tab
     /// switches the draft to that provider.
     pub(crate) fn pick_catalog_model(&mut self, kind: ProviderKind, slug: String) {
         let instance = self.picker_tab_instance();
-        if self.thread.is_none()
+        if self.view().is_none()
             && (kind != self.draft_provider || instance != self.picker_instance())
         {
             self.set_draft_provider(kind);
             self.draft_provider_instance = instance;
         }
-        self.picker_tab = None;
+        self.cs_mut().picker.tab = None;
         self.pick_model(Some(slug));
     }
 
     /// A typed model id (providers without a catalog).
     pub(crate) fn apply_typed_model(&mut self, kind: ProviderKind) {
-        if self.thread.is_none() {
+        if self.view().is_none() {
             if kind != self.draft_provider {
-                let typed = self.picker_model.text.clone();
+                let typed = self.cs().picker.model.text.clone();
                 self.set_draft_provider(kind);
-                self.picker_model.replace_text(&typed);
+                self.cs_mut().picker.model.replace_text(&typed);
             }
         } else {
             self.apply_thread_settings(None);
         }
-        self.picker_tab = None;
+        self.cs_mut().picker.tab = None;
     }
 
     /// The plan waiting on the open thread (plan mode, idle, proposed by the latest turn).
     pub(crate) fn ready_plan(&self) -> Option<String> {
-        let thread = self.thread.as_ref()?;
+        let thread = self.view()?;
         if !thread.summary.plan_ready {
             return None;
         }
@@ -3177,10 +3195,10 @@ impl AppState {
 
     /// T3's Implement: leave plan mode for the default permission mode and build the plan.
     pub(crate) fn implement_plan(&mut self) {
-        let Some(thread_id) = self.selected.clone() else {
+        let Some(thread_id) = self.subject_id() else {
             return;
         };
-        let mode = match &self.thread {
+        let mode = match self.view() {
             Some(t) => {
                 self.settings
                     .for_project(t.summary.thread.project_id.as_str())
@@ -3260,20 +3278,20 @@ impl AppState {
     }
 
     pub(crate) fn pick_permission(&mut self, mode: PermissionMode) {
-        if self.thread.is_some() {
+        if self.view().is_some() {
             self.apply_thread_settings(Some(mode));
         } else {
             self.set_permission_mode(mode);
         }
-        self.permissions_open = false;
+        self.cs_mut().picker.permissions_open = false;
     }
 
     pub(crate) fn toggle_picker(&mut self) {
-        self.picker_open = !self.picker_open;
-        self.picker_query.replace_text("");
-        self.picker_tab = None;
-        self.picker_more = false;
-        self.permissions_open = false;
+        self.cs_mut().picker.open = !self.cs().picker.open;
+        self.cs_mut().picker.query.replace_text("");
+        self.cs_mut().picker.tab = None;
+        self.cs_mut().picker.more = false;
+        self.cs_mut().picker.permissions_open = false;
     }
 
     pub(crate) fn set_draft_provider(&mut self, kind: ProviderKind) {
@@ -3294,7 +3312,9 @@ impl AppState {
     /// Picks a catalog model (`None` = provider default). Options the new model does not offer
     /// are dropped; on an open thread the change is applied at once.
     pub(crate) fn pick_model(&mut self, slug: Option<String>) {
-        self.picker_model
+        self.cs_mut()
+            .picker
+            .model
             .replace_text(slug.as_deref().unwrap_or(""));
         let offered: Vec<String> = crate::view::model_options_for(
             &self.ochre,
@@ -3305,39 +3325,41 @@ impl AppState {
         .into_iter()
         .map(|o| o.id)
         .collect();
-        self.picker_options.retain(|id, _| offered.contains(id));
-        if self.thread.is_some() {
+        self.cs_mut()
+            .picker
+            .options
+            .retain(|id, _| offered.contains(id));
+        if self.view().is_some() {
             self.apply_thread_settings(None);
         }
     }
 
     pub(crate) fn set_model_option(&mut self, id: String, value: String) {
-        self.picker_options.insert(id, value);
-        if self.thread.is_some() {
+        self.cs_mut().picker.options.insert(id, value);
+        if self.view().is_some() {
             self.apply_thread_settings(None);
         }
     }
 
     /// The provider the picker is configuring: the open thread's, else the draft's.
     pub(crate) fn picker_provider(&self) -> ProviderKind {
-        self.thread
-            .as_ref()
+        self.view()
             .map_or(self.draft_provider, |t| t.summary.thread.provider)
     }
 
     pub(crate) fn picker_model_value(&self) -> Option<String> {
-        non_empty(self.picker_model.text.trim())
+        non_empty(self.cs().picker.model.text.trim())
     }
 
     /// Applies the picker to the open thread. The provider is fixed once a thread exists, so
     /// only the model and permission mode travel.
     pub(crate) fn apply_thread_settings(&mut self, mode: Option<PermissionMode>) {
-        let Some(thread) = &self.thread else {
+        let Some(thread) = self.view() else {
             return;
         };
         let thread_id = thread.summary.thread.id.clone();
         let model = self.picker_model_value();
-        let options = self.picker_options.clone();
+        let options = self.cs().picker.options.clone();
         let permission_mode = mode.unwrap_or(thread.summary.thread.permission_mode);
         let ochre = self.ochre.clone();
         self.spawn_unit(async move {
@@ -3684,7 +3706,7 @@ impl AppState {
                 || key.ends_with("search")
                 || key.ends_with("terminal-input")
         });
-        if !self.palette_open && !self.picker_open && self.usage_key(event, typing) {
+        if !self.palette_open && !self.cs().picker.open && self.usage_key(event, typing) {
             return true;
         }
         // T3's digit keys pick the open question's options while nothing has focus.
@@ -3722,9 +3744,15 @@ impl AppState {
         }
         // T3's keybindings: the defaults merged with keybindings.json (the composer runs its own
         // commands with its keys).
-        if let Some(command) = self.bound_command(event, tx)
+        // Focus in a side chat's composer makes its context and its commands that thread's.
+        let pane = match tx.focused().map(crate::composer::pane_of_focus) {
+            Some(Some(pane)) => Some(pane),
+            // An open picker takes the keys of the composer it belongs to.
+            _ => self.open_picker_pane().unwrap_or_default(),
+        };
+        if let Some(command) = self.as_pane(&pane, |state| state.bound_command(event, tx))
             && !crate::keys::COMPOSER_COMMANDS.contains(&command.as_str())
-            && self.run_command(&command, tx)
+            && self.as_pane(&pane, |state| state.run_command(&command, tx))
         {
             return true;
         }
@@ -3752,24 +3780,29 @@ impl AppState {
     ) {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
+        // A side chat's failures show in its own pane.
+        let pane = self.subject_pane();
         let _operation = self.rt.spawn(async move {
-            if let Err(error) = operation.await
-                && sender.send(Incoming::Failed(error)).is_ok()
-            {
-                wake();
+            if let Err(error) = operation.await {
+                let message = match pane {
+                    Some(id) => Incoming::SideChatFailed { id, error },
+                    None => Incoming::Failed(error),
+                };
+                if sender.send(message).is_ok() {
+                    wake();
+                }
             }
         });
     }
 
     pub(crate) fn is_running(&self) -> bool {
-        self.thread
-            .as_ref()
+        self.view()
             .is_some_and(|thread| thread.summary.activity != ThreadActivity::Idle)
     }
 
     /// Queued messages waiting on the open thread, oldest first.
     pub(crate) fn queued(&self) -> Vec<(TurnId, String, bool)> {
-        let Some(thread) = &self.thread else {
+        let Some(thread) = self.view() else {
             return Vec::new();
         };
         thread
@@ -3790,10 +3823,10 @@ impl AppState {
 
     /// T3's "Resume thread": an idle thread with a held queue or a stopped last turn.
     pub(crate) fn can_resume(&self) -> bool {
-        let Some(thread) = &self.thread else {
+        let Some(thread) = self.view() else {
             return false;
         };
-        if self.is_running() || !self.composer.text.trim().is_empty() {
+        if self.is_running() || !self.cs().edit.text.trim().is_empty() {
             return false;
         }
         thread.turns.iter().any(|t| t.waiting && t.held)
@@ -3806,12 +3839,11 @@ impl AppState {
     }
 
     pub(crate) fn resume_thread(&mut self) {
-        let Some(thread_id) = self.selected.clone() else {
+        let Some(thread_id) = self.subject_id() else {
             return;
         };
         let held = self
-            .thread
-            .as_ref()
+            .view()
             .is_some_and(|t| t.turns.iter().any(|t| t.waiting && t.held));
         let ochre = self.ochre.clone();
         self.spawn_unit(async move {
@@ -3850,9 +3882,9 @@ impl AppState {
 
     /// T3's Edit: the message goes back to the composer (and leaves the queue).
     pub(crate) fn edit_queued(&mut self, turn_id: TurnId, text: String, tx: &mut Tx) {
-        let current = self.composer.text.trim().to_owned();
+        let current = self.cs().edit.text.trim().to_owned();
         crate::commands::restore(
-            &mut self.composer,
+            &mut self.cs_mut().edit,
             &if current.is_empty() {
                 text
             } else {
@@ -3860,7 +3892,7 @@ impl AppState {
             },
         );
         self.remove_queued(turn_id);
-        tx.focus("composer", false);
+        tx.focus(self.ckey("composer"), false);
     }
 
     /// T3's thread.steerQueuedMessage: the next queued message joins the running turn.
@@ -3873,7 +3905,7 @@ impl AppState {
     /// T3's Ctrl+Alt+Enter: in a thread, send and start a new thread; in a draft, send and keep
     /// the draft open (composer.sendBackground).
     pub(crate) fn send_and_new_thread(&mut self, tx: &mut Tx) {
-        if !self.can_send() {
+        if !self.can_send() || self.subject.get_mut().is_some() {
             return;
         }
         if self.selected.is_some() {
@@ -3992,9 +4024,9 @@ impl AppState {
     }
 
     pub(crate) fn can_send(&self) -> bool {
-        !self.launching
-            && (!self.composer.text.trim().is_empty() || !self.pending.is_empty())
-            && (self.selected.is_some() || self.draft_project.is_some())
+        (self.subject.borrow().is_some() || !self.launching)
+            && (!self.cs().edit.text.trim().is_empty() || !self.cs().pending.is_empty())
+            && self.has_subject()
     }
 }
 

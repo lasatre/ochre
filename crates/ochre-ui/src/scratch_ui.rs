@@ -171,10 +171,10 @@ impl AppState {
             return;
         }
         let old_key = self.draft_project.as_ref().map(|p| format!("draft:{p}"));
-        let prompt = crate::commands::serialize(&self.composer);
+        let prompt = crate::commands::serialize(&self.cs().edit);
         self.new_thread(project_id);
         if !prompt.is_empty() {
-            crate::commands::restore(&mut self.composer, &prompt);
+            crate::commands::restore(&mut self.cs_mut().edit, &prompt);
             self.composer_changed();
             if let Some(key) = old_key {
                 self.memory.set_draft(&key, "");

@@ -1,0 +1,380 @@
+//! The composer's per-thread state and the subject it is read for. T3 mounts one `ChatComposer`
+//! per `ChatView`, and a side chat's pane is a `ChatView` of its own, so everything a composer
+//! owns (draft, chips, attachments, menus, the model picker) lives in one [`ComposerState`]: the
+//! open thread's in `AppState::main_composer`, each open side chat's in its pane.
+//!
+//! Composer code does not name those fields. It asks for the *subject*: the side chat whose pane
+//! is being drawn or whose key is being handled, else the main thread. Rendering enters a subject
+//! with [`AppState::entered`]; handlers run through [`AppState::as_pane`].
+
+use std::collections::BTreeMap;
+
+use ochre_core::{ProviderKind, ThreadId};
+use ochre_engine::ThreadView;
+use rune::{KeyEvent, TextEdit, Tx};
+
+use crate::app::AppState;
+use crate::attachments::Pending;
+
+/// The model picker's state for one composer.
+#[derive(Default)]
+pub(crate) struct Picker {
+    /// The model typed or picked (empty is the provider default).
+    pub(crate) model: TextEdit,
+    /// The picker's per-model options (catalog ids, e.g. `effort` = `high`).
+    pub(crate) options: BTreeMap<String, String>,
+    pub(crate) open: bool,
+    pub(crate) query: TextEdit,
+    /// The provider tab the picker shows; `None` follows the thread's or draft's provider.
+    pub(crate) tab: Option<ProviderKind>,
+    /// The added ACP agent the picker shows, with `tab` set to it.
+    pub(crate) tab_instance: Option<String>,
+    /// "Show more": older models are listed too.
+    pub(crate) more: bool,
+    pub(crate) permissions_open: bool,
+}
+
+/// Everything one composer owns.
+#[derive(Default)]
+pub(crate) struct ComposerState {
+    pub(crate) edit: TextEdit,
+    /// Files saved for the next message (T3's composer attachments).
+    pub(crate) pending: Vec<Pending>,
+    /// The highlighted row of the command menu.
+    pub(crate) command_active: usize,
+    /// The menu token Esc dismissed (it stays closed until the token changes).
+    pub(crate) command_dismissed: Option<String>,
+    /// ↑/↓ browsing: how far back from the newest prompt, and the text recalled there.
+    pub(crate) history: Option<(usize, String)>,
+    pub(crate) stash_open: bool,
+    /// The `@` menu: the query searched and what it found.
+    pub(crate) mention_search: Option<(String, Vec<ochre_engine::workspace::Entry>)>,
+    pub(crate) picker: Picker,
+    /// What failed sending from a side pane (the main thread's goes to the banner).
+    pub(crate) error: Option<String>,
+}
+
+/// Which composer a call is for: `None` is the main thread's.
+pub(crate) type Pane = Option<ThreadId>;
+
+/// The prefix of a side pane composer's key, which ends in `composer` like the main one so
+/// the keybinding contexts see a composer.
+const PANE_PREFIX: &str = "side-";
+
+/// A pane's element key for `name` (`composer`, `composer-send`, ...); the main one's is `name`.
+pub(crate) fn key(pane: &Pane, name: &str) -> String {
+    match pane {
+        None => name.to_owned(),
+        Some(id) => format!("{PANE_PREFIX}{id}-{name}"),
+    }
+}
+
+/// The side chat whose composer holds the focus `focused`, if it is one.
+pub(crate) fn pane_of_focus(focused: &str) -> Pane {
+    let rest = focused.strip_prefix(PANE_PREFIX)?;
+    let id = rest.strip_suffix("-composer")?;
+    Some(ThreadId::from(id))
+}
+
+/// A handler that runs as `pane`'s composer: the subject is the pane when the handler fires, not
+/// when its element was built.
+pub(crate) fn act(
+    pane: &Pane,
+    f: impl Fn(&mut AppState) + 'static,
+) -> impl Fn(&mut AppState) + 'static {
+    let pane = pane.clone();
+    move |state| state.as_pane(&pane, &f)
+}
+
+/// [`act`] for a handler that also takes the transaction.
+pub(crate) fn act_tx(
+    pane: &Pane,
+    f: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> impl Fn(&mut AppState, &mut Tx) + 'static {
+    let pane = pane.clone();
+    move |state, tx| state.as_pane(&pane, |state| f(state, tx))
+}
+
+/// [`act`] for a key handler.
+pub(crate) fn act_key(
+    pane: &Pane,
+    f: impl Fn(&mut AppState, &KeyEvent) -> bool + 'static,
+) -> impl Fn(&mut AppState, &KeyEvent, &mut Tx) -> bool + 'static {
+    let pane = pane.clone();
+    move |state, event, _| state.as_pane(&pane, |state| f(state, event))
+}
+
+/// A handler of the model picker's popover, which belongs to whichever composer has it open.
+pub(crate) fn owned(f: impl Fn(&mut AppState) + 'static) -> impl Fn(&mut AppState) + 'static {
+    move |state| {
+        let pane = state.open_picker_pane().unwrap_or_default();
+        state.as_pane(&pane, &f)
+    }
+}
+
+/// [`owned`] for a key handler.
+pub(crate) fn owned_key(
+    f: impl Fn(&mut AppState, &KeyEvent) -> bool + 'static,
+) -> impl Fn(&mut AppState, &KeyEvent, &mut Tx) -> bool + 'static {
+    move |state, event, _| {
+        let pane = state.open_picker_pane().unwrap_or_default();
+        state.as_pane(&pane, |state| f(state, event))
+    }
+}
+
+/// Restores the previous subject when dropped.
+pub(crate) struct Entered<'a> {
+    state: &'a AppState,
+    previous: Pane,
+}
+
+impl Drop for Entered<'_> {
+    fn drop(&mut self) {
+        *self.state.subject.borrow_mut() = self.previous.take();
+    }
+}
+
+impl AppState {
+    /// The side chat being drawn or handled, `None` for the main thread.
+    pub(crate) fn subject_pane(&self) -> Pane {
+        self.subject.borrow().clone()
+    }
+
+    /// Draws as `pane` until the guard drops.
+    pub(crate) fn entered(&self, pane: &Pane) -> Entered<'_> {
+        let previous = self.subject.replace(pane.clone());
+        Entered {
+            state: self,
+            previous,
+        }
+    }
+
+    /// Runs `f` as `pane`'s composer.
+    pub(crate) fn as_pane<R>(&mut self, pane: &Pane, f: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = self.subject.replace(pane.clone());
+        let result = f(self);
+        *self.subject.get_mut() = previous;
+        result
+    }
+
+    /// The subject's composer state.
+    pub(crate) fn cs(&self) -> &ComposerState {
+        self.cs_of(&self.subject.borrow())
+    }
+
+    pub(crate) fn cs_of(&self, pane: &Pane) -> &ComposerState {
+        match pane {
+            Some(id) => self
+                .side_chats
+                .slots
+                .get(id)
+                .map_or(&*self.main_composer, |slot| &**slot),
+            None => &self.main_composer,
+        }
+    }
+
+    pub(crate) fn cs_mut(&mut self) -> &mut ComposerState {
+        let pane = self.subject.get_mut().clone();
+        self.cs_mut_of(&pane)
+    }
+
+    pub(crate) fn cs_mut_of(&mut self, pane: &Pane) -> &mut ComposerState {
+        match pane {
+            Some(id) if self.side_chats.slots.contains_key(id) => self
+                .side_chats
+                .slots
+                .get_mut(id)
+                .map(|slot| &mut **slot)
+                .unwrap_or(&mut self.main_composer),
+            _ => &mut self.main_composer,
+        }
+    }
+
+    /// The subject thread as last read: the open thread, or the side chat's own.
+    pub(crate) fn view(&self) -> Option<&ThreadView> {
+        match &*self.subject.borrow() {
+            None => self.thread.as_ref(),
+            Some(id) => self.side_chats.panes.get(id)?.view.as_ref(),
+        }
+    }
+
+    /// The subject thread's id; no thread is a draft.
+    pub(crate) fn subject_id(&self) -> Option<ThreadId> {
+        match &*self.subject.borrow() {
+            None => self.selected.clone(),
+            Some(id) => Some(id.clone()),
+        }
+    }
+
+    /// Whether the subject is a thread or a project's draft: a composer has somewhere to send.
+    pub(crate) fn has_subject(&self) -> bool {
+        self.subject.borrow().is_some() || self.selected.is_some() || self.draft_project.is_some()
+    }
+
+    /// The composer whose model picker is open (the main one's is `Some(None)`).
+    pub(crate) fn open_picker_pane(&self) -> Option<Pane> {
+        if self.main_composer.picker.open {
+            return Some(None);
+        }
+        self.side_chats
+            .slots
+            .iter()
+            .find_map(|(id, slot)| slot.picker.open.then(|| Some(id.clone())))
+    }
+
+    /// The subject's element key for `name`.
+    pub(crate) fn ckey(&self, name: &str) -> String {
+        key(&self.subject.borrow(), name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::side_chat_ui::{
+        Pane as SidePane,
+        tests::{fixture, side_of},
+    };
+    use ochre_core::ThreadActivity;
+    use ochre_engine::{Config, Ochre, ThreadSummary, ThreadView};
+
+    fn state() -> AppState {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let home =
+            std::env::temp_dir().join(format!("ochre-composer-test-{}-{n}", std::process::id()));
+        let ochre = rt
+            .block_on(Ochre::open(Config {
+                home,
+                claude_binary: None,
+                opencode_binary: None,
+                gh_binary: None,
+                mcp_port: 0,
+            }))
+            .expect("ochre");
+        let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
+        AppState::new(ochre, rt.handle().clone())
+    }
+
+    /// An open side chat of `parent`: its pane, and its own composer.
+    fn open_side(state: &mut AppState, id: &str, parent: &str) -> ThreadId {
+        let mut thread = fixture(id);
+        thread.side_chat = Some(side_of(parent));
+        let view = ThreadView {
+            summary: ThreadSummary {
+                thread,
+                activity: ThreadActivity::Idle,
+                pending_requests: 0,
+                pending_questions: 0,
+                plan_ready: false,
+                woke_at: None,
+            },
+            turns: Vec::new(),
+            items: Vec::new(),
+            requests: Vec::new(),
+        };
+        let id = ThreadId::from(id);
+        state
+            .side_chats
+            .panes
+            .insert(id.clone(), SidePane { view: Some(view) });
+        state.side_chats.slots.insert(id.clone(), Box::default());
+        id
+    }
+
+    #[test]
+    fn each_composer_keeps_its_own_draft_chips_and_files() {
+        let mut state = state();
+        let side = open_side(&mut state, "s1", "parent");
+        let pane = Some(side.clone());
+        state.cs_mut().edit.replace_text("parent draft");
+        state.as_pane(&pane, |state| {
+            state.cs_mut().edit.replace_text("side draft");
+            state.cs_mut().pending.push(Pending {
+                file: "a.png".into(),
+                name: "a.png".into(),
+                size: 1,
+            });
+            state
+                .cs_mut()
+                .picker
+                .options
+                .insert("effort".into(), "high".into());
+        });
+        // Typing, attaching and picking in the pane left the main composer alone.
+        assert_eq!(state.cs().edit.text, "parent draft");
+        assert!(state.cs().pending.is_empty());
+        assert!(state.cs().picker.options.is_empty());
+        state.cs_mut().edit.replace_text("parent again");
+        state.as_pane(&pane, |state| {
+            assert_eq!(state.cs().edit.text, "side draft");
+            assert_eq!(state.cs().pending.len(), 1);
+        });
+        assert_eq!(state.cs_of(&None).edit.text, "parent again");
+        assert_eq!(state.cs_of(&pane).edit.text, "side draft");
+    }
+
+    #[test]
+    fn the_subject_returns_to_the_main_thread() {
+        let mut state = state();
+        let side = open_side(&mut state, "s1", "parent");
+        let pane = Some(side.clone());
+        assert_eq!(state.subject_pane(), None);
+        state.as_pane(&pane, |state| {
+            assert_eq!(state.subject_pane(), Some(side.clone()));
+            assert_eq!(state.subject_id(), Some(side.clone()));
+        });
+        assert_eq!(state.subject_pane(), None);
+        {
+            let _entered = state.entered(&pane);
+            assert_eq!(state.ckey("composer"), format!("side-{side}-composer"));
+            assert!(state.view().is_some());
+        }
+        assert_eq!(state.subject_pane(), None);
+        assert_eq!(state.ckey("composer"), "composer");
+    }
+
+    #[test]
+    fn a_side_chats_composer_cannot_start_a_side_chat() {
+        let mut state = state();
+        let side = open_side(&mut state, "s1", "parent");
+        // `/side` and `/btw` are listed in a side chat, disabled with T3's reason.
+        state.as_pane(&Some(side), |state| {
+            assert_eq!(
+                state.side_chat_menu(),
+                Some(Some("Side chats cannot start side chats."))
+            );
+        });
+    }
+
+    #[test]
+    fn focus_names_the_composer_that_owns_the_keys() {
+        let id = ThreadId::from("01a2-b3");
+        let focused = key(&Some(id.clone()), "composer");
+        // It still reads as a composer for the keybinding contexts.
+        assert!(focused.ends_with("composer"));
+        assert_eq!(pane_of_focus(&focused), Some(id));
+        assert_eq!(pane_of_focus("composer"), None);
+        assert_eq!(pane_of_focus("side-add-to-chat"), None);
+        assert_eq!(pane_of_focus("side-x-composer-send"), None);
+    }
+
+    #[test]
+    fn a_composer_when_clause_reads_the_focused_composer() {
+        let mut state = state();
+        let side = open_side(&mut state, "s1", "parent");
+        let pane = Some(side);
+        state.as_pane(&pane, |state| state.cs_mut().edit.replace_text("typed"));
+        let empty = |state: &AppState| {
+            state.cs().edit.text.trim().is_empty() && state.cs().pending.is_empty()
+        };
+        // The main composer is empty while the pane's is not: `composerEmpty` follows focus.
+        assert!(empty(&state));
+        state.as_pane(&pane, |state| assert!(!empty(state)));
+    }
+}

@@ -238,14 +238,19 @@ fn front_matter(text: &str, key: &str) -> Option<String> {
 }
 
 /// The menu above the composer input.
-pub(crate) fn menu(state: &AppState, list: &[Entry], kit: &Kit) -> El {
-    let active = state.command_active.min(list.len().saturating_sub(1));
+pub(crate) fn menu(
+    state: &AppState,
+    list: &[Entry],
+    kit: &Kit,
+    pane: &crate::composer::Pane,
+) -> El {
+    let active = state.cs().command_active.min(list.len().saturating_sub(1));
     let mut rows = col().w_full().gap(1.0);
     for (index, entry) in list.iter().enumerate() {
         let pick = entry.pick.clone();
         rows = rows.child(
             row()
-                .key(format!("command-{index}"))
+                .key(state.ckey(&format!("command-{index}")))
                 .role("option")
                 .label(entry.name.clone())
                 .w_full()
@@ -259,10 +264,13 @@ pub(crate) fn menu(state: &AppState, list: &[Entry], kit: &Kit) -> El {
                 } else {
                     rune::Color::TRANSPARENT
                 })
-                .on_hover(move |state: &mut AppState| state.command_active = index)
-                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                    state.pick_command(pick.clone(), tx)
-                })
+                .on_hover(crate::composer::act(pane, move |state: &mut AppState| {
+                    state.cs_mut().command_active = index
+                }))
+                .on_press_tx(crate::composer::act_tx(
+                    pane,
+                    move |state: &mut AppState, tx: &mut Tx| state.pick_command(pick.clone(), tx),
+                ))
                 .children(entry.icon.map(|i| glyph(i, 14.0, kit.c.icon_muted)))
                 .child(
                     text(match entry.icon {
@@ -298,9 +306,9 @@ pub(crate) fn menu(state: &AppState, list: &[Entry], kit: &Kit) -> El {
         );
     }
     if list.is_empty() {
-        let mentions = crate::commands::trigger(&state.composer.text, state.composer.focus)
+        let mentions = crate::commands::trigger(&state.cs().edit.text, state.cs().edit.focus)
             .is_some_and(|(_, token)| token.starts_with('@'));
-        let searching = mentions && state.mention_search.is_none();
+        let searching = mentions && state.cs().mention_search.is_none();
         rows = rows.child(
             text(if searching {
                 "Searching workspace files..."
@@ -316,7 +324,7 @@ pub(crate) fn menu(state: &AppState, list: &[Entry], kit: &Kit) -> El {
         );
     }
     col()
-        .key("command-menu")
+        .key(state.ckey("command-menu"))
         .w_full()
         .padding(6.0)
         .radius(kit.radius.lg)

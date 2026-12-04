@@ -4,11 +4,11 @@
 
 use std::collections::HashMap;
 
-use ochre_core::{RequestDecision, RequestKind, Thread, ThreadActivity, ThreadId};
+use ochre_core::{RequestKind, Thread, ThreadActivity, ThreadId};
 use ochre_engine::settings::SideThreadOpenTarget;
 use ochre_engine::{ThreadSummary, ThreadView};
-use rune::{El, Key, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextArea};
+use rune::{El, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::attachments::Pending;
@@ -205,8 +205,8 @@ pub(crate) struct Pane {
 #[derive(Default)]
 pub(crate) struct SideChats {
     pub(crate) panes: HashMap<ThreadId, Pane>,
-    composers: HashMap<ThreadId, TextEdit>,
-    errors: HashMap<ThreadId, String>,
+    /// Each open side chat's own composer (T3 mounts a `ChatView` per pane).
+    pub(crate) slots: HashMap<ThreadId, Box<crate::composer::ComposerState>>,
     /// One start at a time (T3's `pendingRef`).
     starting: bool,
     delete_confirm: Option<ThreadId>,
@@ -216,20 +216,19 @@ pub(crate) struct SideChats {
 impl AppState {
     /// Why the open thread cannot start a side chat.
     pub(crate) fn side_chat_reason(&self) -> Option<&'static str> {
-        disabled_reason(self.thread.as_ref().map(|t| &t.summary.thread))
+        disabled_reason(self.view().map(|t| &t.summary.thread))
     }
 
     /// The slash menu's `/side` and `/btw` rows: listed where side chats are offered, with the
     /// reason that stops them in place of their description.
     pub(crate) fn side_chat_menu(&self) -> Option<Option<&'static str>> {
-        let thread = &self.thread.as_ref()?.summary.thread;
-        disabled_reason(Some(thread)).is_none().then_some(None)
+        Some(self.side_chat_reason())
     }
 
     /// The `@` menu's side chat rows (T3's `matchComposerThreadItems`): the open thread's own
     /// side chats that have a message, since closing an unused one deletes it.
     pub(crate) fn side_chat_mentions(&self, query: &str) -> Vec<crate::commands::Entry> {
-        let Some(parent) = self.thread.as_ref().map(|t| &t.summary.thread.id) else {
+        let Some(parent) = self.view().map(|t| &t.summary.thread.id) else {
             return Vec::new();
         };
         let own: Vec<&ThreadSummary> = self
@@ -353,11 +352,11 @@ impl AppState {
             }
             Err(error) => {
                 if let Some((prompt, pending)) = restore {
-                    if self.composer.text.is_empty() {
-                        crate::commands::restore(&mut self.composer, &prompt);
+                    if self.cs().edit.text.is_empty() {
+                        crate::commands::restore(&mut self.cs_mut().edit, &prompt);
                     }
-                    if self.pending.is_empty() {
-                        self.pending = pending;
+                    if self.cs().pending.is_empty() {
+                        self.cs_mut().pending = pending;
                     }
                 }
                 self.error = Some(error);
@@ -380,11 +379,11 @@ impl AppState {
         if self.side_chats.starting {
             return;
         }
-        let typed = crate::commands::serialize(&self.composer);
-        let pending = std::mem::take(&mut self.pending);
+        let typed = crate::commands::serialize(&self.cs().edit);
+        let pending = std::mem::take(&mut self.cs_mut().pending);
         let message = crate::attachments::message_with(&prompt, &pending);
         let message = (!message.trim().is_empty()).then_some(message);
-        self.composer.replace_text("");
+        self.cs_mut().edit.replace_text("");
         self.composer_changed();
         self.error = None;
         self.start_side_chat(message, Some((typed, pending)));
@@ -396,26 +395,26 @@ impl AppState {
         self.side_chats.panes.insert(id.clone(), Pane { view });
         self.load_side_draft(&id);
         self.show_tab(Tab::Side(id.clone()));
-        tx.focus_when_shown(composer_key(&id), false);
+        tx.focus_when_shown(crate::composer::key(&Some(id), "composer"), false);
     }
 
     /// The side chat's unsent message, as T3's composer drafts keep one per thread.
     fn load_side_draft(&mut self, id: &ThreadId) {
-        if self.side_chats.composers.contains_key(id) {
+        if self.side_chats.slots.contains_key(id) {
             return;
         }
         let draft = self.memory.draft(id.as_str());
-        if !draft.is_empty() {
-            let mut edit = TextEdit::default();
-            edit.replace_text(&draft);
-            self.side_chats.composers.insert(id.clone(), edit);
+        let mut slot = crate::composer::ComposerState::default();
+        crate::commands::restore(&mut slot.edit, &draft);
+        // The picker starts on the side chat's own model and options, as a thread's does.
+        if let Some(thread) = self.side_chats.panes.get(id).and_then(|p| p.view.as_ref()) {
+            let thread = &thread.summary.thread;
+            slot.picker
+                .model
+                .replace_text(thread.model.as_deref().unwrap_or(""));
+            slot.picker.options = thread.model_options.clone();
         }
-    }
-
-    fn side_draft_changed(&mut self, id: &ThreadId) {
-        if let Some(edit) = self.side_chats.composers.get(id) {
-            self.memory.set_draft(id.as_str(), &edit.text);
-        }
+        self.side_chats.slots.insert(id.clone(), Box::new(slot));
     }
 
     /// Keeps which side chats sit beside the open thread, and which tab shows (T3 keeps the
@@ -466,10 +465,10 @@ impl AppState {
             if !beside {
                 continue;
             }
-            self.load_side_draft(&id);
             self.side_chats
                 .panes
                 .insert(id.clone(), Pane { view: Some(view) });
+            self.load_side_draft(&id);
             if saved.active.as_deref() == Some(key.as_str()) {
                 active = Some(self.files.tabs.len());
             }
@@ -505,8 +504,7 @@ impl AppState {
     /// (`useRightPanelSurfaceClose`).
     pub(crate) fn close_side_tab(&mut self, id: ThreadId) {
         self.side_chats.panes.remove(&id);
-        self.side_chats.composers.remove(&id);
-        self.side_chats.errors.remove(&id);
+        self.side_chats.slots.remove(&id);
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             match ochre.delete_thread_if_unused(&id).await {
@@ -542,6 +540,7 @@ impl AppState {
                 .min(self.files.tabs.len().saturating_sub(1));
         }
         self.side_chats.panes.remove(&id);
+        self.side_chats.slots.remove(&id);
         self.save_side_tabs();
         self.select_thread(id, tx);
     }
@@ -609,7 +608,8 @@ impl AppState {
             crate::review::ThreadContext::new(id.as_str(), &non_empty_title(&view.summary));
         let element = context.element();
         if self
-            .composer
+            .cs()
+            .edit
             .pills()
             .any(|(_, existing)| existing == element)
         {
@@ -640,8 +640,7 @@ impl AppState {
         match result {
             Ok(()) => {
                 self.side_chats.panes.remove(&id);
-                self.side_chats.composers.remove(&id);
-                self.side_chats.errors.remove(&id);
+                self.side_chats.slots.remove(&id);
                 self.side_chat_discarded(&id);
                 if let Some(at) = self
                     .files
@@ -670,56 +669,9 @@ impl AppState {
     }
 
     pub(crate) fn side_chat_failed(&mut self, id: ThreadId, error: String) {
-        self.side_chats.errors.insert(id, error);
-    }
-
-    fn send_side(&mut self, id: &ThreadId) {
-        let edit = self.side_chats.composers.entry(id.clone()).or_default();
-        let typed = edit.text.trim().to_owned();
-        if typed.is_empty() {
-            return;
+        if let Some(slot) = self.side_chats.slots.get_mut(&id) {
+            slot.error = Some(error);
         }
-        edit.replace_text("");
-        self.memory.set_draft(id.as_str(), "");
-        self.side_chats.errors.remove(id);
-        let pending = self
-            .side_chats
-            .panes
-            .get(id)
-            .and_then(|p| p.view.as_ref())
-            .and_then(|view| {
-                view.requests.iter().find_map(|r| {
-                    (r.decision.is_none() && matches!(r.kind, RequestKind::ToolApproval { .. }))
-                        .then(|| r.id.clone())
-                })
-            });
-        // As in the main composer, a message typed while an approval waits declines it.
-        if let Some(request) = pending {
-            self.respond(
-                request,
-                RequestDecision::Deny {
-                    message: Some(typed),
-                },
-            );
-            return;
-        }
-        let ochre = self.ochre.clone();
-        let id = id.clone();
-        self.spawn_message(async move {
-            match ochre.send(&id, &typed).await {
-                Ok(_) => Incoming::Done,
-                Err(error) => Incoming::SideChatFailed {
-                    id,
-                    error: error.to_string(),
-                },
-            }
-        });
-    }
-
-    fn interrupt_side(&mut self, id: &ThreadId) {
-        let ochre = self.ochre.clone();
-        let id = id.clone();
-        self.spawn_unit(async move { ochre.interrupt(&id).await.map_err(|e| e.to_string()) });
     }
 
     fn close_side_pane(&mut self, id: &ThreadId) {
@@ -738,10 +690,6 @@ fn has_user_message(view: &ThreadView) -> bool {
     view.items
         .iter()
         .any(|item| matches!(item.kind, ochre_core::ItemKind::UserMessage { .. }))
-}
-
-fn composer_key(id: &ThreadId) -> String {
-    format!("side-composer-{id}")
 }
 
 /// A side chat's tab title.
@@ -965,7 +913,7 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                 &format!("side-timeline-{id}"),
                 true,
             ))
-            .child(composer(state, kit, id, view)),
+            .child(crate::view::composer(state, kit, &Some(id.clone()))),
     };
     col()
         .key(format!("side-pane-{id}"))
@@ -973,195 +921,6 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
         .h_full()
         .child(header)
         .child(body)
-}
-
-fn composer(state: &AppState, kit: &Kit, id: &ThreadId, view: &ThreadView) -> El {
-    let mut panel = col().w_full().gap(8.0);
-    if let Some(error) = state.side_chats.errors.get(id) {
-        let dismiss_id = id.clone();
-        panel = panel.child(
-            row()
-                .w_full()
-                .padding(10.0)
-                .gap(8.0)
-                .center_y()
-                .radius(kit.radius.lg)
-                .fill(kit.c.danger.bg)
-                .child(
-                    text(error.clone())
-                        .font(kit.ty.small)
-                        .color(kit.c.danger.fg)
-                        .grow(1.0)
-                        .wrap(),
-                )
-                .child(
-                    Button::new("Dismiss")
-                        .control_size(ControlSize::Small)
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(move |state: &mut AppState| {
-                            state.side_chats.errors.remove(&dismiss_id);
-                        })
-                        .build(kit),
-                ),
-        );
-    }
-    let first_questions = view
-        .requests
-        .iter()
-        .find(|r| r.decision.is_none() && matches!(r.kind, RequestKind::Questions { .. }))
-        .map(|r| r.id.clone());
-    for request in view.requests.iter().filter(|request| {
-        request.decision.is_none()
-            && (!matches!(request.kind, RequestKind::Questions { .. })
-                || Some(&request.id) == first_questions.as_ref())
-    }) {
-        let key = format!("approval-details-{}", request.id);
-        panel = panel.child(match &request.kind {
-            RequestKind::Questions { questions } => {
-                crate::view::render_questions(request, questions, state, kit)
-            }
-            RequestKind::ToolApproval { .. } => {
-                crate::view::render_approval(request, state.expanded.contains(&key), kit)
-            }
-        });
-    }
-    let running = view.summary.activity == ThreadActivity::Running;
-    if view.summary.activity != ThreadActivity::Idle {
-        let elapsed = crate::view::active_turn_started(Some(view))
-            .map(|started| {
-                crate::view::format_duration(crate::view::now_millis().saturating_sub(started))
-            })
-            .unwrap_or_default();
-        panel = panel.child(
-            row()
-                .w_full()
-                .h(20.0)
-                .px(4.0)
-                .gap(6.0)
-                .center_y()
-                .children(running.then(|| {
-                    rune_kit::Spinner::new()
-                        .size(12.0)
-                        .color(kit.c.info.icon)
-                        .build(kit)
-                }))
-                .children((!running).then(|| glyph(&icons::ALERT, 12.0, kit.c.warning.icon)))
-                .child(
-                    text(if running {
-                        format!("Working\u{2026} {elapsed}")
-                    } else if first_questions.is_some() {
-                        "Waiting for your answer".to_owned()
-                    } else {
-                        "Waiting for approval".to_owned()
-                    })
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-                ),
-        );
-    }
-    let blank = TextEdit::default();
-    let edit = state.side_chats.composers.get(id).unwrap_or(&blank);
-    let empty = edit.text.trim().is_empty();
-    let waiting_approval = view
-        .requests
-        .iter()
-        .any(|r| r.decision.is_none() && matches!(r.kind, RequestKind::ToolApproval { .. }));
-    let edit_id = id.clone();
-    let key_id = id.clone();
-    let change_id = id.clone();
-    let input = TextArea::new(edit)
-        .label("Message")
-        .placeholder(if waiting_approval {
-            "Send feedback to decline this request"
-        } else {
-            "Ask anything"
-        })
-        .plain()
-        .width(None)
-        .auto_grow(2, 6)
-        .scroll_bar(true)
-        .on_edit(rune::edit_access(move |state: &mut AppState| {
-            state
-                .side_chats
-                .composers
-                .entry(edit_id.clone())
-                .or_default()
-        }))
-        .on_change(move |state: &mut AppState, _| state.side_draft_changed(&change_id))
-        .on_key(move |state: &mut AppState, event, _tx| {
-            if matches!(event.key, Key::Enter) && !event.mods.shift {
-                state.send_side(&key_id);
-                true
-            } else {
-                false
-            }
-        })
-        .build(&crate::theme::prompt_kit(
-            kit,
-            &state.settings.appearance.typography,
-        ))
-        .key(composer_key(id));
-    let action_id = id.clone();
-    let action = if running && empty {
-        el().key("side-stop")
-            .role("button")
-            .label("Stop generation")
-            .help("Stop generation")
-            .size(32.0, 32.0)
-            .center()
-            .radius(16.0)
-            .fill(kit.c.danger.fg)
-            .focusable(true)
-            .on_press(move |state: &mut AppState| state.interrupt_side(&action_id))
-            .child(glyph(&icons::STOP, 12.0, rune::Color::WHITE))
-    } else {
-        let button = el()
-            .key("side-send")
-            .role("button")
-            .label("Send message")
-            .help("Send message")
-            .size(32.0, 32.0)
-            .center()
-            .radius(16.0)
-            .fill(if empty {
-                kit.c.layer_03
-            } else {
-                kit.c.bg_accent
-            })
-            .focusable(!empty)
-            .disabled(empty)
-            .child(glyph(
-                &icons::ARROW_UP,
-                16.0,
-                if empty {
-                    kit.c.icon_faint
-                } else {
-                    rune::Color::WHITE
-                },
-            ));
-        if empty {
-            button
-        } else {
-            button.on_press(move |state: &mut AppState| state.send_side(&action_id))
-        }
-    };
-    panel = panel.child(
-        col()
-            .w_full()
-            .px(10.0)
-            .pt(8.0)
-            .pb(8.0)
-            .gap(4.0)
-            .radius(12.0)
-            .fill(crate::theme::glass_fill(
-                kit.c.layer_01,
-                &state.settings.appearance,
-            ))
-            .border(1.0, kit.c.border_base)
-            .child(input)
-            .child(row().w_full().h(32.0).child(el().grow(1.0)).child(action)),
-    );
-    col().w_full().px(12.0).pt(4.0).pb(12.0).child(panel)
 }
 
 /// "Delete side chat \"{title}\"?" (T3's confirm).

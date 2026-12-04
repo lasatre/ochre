@@ -45,7 +45,8 @@ pub(crate) fn next_id(kind: &str) -> String {
 impl AppState {
     /// The composer's review comment chips.
     pub(crate) fn composer_reviews(&self) -> Vec<ReviewComment> {
-        self.composer
+        self.cs()
+            .edit
             .pills()
             .filter_map(|(_, id)| match crate::review::chip_kind(id) {
                 Some(crate::review::ChipKind::Review(c)) => Some(c),
@@ -64,15 +65,15 @@ impl AppState {
     /// [`add_chip`](Self::add_chip) without moving focus.
     pub(crate) fn insert_chip(&mut self, id: String, label: &str, at_caret: bool) {
         if !at_caret {
-            let end = self.composer.text.len();
-            self.composer.set_caret(end);
+            let end = self.cs().edit.text.len();
+            self.cs_mut().edit.set_caret(end);
         }
-        let before = &self.composer.text[..self.composer.focus.min(self.composer.text.len())];
+        let before = &self.cs().edit.text[..self.cs().edit.focus.min(self.cs().edit.text.len())];
         if !before.is_empty() && !before.ends_with([' ', '\n']) {
-            self.composer.insert(" ");
+            self.cs_mut().edit.insert(" ");
         }
-        self.composer.insert_pill(id, label);
-        self.composer.insert(" ");
+        self.cs_mut().edit.insert_pill(id, label);
+        self.cs_mut().edit.insert(" ");
         self.composer_changed();
     }
 
@@ -144,7 +145,7 @@ impl AppState {
 
     /// The card's delete: the chip goes, and with it the card.
     pub(crate) fn delete_review_comment(&mut self, context_id: &str) {
-        let range = self.composer.pills().find_map(|(range, id)| {
+        let range = self.cs().edit.pills().find_map(|(range, id)| {
             ReviewComment::parse(id)
                 .filter(|c| c.context_id == context_id)
                 .map(|_| range)
@@ -152,13 +153,13 @@ impl AppState {
         let Some(range) = range else {
             return;
         };
-        let end = if self.composer.text[range.end..].starts_with(' ') {
+        let end = if self.cs().edit.text[range.end..].starts_with(' ') {
             range.end + 1
         } else {
             range.end
         };
-        self.composer.set_selection(range.start, end);
-        self.composer.insert("");
+        self.cs_mut().edit.set_selection(range.start, end);
+        self.cs_mut().edit.insert("");
         self.composer_changed();
     }
 
@@ -297,16 +298,18 @@ impl AppState {
         let link = editor.link.clone();
         self.cite_editor = None;
         let range = self
-            .composer
+            .cs()
+            .edit
             .pills()
             .find_map(|(r, id)| (id == link).then_some(r));
         if let (Some(range), Some(mut citation)) = (range, Citation::parse(&link)) {
             citation.comment = (!comment.is_empty()).then_some(comment);
-            let caret = self.composer.focus;
-            self.composer
+            let caret = self.cs().edit.focus;
+            self.cs_mut()
+                .edit
                 .replace_with_pill(range, citation.link(), &citation.label());
-            let end = self.composer.text.len();
-            self.composer.set_caret(caret.min(end));
+            let end = self.cs().edit.text.len();
+            self.cs_mut().edit.set_caret(caret.min(end));
             self.composer_changed();
         }
         if send {

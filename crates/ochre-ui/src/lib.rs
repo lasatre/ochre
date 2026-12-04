@@ -9,6 +9,7 @@ mod attachments;
 mod auth_ui;
 mod branches;
 mod commands;
+mod composer;
 mod composer_memory;
 mod database_notice_ui;
 mod details_items;

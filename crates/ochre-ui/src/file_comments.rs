@@ -221,7 +221,8 @@ impl AppState {
                 .map_or_else(|| map_line(&old, &new, e), |(_, line)| *line)
         };
         let comments: Vec<(std::ops::Range<usize>, ReviewComment)> = self
-            .composer
+            .cs()
+            .edit
             .pills()
             .filter_map(|(range, id)| {
                 let c = ReviewComment::parse(id)?;
@@ -236,7 +237,8 @@ impl AppState {
             let id = c.context_id.trim_start_matches("review-comment_");
             let next = ReviewComment::for_file(id, path, s2, e2, &c.text, &new_text);
             if next != c {
-                self.composer
+                self.cs_mut()
+                    .edit
                     .replace_with_pill(range, next.element(), &next.label());
                 rebuilt = true;
             }

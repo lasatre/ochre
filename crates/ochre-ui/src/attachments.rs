@@ -118,20 +118,22 @@ fn tile_close(label: String, on_press: impl Fn(&mut AppState) + 'static) -> El {
 }
 
 /// The pending attachments above the composer input.
-pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
-    if state.pending.is_empty() {
+pub(crate) fn strip(state: &AppState, kit: &Kit, pane: &crate::composer::Pane) -> Option<El> {
+    if state.cs().pending.is_empty() {
         return None;
     }
     let dir = state.ochre.attachments_dir();
     let mut media = row().w_full().gap(8.0).wrap();
     let mut files = col().w_full().gap(4.0);
-    for p in &state.pending {
+    for p in &state.cs().pending {
         let file = p.file.clone();
-        let remove = move |state: &mut AppState| state.pending.retain(|x| x.file != file);
+        let remove = crate::composer::act(pane, move |state: &mut AppState| {
+            state.cs_mut().pending.retain(|x| x.file != file)
+        });
         if p.image() {
             let pixels = state.thumbs.get(&dir.join(&p.file), 256);
             media = media.child(
-                el().key(format!("pending-{}", p.file))
+                el().key(state.ckey(&format!("pending-{}", p.file)))
                     .size(64.0, 64.0)
                     .radius(8.0)
                     .border(1.0, kit.c.border_base)
@@ -145,7 +147,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
         } else {
             files = files.child(
                 row()
-                    .key(format!("pending-{}", p.file))
+                    .key(state.ckey(&format!("pending-{}", p.file)))
                     .w_full()
                     .h(26.0)
                     .gap(8.0)

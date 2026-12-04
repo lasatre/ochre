@@ -14,6 +14,7 @@ use rune_kit::{
 };
 
 use crate::app::AppState;
+use crate::composer::{Pane, act, act_key, act_tx};
 use crate::{diff_view, icons, terminal_view, theme};
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -523,7 +524,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         main = main
             .child(match provider_subagent_bar(state, kit) {
                 Some(bar) => col().w_full().items_center().px(24.0).pb(16.0).child(bar),
-                None => composer(state, kit),
+                None => composer(state, kit, &None),
             })
             .on_drop_files(|state: &mut AppState, paths: &[std::path::PathBuf], _| {
                 state.drop_hover = false;
@@ -2184,10 +2185,22 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
         .children(expanded.then(|| code_block(&pretty_json(input), kit)))
 }
 
-fn composer(state: &AppState, kit: &Kit) -> El {
+/// T3's `ChatComposer` for `pane`: the main thread's, or a side chat's in its pane (the embedded
+/// `ChatView`, which has no branch toolbar and no header).
+pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
+    let _entered = state.entered(pane);
+    let embedded = pane.is_some();
     let now = now_millis();
-    let mut panel = col().w_full().max_w(chat_width(state)).gap(8.0);
-    if let Some(error) = &state.error {
+    let mut panel = col().w_full().gap(8.0);
+    if !embedded {
+        panel = panel.max_w(chat_width(state));
+    }
+    let shown_error = if embedded {
+        state.cs().error.as_ref()
+    } else {
+        state.error.as_ref()
+    };
+    if let Some(error) = shown_error {
         panel = panel.child(
             row()
                 .w_full()
@@ -2207,12 +2220,18 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                     Button::new("Dismiss")
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost)
-                        .on_press(|state: &mut AppState| state.error = None)
+                        .on_press(act(pane, |state: &mut AppState| {
+                            if state.subject_pane().is_some() {
+                                state.cs_mut().error = None;
+                            } else {
+                                state.error = None;
+                            }
+                        }))
                         .build(kit),
                 ),
         );
     }
-    if let Some(thread) = &state.thread {
+    if let Some(thread) = state.view() {
         // As T3, one question panel at a time: the first open questions request.
         let first_questions = thread
             .requests
@@ -2236,16 +2255,20 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         }
         // T3's child approvals: a delegated task's tool approvals, answered from its parent.
         let me = &thread.summary.thread.id;
-        let children: Vec<(String, Request)> = state.ochre.read(|s| {
-            s.pending_requests(None)
-                .filter(|r| matches!(r.kind, RequestKind::ToolApproval { .. }))
-                .filter_map(|r| {
-                    let t = s.threads.get(&r.thread_id)?;
-                    (t.delegated_from.as_ref()?.parent_thread_id == *me)
-                        .then(|| (t.title.clone(), r.clone()))
-                })
-                .collect()
-        });
+        let children: Vec<(String, Request)> = if embedded {
+            Vec::new()
+        } else {
+            state.ochre.read(|s| {
+                s.pending_requests(None)
+                    .filter(|r| matches!(r.kind, RequestKind::ToolApproval { .. }))
+                    .filter_map(|r| {
+                        let t = s.threads.get(&r.thread_id)?;
+                        (t.delegated_from.as_ref()?.parent_thread_id == *me)
+                            .then(|| (t.title.clone(), r.clone()))
+                    })
+                    .collect()
+            })
+        };
         for (title, request) in children {
             let key = format!("approval-details-{}", request.id);
             panel = panel.child(
@@ -2266,15 +2289,14 @@ fn composer(state: &AppState, kit: &Kit) -> El {
             );
         }
     }
-    if let Some(banner) = crate::side_chat_ui::waiting_banner(state, kit) {
+    if !embedded && let Some(banner) = crate::side_chat_ui::waiting_banner(state, kit) {
         panel = panel.child(banner);
     }
     if state.is_running() {
         let running = state
-            .thread
-            .as_ref()
+            .view()
             .is_some_and(|thread| thread.summary.activity == ThreadActivity::Running);
-        let elapsed = active_turn_started(state.thread.as_ref())
+        let elapsed = active_turn_started(state.view())
             .map(|started| format_duration(now.saturating_sub(started)))
             .unwrap_or_default();
         panel = panel.child(
@@ -2291,7 +2313,7 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 .child(
                     text(if running {
                         format!("Working… {elapsed}")
-                    } else if state.thread.as_ref().is_some_and(|t| {
+                    } else if state.view().is_some_and(|t| {
                         t.requests.iter().any(|r| {
                             r.decision.is_none() && matches!(r.kind, RequestKind::Questions { .. })
                         })
@@ -2305,21 +2327,22 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 ),
         );
     }
-    if let Some(panel_el) = crate::usage_page::composer_limits(state, kit) {
+    if !embedded && let Some(panel_el) = crate::usage_page::composer_limits(state, kit) {
         panel = panel.child(panel_el);
     }
-    if let Some(thread) = &state.thread
+    if let Some(thread) = state.view()
         && !state.is_running()
         && let Some(banner) = crate::usage::limit_banner(&thread.summary, now, kit)
     {
         panel = panel.child(banner);
     }
-    if let Some(thread) = &state.thread
+    if let Some(thread) = state.view()
         && let Some(line) = crate::usage::snooze_line(&thread.summary, now, kit)
     {
         panel = panel.child(line);
     }
-    if !state.is_running()
+    if !embedded
+        && !state.is_running()
         && let Some(banner) = crate::pr_watch_ui::watch_banner(state, kit)
     {
         panel = panel.child(banner);
@@ -2389,22 +2412,27 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                                     .center_y()
                                     .radius(kit.radius.sm)
                                     .hover(kit.c.hover)
-                                    .on_press(move |state: &mut AppState| {
+                                    .on_press(act(pane, move |state: &mut AppState| {
                                         state.send_queued_now(send_id.clone())
-                                    })
+                                    }))
                                     .child(glyph(&icons::ARROW_UP, 12.0, kit.c.icon_muted))
                                     .child(
                                         text("Send now").font(kit.ty.small).color(kit.c.text_muted),
                                     ),
                             )
                             .child(tool(&icons::PENCIL, "Edit in the composer").on_press_tx(
-                                move |state: &mut AppState, tx: &mut Tx| {
+                                act_tx(pane, move |state: &mut AppState, tx: &mut Tx| {
                                     state.edit_queued(edit_id.clone(), edit_text.clone(), tx)
-                                },
+                                }),
                             ))
-                            .child(tool(&icons::CLOSE, "Remove from queue").on_press(
-                                move |state: &mut AppState| state.remove_queued(remove_id.clone()),
-                            )),
+                            .child(
+                                tool(&icons::CLOSE, "Remove from queue").on_press(act(
+                                    pane,
+                                    move |state: &mut AppState| {
+                                        state.remove_queued(remove_id.clone())
+                                    },
+                                )),
+                            ),
                     ),
             );
         }
@@ -2440,18 +2468,17 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         panel = panel.child(list);
     }
     if !state.memory.stash.is_empty() {
-        panel = panel.child(stash_badge(state, kit));
+        panel = panel.child(stash_badge(state, kit, pane));
     }
-    if state.stash_open {
-        panel = panel.child(stash_menu(state, kit));
+    if state.cs().stash_open {
+        panel = panel.child(stash_menu(state, kit, pane));
     }
     if let Some((_, list)) = state.command_menu() {
-        panel = panel.child(crate::commands::menu(state, &list, kit));
+        panel = panel.child(crate::commands::menu(state, &list, kit, pane));
     }
     if state
-        .selected
-        .as_ref()
-        .is_some_and(|t| state.fresh_armed.contains(t))
+        .subject_id()
+        .is_some_and(|t| state.fresh_armed.contains(&t))
     {
         panel = panel.child(
             row()
@@ -2486,11 +2513,11 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                         .focusable(true)
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_base)
-                        .on_press(|state: &mut AppState| {
-                            if let Some(t) = state.selected.clone() {
+                        .on_press(act(pane, |state: &mut AppState| {
+                            if let Some(t) = state.subject_id() {
                                 state.fresh_armed.remove(&t);
                             }
-                        }),
+                        })),
                 ),
         );
     }
@@ -2522,7 +2549,14 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 ),
         );
     }
-    let input = TextArea::new(&state.composer)
+    let (edit_pane, change_pane, paste_pane, press_pane, key_pane) = (
+        pane.clone(),
+        pane.clone(),
+        pane.clone(),
+        pane.clone(),
+        pane.clone(),
+    );
+    let input = TextArea::new(&state.cs().edit)
         .label("Message")
         .placeholder(if state.pending_approval().is_some() {
             "Send feedback to decline this request"
@@ -2530,7 +2564,7 @@ fn composer(state: &AppState, kit: &Kit) -> El {
             "Add feedback to refine the plan, or leave this blank to implement it"
         } else if !state.any_provider_enabled() {
             "Enable a provider in Settings to send a message"
-        } else if state.selected.is_none() && state.draft_project.is_none() {
+        } else if !state.has_subject() {
             "Choose a project above to start a thread"
         } else {
             "Ask anything. @ files, $ skills, / commands"
@@ -2540,73 +2574,51 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .auto_grow(2, 8)
         .scroll_bar(true)
         .disabled(state.launching)
-        .on_edit(|state: &mut AppState| &mut state.composer)
+        .on_edit(move |state: &mut AppState| &mut state.cs_mut_of(&edit_pane).edit)
         .pill_icon(crate::commands::chip_icon)
-        .on_pill_press(|state: &mut AppState, id, press, tx: &mut Tx| {
-            state.press_chip(id, press, tx)
+        .on_pill_press(move |state: &mut AppState, id, press, tx: &mut Tx| {
+            state.as_pane(&press_pane, |state| state.press_chip(id, press, tx))
         })
-        .on_change(|state: &mut AppState, _| state.composer_changed())
-        .on_input_paste(|state: &mut AppState, content, _| state.composer_paste(content))
-        .on_key(|state: &mut AppState, event, tx| {
-            if state.command_key(event, tx) {
-                return true;
-            }
-            if matches!(event.key, Key::Escape) && state.stash_open {
-                state.stash_open = false;
-                return true;
-            }
-            let plain = !(event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
-            // T3's composer commands (thread.editQueuedMessage, composer.sendAlternate, ...), by
-            // the bindings in force.
-            if let Some(command) = state.bound_command(event, tx)
-                && crate::keys::COMPOSER_COMMANDS.contains(&command.as_str())
-                && state.run_command(&command, tx)
-            {
-                return true;
-            }
-            if plain && matches!(event.key, Key::Up | Key::Down) {
-                return state.history_key(matches!(event.key, Key::Up));
-            }
-            if matches!(event.key, Key::Enter) && !event.mods.shift {
-                if state.ready_plan().is_some() && state.composer.text.trim().is_empty() {
-                    state.implement_plan();
-                } else if state.can_resume() {
-                    state.resume_thread();
-                } else {
-                    state.send_composer_as(event.mods.ctrl || event.mods.cmd);
-                }
-                true
-            } else {
-                false
-            }
+        .on_change(move |state: &mut AppState, _| {
+            state.as_pane(&change_pane, |state| state.composer_changed())
+        })
+        .on_input_paste(move |state: &mut AppState, content, _| {
+            state.as_pane(&paste_pane, |state| state.composer_paste(content))
+        })
+        .on_key(move |state: &mut AppState, event, tx| {
+            state.as_pane(&key_pane, |state| composer_key(state, event, tx))
         })
         .build(&crate::theme::prompt_kit(
             kit,
             &state.settings.appearance.typography,
         ))
-        .key("composer");
+        .key(state.ckey("composer"));
     let mut footer = row().w_full().h(32.0).gap(4.0).center_y().child(
-        icon_action_tx(&icons::PAPERCLIP, "Attach files", kit, |_, tx| {
-            tx.open_files(
-                rune::FileDialogOptions {
-                    title: "Attach files".into(),
-                    ..Default::default()
-                },
-                |state: &mut AppState, picked, _| {
-                    if let Ok(Some(paths)) = picked {
-                        state.attach_paths(paths);
-                    }
-                },
-            );
+        icon_action_tx(&icons::PAPERCLIP, "Attach files", kit, {
+            let pane = pane.clone();
+            move |_, tx| {
+                let pane = pane.clone();
+                tx.open_files(
+                    rune::FileDialogOptions {
+                        title: "Attach files".into(),
+                        ..Default::default()
+                    },
+                    move |state: &mut AppState, picked, _| {
+                        if let Ok(Some(paths)) = picked {
+                            state.as_pane(&pane, |state| state.attach_paths(paths));
+                        }
+                    },
+                );
+            }
         })
-        .key("attach-files"),
+        .key(state.ckey("attach-files")),
     );
     if let Some(tokens) = state.idle_compaction() {
         let compact = state.compacts_first();
         let label = crate::commands::compact_tokens(tokens);
         footer = footer.child(
             row()
-                .key("idle-compaction")
+                .key(state.ckey("idle-compaction"))
                 .role("switch")
                 .label(if compact {
                     "Compact first"
@@ -2625,7 +2637,9 @@ fn composer(state: &AppState, kit: &Kit) -> El {
                 .center_y()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
-                .on_press(|state: &mut AppState| state.toggle_keep_history())
+                .on_press(act(pane, |state: &mut AppState| {
+                    state.toggle_keep_history()
+                }))
                 .child(glyph(&icons::MINIMIZE, 13.0, kit.c.icon_muted))
                 .child(
                     text(format!(
@@ -2639,8 +2653,8 @@ fn composer(state: &AppState, kit: &Kit) -> El {
     }
     let footer = footer
         .child(el().grow(1.0))
-        .child(crate::model_picker::trigger(state, kit))
-        .child(primary_composer_action(state, kit));
+        .child(crate::model_picker::trigger(state, kit, pane))
+        .child(primary_composer_action(state, kit, pane));
     panel = panel.child(
         col()
             .w_full()
@@ -2655,10 +2669,14 @@ fn composer(state: &AppState, kit: &Kit) -> El {
             ))
             .backdrop_blur(crate::theme::glass_blur(&state.settings.appearance, kit))
             .border(1.0, kit.c.border_base)
-            .children(crate::attachments::strip(state, kit))
+            .children(crate::attachments::strip(state, kit, pane))
             .child(input)
             .child(footer),
     );
+    if embedded {
+        // The side pane has no branch toolbar and sits in the panel's own gutter.
+        return col().w_full().px(12.0).pt(4.0).pb(12.0).child(panel);
+    }
     let panel = panel.children(crate::branches::strip(state, kit));
     col()
         .w_full()
@@ -2671,12 +2689,47 @@ fn composer(state: &AppState, kit: &Kit) -> El {
         .child(panel)
 }
 
+/// The composer's own keys: the command menu, Esc, the composer commands, history and send.
+fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if state.command_key(event, tx) {
+        return true;
+    }
+    if matches!(event.key, Key::Escape) && state.cs().stash_open {
+        state.cs_mut().stash_open = false;
+        return true;
+    }
+    let plain = !(event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
+    // T3's composer commands (thread.editQueuedMessage, composer.sendAlternate, ...), by
+    // the bindings in force.
+    if let Some(command) = state.bound_command(event, tx)
+        && crate::keys::COMPOSER_COMMANDS.contains(&command.as_str())
+        && state.run_command(&command, tx)
+    {
+        return true;
+    }
+    if plain && matches!(event.key, Key::Up | Key::Down) {
+        return state.history_key(matches!(event.key, Key::Up));
+    }
+    if matches!(event.key, Key::Enter) && !event.mods.shift {
+        if state.ready_plan().is_some() && state.cs().edit.text.trim().is_empty() {
+            state.implement_plan();
+        } else if state.can_resume() {
+            state.resume_thread();
+        } else {
+            state.send_composer_as(event.mods.ctrl || event.mods.cmd);
+        }
+        true
+    } else {
+        false
+    }
+}
+
 /// T3's stash badge: a bookmark, "Stash" and the count, right-aligned above the composer.
-fn stash_badge(state: &AppState, kit: &Kit) -> El {
+fn stash_badge(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     let count = state.memory.stash.len();
     row().w_full().child(el().grow(1.0)).child(
         row()
-            .key("stash-badge")
+            .key(state.ckey("stash-badge"))
             .role("button")
             .label(format!("Stashed prompts: {count}. Open stash."))
             .help("Stash (Ctrl+S)")
@@ -2687,13 +2740,19 @@ fn stash_badge(state: &AppState, kit: &Kit) -> El {
             .center_y()
             .radius(kit.radius.md)
             .hover(kit.c.hover)
-            .on_press(|state: &mut AppState| state.stash_open = !state.stash_open)
-            .child(glyph(&icons::BOOKMARK, 12.0, kit.c.icon_muted))
-            .child(text("Stash").font(kit.ty.small).color(if state.stash_open {
-                kit.c.text_base
-            } else {
-                kit.c.text_muted
+            .on_press(act(pane, |state: &mut AppState| {
+                state.cs_mut().stash_open = !state.cs().stash_open
             }))
+            .child(glyph(&icons::BOOKMARK, 12.0, kit.c.icon_muted))
+            .child(
+                text("Stash")
+                    .font(kit.ty.small)
+                    .color(if state.cs().stash_open {
+                        kit.c.text_base
+                    } else {
+                        kit.c.text_muted
+                    }),
+            )
             .child(
                 text(count.to_string())
                     .font(kit.ty.small_medium)
@@ -2703,7 +2762,7 @@ fn stash_badge(state: &AppState, kit: &Kit) -> El {
 }
 
 /// T3's stash list: one row per stashed prompt; pressing one restores it, X deletes it.
-fn stash_menu(state: &AppState, kit: &Kit) -> El {
+fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     let now = now_millis();
     let mut list = col().w_full().gap(1.0);
     if state.memory.stash.is_empty() {
@@ -2729,7 +2788,7 @@ fn stash_menu(state: &AppState, kit: &Kit) -> El {
         let (restore_id, delete_id) = (entry.id.clone(), entry.id.clone());
         list = list.child(
             row()
-                .key(format!("stash-{}", entry.id))
+                .key(state.ckey(&format!("stash-{}", entry.id)))
                 .role("button")
                 .label(crate::composer_memory::snippet(&entry.prompt))
                 .focusable(true)
@@ -2740,7 +2799,9 @@ fn stash_menu(state: &AppState, kit: &Kit) -> El {
                 .center_y()
                 .radius(kit.radius.sm)
                 .hover(kit.c.hover)
-                .on_press(move |state: &mut AppState| state.restore_stashed(&restore_id))
+                .on_press(act(pane, move |state: &mut AppState| {
+                    state.restore_stashed(&restore_id)
+                }))
                 .child(glyph(&icons::FILE_TEXT, 13.0, kit.c.icon_muted))
                 .child(
                     text(crate::composer_memory::snippet(&entry.prompt))
@@ -2764,26 +2825,28 @@ fn stash_menu(state: &AppState, kit: &Kit) -> El {
                         .center()
                         .radius(kit.radius.sm)
                         .hover(kit.c.hover)
-                        .on_press(move |state: &mut AppState| state.delete_stashed(&delete_id))
+                        .on_press(act(pane, move |state: &mut AppState| {
+                            state.delete_stashed(&delete_id)
+                        }))
                         .child(glyph(&icons::CLOSE, 11.0, kit.c.icon_faint)),
                 ),
         );
     }
     col()
-        .key("stash-menu")
+        .key(state.ckey("stash-menu"))
         .w_full()
         .padding(6.0)
         .gap(2.0)
         .radius(kit.radius.lg)
         .fill(kit.c.surface_float)
         .border(1.0, kit.c.border_muted)
-        .on_key(|state: &mut AppState, event, _| {
+        .on_key(act_key(pane, |state: &mut AppState, event| {
             if matches!(event.key, Key::Escape) {
-                state.stash_open = false;
+                state.cs_mut().stash_open = false;
                 return true;
             }
             false
-        })
+        }))
         .child(
             row()
                 .w_full()
@@ -2814,7 +2877,7 @@ fn stash_menu(state: &AppState, kit: &Kit) -> El {
         )
 }
 
-fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
+fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     let round = |label: String, icon: &'static Icon, help: String| {
         el().role("button")
             .label(label)
@@ -2826,7 +2889,7 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
             .focusable(true)
             .child(glyph(icon, 15.0, kit.c.submit_icon))
     };
-    if state.is_running() && !state.composer.text.trim().is_empty() {
+    if state.is_running() && !state.cs().edit.text.trim().is_empty() {
         let steer = state.steers(false);
         let (label, icon, other) = if steer {
             ("Steer message", &icons::CORNER_UP_RIGHT, "queue")
@@ -2838,12 +2901,12 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
             icon,
             format!("{label}; Ctrl+Enter to {other} instead"),
         )
-        .key("composer-send")
-        .on_press(|state: &mut AppState| state.send_composer());
+        .key(state.ckey("composer-send"))
+        .on_press(act(pane, |state: &mut AppState| state.send_composer()));
     }
     if state.compacts_first() && state.can_send() {
         return row()
-            .key("compact-and-send")
+            .key(state.ckey("compact-and-send"))
             .role("button")
             .label("Compact and send")
             .help("Summarize the history, then send")
@@ -2853,7 +2916,7 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
             .center_y()
             .radius(16.0)
             .fill(kit.c.bg_accent)
-            .on_press(|state: &mut AppState| state.send_composer())
+            .on_press(act(pane, |state: &mut AppState| state.send_composer()))
             .child(
                 text("Compact and send")
                     .font(kit.ty.ui_medium)
@@ -2862,8 +2925,8 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
     }
     if state.can_resume() {
         return round("Resume thread".into(), &icons::PLAY, "Resume thread".into())
-            .key("composer-resume")
-            .on_press(|state: &mut AppState| state.resume_thread());
+            .key(state.ckey("composer-resume"))
+            .on_press(act(pane, |state: &mut AppState| state.resume_thread()));
     }
     if state.is_running() {
         return el()
@@ -2875,14 +2938,15 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
             .radius(16.0)
             .fill(kit.c.danger.fg)
             .focusable(true)
-            .on_press(|state: &mut AppState| state.interrupt())
+            .key(state.ckey("composer-stop"))
+            .on_press(act(pane, |state: &mut AppState| state.interrupt()))
             .child(glyph(&icons::STOP, 12.0, Color::WHITE));
     }
     if state.ready_plan().is_some() {
         // T3's plan follow-up: Refine sends feedback, Implement (empty composer) builds it.
-        let refine = !state.composer.text.trim().is_empty();
+        let refine = !state.cs().edit.text.trim().is_empty();
         return row()
-            .key("plan-action")
+            .key(state.ckey("plan-action"))
             .role("button")
             .label(if refine { "Refine" } else { "Implement" })
             .focusable(true)
@@ -2891,13 +2955,13 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
             .center_y()
             .radius(16.0)
             .fill(kit.c.bg_accent)
-            .on_press(move |state: &mut AppState| {
+            .on_press(act(pane, move |state: &mut AppState| {
                 if refine {
                     state.send_composer();
                 } else {
                     state.implement_plan();
                 }
-            })
+            }))
             .child(
                 text(if refine { "Refine" } else { "Implement" })
                     .font(kit.ty.ui_medium)
@@ -2933,9 +2997,9 @@ fn primary_composer_action(state: &AppState, kit: &Kit) -> El {
             },
         ));
     if enabled {
-        button = button.on_press(|state: &mut AppState| state.send_composer());
+        button = button.on_press(act(pane, |state: &mut AppState| state.send_composer()));
     }
-    button
+    button.key(state.ckey("composer-send"))
 }
 
 pub(crate) fn active_turn_started(thread: Option<&ThreadView>) -> Option<Millis> {

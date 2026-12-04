@@ -375,8 +375,9 @@ impl AppState {
     }
 
     pub(crate) fn workspace_root(&self) -> Option<PathBuf> {
+        let subject = self.subject_id();
         self.ochre
-            .workspace_root(self.selected.as_ref(), self.draft_project.as_ref())
+            .workspace_root(subject.as_ref(), self.draft_project.as_ref())
     }
 
     fn workspace(&self) -> Option<PathBuf> {
@@ -386,6 +387,7 @@ impl AppState {
     /// The composer's `@` search: files and folders, 80 at most (T3's `useComposerPathSearch`).
     pub(crate) fn search_mentions(&mut self, query: String) {
         if self
+            .cs()
             .mention_search
             .as_ref()
             .is_some_and(|(q, _)| *q == query)
@@ -395,7 +397,8 @@ impl AppState {
         let Some(root) = self.workspace_root() else {
             return;
         };
-        self.mention_search = None;
+        self.cs_mut().mention_search = None;
+        let pane = self.subject_pane();
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             let q = query.clone();
@@ -404,7 +407,11 @@ impl AppState {
             })
             .await
             .unwrap_or_default();
-            Incoming::MentionsFound { query, entries }
+            Incoming::MentionsFound {
+                pane,
+                query,
+                entries,
+            }
         });
     }
 
