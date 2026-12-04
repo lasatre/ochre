@@ -817,6 +817,7 @@ fn history_of(
                     notification: None,
                     provider: None,
                     provider_instance: None,
+                    selection: None,
                 });
                 turns.len() - 1
             }

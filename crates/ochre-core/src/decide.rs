@@ -395,6 +395,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     notification: None,
                     provider: Some(parent.provider),
                     provider_instance: parent.provider_instance.clone(),
+                    selection: None,
                 },
             });
             if !prompt.trim().is_empty() {
@@ -600,6 +601,12 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             } else {
                 (Some(t.provider), t.provider_instance.clone())
             };
+            let sent_with = ProviderSelection {
+                provider: t.provider,
+                instance: t.provider_instance.clone(),
+                model: t.model.clone(),
+                model_options: t.model_options.clone(),
+            };
             d.events.push(Event::ThreadUpserted { thread: t });
             d.events.push(Event::TurnUpserted {
                 turn: Turn {
@@ -620,6 +627,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     notification: notification.clone(),
                     provider,
                     provider_instance,
+                    selection: Some(sent_with),
                 },
             });
             d.events.extend(handoff);

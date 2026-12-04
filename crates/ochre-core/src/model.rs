@@ -727,6 +727,10 @@ pub struct Turn {
     pub provider: Option<ProviderKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_instance: Option<String>,
+    /// The provider, model and options the turn was sent with, for the divider T3 shows where a
+    /// message changed the model or its effort (T3's run `modelSelection`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ProviderSelection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

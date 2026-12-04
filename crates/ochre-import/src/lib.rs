@@ -520,6 +520,7 @@ impl Import<'_> {
                 notification: None,
                 provider: None,
                 provider_instance: None,
+                selection: None,
             });
             self.stats().turns_imported += 1;
         }

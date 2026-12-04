@@ -52,7 +52,7 @@ fn option<'a>(model: &'a Option<ModelInfo>, id: &str) -> Option<&'a ModelOption>
 
 /// The model's reasoning select: Claude's `effort`, or the select an ACP agent marked as
 /// reasoning (T3's `isReasoningSelect`).
-fn reasoning(model: &Option<ModelInfo>) -> Option<&ModelOption> {
+pub(crate) fn reasoning(model: &Option<ModelInfo>) -> Option<&ModelOption> {
     model
         .as_ref()?
         .options
@@ -300,9 +300,9 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     }
 }
 
-/// The provider rail. A thread keeps its provider, so the others are shown but disabled.
+/// The provider rail. A thread can move to another provider with its next message; where it
+/// cannot (a turn is running, a side chat, a provider's subagent) the others are disabled.
 fn rail(state: &AppState, kit: &Kit) -> El {
-    let locked = state.thread.is_some();
     let tab = state.picker_tab();
     let mut rail = col()
         .w(44.0)
@@ -315,16 +315,13 @@ fn rail(state: &AppState, kit: &Kit) -> El {
         let (icon, tint) = provider_icon(kind);
         let selected = kind == tab;
         let enabled = state.settings.provider(kind).enabled;
-        let usable = enabled && (!locked || kind == state.picker_provider());
+        let usable = enabled && !state.provider_locked(kind, None);
         let label = if !enabled {
             format!("{}: Disabled in settings.", kind.label())
         } else if usable {
             kind.label().to_owned()
         } else {
-            format!(
-                "{} is unavailable in this thread. Start a new thread to switch providers.",
-                kind.label()
-            )
+            crate::provider_switch::tab_tooltip(kind.label())
         };
         let mut button = row()
             .key(format!("picker-tab-{kind:?}"))
@@ -357,19 +354,14 @@ fn rail(state: &AppState, kit: &Kit) -> El {
     for agent in state.settings.acp_agents.iter() {
         let selected =
             tab == ProviderKind::Acp && tab_instance.as_deref() == Some(agent.id.as_str());
-        let usable = agent.enabled
-            && (!locked
-                || (state.picker_provider() == ProviderKind::Acp
-                    && state.picker_instance().as_deref() == Some(agent.id.as_str())));
+        let usable =
+            agent.enabled && !state.provider_locked(ProviderKind::Acp, Some(agent.id.as_str()));
         let label = if !agent.enabled {
             format!("{}: Disabled in settings.", agent.label)
         } else if usable {
             agent.label.clone()
         } else {
-            format!(
-                "{} is unavailable in this thread. Start a new thread to switch providers.",
-                agent.label
-            )
+            crate::provider_switch::tab_tooltip(&agent.label)
         };
         let id = agent.id.clone();
         let mut button = row()
@@ -511,6 +503,15 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
             None => selected.as_deref() == Some(slug),
         };
         let matches = |m: &&ModelInfo| query.is_empty() || m.name.to_lowercase().contains(&query);
+        // T3's `getModelDisabledReason`: nothing while the picker is busy, and a thread that
+        // cannot switch providers keeps its own models only.
+        let blocked = if state.launching && state.subject_id().is_none() {
+            Some(crate::provider_switch::PICKER_DISABLED.to_owned())
+        } else if state.provider_locked(kind, tab_instance.as_deref()) {
+            Some(crate::provider_switch::model_reason())
+        } else {
+            None
+        };
         let current: Vec<&ModelInfo> = models
             .iter()
             .filter(|m| m.current)
@@ -522,11 +523,25 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
             .filter(matches)
             .collect();
         for (index, m) in current.iter().enumerate() {
-            list = list.child(model_row(kit, kind, m, checked(&m.slug), Some(index + 1)));
+            list = list.child(model_row(
+                kit,
+                kind,
+                m,
+                checked(&m.slug),
+                Some(index + 1),
+                blocked.as_deref(),
+            ));
         }
         if state.cs().picker.more || !query.is_empty() {
             for m in &older {
-                list = list.child(model_row(kit, kind, m, checked(&m.slug), None));
+                list = list.child(model_row(
+                    kit,
+                    kind,
+                    m,
+                    checked(&m.slug),
+                    None,
+                    blocked.as_deref(),
+                ));
             }
         } else if !older.is_empty() {
             list = list.child(
@@ -577,28 +592,33 @@ fn model_row(
     m: &ModelInfo,
     is_selected: bool,
     number: Option<usize>,
+    blocked: Option<&str>,
 ) -> El {
     let (icon, tint) = provider_icon(kind);
     let slug = m.slug.clone();
-    row()
+    let mut item = row()
         .key(format!("picker-model-{}", m.slug))
         .role("option")
         .label(m.name.clone())
-        .focusable(true)
         .w_full()
         .h(34.0)
         .px(10.0)
         .gap(10.0)
         .center_y()
-        .radius(kit.radius.md)
-        .hover(kit.c.text_base.alpha(0.06))
-        // Shift-click adds the model to a multiple-model send (T3's additive select).
-        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-            let additive = tx.mods().shift;
-            let pane = state.open_picker_pane().unwrap_or_default();
-            state.as_pane(&pane, |state| state.pick_row(kind, slug.clone(), additive));
-        })
-        .child(rune::icon(icon, 15.0).color(tint))
+        .radius(kit.radius.md);
+    item = match blocked {
+        Some(reason) => item.opacity(0.4).help(reason.to_owned()),
+        None => item
+            .focusable(true)
+            .hover(kit.c.text_base.alpha(0.06))
+            // Shift-click adds the model to a multiple-model send (T3's additive select).
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                let additive = tx.mods().shift;
+                let pane = state.open_picker_pane().unwrap_or_default();
+                state.as_pane(&pane, |state| state.pick_row(kind, slug.clone(), additive));
+            }),
+    };
+    item.child(rune::icon(icon, 15.0).color(tint))
         .child(
             text(m.name.clone())
                 .font(kit.ty.ui_medium)
@@ -952,8 +972,6 @@ pub(crate) fn adjacent_provider(
     state: &AppState,
     step: isize,
 ) -> Option<(ProviderKind, Option<String>)> {
-    let locked = state.thread.is_some();
-    let mine = (state.picker_provider(), state.picker_instance());
     let usable: Vec<(ProviderKind, Option<String>)> = ProviderKind::SUPPORTED
         .into_iter()
         .filter(|k| state.settings.provider(*k).enabled)
@@ -966,7 +984,7 @@ pub(crate) fn adjacent_provider(
                 .filter(|a| a.enabled)
                 .map(|a| (ProviderKind::Acp, Some(a.id.clone()))),
         )
-        .filter(|p| !locked || *p == mine)
+        .filter(|p| !state.provider_locked(p.0, p.1.as_deref()))
         .collect();
     if usable.is_empty() {
         return None;

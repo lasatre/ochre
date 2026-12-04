@@ -351,6 +351,11 @@ icon!(
     CHEVRONS_UP_DOWN,
     r#"<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>"#
 );
+// lucide arrow-right-left: T3's context handoff row.
+icon!(
+    ARROW_RIGHT_LEFT,
+    r#"<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>"#
+);
 icon!(
     ARROW_RIGHT_LONG,
     r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#

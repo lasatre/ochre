@@ -32,6 +32,8 @@ pub(crate) struct Picker {
     /// "Show more": older models are listed too.
     pub(crate) more: bool,
     pub(crate) permissions_open: bool,
+    /// Another provider than the open thread's, chosen for its next message (T3's lazy pick).
+    pub(crate) provider_pick: Option<crate::provider_switch::ProviderPick>,
 }
 
 /// Everything one composer owns.

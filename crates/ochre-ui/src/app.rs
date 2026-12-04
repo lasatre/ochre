@@ -1254,6 +1254,7 @@ impl AppState {
             self.selected = None;
             self.terminal_panes = crate::terminals::Panes::default();
         }
+        self.settle_provider_picks();
         if let Some(thread) = &self.thread {
             self.streaming.retain(|item_id, stream| {
                 stream.thread_id != thread.summary.thread.id
@@ -1557,6 +1558,7 @@ impl AppState {
                 .replace_text(thread.summary.thread.model.as_deref().unwrap_or(""));
             self.main_composer.picker.options = thread.summary.thread.model_options.clone();
         }
+        self.main_composer.picker.provider_pick = None;
         self.actions.menu_open = false;
         self.refresh_project_file();
         self.adopt_thread_terminals();
@@ -2404,8 +2406,16 @@ impl AppState {
                 return;
             }
             let ochre = self.ochre.clone();
+            // A provider picked for this message: the thread switches with it.
+            let switch = self.provider_selection();
             if self.fresh_armed.remove(&thread_id) {
                 self.spawn_unit(async move {
+                    if let Some(selection) = switch {
+                        ochre
+                            .switch_provider(&thread_id, selection)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
                     ochre
                         .send_fresh(&thread_id, &prompt)
                         .await
@@ -2417,6 +2427,12 @@ impl AppState {
             if self.compacts_first() {
                 // T3's "Compact and send": /compact first, the message queued behind it.
                 self.spawn_unit(async move {
+                    if let Some(selection) = switch {
+                        ochre
+                            .switch_provider(&thread_id, selection)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    }
                     ochre
                         .send_idle_compaction(&thread_id, ochre_core::IdleCompaction::OnReturn)
                         .await
@@ -2431,10 +2447,13 @@ impl AppState {
             }
             let steer = self.is_running() && self.steers(opposite);
             self.spawn_unit(async move {
-                if steer {
-                    ochre.steer(&thread_id, &prompt).await
-                } else {
-                    ochre.send(&thread_id, &prompt).await.map(|_| ())
+                match (steer, switch) {
+                    (true, _) => ochre.steer(&thread_id, &prompt).await,
+                    (false, Some(selection)) => ochre
+                        .send_to(&thread_id, &prompt, selection)
+                        .await
+                        .map(|_| ()),
+                    (false, None) => ochre.send(&thread_id, &prompt).await.map(|_| ()),
                 }
                 .map_err(|error| error.to_string())
             });
@@ -3163,7 +3182,10 @@ impl AppState {
     /// The added ACP agent the picker configures: the open thread's, else the draft's.
     pub(crate) fn picker_instance(&self) -> Option<String> {
         match self.view() {
-            Some(t) => t.summary.thread.provider_instance.clone(),
+            Some(t) => match self.provider_pick() {
+                Some(pick) => pick.instance.clone(),
+                None => t.summary.thread.provider_instance.clone(),
+            },
             None => (self.draft_provider == ProviderKind::Acp)
                 .then(|| self.draft_provider_instance.clone())
                 .flatten(),
@@ -3179,6 +3201,26 @@ impl AppState {
     pub(crate) fn close_picker(&mut self) {
         self.cs_mut().picker.open = false;
         self.cs_mut().picker.permissions_open = false;
+        // A model typed on another provider's tab and not submitted is not a pick.
+        if self.picker_tab() != self.picker_provider()
+            || self.picker_tab_instance() != self.picker_instance()
+        {
+            self.restore_picked_model();
+        }
+    }
+
+    /// The model the composer holds for the thread: the pending provider's, else the thread's.
+    fn restore_picked_model(&mut self) {
+        let model = match self.provider_pick() {
+            Some(pick) => pick.model.clone(),
+            None => self.view().and_then(|t| t.summary.thread.model.clone()),
+        };
+        if self.view().is_some() {
+            self.cs_mut()
+                .picker
+                .model
+                .replace_text(model.as_deref().unwrap_or(""));
+        }
     }
 
     /// A catalog model from the picker; on a draft, a model from another provider's tab
@@ -3190,6 +3232,8 @@ impl AppState {
         {
             self.set_draft_provider(kind);
             self.draft_provider_instance = instance;
+        } else if self.view().is_some() && !self.pick_thread_provider(kind, instance, true) {
+            return;
         }
         self.cs_mut().picker.tab = None;
         self.cs_mut().multi = None;
@@ -3206,10 +3250,53 @@ impl AppState {
                 self.cs_mut().picker.model.replace_text(&typed);
             }
         } else {
-            self.apply_thread_settings(None);
+            let instance = self.picker_tab_instance();
+            let typed = self.cs().picker.model.text.clone();
+            if !self.pick_thread_provider(kind, instance, true) {
+                self.restore_picked_model();
+                return;
+            }
+            self.cs_mut().picker.model.replace_text(&typed);
+            self.pick_model(self.picker_model_value());
         }
         self.cs_mut().picker.tab = None;
         self.cs_mut().multi = None;
+    }
+
+    /// A pick on `kind` in an open thread: its own provider clears any pending switch, another
+    /// one is only held for the next message (T3's lazy apply). `false` when the thread cannot
+    /// switch, which T3 tells with a toast when the pick was forced.
+    fn pick_thread_provider(
+        &mut self,
+        kind: ProviderKind,
+        instance: Option<String>,
+        forced: bool,
+    ) -> bool {
+        if self.thread_provider() == Some((kind, instance.clone())) {
+            // Back on the thread's own provider: its options come back with it.
+            if self.cs_mut().picker.provider_pick.take().is_some() {
+                let options = self.view().map(|t| t.summary.thread.model_options.clone());
+                self.cs_mut().picker.options = options.unwrap_or_default();
+            }
+            return true;
+        }
+        if self.provider_locked(kind, instance.as_deref()) {
+            if forced {
+                self.toast(
+                    crate::provider_switch::LOCK_TITLE,
+                    Some(crate::provider_switch::LOCK_REASON.into()),
+                    false,
+                    ochre_engine::source_control::Cta::None,
+                );
+            }
+            return false;
+        }
+        self.cs_mut().picker.provider_pick = Some(crate::provider_switch::ProviderPick {
+            kind,
+            instance,
+            model: None,
+        });
+        true
     }
 
     /// The plan waiting on the open thread (plan mode, idle, proposed by the latest turn).
@@ -3365,6 +3452,9 @@ impl AppState {
             .picker
             .options
             .retain(|id, _| offered.contains(id));
+        if let Some(pick) = &mut self.cs_mut().picker.provider_pick {
+            pick.model = slug;
+        }
         if self.view().is_some() {
             self.apply_thread_settings(None);
         }
@@ -3379,23 +3469,35 @@ impl AppState {
 
     /// The provider the picker is configuring: the open thread's, else the draft's.
     pub(crate) fn picker_provider(&self) -> ProviderKind {
-        self.view()
-            .map_or(self.draft_provider, |t| t.summary.thread.provider)
+        match (self.view(), self.provider_pick()) {
+            (Some(_), Some(pick)) => pick.kind,
+            (Some(t), None) => t.summary.thread.provider,
+            (None, _) => self.draft_provider,
+        }
     }
 
     pub(crate) fn picker_model_value(&self) -> Option<String> {
         non_empty(self.cs().picker.model.text.trim())
     }
 
-    /// Applies the picker to the open thread. The provider is fixed once a thread exists, so
-    /// only the model and permission mode travel.
+    /// Applies the picker to the open thread: its model and permission mode. Another provider
+    /// than the thread's waits for the next message, so only the permission mode travels then.
     pub(crate) fn apply_thread_settings(&mut self, mode: Option<PermissionMode>) {
         let Some(thread) = self.view() else {
             return;
         };
         let thread_id = thread.summary.thread.id.clone();
-        let model = self.picker_model_value();
-        let options = self.cs().picker.options.clone();
+        let (model, options) = if self.provider_pick().is_some() {
+            if mode.is_none() {
+                return;
+            }
+            (
+                thread.summary.thread.model.clone(),
+                thread.summary.thread.model_options.clone(),
+            )
+        } else {
+            (self.picker_model_value(), self.cs().picker.options.clone())
+        };
         let permission_mode = mode.unwrap_or(thread.summary.thread.permission_mode);
         let ochre = self.ochre.clone();
         self.spawn_unit(async move {
@@ -4381,6 +4483,7 @@ mod tests {
             notification: None,
             provider: None,
             provider_instance: None,
+            selection: None,
         };
         assert_eq!(
             turn_signature(&turn).as_deref(),

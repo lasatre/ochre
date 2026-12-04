@@ -414,9 +414,15 @@ enum ThreadCmd {
         limit: Option<u32>,
     },
     /// Read a thread's provider, model and modes, or set its model and options
-    /// (`--option effort=high`).
+    /// (`--option effort=high`). `--provider` moves it to another provider, which takes the
+    /// conversation so far with the next message (not while a turn runs).
     Configure {
         thread: String,
+        #[arg(long)]
+        provider: Option<String>,
+        /// With `--provider acp`: the added agent's id.
+        #[arg(long)]
+        instance: Option<String>,
         #[arg(long)]
         model: Option<String>,
         #[arg(long = "option")]
@@ -900,10 +906,18 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         ),
         Cmd::Thread(ThreadCmd::Configure {
             thread,
+            provider,
+            instance,
             model,
             options,
         }) => {
             let mut args = json!({ "thread_id": thread, "model": model });
+            if let Some(provider) = provider {
+                args["provider"] = json!(provider);
+            }
+            if let Some(instance) = instance {
+                args["instance"] = json!(instance);
+            }
             if !options.is_empty() {
                 let mut map = serde_json::Map::new();
                 for o in &options {

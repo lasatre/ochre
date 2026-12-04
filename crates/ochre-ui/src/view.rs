@@ -608,6 +608,17 @@ enum TimelineRow {
     /// A subagent's or side chat's thread opens with the thread it belongs to (T3's "Subagent
     /// of" and "Context from" dividers); `true` for a side chat.
     ParentLink(ThreadId, bool),
+    /// T3's `ModelSwitchRow`: the message of this turn changed the model or its effort.
+    ModelSwitch {
+        turn_id: TurnId,
+        label: String,
+    },
+    /// T3's pending handoff, at the timeline's end: the next message moves the thread to another
+    /// provider.
+    PendingHandoff {
+        from: ochre_core::handoff::HandoffEndpoint,
+        to: ochre_core::handoff::HandoffEndpoint,
+    },
 }
 
 impl TimelineRow {
@@ -620,6 +631,8 @@ impl TimelineRow {
             Self::Diff(turn_id) => format!("diff-{turn_id}"),
             Self::Outcome { turn_id, .. } => format!("outcome-{turn_id}"),
             Self::ParentLink(parent, _) => format!("parent-{parent}"),
+            Self::ModelSwitch { turn_id, .. } => format!("model-switch-{turn_id}"),
+            Self::PendingHandoff { .. } => "pending-handoff".into(),
         }
     }
 
@@ -660,6 +673,20 @@ impl TimelineRow {
                         .min_w(0.0),
                 ),
             Self::ParentLink(parent, side) => render_parent_link(parent, *side, state, kit),
+            Self::ModelSwitch { turn_id, label } => crate::provider_switch::model_switch_row(
+                format!("model-switch-{turn_id}"),
+                label.clone(),
+                kit,
+            ),
+            Self::PendingHandoff { from, to } => crate::provider_switch::handoff_row(
+                state,
+                "pending-handoff".into(),
+                from,
+                to,
+                true,
+                false,
+                kit,
+            ),
             Self::Outcome { failed: None, .. } => text("Stopped")
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
@@ -815,6 +842,15 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     if let Some(parent) = parent {
         rows.push(TimelineRow::ParentLink(parent, side_chat.is_some()));
     }
+    let handed_off: std::collections::HashSet<TurnId> = thread
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, ItemKind::Handoff { .. }))
+        .map(|i| i.turn_id.clone())
+        .collect();
+    let switches = crate::provider_switch::model_switches(&thread.turns, &handed_off, &|s| {
+        state.selection_facts(s)
+    });
     // Queued messages show above the composer (T3's queue), not in the timeline.
     for turn in thread.turns.iter().filter(|t| !t.waiting) {
         let mut entries = by_turn.remove(&turn.id).unwrap_or_default();
@@ -837,6 +873,12 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             .filter(|i| matches!(i.kind, ItemKind::NewSession | ItemKind::Handoff { .. }))
         {
             rows.push(TimelineRow::Item(item.clone()));
+        }
+        if let Some(label) = switches.get(&turn.id) {
+            rows.push(TimelineRow::ModelSwitch {
+                turn_id: turn.id.clone(),
+                label: label.clone(),
+            });
         }
         for item in items
             .iter()
@@ -988,6 +1030,9 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                 },
             );
         }
+    }
+    if let Some((from, to)) = state.pending_handoff_of(thread) {
+        rows.push(TimelineRow::PendingHandoff { from, to });
     }
     rows
 }
@@ -1186,25 +1231,25 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             "New session".into(),
             kit,
         ),
-        ItemKind::Handoff { handoff } => crate::commands::divider(
-            item.id.to_string(),
-            if handoff.is_recovery() {
-                &icons::HISTORY
-            } else {
-                &icons::ARROW_RIGHT_LONG
-            },
-            if handoff.is_recovery() {
-                handoff.title.clone()
-            } else {
-                format!(
-                    "{}: {} to {}",
-                    handoff.title,
-                    handoff.from.provider.label(),
-                    handoff.to.provider.label()
-                )
-            },
-            kit,
-        ),
+        ItemKind::Handoff { handoff } => {
+            // The turn it fed failed before the provider took it (T3's failed handoff item).
+            let failed = handoff.delivery.is_none()
+                && state.thread.as_ref().is_some_and(|t| {
+                    t.turns.iter().any(|turn| {
+                        turn.id == item.turn_id
+                            && matches!(turn.status, ochre_core::TurnStatus::Failed { .. })
+                    })
+                });
+            crate::provider_switch::handoff_row(
+                state,
+                item.id.to_string(),
+                &handoff.from,
+                &handoff.to,
+                false,
+                failed,
+                kit,
+            )
+        }
         ItemKind::ProposedPlan { markdown } => crate::plan_card::card(
             state,
             item.id.to_string(),

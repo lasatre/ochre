@@ -230,6 +230,7 @@ impl Ochre {
                 notification: None,
                 provider: None,
                 provider_instance: None,
+                selection: None,
             });
             turn
         };
