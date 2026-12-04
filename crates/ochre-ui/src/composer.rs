@@ -50,6 +50,12 @@ pub(crate) struct ComposerState {
     /// The `@` menu: the query searched and what it found.
     pub(crate) mention_search: Option<(String, Vec<ochre_engine::workspace::Entry>)>,
     pub(crate) picker: Picker,
+    /// `/usage-limits`'s panel: the provider, when it was read and its windows.
+    pub(crate) limits: Option<(
+        ochre_engine::usage::Provider,
+        i64,
+        ochre_engine::usage::limits::Limits,
+    )>,
     /// What failed sending from a side pane (the main thread's goes to the banner).
     pub(crate) error: Option<String>,
 }
@@ -376,6 +382,20 @@ mod tests {
         // The main composer is empty while the pane's is not: `composerEmpty` follows focus.
         assert!(empty(&state));
         state.as_pane(&pane, |state| assert!(!empty(state)));
+    }
+
+    #[test]
+    fn usage_limits_and_drag_state_belong_to_one_composer() {
+        let mut state = state();
+        let side = open_side(&mut state, "s1", "parent");
+        let pane = Some(side.clone());
+        state.as_pane(&pane, |state| {
+            state.cs_mut().limits =
+                Some((ochre_engine::usage::Provider::Claude, 0, Default::default()));
+        });
+        // The pane's `/usage-limits` panel is not the main composer's.
+        assert!(state.cs().limits.is_none());
+        assert!(state.cs_of(&pane).limits.is_some());
     }
 
     #[test]

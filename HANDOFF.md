@@ -394,8 +394,10 @@ pane they were drawn for. The pane's keys are `side-<id>-composer` etc. (still e
 `composer`), `handle_global_key` takes the subject from the focused key so `when` contexts and
 commands (stop, stash, picker) follow focus, and background results (attachments, `@` search,
 failures) carry their pane. The pane omits T3's embedded extras (branch toolbar, header, PR
-watch, child approvals, `/usage-limits`). `/side` and `/btw` are listed in every composer and
+watch, child approvals). `/usage-limits` and its panel are per composer (T3 does not hide them
+when embedded). Files dropped on the pane attach to its composer (the pane takes the drop, with
+its own overlay). `composer.sendAndNewThread` works from the pane as in T3 (its shortcut logic
+treats any non-draft thread alike): it sends there, then starts a new thread in the main view. `/side` and `/btw` are listed in every composer and
 disabled with the reason (draft: "Side chats start after the first message."). Hiding the right
 panel (toggle, its X) keeps its tabs (`Files::hidden`); "Close all" and closing a tab still delete
-unused side chats. Not ported: dropping files onto the pane (drops go to the main composer),
-and `sendAndNewThread` in the pane (a no-op there).
+unused side chats.

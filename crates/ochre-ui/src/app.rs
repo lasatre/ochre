@@ -71,7 +71,7 @@ pub(crate) enum Incoming {
     },
     AcpRemoved,
     /// `/usage-limits` read the limits it shows.
-    ComposerLimits,
+    ComposerLimits(crate::composer::Pane),
     /// The Diagnostics page's trace read answered (the `seq` of its request).
     TraceDiagnostics {
         seq: u64,
@@ -504,11 +504,6 @@ pub(crate) struct AppState {
     pub(crate) keybindings_page: Box<crate::keybindings_ui::Page>,
     pub(crate) row_layout_drag: Option<((usize, usize), (f32, f32))>,
     pub(crate) diagram_expanded: Option<String>,
-    pub(crate) composer_limits: Option<(
-        ochre_engine::usage::Provider,
-        i64,
-        ochre_engine::usage::limits::Limits,
-    )>,
     /// Each added agent's Native sessions row and custom model field.
     pub(crate) acp_sessions: std::collections::HashMap<String, crate::acp_ui::SessionsView>,
     pub(crate) acp_custom_model_edits: std::collections::HashMap<String, TextEdit>,
@@ -708,7 +703,6 @@ impl AppState {
             diagnostics: Default::default(),
             machine_load: Default::default(),
             pressure_notice: Default::default(),
-            composer_limits: None,
             diagram_code: Default::default(),
             system_dark: Default::default(),
             applied_families: None,
@@ -929,8 +923,8 @@ impl AppState {
                     self.acp_sessions_listed(agent_id, result, toast);
                     changed = true;
                 }
-                Incoming::ComposerLimits => {
-                    self.composer_limits_read();
+                Incoming::ComposerLimits(pane) => {
+                    self.as_pane(&pane, |state| state.composer_limits_read());
                     changed = true;
                 }
                 Incoming::TraceDiagnostics { seq, data } => {
@@ -3907,10 +3901,12 @@ impl AppState {
     /// T3's Ctrl+Alt+Enter: in a thread, send and start a new thread; in a draft, send and keep
     /// the draft open (composer.sendBackground).
     pub(crate) fn send_and_new_thread(&mut self, tx: &mut Tx) {
-        if !self.can_send() || self.subject.get_mut().is_some() {
+        if !self.can_send() {
             return;
         }
-        if self.selected.is_some() {
+        // T3's `composer.sendAndNewThread` sends from any thread's composer, an embedded one
+        // included, then starts a new thread in the main view.
+        if self.subject.get_mut().is_some() || self.selected.is_some() {
             self.send_composer_as(false);
             self.start_new_thread(tx);
         } else {

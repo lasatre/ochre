@@ -1980,7 +1980,7 @@ fn parse_price(s: &str) -> Result<Option<f64>, String> {
 /// `/usage-limits`'s panel (T3's `ComposerUsageLimits`): the provider's windows as they were
 /// when asked.
 pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
-    let (p, at, l) = state.composer_limits.as_ref()?;
+    let (p, at, l) = state.cs().limits.as_ref()?;
     let color = provider_color(*p, kit);
     let account = [Some(p.label().to_owned()), l.plan.clone()]
         .into_iter()
@@ -2055,7 +2055,7 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
     }
     Some(
         col()
-            .key("composer-usage-limits")
+            .key(state.ckey("composer-usage-limits"))
             .w_full()
             .padding(12.0)
             .gap(8.0)
@@ -2076,10 +2076,15 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
                     .child(text(account).font(kit.ty.small).color(kit.c.text_muted))
                     .child(el().grow(1.0))
                     .child(
-                        icon_button(&icons::CLOSE, "Dismiss usage limits", kit, |state| {
-                            state.composer_limits = None;
-                        })
-                        .key("composer-usage-limits-dismiss"),
+                        icon_button(
+                            &icons::CLOSE,
+                            "Dismiss usage limits",
+                            kit,
+                            crate::composer::act(&state.subject_pane(), |state| {
+                                state.cs_mut().limits = None;
+                            }),
+                        )
+                        .key(state.ckey("composer-usage-limits-dismiss")),
                     ),
             )
             .child(body),
@@ -2109,9 +2114,10 @@ impl AppState {
             && self.settings.usage_access.get(p.key()).map(String::as_str) == Some("allowed")
         {
             let ochre = self.ochre.clone();
+            let pane = self.subject_pane();
             self.spawn_message(async move {
                 ochre.refresh_usage_limits(true).await;
-                Incoming::ComposerLimits
+                Incoming::ComposerLimits(pane)
             });
             return;
         }
@@ -2121,7 +2127,7 @@ impl AppState {
     pub(crate) fn show_composer_limits(&mut self, found: Option<(Provider, Limits)>) {
         match found {
             Some((p, l)) => {
-                self.composer_limits = Some((p, chrono::Utc::now().timestamp_millis(), l));
+                self.cs_mut().limits = Some((p, chrono::Utc::now().timestamp_millis(), l));
             }
             None => self.toast(
                 "Usage limits are unavailable for this provider",

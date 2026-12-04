@@ -209,6 +209,8 @@ pub(crate) struct SideChats {
     pub(crate) slots: HashMap<ThreadId, Box<crate::composer::ComposerState>>,
     /// One start at a time (T3's `pendingRef`).
     starting: bool,
+    /// Files are being dragged over this side chat's pane.
+    drop_hover: Option<ThreadId>,
     delete_confirm: Option<ThreadId>,
     deleting: bool,
 }
@@ -915,12 +917,29 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
             ))
             .child(crate::view::composer(state, kit, &Some(id.clone()))),
     };
+    let (drop_id, hover_id) = (id.clone(), id.clone());
     col()
         .key(format!("side-pane-{id}"))
         .w_full()
         .h_full()
         .child(header)
         .child(body)
+        // Files dropped on the pane attach to its composer, not the main one's.
+        .on_drop_files(
+            move |state: &mut AppState, paths: &[std::path::PathBuf], _| {
+                state.side_chats.drop_hover = None;
+                state.as_pane(&Some(drop_id.clone()), |state| {
+                    state.attach_paths(paths.to_vec())
+                });
+            },
+        )
+        .on_drop_hover(move |state: &mut AppState, over: bool, _| {
+            state.side_chats.drop_hover = over.then(|| hover_id.clone());
+        })
+        .children(
+            (state.side_chats.drop_hover.as_ref() == Some(id))
+                .then(|| crate::view::drop_overlay(kit)),
+        )
 }
 
 /// "Delete side chat \"{title}\"?" (T3's confirm).

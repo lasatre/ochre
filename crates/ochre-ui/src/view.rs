@@ -532,40 +532,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             })
             .on_drop_hover(|state: &mut AppState, over: bool, _| state.drop_hover = over);
         if state.drop_hover {
-            // T3's drop overlay: a dashed accent frame and a "Drop files to attach" pill.
-            main = main.child(
-                el().absolute(8.0, 8.0)
-                    .w_full()
-                    .h_full()
-                    .padding(8.0)
-                    .child(
-                        col()
-                            .w_full()
-                            .h_full()
-                            .center()
-                            .radius(16.0)
-                            .border(2.0, kit.c.bg_accent.alpha(0.6))
-                            .border_dash(8.0, 6.0)
-                            .fill(kit.c.bg_accent.alpha(0.035))
-                            .child(
-                                row()
-                                    .px(16.0)
-                                    .py(10.0)
-                                    .gap(8.0)
-                                    .center_y()
-                                    .radius(999.0)
-                                    .fill(kit.c.bg_base.alpha(0.95))
-                                    .border(1.0, kit.c.bg_accent.alpha(0.25))
-                                    .child(glyph(&icons::PAPERCLIP, 16.0, kit.c.bg_accent))
-                                    .child(
-                                        text("Drop files to attach")
-                                            .font(kit.ty.ui_medium)
-                                            .color(kit.c.text_base),
-                                    ),
-                            ),
-                    )
-                    .a11y_hidden(),
-            );
+            main = main.child(drop_overlay(kit));
         }
     }
     // The terminal sits under the composer across the whole column, as T3's bottom panel.
@@ -577,6 +544,41 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         ));
     }
     main
+}
+
+/// T3's drop overlay: a dashed accent frame and a "Drop files to attach" pill.
+pub(crate) fn drop_overlay(kit: &Kit) -> El {
+    el().absolute(8.0, 8.0)
+        .w_full()
+        .h_full()
+        .padding(8.0)
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .center()
+                .radius(16.0)
+                .border(2.0, kit.c.bg_accent.alpha(0.6))
+                .border_dash(8.0, 6.0)
+                .fill(kit.c.bg_accent.alpha(0.035))
+                .child(
+                    row()
+                        .px(16.0)
+                        .py(10.0)
+                        .gap(8.0)
+                        .center_y()
+                        .radius(999.0)
+                        .fill(kit.c.bg_base.alpha(0.95))
+                        .border(1.0, kit.c.bg_accent.alpha(0.25))
+                        .child(glyph(&icons::PAPERCLIP, 16.0, kit.c.bg_accent))
+                        .child(
+                            text("Drop files to attach")
+                                .font(kit.ty.ui_medium)
+                                .color(kit.c.text_base),
+                        ),
+                ),
+        )
+        .a11y_hidden()
 }
 
 enum TimelineRow {
@@ -2327,7 +2329,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 ),
         );
     }
-    if !embedded && let Some(panel_el) = crate::usage_page::composer_limits(state, kit) {
+    if let Some(panel_el) = crate::usage_page::composer_limits(state, kit) {
         panel = panel.child(panel_el);
     }
     if let Some(thread) = state.view()
