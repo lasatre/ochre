@@ -1410,10 +1410,6 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
     } else {
         "Ctrl"
     };
-    let other = match current {
-        SideThreadOpenTarget::Panel => t!("main view"),
-        SideThreadOpenTarget::Main => t!("side panel"),
-    };
     let reset = (current != SideThreadOpenTarget::default()).then(|| {
         reset_button(
             kit,
@@ -1449,11 +1445,16 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
         vec![settings_row(
             kit,
             &t!("Open subagents and side chats in"),
-            Some(&t!(
-                "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the {other} instead.",
-                modifier = modifier,
-                other = other
-            )),
+            Some(&match current {
+                SideThreadOpenTarget::Panel => t!(
+                    "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the main view instead.",
+                    modifier = modifier
+                ),
+                SideThreadOpenTarget::Main => t!(
+                    "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the side panel instead.",
+                    modifier = modifier
+                ),
+            }),
             row().gap(8.0).center_y().children(reset).child(select),
         )],
     )
@@ -3045,7 +3046,11 @@ fn preview_circle(kit: &Kit, t: &theme::Theme, dark: bool, on: bool) -> El {
         );
     let id = t.id.clone();
     let half = if dark { "dark" } else { "light" };
-    let label = t!("Use {label} for {half} mode", label = t.label, half = half);
+    let label = if dark {
+        t!("Use {label} for dark mode", label = t.label)
+    } else {
+        t!("Use {label} for light mode", label = t.label)
+    };
     el().key(format!("theme-{}-{half}", t.id))
         .role("button")
         .label(label.clone())

@@ -2502,9 +2502,8 @@ impl AppState {
                 return fail(
                     self,
                     &t!(
-                        "{field} is required on {target}.",
-                        field = missing.text(),
-                        target = t!("this computer")
+                        "{field} is required on this computer.",
+                        field = missing.text()
                     ),
                 );
             };
@@ -2528,10 +2527,7 @@ impl AppState {
                 if cur == *start || steps > aliases.len() {
                     return fail(
                         self,
-                        &t!(
-                            "Model mappings cannot form a cycle on {target}.",
-                            target = t!("this computer")
-                        ),
+                        &t!("Model mappings cannot form a cycle on this computer."),
                     );
                 }
             }

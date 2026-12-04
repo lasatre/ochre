@@ -123,6 +123,33 @@ const GROUPS: [(Msg, &[Field]); 5] = [
     ),
 ];
 
+/// T3 writes one sentence per appearance, so each language words the whole sentence.
+fn already_has_palette(label: &str, mode: Mode) -> String {
+    match mode {
+        Mode::Light => t!(
+            "\u{201c}{label}\u{201d} already has a light palette. Pick another name.",
+            label = label
+        ),
+        Mode::Dark => t!(
+            "\u{201c}{label}\u{201d} already has a dark palette. Pick another name.",
+            label = label
+        ),
+    }
+}
+
+fn has_no_palette(label: &str, mode: Mode) -> String {
+    match mode {
+        Mode::Light => t!(
+            "\u{201c}{label}\u{201d} has no light palette. Create a theme with the same name to add one.",
+            label = label
+        ),
+        Mode::Dark => t!(
+            "\u{201c}{label}\u{201d} has no dark palette. Create a theme with the same name to add one.",
+            label = label
+        ),
+    }
+}
+
 fn index(mode: Mode) -> usize {
     match mode {
         Mode::Light => 0,
@@ -419,19 +446,11 @@ impl AppState {
                         label = target.label
                     )
                 } else {
-                    t!(
-                        "\u{201c}{label}\u{201d} already has a {appearance} palette. Pick another name.",
-                        label = target.label,
-                        appearance = target.appearance.as_str()
-                    )
+                    already_has_palette(&target.label, target.appearance)
                 };
                 Err(msg)
             } else if target.appearance == modes[0] {
-                Err(t!(
-                    "\u{201c}{label}\u{201d} already has a {modes} palette. Pick another name.",
-                    label = target.label,
-                    modes = modes[0].as_str()
-                ))
+                Err(already_has_palette(&target.label, modes[0]))
             } else {
                 let mut f = themes::to_file(&target);
                 f["variants"] = json!({ modes[0].as_str(): colors[index(modes[0])] });
@@ -931,14 +950,11 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 }
             }
         });
-    for (i, m) in ["light", "dark"].iter().enumerate() {
+    for (i, m) in [Mode::Light, Mode::Dark].into_iter().enumerate() {
         if !d.available[i] {
             modes = modes
                 .segment_state(i, rune_kit::State::Disabled)
-                .help(
-                    i,
-                    t!("\u{201c}{label}\u{201d} has no {m} palette. Create a theme with the same name to add one.", label = label, m = m),
-                );
+                .help(i, has_no_palette(&label, m));
         }
     }
 
@@ -1041,9 +1057,10 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     }
 
     let primary = match (&merge, creating) {
-        (Some(t), true) if t.modes().len() == 1 && t.appearance != d.mode => {
-            t!("Add {mode} palette", mode = d.mode.as_str())
-        }
+        (Some(t), true) if t.modes().len() == 1 && t.appearance != d.mode => match d.mode {
+            Mode::Light => t!("Add light palette"),
+            Mode::Dark => t!("Add dark palette"),
+        },
         (Some(t), false) => t!("Merge into \u{201c}{label}\u{201d}", label = t.label),
         (_, true) => t!("Create theme"),
         (_, false) => t!("Save changes"),
