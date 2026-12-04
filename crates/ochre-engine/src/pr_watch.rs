@@ -1276,6 +1276,7 @@ impl Ochre {
             text: wake.text,
             scheduled_task_id: None,
             notification: Some(wake.notification),
+            selection: None,
         })
         .await
     }

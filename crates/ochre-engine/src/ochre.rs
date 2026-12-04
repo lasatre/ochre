@@ -988,7 +988,10 @@ impl Ochre {
                         session_id,
                     }
                 }
-                SessionOutput::ResetSession => Command::ResetProviderSession { thread_id },
+                SessionOutput::ResetSession => Command::ResetProviderSession {
+                    thread_id,
+                    clear: false,
+                },
                 SessionOutput::TurnStarted(turn_id) => {
                     if let Some(span) = self.turn_spans().get(&turn_id) {
                         tracing::info!(parent: span, "turn started");
@@ -1660,6 +1663,7 @@ impl Ochre {
             text: text.into(),
             scheduled_task_id,
             notification: None,
+            selection: None,
         })
         .await?;
         self.title_side_chat_from(thread_id, text).await;
@@ -2383,6 +2387,7 @@ impl Ochre {
     pub async fn send_fresh(&self, thread_id: &ThreadId, text: &str) -> Result<TurnId, OchreError> {
         self.dispatch(Command::ResetProviderSession {
             thread_id: thread_id.clone(),
+            clear: true,
         })
         .await?;
         let marker = ItemId::new();

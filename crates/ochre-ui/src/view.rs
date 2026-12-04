@@ -834,7 +834,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             .any(|i| matches!(i.kind, ItemKind::Compaction { .. }));
         for item in items
             .iter()
-            .filter(|i| matches!(i.kind, ItemKind::NewSession))
+            .filter(|i| matches!(i.kind, ItemKind::NewSession | ItemKind::Handoff { .. }))
         {
             rows.push(TimelineRow::Item(item.clone()));
         }
@@ -875,6 +875,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                             | ItemKind::ProposedPlan { .. }
                             | ItemKind::Compaction { .. }
                             | ItemKind::NewSession
+                            | ItemKind::Handoff { .. }
                             | ItemKind::SecretRequest { .. }
                     ) || is_subagent(&item)
                         || position == answer
@@ -1183,6 +1184,25 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             item.id.to_string(),
             &icons::ERASER,
             "New session".into(),
+            kit,
+        ),
+        ItemKind::Handoff { handoff } => crate::commands::divider(
+            item.id.to_string(),
+            if handoff.is_recovery() {
+                &icons::HISTORY
+            } else {
+                &icons::ARROW_RIGHT_LONG
+            },
+            if handoff.is_recovery() {
+                handoff.title.clone()
+            } else {
+                format!(
+                    "{}: {} to {}",
+                    handoff.title,
+                    handoff.from.provider.label(),
+                    handoff.to.provider.label()
+                )
+            },
             kit,
         ),
         ItemKind::ProposedPlan { markdown } => crate::plan_card::card(

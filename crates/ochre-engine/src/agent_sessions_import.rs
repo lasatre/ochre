@@ -815,6 +815,8 @@ fn history_of(
                     idle_compaction: None,
                     scheduled_task_id: None,
                     notification: None,
+                    provider: None,
+                    provider_instance: None,
                 });
                 turns.len() - 1
             }
@@ -849,6 +851,9 @@ fn history_of(
         provider_session_id: Some(session.session_id.clone()),
         provider_resume_at: None,
         provider_fork: false,
+        parked_sessions: Vec::new(),
+        context_boundary: None,
+        recover_context: false,
         forked_from: None,
         worktree,
         context: None,

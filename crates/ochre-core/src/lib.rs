@@ -3,14 +3,17 @@
 
 mod decide;
 mod event;
+pub mod handoff;
 mod model;
 pub mod side_chat;
 mod state;
 
 pub use decide::{CONTINUE_PROMPT, decide, recovery, same_path};
-pub use event::{Command, CommandError, Decision, Effect, Event};
+pub use event::{Command, CommandError, Decision, Effect, Event, HandoffDeliveryRecord};
 pub use model::*;
 pub use state::State;
 
+#[cfg(test)]
+mod handoff_tests;
 #[cfg(test)]
 mod tests;

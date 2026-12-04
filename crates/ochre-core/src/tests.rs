@@ -51,6 +51,7 @@ fn send(s: &mut State, t: &ThreadId) -> (TurnId, Decision) {
             text: "hi".into(),
             scheduled_task_id: None,
             notification: None,
+            selection: None,
         },
     );
     (turn, d)
@@ -451,6 +452,9 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             provider_session_id: Some("s".into()),
             provider_resume_at: None,
             provider_fork: false,
+            parked_sessions: Vec::new(),
+            context_boundary: None,
+            recover_context: false,
             forked_from: None,
             worktree: None,
             context: None,
@@ -481,6 +485,8 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             idle_compaction: None,
             scheduled_task_id: None,
             notification: None,
+            provider: None,
+            provider_instance: None,
         }],
         items: vec![Item {
             id: ItemId::new(),
@@ -1065,6 +1071,7 @@ fn say(s: &mut State, t: &ThreadId, text: &str) -> TurnId {
             text: text.into(),
             scheduled_task_id: None,
             notification: None,
+            selection: None,
         },
     );
     turn
@@ -1336,6 +1343,7 @@ fn an_empty_parent_still_gets_the_framing_note_and_a_reset_retires_the_context()
         &mut s,
         Command::ResetProviderSession {
             thread_id: side.clone(),
+            clear: true,
         },
     );
     assert_eq!(

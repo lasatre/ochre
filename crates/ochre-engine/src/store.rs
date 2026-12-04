@@ -243,6 +243,7 @@ mod tests {
                 text: "hi".into(),
                 scheduled_task_id: None,
                 notification: None,
+                selection: None,
             },
             Command::SetProjectScripts {
                 project_id: p.clone(),

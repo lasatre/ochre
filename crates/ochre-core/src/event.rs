@@ -6,9 +6,33 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Command {
-    /// Forgets the provider session, so the next message starts a fresh one (T3's `/clear`).
+    /// Forgets the provider session, so the next message starts a fresh one. With `clear`
+    /// (T3's `/clear`) the earlier turns also stay out of what any provider is shown; without
+    /// it (the provider lost its session) the next prompt carries the thread as "Recovered
+    /// context".
     ResetProviderSession {
         thread_id: ThreadId,
+        #[serde(default = "clear_default")]
+        clear: bool,
+    },
+    /// T3's `provider.switch`: the thread runs on another provider from its next message on,
+    /// which carries the conversation so far. Refused while a turn runs. The same provider with
+    /// another model is a settings change.
+    SwitchProvider {
+        thread_id: ThreadId,
+        selection: ProviderSelection,
+    },
+    /// A turn's prompt did not fit the provider's context window: its session is dropped and
+    /// the turn starts a fresh one with the thread as a bounded "Recovered context" handoff.
+    RecoverContext {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+    },
+    /// The provider started a turn whose prompt carried these handoffs: each is delivered to
+    /// the session, and not sent again.
+    RecordHandoffDelivery {
+        turn_id: TurnId,
+        delivered: Vec<HandoffDeliveryRecord>,
     },
     RecordContextUsage {
         thread_id: ThreadId,
@@ -178,6 +202,10 @@ pub enum Command {
         /// A pull request watch's wake.
         #[serde(default)]
         notification: Option<crate::model::Notification>,
+        /// The provider and model to send it to; another provider than the thread's switches
+        /// it first (T3 switches when a message's model selection names another instance).
+        #[serde(default)]
+        selection: Option<ProviderSelection>,
     },
     Interrupt {
         thread_id: ThreadId,
@@ -266,6 +294,18 @@ pub enum Command {
     DeleteThreadIfUnused {
         thread_id: ThreadId,
     },
+}
+
+fn clear_default() -> bool {
+    true
+}
+
+/// What a handoff handed a provider session, as `RecordHandoffDelivery` records it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoffDeliveryRecord {
+    pub item_id: ItemId,
+    pub item_ids: Vec<String>,
+    pub omitted_item_ids: Vec<String>,
 }
 
 /// A persisted fact.

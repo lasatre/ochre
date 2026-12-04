@@ -652,6 +652,7 @@ impl Ochre {
             if mode == ThreadMode::FreshSession && !busy {
                 self.dispatch(Command::ResetProviderSession {
                     thread_id: thread.clone(),
+                    clear: true,
                 })
                 .await?;
                 let turn = self.send_as(thread, prompt, marker).await?;

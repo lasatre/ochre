@@ -4379,6 +4379,8 @@ mod tests {
             idle_compaction: None,
             scheduled_task_id: None,
             notification: None,
+            provider: None,
+            provider_instance: None,
         };
         assert_eq!(
             turn_signature(&turn).as_deref(),

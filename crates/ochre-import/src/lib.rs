@@ -329,6 +329,9 @@ impl Import<'_> {
                 provider_session_id,
                 provider_resume_at: None,
                 provider_fork: false,
+                parked_sessions: Vec::new(),
+                context_boundary: None,
+                recover_context: false,
                 forked_from: None,
                 worktree: None,
                 context: None,
@@ -515,6 +518,8 @@ impl Import<'_> {
                 idle_compaction: None,
                 scheduled_task_id: None,
                 notification: None,
+                provider: None,
+                provider_instance: None,
             });
             self.stats().turns_imported += 1;
         }
@@ -656,6 +661,7 @@ fn item_kind_name(kind: &ItemKind) -> &'static str {
         ItemKind::ProposedPlan { .. } => "proposed-plan",
         ItemKind::Compaction { .. } => "compaction",
         ItemKind::NewSession => "new-session",
+        ItemKind::Handoff { .. } => "handoff",
         ItemKind::SecretRequest { .. } => "secret-request",
     }
 }

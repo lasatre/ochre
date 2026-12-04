@@ -305,6 +305,19 @@ pub struct Thread {
     /// The next session resumes `provider_session_id` as a new provider conversation (a fork).
     #[serde(default)]
     pub provider_fork: bool,
+    /// The native conversations of providers the thread ran on and left, kept for a switch back
+    /// (T3 keeps one provider thread per instance). The running provider's own session is
+    /// `provider_session_id` and its siblings above; a switch swaps them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked_sessions: Vec<ProviderSession>,
+    /// A `/clear` left turns up to this one out of what providers are shown (T3's context
+    /// boundary): a handoff covers only later turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_boundary: Option<TurnId>,
+    /// The native session was dropped without a `/clear`: the next prompt that finds the
+    /// thread's history missing from the provider carries it as "Recovered context".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recover_context: bool,
     /// The thread this one was forked from.
     #[serde(default)]
     pub forked_from: Option<ThreadId>,
@@ -341,6 +354,34 @@ pub struct Thread {
     pub archived: bool,
     pub created_at: Millis,
     pub updated_at: Millis,
+}
+
+/// A provider's native conversation, set aside while the thread runs on another provider.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProviderSession {
+    pub provider: ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+    /// How full that conversation's context was when it was set aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
+}
+
+/// A provider and model a message or a switch asks for (T3's `ModelSelection`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSelection {
+    pub provider: ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub model_options: std::collections::BTreeMap<String, String>,
 }
 
 impl Thread {
@@ -681,6 +722,11 @@ pub struct Turn {
     /// A pull request watch's wake sent this turn's message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification: Option<Notification>,
+    /// The provider that ran the turn, set when it was handed over (T3's run `providerInstanceId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_instance: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -723,6 +769,11 @@ pub enum ItemKind {
     },
     /// The thread started a fresh provider session here (T3's "New session" divider).
     NewSession,
+    /// The history a new provider session was handed ahead of this turn's message (T3's
+    /// `handoff` turn item); its id is the handoff's id.
+    Handoff {
+        handoff: Box<crate::handoff::ContextHandoff>,
+    },
     /// An agent asks the user for a secret in a private card (T3's `secret_request` item). The
     /// value never enters the thread; only the card's status does.
     SecretRequest {
