@@ -177,7 +177,7 @@ Consequences: A wire contract exists again, but it is the core's own `Command`/`
 it does not drift from the engine. UI code goes through the facade so it can run over the network
 (roadmap Phase 7).
 
-## ADR-021: CDP through WebView2's COM API; unsafe confined to ochre-webview
+## ADR-021: CDP through WebView2's COM API; unsafe confined to two crates
 Status: accepted (2026-12-04); amends the workspace-wide `unsafe_code = "forbid"`
 Context: The preview browser's agent tools (Phase 6) drive pages with the Chrome DevTools Protocol.
 The first transport was `--remote-debugging-port=0` plus a WebSocket: it leaves a local port open
@@ -192,6 +192,10 @@ unsafe to call, so `unsafe` is allowed in `ochre-webview` only: it has its own `
 workspace's minus the unsafe forbid), denies `unsafe_op_in_unsafe_fn` and
 `clippy::undocumented_unsafe_blocks`, and every block carries a `// SAFETY:` comment. Every other
 crate keeps `unsafe_code = "forbid"`; the rest of Ochre sees the safe `View` trait.
+Amendment (2026-12-04): `unsafe` is allowed in exactly two crates, `ochre-webview` (WebView2
+COM and the DevTools Protocol) and `ochre-video` (the Media Foundation H.264 encoder behind browser
+recordings). Each keeps it behind a safe API, with the same `[lints]` and a `// SAFETY:` comment on every
+block. Every other crate forbids it.
 Consequences: A protocol call that the browser rejects loses its error text (WebView2 reports only
 an HRESULT). Protocol sessions of a page are the browser's own, so emulation lasts as long as the
 view. Tests use the fake view's scripted protocol.
