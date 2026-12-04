@@ -91,6 +91,9 @@ pub struct Settings {
     /// T3's `language`: a locale code (`en`, `de`, `pt-BR`, ...) or `system` to follow the
     /// operating system's languages.
     pub language: String,
+    /// T3's `timestampFormat`: `locale` (the clock of the formatting locale), `12-hour` or
+    /// `24-hour`.
+    pub timestamp_format: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -702,6 +705,7 @@ impl Default for Settings {
             usage_page: UsagePagePrefs::default(),
             onboarding_completed_at: None,
             language: "en".to_owned(),
+            timestamp_format: "locale".to_owned(),
         }
     }
 }

@@ -17,6 +17,7 @@
 //! in the active language where it renders. The scanner behind `ochre-i18n generate` finds
 //! `t!` and `msg!` calls, so the first argument must be a string literal.
 
+pub mod format;
 pub mod generate;
 pub mod icu;
 pub mod key;

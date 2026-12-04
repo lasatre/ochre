@@ -6,7 +6,6 @@
 use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::BTreeMap;
 
-use chrono::{Local, TimeZone};
 use ochre_engine::usage::limits::{LimitWindow, Limits};
 use ochre_engine::usage::{ModelRow, Provider, Summary, View, Window};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
@@ -79,34 +78,21 @@ pub(crate) struct PriceEditor {
 
 // ---- Formatting (T3's usageFormat.ts) ----
 
+/// A count with the user's grouping (T3's `formatCount`).
 fn group(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    ochre_i18n::format::Formats::current().integer(n as i64)
 }
 
-/// `$1,234.57`.
+/// `$1,234.57` in the user's locale.
 pub(crate) fn usd(v: f64) -> String {
-    let cents = (v.abs() * 100.0).round() as u64;
-    format!(
-        "{}${}.{:02}",
-        if v < 0.0 && cents > 0 { "-" } else { "" },
-        group(cents / 100),
-        cents % 100
-    )
+    ochre_i18n::format::Formats::current().usd(v)
 }
 
 /// `950`, `1.50K`, `12.3K`, `123K`, `1.23M` (T3's `formatTokens`).
 pub(crate) fn tokens(v: f64) -> String {
     let r = v.round();
     if r.abs() < 1000.0 {
-        return group(r.abs() as u64);
+        return (r.abs() as u64).to_string();
     }
     let units = ["K", "M", "B", "T"];
     let mut scaled = r / 1000.0;
@@ -149,39 +135,33 @@ pub(crate) fn percent(share: f64) -> String {
     }
 }
 
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/// `Mar 4`.
+/// `Mar 4` in the user's locale, from a `YYYY-MM-DD` day (T3's `formatDayShort`).
 fn day_short(day: &str) -> String {
-    let mut parts = day.split('-').skip(1);
-    let m: usize = parts.next().and_then(|m| m.parse().ok()).unwrap_or(1);
-    let d: u32 = parts.next().and_then(|d| d.parse().ok()).unwrap_or(1);
-    format!("{} {d}", MONTHS[(m.max(1) - 1).min(11)])
+    let mut parts = day.split('-');
+    let mut next = |fallback: i32| {
+        parts
+            .next()
+            .and_then(|part| part.parse().ok())
+            .unwrap_or(fallback)
+    };
+    let (year, month, day) = (next(2000), next(1), next(1));
+    ochre_i18n::format::Formats::current().month_day(
+        ochre_i18n::format::Civil::new(year, month as u8, day as u8, 0, 0),
+        ochre_i18n::format::NameLength::Short,
+    )
 }
 
-/// `3 PM`.
+/// `3 PM`, or `15:00` on a 24-hour clock (T3's `formatHourShort`).
 fn hour_short(ts: i64) -> String {
-    Local
-        .timestamp_millis_opt(ts)
-        .earliest()
-        .map(|t| t.format("%-I %p").to_string())
+    crate::clock::civil_at(ts)
+        .map(|at| ochre_i18n::format::Formats::current().hour(at))
         .unwrap_or_default()
 }
 
-/// `Mar 4, 3 PM`.
+/// `Mar 4, 3 PM` (T3's `formatDateTimeShort`).
 fn date_time_short(ts: i64) -> String {
-    Local
-        .timestamp_millis_opt(ts)
-        .earliest()
-        .map(|t| {
-            format!(
-                "{}, {}",
-                day_short(&t.format("%Y-%m-%d").to_string()),
-                hour_short(ts)
-            )
-        })
+    crate::clock::civil_at(ts)
+        .map(|at| ochre_i18n::format::Formats::current().day_hour(at))
         .unwrap_or_default()
 }
 

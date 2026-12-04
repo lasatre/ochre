@@ -1301,7 +1301,51 @@ fn reset_button(kit: &Kit, label: &str, on_press: impl Fn(&mut AppState) + 'stat
         .child(rune::icon(&icons::UNDO, 12.0).color(kit.c.icon_muted))
 }
 
-/// T3's Display section: the UI language. Dates and times keep following the system.
+/// T3's `Time format` row: the clock timestamps use.
+fn time_format_row(state: &AppState, kit: &Kit) -> El {
+    use ochre_i18n::format::TimeFormat;
+    let current = TimeFormat::parse(&state.settings.timestamp_format);
+    let reset = (current != TimeFormat::Locale).then(|| {
+        reset_button(
+            kit,
+            &t!("Reset time format to default"),
+            |state: &mut AppState| {
+                state.settings.timestamp_format = TimeFormat::Locale.as_str().to_owned();
+                state.save_settings();
+            },
+        )
+    });
+    let options = vec![
+        (TimeFormat::Locale.as_str().to_owned(), t!("System default")),
+        (TimeFormat::Hour12.as_str().to_owned(), t!("12-hour")),
+        (TimeFormat::Hour24.as_str().to_owned(), t!("24-hour")),
+    ];
+    settings_row(
+        kit,
+        &t!("Time format"),
+        Some(&jsx!(
+            "System default follows your browser or OS clock preference."
+        )),
+        row()
+            .gap(8.0)
+            .center_y()
+            .children(reset)
+            .child(owned_select(
+                kit,
+                "settings-time-format",
+                &t!("Timestamp format"),
+                options,
+                current.as_str().to_owned(),
+                |state, id| {
+                    state.settings.timestamp_format = id.to_owned();
+                    state.save_settings();
+                },
+            )),
+    )
+}
+
+/// T3's Display section: the UI language and the 12/24-hour clock. Dates, times and numbers
+/// follow the system's regional locale.
 fn display_section(state: &AppState, kit: &Kit) -> El {
     use ochre_i18n::{SUPPORTED_LOCALES, SYSTEM_LANGUAGE, native_language_name};
     let current = if SUPPORTED_LOCALES.contains(&state.settings.language.as_str()) {
@@ -1326,30 +1370,34 @@ fn display_section(state: &AppState, kit: &Kit) -> El {
             },
         )
     });
+    let clock = time_format_row(state, kit);
     section(
         kit,
         &t!("Display"),
         "",
-        vec![settings_row(
-            kit,
-            &t!("Language"),
-            Some(&jsx!("System default follows your browser or OS language.")),
-            row()
-                .gap(8.0)
-                .center_y()
-                .children(reset)
-                .child(owned_select(
-                    kit,
-                    "settings-language",
-                    &t!("Language"),
-                    items,
-                    current,
-                    |state, id| {
-                        state.settings.language = id.to_owned();
-                        state.save_settings();
-                    },
-                )),
-        )],
+        vec![
+            settings_row(
+                kit,
+                &t!("Language"),
+                Some(&jsx!("System default follows your browser or OS language.")),
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .children(reset)
+                    .child(owned_select(
+                        kit,
+                        "settings-language",
+                        &t!("Language"),
+                        items,
+                        current,
+                        |state, id| {
+                            state.settings.language = id.to_owned();
+                            state.save_settings();
+                        },
+                    )),
+            ),
+            clock,
+        ],
     )
 }
 

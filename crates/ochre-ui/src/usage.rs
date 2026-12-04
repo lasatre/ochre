@@ -2,7 +2,7 @@
 //! (`chat/ThreadDetailsUsage.tsx`) and the "Usage limit reached" banner
 //! (`chat/UsageLimitRecoveryBanner.tsx`).
 
-use chrono::{Local, TimeZone};
+use chrono::{Datelike, Local, TimeZone};
 use ochre_core::{ContextUsage, Millis, Thread};
 use ochre_engine::ThreadSummary;
 use ochre_i18n::t;
@@ -38,12 +38,17 @@ pub(crate) fn when(at: Millis, now: Millis) -> String {
     ) else {
         return String::new();
     };
-    let time = at.format("%-I:%M %p").to_string();
+    let formats = ochre_i18n::format::Formats::current();
+    let time = formats.time(crate::clock::civil(&at));
     let days = (at.date_naive() - now.date_naive()).num_days();
     match days {
         0 => time,
         1 => t!("tomorrow at {time}", time = time),
-        _ => format!("{} {time}", at.format("%-m/%-d/%Y")),
+        -1 => t!("yesterday at {time}", time = time),
+        _ => format!(
+            "{} {time}",
+            formats.numeric_date(crate::clock::civil(&at), at.year() != now.year())
+        ),
     }
 }
 
@@ -141,7 +146,11 @@ fn context_row(context: &ContextUsage, kit: &Kit) -> El {
         (Some(p), Some(w)) => format!(
             "{}\n{}\n{}",
             t!("Context: {used}% used", used = format!("{p:.0}")),
-            t!("{used} of {max} tokens", used = context.used, max = w),
+            t!(
+                "{used} of {max} tokens",
+                used = ochre_i18n::format::Formats::current().integer(context.used as i64),
+                max = ochre_i18n::format::Formats::current().integer(w as i64)
+            ),
             t!("Context compacts automatically when needed.")
         ),
         _ => t!(

@@ -241,7 +241,7 @@ pub(crate) fn format_sampling_status(interval_ms: u64) -> String {
         return t!("Sampling every {ms} ms", ms = interval_ms);
     }
     let seconds = interval_ms as f64 / 1_000.0;
-    let shown = trimmed(seconds, 1);
+    let shown = ochre_i18n::format::Formats::current().decimal(seconds, 1);
     t!(
         "{count, plural, one {Sampling every {seconds} second} other {Sampling every {seconds} seconds}}",
         count = seconds,

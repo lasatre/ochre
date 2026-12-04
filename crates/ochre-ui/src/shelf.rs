@@ -32,7 +32,7 @@ fn at_time(day: chrono::NaiveDate, hour: u32) -> Option<DateTime<Local>> {
 }
 
 fn short_time(at: &DateTime<Local>) -> String {
-    at.format("%-I:%M %p").to_string()
+    ochre_i18n::format::Formats::current().time(crate::clock::civil(at))
 }
 
 /// T3's default presets: in 1 and 3 hours, this evening, tomorrow and next week, soonest first.
@@ -49,7 +49,14 @@ pub(crate) fn presets(now: Millis) -> Vec<Preset> {
         let detail = if at.date_naive() == today || names_day {
             short_time(&at)
         } else {
-            format!("{} {}", at.format("%a"), short_time(&at))
+            format!(
+                "{} {}",
+                ochre_i18n::format::Formats::current().weekday(
+                    crate::clock::weekday(&at),
+                    ochre_i18n::format::NameLength::Short
+                ),
+                short_time(&at)
+            )
         };
         out.push(Preset {
             label,

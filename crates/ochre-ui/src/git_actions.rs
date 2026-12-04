@@ -348,17 +348,9 @@ pub(crate) fn elapsed(started: f64, now: f64) -> String {
     }
 }
 
-/// T3's `formatDiffCount`: grouped thousands.
+/// T3's `formatDiffCount`: grouped as the user's locale groups.
 pub(crate) fn count(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    ochre_i18n::format::Formats::current().integer(n as i64)
 }
 
 /// T3's `classifyChangedFile` (`packages/shared/src/changedFileKind.ts`): the breakdown row a

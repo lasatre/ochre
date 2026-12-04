@@ -19,15 +19,10 @@ use crate::app::AppState;
 use crate::icons;
 use crate::view::glyph;
 
-const DAYS: [Msg; 7] = [
-    msg!("Sun", context = "three-letter Sunday"),
-    msg!("Mon", context = "three-letter Monday"),
-    msg!("Tue", context = "three-letter Tuesday"),
-    msg!("Wed", context = "three-letter Wednesday"),
-    msg!("Thu", context = "three-letter Thursday"),
-    msg!("Fri", context = "three-letter Friday"),
-    msg!("Sat", context = "three-letter Saturday"),
-];
+/// T3's `weekdayShortLabel`: the locale's short weekday name, 0 being Sunday.
+fn day_name(day: usize) -> String {
+    ochre_i18n::format::Formats::current().weekday(day as u8, ochre_i18n::format::NameLength::Short)
+}
 // Shown Monday first, as T3's toggles.
 const SHOWN_DAYS: [usize; 7] = [1, 2, 3, 4, 5, 6, 0];
 const FILTER_OPS: [Msg; 5] = [
@@ -67,12 +62,14 @@ fn zone() -> String {
 }
 
 fn clock(time_of_day: &str) -> String {
-    ochre_engine::scheduled_tasks::parse_time_of_day(time_of_day)
-        .and_then(|(h, m)| chrono::NaiveTime::from_hms_opt(h, m, 0))
-        .map_or_else(
-            || time_of_day.to_owned(),
-            |t| t.format("%-I:%M %p").to_string(),
-        )
+    ochre_engine::scheduled_tasks::parse_time_of_day(time_of_day).map_or_else(
+        || time_of_day.to_owned(),
+        |(h, m)| {
+            // The zone-free wall time, as T3's `formatTimeOfDay`.
+            ochre_i18n::format::Formats::current()
+                .time(ochre_i18n::format::Civil::new(2000, 1, 1, h as u8, m as u8))
+        },
+    )
 }
 
 /// T3's schedule labels.
@@ -87,7 +84,8 @@ pub(crate) fn schedule_label(schedule: &Schedule) -> String {
                 |t| {
                     t!(
                         "Once, {time}",
-                        time = t.format("%b %-d, %-I:%M %p").to_string()
+                        time = ochre_i18n::format::Formats::current()
+                            .date_time(crate::clock::civil(&t))
                     )
                 },
             ),
@@ -108,7 +106,7 @@ pub(crate) fn schedule_label(schedule: &Schedule) -> String {
                 let names: Vec<String> = SHOWN_DAYS
                     .iter()
                     .filter(|d| days.contains(&(**d as u8)))
-                    .map(|d| DAYS[*d].text())
+                    .map(|d| day_name(*d))
                     .collect();
                 t!("{days} at {time}", days = names.join(", "), time = at)
             }
@@ -936,7 +934,7 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 );
             for d in SHOWN_DAYS {
                 let on = e.days[d];
-                let day = Button::new(DAYS[d].text()).control_size(ControlSize::Small);
+                let day = Button::new(day_name(d)).control_size(ControlSize::Small);
                 let day = if on {
                     day
                 } else {

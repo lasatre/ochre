@@ -111,17 +111,9 @@ pub(crate) fn shorten_trace_id(trace_id: &str) -> String {
     format!("{head}...{tail}")
 }
 
-/// `Intl.NumberFormat`'s grouping for whole numbers.
+/// `Intl.NumberFormat`'s grouping for whole numbers, in the user's locale.
 fn format_count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    ochre_i18n::format::Formats::current().integer(value as i64)
 }
 
 /// T3's `DiagnosticsLastChecked` text.

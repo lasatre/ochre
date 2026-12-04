@@ -682,13 +682,10 @@ pub(crate) fn relative_ms(at: Millis, now: Millis) -> String {
     t!("{count}d ago", count = hours / 24)
 }
 
-/// T3's `formatShortTimestamp`: the time of day, "1:08 AM".
+/// T3's `formatShortTimestamp`: the time of day on the user's clock, "1:08 AM".
 pub(crate) fn short_timestamp(at: Millis) -> String {
-    use chrono::TimeZone;
-    chrono::Local
-        .timestamp_millis_opt(at)
-        .single()
-        .map(|at| at.format("%-I:%M %p").to_string())
+    crate::clock::civil_at(at)
+        .map(|at| ochre_i18n::format::Formats::current().time(at))
         .unwrap_or_default()
 }
 

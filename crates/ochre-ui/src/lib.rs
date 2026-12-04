@@ -8,6 +8,7 @@ mod appearance_ui;
 mod attachments;
 mod auth_ui;
 mod branches;
+mod clock;
 mod commands;
 mod composer;
 mod composer_memory;
