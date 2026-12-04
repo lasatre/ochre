@@ -21,6 +21,9 @@ use crate::recording::{self, Artifact, Env, Recordings};
 /// T3's per-agent and overall tab limits.
 pub const AGENT_TAB_LIMIT: usize = 8;
 pub const TAB_LIMIT: usize = 32;
+/// An agent's hidden tab idle this long gives its slot to a new tab when the browser is full
+/// (T3's `AGENT_TAB_IDLE_MS`).
+const AGENT_TAB_IDLE: Duration = Duration::from_secs(30 * 60);
 /// The deadline for ending a recording and handing the file over (T3's own).
 pub const PREVIEW_RECORDING_STOP_TIMEOUT_MS: u64 = 120_000;
 
@@ -269,6 +272,45 @@ impl PreviewAutomation {
         }
     }
 
+    /// T3's `markUsed`: the agent's own tabs, and the one named, were just used.
+    fn mark_used(&self, thread: &ThreadId, tab_id: Option<&str>) {
+        let now = Instant::now();
+        for tab in lock(&self.tabs).values() {
+            if &tab.thread == thread
+                && (tab.control.agent_id.as_ref() == Some(thread) || tab_id == Some(&tab.tab_id))
+            {
+                *lock(&tab.used_at) = now;
+            }
+        }
+    }
+
+    /// T3's `freeIdleAgentSlot`: a full browser closes the agent-owned hidden tab idle longest
+    /// past the idle limit, when this agent has room for another tab.
+    async fn free_idle_slot(
+        &self,
+        host: &Arc<dyn PreviewHost>,
+        me: &ThreadId,
+        reg: &PreviewRegistry,
+    ) {
+        while lock(&self.tabs).len() >= TAB_LIMIT && self.owned_by(me).len() < AGENT_TAB_LIMIT {
+            let longest_idle = {
+                let tabs: Vec<_> = lock(&self.tabs).values().cloned().collect();
+                tabs.into_iter()
+                    .filter(|t| {
+                        t.control.agent_id.is_some()
+                            && !host.is_shown(&t.tab_id)
+                            && lock(&t.used_at).elapsed() > AGENT_TAB_IDLE
+                    })
+                    .max_by_key(|t| lock(&t.used_at).elapsed())
+            };
+            let Some(tab) = longest_idle else { return };
+            self.recordings.discard(&tab.tab_id).await;
+            reg.touch();
+            host.close_tab(&tab.thread, &tab.tab_id).await;
+            self.forget(&tab.thread, &tab.tab_id);
+        }
+    }
+
     fn forget(&self, thread: &ThreadId, tab_id: &str) {
         if let Some(tab) = lock(&self.tabs).remove(&(thread.clone(), tab_id.to_owned())) {
             tab.control.close();
@@ -392,6 +434,7 @@ impl PreviewAutomation {
         let update = req.update_current;
         let thread = req.thread.clone();
         let explicit = req.tab_id.clone();
+        self.mark_used(&thread, explicit.as_deref());
         let work = self.dispatch(reg, &host, req, timeout_ms);
         let result =
             match tokio::time::timeout(Duration::from_millis(timeout_ms + 1000), work).await {
@@ -969,6 +1012,7 @@ impl PreviewAutomation {
                 tab
             }
             None => {
+                self.free_idle_slot(host, &me, reg).await;
                 let mine = self.owned_by(&me).len();
                 let total = lock(&self.tabs).len();
                 if mine >= AGENT_TAB_LIMIT || total >= TAB_LIMIT {
@@ -1838,6 +1882,49 @@ mod tests {
         let started = Instant::now();
         rig.open().await;
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_full_browser_closes_the_longest_idle_hidden_agent_tab() {
+        let rig = rig();
+        let others: Vec<ThreadId> = (0..4)
+            .map(|i| ThreadId::from(format!("thr_{i}").as_str()))
+            .collect();
+        let mut first = String::new();
+        for thread in &others {
+            for _ in 0..AGENT_TAB_LIMIT {
+                let status = rig
+                    .run(
+                        thread,
+                        Op::Open,
+                        json!({"url": "https://app.test/", "reuseExistingTab": false, "open": false}),
+                        None,
+                    )
+                    .await
+                    .expect("open");
+                if first.is_empty() {
+                    first = status["tabId"].as_str().expect("id").to_owned();
+                }
+            }
+        }
+        let thread = others[0].clone();
+        let busy = rig
+            .run(&rig.me, Op::Open, json!({"reuseExistingTab": false}), None)
+            .await
+            .expect_err("full");
+        assert!(busy.message.starts_with("Too many browser tabs are open."));
+        // One tab idles past 30 minutes; a hidden tab of another agent gives its slot up.
+        let old = Instant::now() - AGENT_TAB_IDLE - Duration::from_secs(1);
+        *lock(
+            &rig.auto
+                .tab_of(&rig.reg, &thread, &first)
+                .expect("tab")
+                .used_at,
+        ) = old;
+        rig.run(&rig.me, Op::Open, json!({"reuseExistingTab": false}), None)
+            .await
+            .expect("room now");
+        assert!(rig.host.log().contains(&format!("close {first}")));
     }
 
     fn focus_calls(rig: &Rig) -> Vec<bool> {

@@ -58,6 +58,8 @@ pub struct TabAuto {
     pub link: Mutex<Option<Arc<dyn PageLink>>>,
     pub dialog_notify: Notify,
     pub load_notify: Notify,
+    /// When an agent last used the tab, for reclaiming idle ones (T3's `usedAt`).
+    pub used_at: Mutex<std::time::Instant>,
 }
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -107,6 +109,7 @@ impl TabAuto {
             link: Mutex::new(None),
             dialog_notify: Notify::new(),
             load_notify: Notify::new(),
+            used_at: Mutex::new(std::time::Instant::now()),
         });
         tab.data().ref_generation = next_ref_generation();
         tab
