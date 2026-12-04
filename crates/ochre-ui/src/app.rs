@@ -2725,9 +2725,11 @@ impl AppState {
     /// surface launcher.
     pub(crate) fn toggle_right_panel(&mut self) {
         if self.right_panel_open() || self.surfaces_open {
-            self.close_right_panel();
-        } else {
+            self.hide_right_panel();
+        } else if self.files.tabs.is_empty() {
             self.surfaces_open = true;
+        } else {
+            self.files.hidden = false;
         }
     }
 

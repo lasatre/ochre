@@ -124,8 +124,7 @@ Still open (differences left, each a candidate for a decision):
 - Usage-limit banner lacks "Snooze until reset" / "Wake now"; failure text is the fixed fallback.
 - Rollback always restores files (no "Revert and keep changes", no shared-workspace refusal).
 - Missing keybindings: Ctrl+Shift+N/C/E/H/K/T/[/], Ctrl+Alt+N/B, Ctrl+U, F6, Alt+Up (queue edit).
-- Composer: no `/side`, `/btw` (Phase 4.7); approval/send placeholders and the stash empty
-  state text are not T3's; attachments lack the 80 MiB image total cap.
+- Composer: approval/send placeholders and the stash empty state text are not T3's.
 - Restart continuation does not prepend T3's cancelled-background-work note.
 - `--permission-mode manual` is what Claude's CLI accepts today; T3 sends `default`.
 
@@ -384,3 +383,19 @@ none (only the RPC `projects.createFromThread`). Not ported: the draft selector 
 rather than an inline combobox with pin buttons; no "Add a project to start" / "<selector> to start"
 headings (an Ochre draft always has a project); the sidebar is flat, so "No project" is a project
 chip on each row rather than a group header; docs/user pages (Ochre has none).
+
+Side chats, composer in the pane (roadmap 4.7 part 3; `ochre-ui/src/composer.rs`): one composer
+renders for any thread. `ComposerState` (draft, chips, attachments, menu and history state, model
+picker, send error) lives in `AppState::main_composer` for the open thread and in
+`SideChats::slots` per open side chat; composer code asks for the *subject* (`cs()`, `cs_mut()`,
+`view()`, `subject_id()`, `ckey()`) instead of naming fields, `view::composer(state, kit, pane)`
+draws either, and handlers built there run through `composer::act*` / `owned*` so they fire for the
+pane they were drawn for. The pane's keys are `side-<id>-composer` etc. (still ending in
+`composer`), `handle_global_key` takes the subject from the focused key so `when` contexts and
+commands (stop, stash, picker) follow focus, and background results (attachments, `@` search,
+failures) carry their pane. The pane omits T3's embedded extras (branch toolbar, header, PR
+watch, child approvals, `/usage-limits`). `/side` and `/btw` are listed in every composer and
+disabled with the reason (draft: "Side chats start after the first message."). Hiding the right
+panel (toggle, its X) keeps its tabs (`Files::hidden`); "Close all" and closing a tab still delete
+unused side chats. Not ported: dropping files onto the pane (drops go to the main composer),
+and `sendAndNewThread` in the pane (a no-op there).

@@ -103,6 +103,8 @@ pub(crate) struct Files {
     pub(crate) copied: Option<String>,
     /// T3's "Show file explorer": the tree beside an open file.
     pub(crate) explorer: bool,
+    /// The panel is hidden, its tabs kept (T3's panel toggle; only closing a tab closes it).
+    pub(crate) hidden: bool,
 }
 
 /// About one tab's width: how far a drag moves a tab one place.
@@ -234,13 +236,21 @@ pub(crate) fn language(path: &str) -> Option<&'static str> {
 
 impl AppState {
     pub(crate) fn right_panel_open(&self) -> bool {
-        !self.files.tabs.is_empty()
+        !self.files.tabs.is_empty() && !self.files.hidden
+    }
+
+    /// Hides the panel; its tabs, and the side chats among them, stay.
+    pub(crate) fn hide_right_panel(&mut self) {
+        self.files.hidden = true;
+        self.surfaces_open = false;
+        self.files.add_menu = false;
     }
 
     /// Shows a tab, adding it after the active one when it is new.
     pub(crate) fn show_tab(&mut self, tab: Tab) {
         self.surfaces_open = false;
         self.files.add_menu = false;
+        self.files.hidden = false;
         if let Some(at) = self.files.tabs.iter().position(|t| *t == tab) {
             self.files.active = at;
             self.save_side_tabs();
@@ -789,7 +799,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 .center()
                 .radius(kit.radius.md)
                 .hover(kit.c.hover)
-                .on_press(|state: &mut AppState| state.close_right_panel())
+                .on_press(|state: &mut AppState| state.hide_right_panel())
                 .child(glyph(&icons::CLOSE, 14.0, kit.c.icon_muted)),
         );
     let body = match state.active_tab() {

@@ -213,12 +213,12 @@ pub(crate) fn section(kit: &Kit, title: &str, description: &str, rows: Vec<El>) 
                 .px(4.0)
                 .gap(2.0)
                 .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
-                .child(
+                .children((!description.is_empty()).then(|| {
                     text(description)
                         .font(kit.ty.small)
                         .color(kit.c.text_muted)
-                        .wrap(),
-                ),
+                        .wrap()
+                })),
         )
         .child(section_card(kit, rows))
 }

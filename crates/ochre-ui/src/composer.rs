@@ -377,4 +377,24 @@ mod tests {
         assert!(empty(&state));
         state.as_pane(&pane, |state| assert!(!empty(state)));
     }
+
+    #[test]
+    fn hiding_the_right_panel_keeps_its_side_chat_tabs() {
+        let mut state = state();
+        let side = open_side(&mut state, "s1", "parent");
+        state.files.tabs.push(crate::files::Tab::Side(side.clone()));
+        assert!(state.right_panel_open());
+        state.toggle_right_panel();
+        // Hidden, not closed: the tab and the side chat's composer stay.
+        assert!(!state.right_panel_open());
+        assert_eq!(state.files.tabs.len(), 1);
+        assert!(state.side_chats.panes.contains_key(&side));
+        assert!(state.side_chats.slots.contains_key(&side));
+        state.toggle_right_panel();
+        assert!(state.right_panel_open());
+        // Opening a tab shows a hidden panel.
+        state.toggle_right_panel();
+        state.show_tab(crate::files::Tab::Side(side));
+        assert!(state.right_panel_open());
+    }
 }
