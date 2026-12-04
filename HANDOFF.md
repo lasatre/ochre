@@ -4,7 +4,7 @@ Read [MAP.md](MAP.md) first, then [DECISIONS.md](DECISIONS.md) (ADR-016 and ADR-
 newest). Codex is deferred.
 
 ## Where it stands (2026-12-03)
-- Waves 0-3 and roadmap 4.1-4.7 are done except Codex (deferred) and i18n; 4.8 is next. See MAP.md for each item and how it was
+- Waves 0-3 and roadmap 4.1-4.8 are done except Codex (deferred) and i18n; 4.9 is next. See MAP.md for each item and how it was
   verified.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
@@ -341,20 +341,52 @@ Not ported, with reasons.
   exist yet: `ls-remote` falls back to `main` and the clone fails until it does;
   `OCHRE_TRIAGE_REPO` overrides it. The "Starting triage..." toast is untested headlessly.
 
-**4.8 step C (other uses of the handoff) is done.** Core: `Thread.pending_context` (`Fork` or
-`Imported`) makes the next prompt carry the thread's history ("Fork context" / "Imported context");
-`ForkThread` branches natively only where T3's `decideForkExecution` would (`ProviderKind::can_rewind`,
-completed cut with cursor and session), else portable; side chats that cannot branch get the parent's
-history through the stable turn (`prepare_side_chat`) then the digest, and may switch provider (only
-subagents stay locked); `RollbackThread` on a provider that cannot rewind drops the session and
-replays the kept turns ("Recovered context"); `ItemKind::Interrupt` records why a turn stopped for the
-history; `ItemKind::Notice` carries "Native fork failed" (engine `fall_back_to_portable_fork` on a
-fork that never reports a session). Importer: T3 `handoff` rows come across as delivered dividers,
-threads without a provider session get `Imported`. Prompt order is history, side context, then
-"User message:". Not ported: a provider/model chooser on fork (T3 has none); merge-back handoffs;
-"Fork context" title when a native fork is parked by a switch is only set for the pending case.
+**4.8 (provider switch with portable context handoff) is done**, in three commits (97d632e and
+c06ad2b engine, 5e90906 UI and CLI, 97874bd other uses of the handoff). Core `handoff.rs` builds
+T3's handoff text (history, side context, then "User message:"; a token budget and templates;
+"Recovered context" when nothing fits, else T3's failure message) and `handoff_tests.rs` covers it.
+A `Thread` keeps parked sessions per provider (switching back resumes the parked native session
+and sends only what it missed) and handoff records, delivered once the provider starts the turn;
+a slash command keeps the handoff for the next prompt. `Turn.selection` records the provider and
+model a turn was sent with; `ItemKind::Handoff` (pending and delivered), `ItemKind::Notice`
+("Native fork failed") and `ItemKind::Interrupt` (why a turn stopped, for the history) are new.
+`Thread.pending_context` (`Fork` or `Imported`) makes the next prompt carry the thread's history
+("Fork context" / "Imported context"). `ForkThread` branches natively only where T3's
+`decideForkExecution` would (`ProviderKind::can_rewind`, a completed cut with cursor and session),
+else portably, and a native fork that never reports a session falls back
+(`fall_back_to_portable_fork`). Side chats that cannot branch get the parent's history through the
+stable turn (`prepare_side_chat`) then the digest, and may switch provider (only subagents stay
+locked). `RollbackThread` on a provider that cannot rewind drops the session and replays the kept
+turns ("Recovered context"). The importer brings T3 `handoff` rows across as delivered dividers
+and gives threads without a provider session `Imported`. Engine tests `provider_switch` and
+`portable_context`. Facade `switch_provider` and `send_to`; MCP `thread_configure` takes
+provider/instance and `thread_read` reads one item in pieces (`item_id`, `text_offset`,
+`max_chars_per_item`, as the handoff text promises); CLI `ochre thread configure
+--provider/--instance`. UI `provider_switch.rs`: the picker unlocks cross-provider picks in an
+open thread and applies them lazily (the composer holds the pick and the next message carries it),
+T3's pending and committed "Context handoff" rows, the model/effort divider, turn selection, and
+T3's locked strings for a running turn, side chats and subagents.
 
-Next is 4.9.
+Not ported, with reasons.
+- Imported context applies only to T3-imported threads (Ochre's own threads always have a session
+  record); history headers print `provider-thread=none` instead of a thread id.
+- No `restart_and_resume`: it exists for T3's shared-config provider instances and Ochre has none.
+- No native history injection into a provider (no adapter takes one); handoff is always text.
+- Merge-back and `fork_delta` strategies (T3's workflow groups, also unported in 4.7).
+- The attachment token allowance is not counted in the budget; attachments ride the prompt as usual.
+- A parked Claude session is tied to the folder it ran in, so a move to another worktree makes
+  switching back start fresh with the handoff.
+- Provider subagents cannot switch provider (they stay locked as in T3's UI).
+- The locked state while a turn runs is not snapped when the turn ends mid-pick; the picker
+  reopens unlocked.
+- Delegated threads' first turn has no selection, so no divider is drawn before it.
+- The picker footer shows the current Claude model on another provider's tab.
+- Queued messages record the selection at send time, not at delivery.
+- A parked native fork gets "Fork context" only while the context is pending.
+- No provider chooser on fork (T3 has none).
+- The fork divider's `from` needs the source turn's selection; older turns without one show none.
+
+Next is 4.9 (i18n with T3's translation catalogs, MSI/winget packaging).
 
 **4.4 (keybindings) is done.** Engine `keybindings.rs` (T3's defaults, `parse_shortcut`,
 `parse_when` / `When::eval` / `print`, `merge` where a user rule replaces every default of its
