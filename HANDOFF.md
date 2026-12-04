@@ -668,3 +668,34 @@ in the overlay first; the "page didn't load" reason is the button's tooltip (dis
 not a toast; the sent bubble still shows the screenshot's link under the card; the screenshot's
 `image` context record (Ochre's images are attachment links, so `screenshot: ref=` names an id with no
 envelope entry); a bare `element` pick has no producer (T3 has none either; it only reads back).
+
+## Phase 6 step 5: screenshot and recording (2026-12-04)
+The Browser toolbar's camera button (between Annotate and Float, T3's tooltip "Screenshot · Shift-click to
+record", "Stop recording" while recording) and `preview_recording_start` / `preview_recording_stop`.
+`crates/ochre-video` encodes H.264 into MP4 with Windows Media Foundation's sink writer (the OS encoder: no
+codec shipped, no licence, no C dependency; BGRA is converted to NV12 in Rust). It is the second crate allowed
+`unsafe` (same lint pattern as `ochre-webview`), safe API only. `crates/ochre-engine/src/recording/`:
+`session.rs` runs CDP `Page.startScreencast` (JPEG q90, acked at once; a `captureScreenshot` first and last so
+a still or hidden page still makes a video) plus a page script (`input.js`, `Runtime.addBinding`) reporting the
+person's pointer and keys; a worker thread decodes and feeds `timeline.rs`, which writes one frame per
+`1/fps` (30 or 60) holding the latest picture (T3's compositor timer does the same), letterboxes a resized page
+into the first frame's even size and draws `overlay.rs` (mouse-press ring, key badge, the person's cursor;
+the agent's cursor and click ring are already drawn into the page by its input). Files:
+`<home>/browser/artifacts/browser-recording-<ms36>-<8>.mp4` and `browser-screenshot-<site>-<ms36>-<8>.png`
+(`preview_snapshot save:true` uses the same names and folder). `Settings.browser_artifacts_after_days`
+(Maintenance > "Artifacts and logs") is applied by the cleanup sweep (hourly, on a change, "Delete now").
+Agent recordings stop themselves just under 50 MiB (the file is kept), stop returns T3's artifact record
+`{id, tabId, path, mimeType, sizeBytes, createdAt}` after moving the file into `<home>/attachments` as
+`<thread>-<uuid>-mp4.mp4`; stop's deadline is 120 s. Settings > Browser > Recordings has the frame rate, key
+and mouse press switches. Debug builds: `OCHRE_DEBUG_BROWSER_CAPTURE=screenshot|record:<secs>` presses the
+camera on the first loaded page.
+Verified in a real window with ffprobe: a 5 s recording of a CSS-animated page is H.264, 560x716, 151 frames at
+30 fps (the square moves between frames), 71 KB; an agent recording (open, start, click, stop) is a 99 frame
+mp4 in the attachments showing the click.
+Not ported: T3's pulsing recording dot (a static red dot: no continuous animation); hardware encoding (the
+software MFT is used); WebM / VP9 fallback (MP4 only); keeping a recorded tab painting while hidden (a hidden
+page gives only its first and last picture); T3 refuses a recording over 50 MiB where Ochre truncates it;
+person recordings have no size cap; the cursor and badge colours do not follow the theme; the toast has no
+disabled state for "Copied!" (it reads "Copied!" for two seconds); the recording indicator for a tab started
+by an agent only refreshes when the tab registry moves (it does on start and stop); T3's "Storage" page row for
+rotated logs (Ochre has none).
