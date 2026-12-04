@@ -1,0 +1,19 @@
+# Builds the Windows zip, per-user MSI and SHA256SUMS on a v* tag and attaches them to the release.
+# Unsigned for now; code signing is a later step.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: dotnet tool install -g wix --version 5.0.2
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package.ps1 -Msi
+      - run: gh release create "$env:GITHUB_REF_NAME" dist/*.zip dist/*.msi dist/SHA256SUMS --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

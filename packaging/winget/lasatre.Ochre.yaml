@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.9.0.schema.json
+# Template: run packaging/winget/fill.ps1 -Version <v> to produce a submit-ready copy.
+PackageIdentifier: lasatre.Ochre
+PackageVersion: __VERSION__
+PackageLocale: en-US
+Publisher: lasatre
+PublisherUrl: https://github.com/lasatre
+PackageName: Ochre
+PackageUrl: https://github.com/lasatre/ochre
+License: MIT
+LicenseUrl: https://github.com/lasatre/ochre/blob/main/LICENSE
+ShortDescription: A native desktop home for coding agents.
+Moniker: ochre
+Tags:
+  - ai
+  - coding-agent
+  - mcp
+  - developer-tools
+MinimumOSVersion: 10.0.17763.0
+InstallerType: wix
+Scope: user
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/lasatre/ochre/releases/download/v__VERSION__/ochre-__VERSION__-windows-x64.msi
+    InstallerSha256: __SHA256__
+ManifestType: singleton
+ManifestVersion: 1.9.0

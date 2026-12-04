@@ -1,13 +1,17 @@
 # Builds and packages Ochre for Windows (x64).
 #
 # Usage:
-#   powershell -ExecutionPolicy Bypass -File packaging/package.ps1 [-SkipBuild]
+#   powershell -ExecutionPolicy Bypass -File packaging/package.ps1 [-SkipBuild] [-Msi]
 #
 # Stages both exes, the bundled skill, a README and the license into
-# dist/ochre-<version>-windows-x64/ and zips it.
+# dist/ochre-<version>-windows-x64/ and zips it. With -Msi it also builds a per-user
+# MSI (needs the WiX v5 CLI: dotnet tool install -g wix --version 5.0.2) and writes
+# dist/SHA256SUMS for the zip and the MSI. Honours CARGO_TARGET_DIR.
 param(
     # Reuse an existing release build instead of running cargo.
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # Also build dist/ochre-<version>-windows-x64.msi and dist/SHA256SUMS.
+    [switch]$Msi
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,7 +33,8 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$releaseBin = Join-Path $rustRoot "target/release"
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $rustRoot "target" }
+$releaseBin = Join-Path $targetDir "release"
 $ochreExe = Join-Path $releaseBin "ochre.exe"
 $appExe = Join-Path $releaseBin "ochre-app.exe"
 foreach ($exe in @($ochreExe, $appExe)) {
@@ -75,8 +80,8 @@ requests).
 Data
 ----
 Ochre keeps its data under OCHRE_HOME if set, otherwise in the per-user
-application data directory (for example
-%LOCALAPPDATA%\ochre on Windows).
+application data directory (%APPDATA%\ochre on Windows). Uninstalling
+Ochre leaves that directory alone.
 
 License: MIT. See LICENSE.
 "@
@@ -87,3 +92,28 @@ if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
 Write-Host "Packaged $stage"
 Write-Host "Zip: $zip ($((Get-Item $zip).Length) bytes)"
+
+if ($Msi) {
+    $wix = Get-Command wix -ErrorAction SilentlyContinue
+    if (-not $wix) {
+        $tools = Join-Path $env:USERPROFILE ".dotnet/tools/wix.exe"
+        if (Test-Path $tools) { $wix = $tools } else { Write-Error "wix CLI not found (dotnet tool install -g wix --version 5.0.2)" }
+    }
+    # MSI versions are numeric a.b.c; drop any pre-release suffix.
+    $msiVersion = ($version -split '[-+]')[0]
+    $msiPath = Join-Path $dist "$name.msi"
+    if (Test-Path $msiPath) { Remove-Item -Force $msiPath }
+    & $wix build (Join-Path $PSScriptRoot "ochre.wxs") `
+        -arch x64 `
+        -d "Version=$msiVersion" -d "StageDir=$stage" `
+        -d "IconFile=$(Join-Path $rustRoot 'crates/ochre/assets/ochre.ico')" `
+        -o $msiPath
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Write-Host "MSI: $msiPath ($((Get-Item $msiPath).Length) bytes)"
+
+    $sums = foreach ($f in @($zip, $msiPath)) {
+        "$((Get-FileHash -Algorithm SHA256 $f).Hash.ToLower())  $(Split-Path -Leaf $f)"
+    }
+    Set-Content -Path (Join-Path $dist "SHA256SUMS") -Value $sums -Encoding ascii
+    Write-Host "Wrote $(Join-Path $dist 'SHA256SUMS')"
+}

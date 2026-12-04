@@ -31,7 +31,7 @@ $env:OCHRE_HOME = "$env:TEMP\ochre-try"   # optional: keep test data out of your
 cargo test --workspace                       # includes end-to-end tests with a fake Claude
 ```
 
-Release zip: `powershell -File packaging/package.ps1`.
+Release zip: `powershell -File packaging/package.ps1`; add `-Msi` for a per-user MSI plus `dist/SHA256SUMS` (needs the WiX v5 CLI). `packaging/winget/` holds the winget manifest template.
 
 ## Working on it
 
