@@ -562,8 +562,62 @@ fn with_content(mut value: Value, content: Vec<Value>) -> Value {
     value
 }
 
+/// T3's `toolIcon` on the result of a call that works the page: the page's address, which the
+/// work log shows as the page's icon. It is added to every result but those of `preview_status`,
+/// `preview_open`, `preview_navigate` and `preview_snapshot`.
+async fn with_tool_icon(
+    ochre: &Ochre,
+    me: &ThreadId,
+    mut result: Value,
+    tab: Option<&str>,
+) -> Value {
+    let tab = tab
+        .map(str::to_owned)
+        .or_else(|| result["tabId"].as_str().map(str::to_owned));
+    let mut request = Request::new(me.clone(), Op::Status, json!({}));
+    request.tab_id = tab;
+    request.timeout_ms = Some(500);
+    request.update_current = false;
+    let page = ochre.preview_automation(request).await.ok();
+    if let Some(url) = page.as_ref().and_then(|p| p["url"].as_str())
+        && url.len() <= 4096
+        && (url.starts_with("http://") || url.starts_with("https://"))
+        && let Some(map) = result.as_object_mut()
+    {
+        map.insert(
+            "toolIcon".to_owned(),
+            json!({"_tag": "website", "pageUrl": url}),
+        );
+    }
+    result
+}
+
 /// Calls one preview tool for the agent of thread `me`.
 pub async fn call(
+    ochre: &Ochre,
+    name: &str,
+    args: &Value,
+    me: &ThreadId,
+) -> Result<Value, ToolError> {
+    let result = call_tool(ochre, name, args, me).await?;
+    let icon = matches!(
+        name,
+        "preview_dialog"
+            | "preview_resize"
+            | "preview_set_appearance"
+            | "preview_act"
+            | "preview_evaluate"
+            | "preview_wait_for"
+            | "preview_recording_start"
+            | "preview_recording_stop"
+    );
+    if icon {
+        return Ok(with_tool_icon(ochre, me, result, args["tabId"].as_str()).await);
+    }
+    Ok(result)
+}
+
+async fn call_tool(
     ochre: &Ochre,
     name: &str,
     args: &Value,

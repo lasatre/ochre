@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -906,7 +906,7 @@ impl TimelineRow {
                 label,
                 expanded,
             } => render_fold(turn_id, label, *expanded, kit),
-            Self::Group { items, live } => render_group(items, *live, &state.expanded, kit),
+            Self::Group { items, live } => render_group(items, *live, state, kit),
             Self::Diff(turn_id) => state.turn_diff(turn_id).map_or_else(el, |cache| {
                 diff_view::changed_files_card(turn_id, cache, &state.expanded, kit)
             }),
@@ -1424,9 +1424,13 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             assistant_markdown(state, &item.id, source, false, marks, kit)
         }
         ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, state, kit),
-        ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => {
-            render_work_entry(item, false, expanded.contains(&item.id.to_string()), kit)
-        }
+        ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => render_work_entry(
+            item,
+            false,
+            expanded.contains(&item.id.to_string()),
+            state,
+            kit,
+        ),
         ItemKind::Compaction {
             before,
             after,
@@ -1692,9 +1696,16 @@ fn render_fold(turn_id: &TurnId, label: &str, expanded: bool, kit: &Kit) -> El {
 
 /// A tool group: one call shows as its own row; several share T3's summary header and open
 /// into one row each.
-fn render_group(items: &[Item], live: bool, expanded: &BTreeSet<String>, kit: &Kit) -> El {
+fn render_group(items: &[Item], live: bool, state: &AppState, kit: &Kit) -> El {
+    let expanded = &state.expanded;
     if let [only] = items {
-        return render_work_entry(only, live, expanded.contains(&only.id.to_string()), kit);
+        return render_work_entry(
+            only,
+            live,
+            expanded.contains(&only.id.to_string()),
+            state,
+            kit,
+        );
     }
     let key = format!("group-{}", items[0].id);
     let is_open = expanded.contains(&key);
@@ -1709,20 +1720,25 @@ fn render_group(items: &[Item], live: bool, expanded: &BTreeSet<String>, kit: &K
     };
     let failed = items.iter().any(crate::work_log::failed);
     let mut group = col().key(key).w_full().gap(1.0).child(
-        work_line(crate::work_log::group_icon(items), label, failed, kit)
-            .role("button")
-            .focusable(true)
-            .expanded(is_open)
-            .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
-            .child(glyph(
-                if is_open {
-                    &icons::CHEVRON_DOWN
-                } else {
-                    &icons::CHEVRON_RIGHT
-                },
-                12.0,
-                kit.c.icon_faint,
-            )),
+        work_line(
+            glyph(crate::work_log::group_icon(items), 16.0, kit.c.icon_muted),
+            label,
+            failed,
+            kit,
+        )
+        .role("button")
+        .focusable(true)
+        .expanded(is_open)
+        .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+        .child(glyph(
+            if is_open {
+                &icons::CHEVRON_DOWN
+            } else {
+                &icons::CHEVRON_RIGHT
+            },
+            12.0,
+            kit.c.icon_faint,
+        )),
     );
     if is_open {
         for item in items {
@@ -1730,6 +1746,7 @@ fn render_group(items: &[Item], live: bool, expanded: &BTreeSet<String>, kit: &K
                 item,
                 false,
                 expanded.contains(&item.id.to_string()),
+                state,
                 kit,
             ));
         }
@@ -1738,7 +1755,7 @@ fn render_group(items: &[Item], live: bool, expanded: &BTreeSet<String>, kit: &K
 }
 
 /// T3's work-log line: a muted icon and a secondary-label text, 24px tall.
-fn work_line(icon: &'static Icon, label: String, failed: bool, kit: &Kit) -> El {
+fn work_line(lead: El, label: String, failed: bool, kit: &Kit) -> El {
     row()
         .w_full()
         .min_h(24.0)
@@ -1747,11 +1764,7 @@ fn work_line(icon: &'static Icon, label: String, failed: bool, kit: &Kit) -> El 
         .center_y()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
-        .child(
-            el().size(24.0, 24.0)
-                .center()
-                .child(glyph(icon, 16.0, kit.c.icon_muted)),
-        )
+        .child(el().size(24.0, 24.0).center().child(lead))
         .child(
             text(label)
                 .font(kit.ty.ui)
@@ -1765,7 +1778,7 @@ fn work_line(icon: &'static Icon, label: String, failed: bool, kit: &Kit) -> El 
 }
 
 /// One call or thought: its line, and its input and output when opened.
-fn render_work_entry(item: &Item, live: bool, expanded: bool, kit: &Kit) -> El {
+fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, kit: &Kit) -> El {
     let key = item.id.to_string();
     let toggle = key.clone();
     let Some(kind) = crate::work_log::kind(item) else {
@@ -1805,11 +1818,14 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, kit: &Kit) -> El {
         }
         _ => String::new(),
     };
+    let lead = crate::work_log::page_url(item)
+        .and_then(|url| state.favicon_for(&url, 16.0))
+        .unwrap_or_else(|| glyph(kind.icon(), 16.0, kit.c.icon_muted));
     col()
         .key(key)
         .w_full()
         .child(
-            work_line(kind.icon(), label, crate::work_log::failed(item), kit)
+            work_line(lead, label, crate::work_log::failed(item), kit)
                 .role("button")
                 .focusable(true)
                 .expanded(expanded)

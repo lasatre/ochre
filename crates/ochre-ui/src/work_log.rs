@@ -88,6 +88,33 @@ fn program(command: &str) -> &str {
     command.split_whitespace().next().unwrap_or(command)
 }
 
+/// The page a browser tool worked on: T3's `toolIcon` (`{"_tag": "website", "pageUrl"}`) in the
+/// result of `preview_*` calls, shown as the page's icon in place of the tool's.
+pub(crate) fn page_url(item: &Item) -> Option<String> {
+    let ItemKind::ToolCall {
+        name,
+        output: Some(output),
+        ..
+    } = &item.kind
+    else {
+        return None;
+    };
+    if !name
+        .rsplit("__")
+        .next()
+        .is_some_and(|n| n.starts_with("preview_"))
+    {
+        return None;
+    }
+    let result: Value = serde_json::from_str(output.trim()).ok()?;
+    let icon = result.get("toolIcon")?;
+    (icon["_tag"] == "website")
+        .then(|| icon["pageUrl"].as_str())
+        .flatten()
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .map(str::to_owned)
+}
+
 /// Whether the call has finished (it has output).
 pub(crate) fn finished(item: &Item) -> bool {
     matches!(
@@ -321,6 +348,18 @@ mod tests {
             },
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn a_browser_tool_shows_the_page_it_worked_on() {
+        let page = r#"{"value":1,"toolIcon":{"_tag":"website","pageUrl":"https://example.com/a"}}"#;
+        let call = tool("mcp__ochre__preview_evaluate", json!({}), Some(page), false);
+        assert_eq!(page_url(&call).as_deref(), Some("https://example.com/a"));
+        let other = tool("Bash", json!({}), Some(page), false);
+        assert_eq!(page_url(&other), None);
+        let file = r#"{"toolIcon":{"_tag":"website","pageUrl":"file:///x"}}"#;
+        let local = tool("mcp__ochre__preview_act", json!({}), Some(file), false);
+        assert_eq!(page_url(&local), None);
     }
 
     #[test]
