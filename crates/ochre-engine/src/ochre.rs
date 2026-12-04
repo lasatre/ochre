@@ -660,6 +660,13 @@ impl Ochre {
         self.inner.port_scanner.retain()
     }
 
+    /// The addresses a preview's empty state also probes (a project script's `previewUrl`): a
+    /// server that answers there is listed even when the scan finds nothing listening for it. An
+    /// empty list stops probing.
+    pub fn set_preview_server_urls(&self, urls: &[String]) {
+        self.inner.port_scanner.set_configured_urls(urls);
+    }
+
     /// The scanner's latest polled servers and a count that moves only when they changed.
     pub fn polled_servers(
         &self,

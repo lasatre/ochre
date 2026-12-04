@@ -212,8 +212,8 @@ pub(crate) struct Browser {
     /// Unreachable page: details shown.
     pub(crate) details: bool,
     pub(crate) tools: crate::browser_tools::BrowserTools,
-    /// `OCHRE_DEBUG_OPEN_BROWSER`: an address to open in the first tab once a thread shows
-    /// (debug builds only; real-window checks have no input to type it with).
+    /// `OCHRE_DEBUG_OPEN_BROWSER`: an address (or `blank`) to open in the first tab once a thread
+    /// shows (debug builds only; real-window checks have no input to type it with).
     pub(crate) debug_open: Option<String>,
 }
 
@@ -1352,6 +1352,8 @@ impl AppState {
         #[cfg(debug_assertions)]
         if self.browser.debug_open.is_some() && self.browser_thread().is_some() {
             let url = self.browser.debug_open.take();
+            // `blank` opens an empty tab, which shows the launcher.
+            let url = url.filter(|u| u != "blank");
             if let Some(id) = self.open_browser_tab(url.as_deref(), tx) {
                 self.debug_setup_tab(&id);
             }
@@ -1389,6 +1391,7 @@ impl AppState {
         }
         if !empty_shown {
             if self.browser.guard.take().is_some() {
+                self.ochre.set_preview_server_urls(&[]);
                 self.browser.servers.clear();
                 changed = true;
             }
@@ -1398,18 +1401,20 @@ impl AppState {
             self.browser.guard = Some(self.ochre.retain_port_scanner());
             self.browser.servers_seq = u64::MAX;
         }
+        // T3 probes the addresses project scripts name, so a server shows only when it answers.
+        let configured: Vec<String> = self
+            .thread_project()
+            .map(|p| {
+                p.scripts
+                    .iter()
+                    .filter_map(|s| s.preview_url.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.ochre.set_preview_server_urls(&configured);
         let (seq, latest) = self.ochre.polled_servers();
         if seq != self.browser.servers_seq {
             self.browser.servers_seq = seq;
-            let configured: Vec<String> = self
-                .thread_project()
-                .map(|p| {
-                    p.scripts
-                        .iter()
-                        .filter_map(|s| s.preview_url.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
             let list = ochre_engine::preview::merge_servers(&latest, &configured);
             if list != self.browser.servers {
                 self.browser.servers = list;
