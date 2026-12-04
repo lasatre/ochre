@@ -283,6 +283,7 @@
   "b63b6faa0c48a8c4": "Saída do terminal. Digite para enviar teclas ao shell.",
   "b63c3f4d13a217da": "{done_added} temas adicionados",
   "b6561a59f63d6b28": "Escolher uma cor para {label}",
+  "b6df1e7ae98ddd23": "Não foi possível carregar {title}",
   "b72882e7d04f647b": "Quando as threads passam sozinhas para Resolvidas.",
   "b7421265124b7f4f": "Premium {amount}",
   "b83ee7e6ab6b09ff": "Aponte um cliente MCP para o Ochre para que um agente controle as threads. Agentes que executam um comando usam `ochre mcp`; agentes que acessam uma URL usam o endpoint abaixo com o token como Bearer.",

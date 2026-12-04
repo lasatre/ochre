@@ -2840,6 +2840,7 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
                         ))
                         .child(width_control),
                 ),
+                crate::appearance_ui::html_preview_width_row(state, kit),
                 settings_row(
                     kit,
                     &t!("Thread details"),

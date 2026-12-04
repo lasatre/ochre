@@ -12,7 +12,7 @@
 //! - `mcp-script:<file>`: runs the tool calls of a JSON list (`{name, arguments}` or
 //!   `{sleep_ms}`; an argument `"@tab"` is the last tabId an answer carried, `"@auth"` the last `authChallengeId`) on the `ochre` MCP server and writes every answer to `<file>.out.json`. An
 //!   argument written `aria-ref=@text` becomes the ref of the line of the last
-//!   `preview_snapshot` tree that contains `text`.
+//!   `preview_snapshot` tree that contains `text`. An `html_render` call is also shown on the thread as a tool call.
 //! - `--version` and `auth status --json` answer for provider checks (`OCHRE_FAKE_CLAUDE_AUTH=out`
 //!   reports signed out).
 //! - anything else: replies `echo: <prompt> [resume-at=<id or none>]`.
@@ -197,7 +197,9 @@ impl Fake {
             } }));
             self.result(Some("You've hit your limit"));
         } else if let Some(file) = prompt.trim().strip_prefix("mcp-script:") {
-            let ran = run_script(file.trim());
+            let ran = run_script(file.trim(), &|name, input, output, is_error| {
+                self.tool_round(name, input, output, is_error)
+            });
             self.text(&format!("ran {ran} calls"));
             self.result(None);
         } else if prompt.trim() == "show-args" {
@@ -338,7 +340,9 @@ fn ask_secret() -> Result<String, String> {
 }
 
 /// Runs a list of tool calls and writes what each answered next to the file.
-fn run_script(file: &str) -> usize {
+/// An `html_render` call is also reported to the thread as the tool call Claude would make, so its
+/// page shows in the timeline; `report` says one call's name, input, output text and failure.
+fn run_script(file: &str, report: &dyn Fn(&str, Value, &str, bool)) -> usize {
     let steps: Vec<Value> = std::fs::read_to_string(file)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -390,6 +394,13 @@ fn run_script(file: &str) -> usize {
             && let Some(tab) = result["structuredContent"]["tabId"].as_str()
         {
             tab.clone_into(&mut last_tab);
+        }
+        if name == "html_render"
+            && let Ok(result) = &answer
+        {
+            let text = result["content"][0]["text"].as_str().unwrap_or_default();
+            let failed = result["isError"] == true;
+            report("mcp__ochre__html_render", arguments.clone(), text, failed);
         }
         out.push(json!({
             "name": name,

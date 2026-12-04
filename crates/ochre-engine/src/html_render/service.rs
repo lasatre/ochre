@@ -9,6 +9,7 @@ use ochre_core::ThreadId;
 
 use super::capture::ConsoleMessage;
 use super::page::{MAX_INLINE_CHARS, PageError};
+use super::theme::Theme;
 use crate::automation::{BoxFut, PageLink};
 
 /// The window's side of the capture view: one hidden web view that renders every page.
@@ -17,8 +18,9 @@ pub trait HtmlHost: Send + Sync {
     fn capture_link(&self) -> BoxFut<'_, Result<Arc<dyn PageLink>, String>>;
     /// Closes the capture view (it is made again on next use).
     fn close_capture(&self) -> BoxFut<'_, ()>;
-    /// Whether the window shows its dark appearance now (what `System` resolves to).
-    fn dark(&self) -> BoxFut<'_, bool>;
+    /// The theme the window paints with now, or with `dark` as the appearance when one is given:
+    /// what a page is shown in, so pictures match what the person sees.
+    fn theme(&self, dark: Option<bool>) -> BoxFut<'_, Theme>;
     /// The hosts only a fake-IP DNS answered since the last call, with the address it gave.
     fn take_proxy_notes(&self) -> Vec<(String, String)>;
 }
@@ -134,7 +136,7 @@ fn is_page_of(stem: &str, segment: &str) -> bool {
         })
 }
 
-/// Removes the pages a deleted thread published.
+/// Removes the pages a deleted thread published, and their timeline pictures.
 pub fn delete_thread_pages(attachments: &Path, thread: &ThreadId) {
     let Some(segment) = thread_segment(thread.as_str()) else {
         return;
@@ -144,9 +146,10 @@ pub fn delete_thread_pages(attachments: &Path, thread: &ThreadId) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(stem) = name.strip_suffix(".html")
-            && is_page_of(stem, &segment)
-        {
+        let stem = name
+            .strip_suffix(".html")
+            .or_else(|| super::snapshot::page_of(&name));
+        if stem.is_some_and(|stem| is_page_of(stem, &segment)) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -194,6 +197,13 @@ mod tests {
             "t-1-notes.html".to_owned(),
             "t-1.html".to_owned(),
             "image.png".to_owned(),
+            crate::html_render::snapshot::SnapshotKey::new(
+                &mine,
+                728.0,
+                1.0,
+                &crate::html_render::theme::default_theme(true),
+            )
+            .file_name(300),
         ] {
             std::fs::write(dir.path().join(name), "x").expect("write");
         }

@@ -216,29 +216,73 @@ fn role(fg: Color, bg: Color) -> StateColors {
     }
 }
 
-pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
-    let mut dark = is_dark(appearance, system_dark);
+/// The colors the window paints with: whether they are dark, and the theme's roles. `dark` asks
+/// for an appearance (none: the one in force); a theme without it paints in its own (T3), and
+/// the theme editor's draft replaces the theme while it is open, unless an appearance was asked
+/// for.
+fn applied(appearance: &Appearance, system_dark: bool, ask: Option<bool>) -> (bool, Roles) {
+    let mut dark = ask.unwrap_or_else(|| is_dark(appearance, system_dark));
     let t = theme(if dark {
         &appearance.dark_theme
     } else {
         &appearance.light_theme
     });
-    // T3: a theme without this appearance paints in its own.
     if dark && !t.has_dark || !dark && !t.has_light {
         dark = !dark;
     }
-    let preview = preview_slot()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let r = match &preview {
-        Some((d, roles)) => {
-            dark = *d;
-            roles
-        }
-        None if dark => &t.dark,
-        None => &t.light,
+    let preview = match ask {
+        Some(_) => None,
+        None => preview_slot()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
     };
+    match preview {
+        Some((d, roles)) => (d, roles),
+        None if dark => (dark, t.dark.clone()),
+        None => (dark, t.light.clone()),
+    }
+}
+
+/// The theme an HTML page is shown in: what the window paints with now (or in the asked-for
+/// appearance), with the contrast slider applied to the same roles as the window's own.
+pub(crate) fn html_theme(
+    appearance: &Appearance,
+    system_dark: bool,
+    ask: Option<bool>,
+) -> ochre_engine::html_render::theme::Theme {
+    let (dark, r) = applied(appearance, system_dark, ask);
+    let k = Contrast::new(appearance.contrast, dark);
+    let canvas = r.get("canvas");
+    let text = k.text(r.get("text"), canvas);
+    let css = |c: Color| {
+        let hex = c.hex();
+        if c.a >= 0.998 {
+            hex[..7].to_owned()
+        } else {
+            hex
+        }
+    };
+    let mut colors = ochre_engine::themes::Colors::new();
+    for (role, color) in r.0.iter() {
+        colors.insert(role.clone(), css(*color));
+    }
+    let adjusted = [
+        ("text", text),
+        ("mutedForeground", k.text(r.get("mutedForeground"), canvas)),
+        ("border", k.line(r.get("border"), text)),
+        ("input", k.line(r.get("input"), text)),
+        ("accentSurface", k.line(r.get("accentSurface"), text)),
+    ];
+    for (role, color) in adjusted {
+        colors.insert(role.to_owned(), css(color));
+    }
+    ochre_engine::html_render::theme::theme(&colors, dark)
+}
+
+pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
+    let (dark, r) = applied(appearance, system_dark, None);
+    let r = &r;
     let k = Contrast::new(appearance.contrast, dark);
 
     let canvas = r.get("canvas");

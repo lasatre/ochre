@@ -28,6 +28,41 @@ pub const MEASURE_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_CONSOLE_MESSAGES: usize = 20;
 const MAX_CONSOLE_TEXT_CHARS: usize = 500;
 
+/// Whether a person is using the page right now: it has the keyboard and a press or key of theirs
+/// is recent. Asked in a world of its own, so the page's scripts cannot change the answer; a
+/// message the page posts by itself, with no one at the page, is told apart this way.
+pub async fn user_is_active(link: &Arc<dyn PageLink>) -> bool {
+    let Ok(tree) = call(link, "Page.getFrameTree", json!({})).await else {
+        return false;
+    };
+    let Some(frame) = tree["frameTree"]["frame"]["id"].as_str() else {
+        return false;
+    };
+    let Ok(world) = call(
+        link,
+        "Page.createIsolatedWorld",
+        json!({"frameId": frame, "worldName": "ochre-host"}),
+    )
+    .await
+    else {
+        return false;
+    };
+    let Some(context) = world["executionContextId"].as_i64() else {
+        return false;
+    };
+    let answer = call(
+        link,
+        "Runtime.evaluate",
+        json!({
+            "expression": "document.hasFocus() && navigator.userActivation.isActive",
+            "contextId": context,
+            "returnByValue": true,
+        }),
+    )
+    .await;
+    answer.is_ok_and(|answer| answer["result"]["value"] == true)
+}
+
 /// The protocol events a capture reads; the window subscribes the view to them.
 pub const EVENTS: [&str; 7] = [
     "Runtime.consoleAPICalled",
@@ -310,18 +345,47 @@ impl Capturer {
         fragment: &str,
     ) -> Result<u32, String> {
         let link = &self.link;
-        call(
-            link,
-            "Emulation.setEmulatedMedia",
-            json!({"features": [{"name": "prefers-color-scheme", "value": if dark { "dark" } else { "light" }}]}),
-        )
-        .await?;
+        self.prefer_scheme(dark).await?;
         call(
             link,
             "Emulation.setDeviceMetricsOverride",
             json!({"width": width, "height": VIEWPORT_HEIGHT, "deviceScaleFactor": 1, "mobile": false}),
         )
         .await?;
+        self.navigate(html, fragment).await?;
+        call(
+            link,
+            "Runtime.evaluate",
+            json!({"expression": SETTLE, "awaitPromise": true}),
+        )
+        .await?;
+        let measured = call(
+            link,
+            "Runtime.evaluate",
+            json!({"expression": MEASURE, "returnByValue": true}),
+        )
+        .await?;
+        let height = measured["result"]["value"]
+            .as_f64()
+            .filter(|h| h.is_finite())
+            .ok_or("the page's height could not be measured")?;
+        Ok(height.ceil().max(0.0) as u32)
+    }
+
+    async fn prefer_scheme(&self, dark: bool) -> Result<(), String> {
+        call(
+            &self.link,
+            "Emulation.setEmulatedMedia",
+            json!({"features": [{"name": "prefers-color-scheme", "value": if dark { "dark" } else { "light" }}]}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Leaves for a blank page, then opens `html` as the page's own address with the theme in
+    /// its fragment, and waits for it to load.
+    async fn navigate(&self, html: Arc<String>, fragment: &str) -> Result<(), String> {
+        let link = &self.link;
         // Leaving first makes the next address a new document, not a fragment move.
         call(link, "Page.navigate", json!({"url": "about:blank"})).await?;
         locked(&self.state).body = Some(html);
@@ -348,34 +412,35 @@ impl Capturer {
             }
             notified.await;
         }
-        call(
-            link,
-            "Runtime.evaluate",
-            json!({"expression": SETTLE, "awaitPromise": true}),
-        )
-        .await?;
-        let measured = call(
-            link,
-            "Runtime.evaluate",
-            json!({"expression": MEASURE, "returnByValue": true}),
-        )
-        .await?;
-        let height = measured["result"]["value"]
-            .as_f64()
-            .filter(|h| h.is_finite())
-            .ok_or("the page's height could not be measured")?;
-        Ok(height.ceil().max(0.0) as u32)
+        Ok(())
+    }
+
+    /// Shows `html` in the view as it is sized, for a person to use: the page's own scrolling,
+    /// links and images. The capturer keeps serving the page until it is closed.
+    pub async fn show(&self, html: Arc<String>, dark: bool, fragment: &str) -> Result<(), String> {
+        self.prefer_scheme(dark).await?;
+        self.navigate(html, fragment).await
     }
 
     /// The loaded page's top `height` pixels as a base64 PNG.
     pub async fn screenshot(&self, width: u32, height: u32) -> Result<String, String> {
+        self.screenshot_scaled(width, height, 1.0).await
+    }
+
+    /// The same at `scale` pixels per CSS pixel, so text stays sharp on a dense display.
+    pub async fn screenshot_scaled(
+        &self,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<String, String> {
         let shot = call(
             &self.link,
             "Page.captureScreenshot",
             json!({
                 "format": "png",
                 "captureBeyondViewport": true,
-                "clip": {"x": 0, "y": 0, "width": width, "height": height, "scale": 1},
+                "clip": {"x": 0, "y": 0, "width": width, "height": height, "scale": scale},
             }),
         )
         .await?;

@@ -12,6 +12,7 @@ pub mod page;
 pub mod protocol;
 pub mod proxy;
 pub(crate) mod service;
+pub mod snapshot;
 pub mod theme;
 
 pub use service::{

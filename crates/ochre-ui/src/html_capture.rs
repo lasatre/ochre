@@ -15,6 +15,7 @@ use ochre_engine::automation::{BoxFut, CdpEvent, PageLink};
 use ochre_engine::html_render::HtmlHost;
 use ochre_engine::html_render::capture::{EVENTS, PAGE_ORIGIN};
 use ochre_engine::html_render::proxy::PublicProxy;
+use ochre_engine::html_render::theme::{Theme, default_theme};
 use ochre_webview::{Sandbox, View, ViewSpec};
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
@@ -32,8 +33,10 @@ pub(crate) enum CaptureJob {
     Close {
         reply: Reply<()>,
     },
-    Dark {
-        reply: Reply<bool>,
+    /// The theme the window paints with, or in the asked-for appearance.
+    Theme {
+        dark: Option<bool>,
+        reply: Reply<Theme>,
     },
     Cdp {
         method: String,
@@ -98,8 +101,11 @@ impl HtmlHost for WindowHtmlHost {
         self.ask(|reply| CaptureJob::Close { reply }, ())
     }
 
-    fn dark(&self) -> BoxFut<'_, bool> {
-        self.ask(|reply| CaptureJob::Dark { reply }, true)
+    fn theme(&self, dark: Option<bool>) -> BoxFut<'_, Theme> {
+        self.ask(
+            |reply| CaptureJob::Theme { dark, reply },
+            default_theme(dark.unwrap_or(true)),
+        )
     }
 
     fn take_proxy_notes(&self) -> Vec<(String, String)> {
@@ -177,9 +183,13 @@ impl AppState {
                 self.browser.html.view = None;
                 let _ = reply.send(());
             }
-            CaptureJob::Dark { reply } => {
-                let dark = crate::theme::is_dark(&self.settings.appearance, self.system_dark.get());
-                let _ = reply.send(dark);
+            CaptureJob::Theme { dark, reply } => {
+                let theme = crate::theme::html_theme(
+                    &self.settings.appearance,
+                    self.system_dark.get(),
+                    dark,
+                );
+                let _ = reply.send(theme);
             }
             CaptureJob::Cdp {
                 method,
@@ -341,9 +351,15 @@ mod tests {
             answer.blocking_recv().expect("answered"),
             Err("The capture view is closed.".to_owned())
         );
-        // The window's appearance answers the dark question.
-        let (reply, dark) = oneshot::channel();
-        state.html_capture_job(CaptureJob::Dark { reply });
-        assert!(dark.blocking_recv().is_ok());
+        // The window's own theme answers, and an asked-for appearance gets its half.
+        let (reply, theme) = oneshot::channel();
+        state.html_capture_job(CaptureJob::Theme { dark: None, reply });
+        assert!(theme.blocking_recv().is_ok());
+        let (reply, theme) = oneshot::channel();
+        state.html_capture_job(CaptureJob::Theme {
+            dark: Some(false),
+            reply,
+        });
+        assert!(!theme.blocking_recv().expect("theme").dark);
     }
 }

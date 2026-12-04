@@ -4158,9 +4158,12 @@ impl ochre_engine::html_render::HtmlHost for FakeHtmlHost {
     fn close_capture(&self) -> ochre_engine::automation::BoxFut<'_, ()> {
         Box::pin(async {})
     }
-    fn dark(&self) -> ochre_engine::automation::BoxFut<'_, bool> {
-        let dark = self.dark;
-        Box::pin(async move { dark })
+    fn theme(
+        &self,
+        dark: Option<bool>,
+    ) -> ochre_engine::automation::BoxFut<'_, ochre_engine::html_render::theme::Theme> {
+        let dark = dark.unwrap_or(self.dark);
+        Box::pin(async move { ochre_engine::html_render::theme::default_theme(dark) })
     }
     fn take_proxy_notes(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -4351,6 +4354,97 @@ async fn a_window_measures_the_page_at_each_width_and_previews_it() {
         .find(|(m, _)| m == "Emulation.setEmulatedMedia")
         .expect("media");
     assert_eq!(media.1["features"][0]["value"], "dark");
+}
+
+#[tokio::test]
+async fn a_timeline_snapshot_is_rendered_once_per_width_and_theme_and_goes_with_its_thread() {
+    use ochre_engine::html_render::HtmlSource;
+    use ochre_engine::html_render::theme::default_theme;
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let page = std::sync::Arc::new(ScriptedPage {
+        width: Default::default(),
+        sent: Default::default(),
+        events: tokio::sync::broadcast::channel(64).0,
+    });
+    e.ochre
+        .set_html_host(Some(std::sync::Arc::new(FakeHtmlHost {
+            dark: false,
+            page: page.clone(),
+        })));
+    let reference = e
+        .ochre
+        .html_render(
+            &thread,
+            HtmlSource::Html("<!doctype html><p>Hi</p>".into()),
+            "Snap",
+            300,
+        )
+        .await
+        .unwrap();
+    let shots = |page: &ScriptedPage| {
+        page.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "Page.captureScreenshot")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let dark = default_theme(true);
+    let first = e
+        .ochre
+        .html_snapshot(&reference.attachment_id, 733.0, 1.5, &dark)
+        .await
+        .unwrap();
+    // Rendered at the width rounded down to a step, as tall as the page is there.
+    assert_eq!(first.content_height, 2000 - 728);
+    assert_eq!(std::fs::read(&first.path).unwrap(), b"PNG");
+    let sent = shots(&page);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1["clip"]["width"], 728);
+    assert_eq!(sent[0].1["clip"]["height"], 1272);
+    assert_eq!(sent[0].1["clip"]["scale"], 1.5);
+    // The same width bucket, scale and theme finds the saved picture.
+    let again = e
+        .ochre
+        .html_snapshot(&reference.attachment_id, 735.0, 1.5, &dark)
+        .await
+        .unwrap();
+    assert_eq!(again, first);
+    assert_eq!(shots(&page).len(), 1);
+    // Another theme renders again and the old theme's picture is removed.
+    let light = e
+        .ochre
+        .html_snapshot(&reference.attachment_id, 733.0, 1.5, &default_theme(false))
+        .await
+        .unwrap();
+    assert_ne!(light.path, first.path);
+    assert_eq!(shots(&page).len(), 2);
+    assert!(!first.path.exists());
+    assert!(light.path.exists());
+    // A page that is not there says so.
+    let missing = e
+        .ochre
+        .html_snapshot(
+            "nobody-00000000-0000-0000-0000-000000000000-html",
+            733.0,
+            1.5,
+            &dark,
+        )
+        .await;
+    assert!(missing.is_err());
+    // Deleting the thread takes the picture along.
+    e.ochre.delete_thread(&thread).await.unwrap();
+    let mut gone = false;
+    for _ in 0..100 {
+        if !light.path.exists() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "the thread's picture is removed with it");
 }
 
 fn reference_with(heights: &[(u32, u32)], height: u32) -> ochre_engine::html_render::Reference {

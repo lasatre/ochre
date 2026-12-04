@@ -105,6 +105,11 @@ pub(crate) enum Incoming {
     AgentBrowser(Box<crate::browser_agent::BrowserJob>),
     /// The HTML capture drive asks the window for something.
     HtmlCapture(Box<crate::html_capture::CaptureJob>),
+    /// A timeline picture of an HTML reply was made (its path and the page's height), or not.
+    HtmlSnapshot {
+        key: ochre_engine::html_render::snapshot::SnapshotKey,
+        result: Result<(std::path::PathBuf, u32), String>,
+    },
     /// A signal to a process finished.
     ProcessSignaled {
         start_time_ms: u64,
@@ -320,6 +325,8 @@ pub(crate) struct AppState {
     /// Skill descriptions for the open project, read from `SKILL.md` files.
     pub(crate) skill_descriptions: Option<(String, std::collections::HashMap<String, String>)>,
     pub(crate) thumbs: crate::attachments::Thumbnails,
+    /// The timeline's HTML replies: their pictures and where their rows sit.
+    pub(crate) html_rows: Box<crate::html_row::HtmlRows>,
     /// The lightbox: `(file, label)` of each image and the one shown.
     pub(crate) lightbox: Option<(Vec<(String, String)>, usize)>,
     /// Files are being dragged over the chat (T3's drop overlay).
@@ -607,6 +614,7 @@ impl AppState {
             keep_history: BTreeSet::new(),
             skill_descriptions: None,
             thumbs: Default::default(),
+            html_rows: Default::default(),
             lightbox: None,
             drop_hover: false,
             memory,
@@ -870,6 +878,7 @@ impl AppState {
         changed |= self.machine_load_tick(tx);
         changed |= self.servers_tick(tx);
         changed |= self.browser_tick(tx);
+        changed |= self.html_rows_tick();
         changed |= self.pressure_notice_tick(tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
@@ -1042,6 +1051,10 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::HtmlCapture(job) => self.html_capture_job(*job),
+                Incoming::HtmlSnapshot { key, result } => {
+                    self.html_snapshot_ready(key, result);
+                    changed = true;
+                }
                 Incoming::FaviconReady { origin, path } => {
                     self.favicon_ready(origin, path);
                     changed = true;

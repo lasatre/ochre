@@ -283,6 +283,7 @@
   "b63b6faa0c48a8c4": "终端输出。输入内容会作为按键发送到 shell。",
   "b63c3f4d13a217da": "已添加 {done_added} 个主题",
   "b6561a59f63d6b28": "为 {label} 选择颜色",
+  "b6df1e7ae98ddd23": "无法加载 {title}",
   "b72882e7d04f647b": "会话自动移到“已整理”的时机。",
   "b7421265124b7f4f": "高级 {amount}",
   "b83ee7e6ab6b09ff": "将 MCP 客户端指向 Ochre，即可让智能体操控会话。启动命令的智能体使用 `ochre mcp`；通过 URL 连接的智能体使用下方端点，并将 token 作为其 bearer。",

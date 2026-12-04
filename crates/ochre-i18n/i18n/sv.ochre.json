@@ -283,6 +283,7 @@
   "b63b6faa0c48a8c4": "Terminalutdata. Skriv för att skicka tangenter till skalet.",
   "b63c3f4d13a217da": "Tillagda teman: {done_added}",
   "b6561a59f63d6b28": "Välj en färg för {label}",
+  "b6df1e7ae98ddd23": "Det gick inte att läsa in {title}",
   "b72882e7d04f647b": "När trådar flyttas till Klara av sig själva.",
   "b7421265124b7f4f": "Premium {amount}",
   "b83ee7e6ab6b09ff": "Rikta en MCP-klient mot Ochre så att en agent kan styra trådar. Agenter som startar ett kommando använder `ochre mcp`; agenter som anropar en URL använder slutpunkten nedan med token som bearer.",

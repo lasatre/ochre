@@ -889,6 +889,12 @@ enum TimelineRow {
         from: ochre_core::handoff::HandoffEndpoint,
         to: ochre_core::handoff::HandoffEndpoint,
     },
+    /// T3's `html-render` row: a page an agent published with `html_render`, in place of the
+    /// tool's own work-log row.
+    HtmlRender {
+        item_id: ItemId,
+        reference: ochre_engine::html_render::Reference,
+    },
 }
 
 impl TimelineRow {
@@ -903,6 +909,7 @@ impl TimelineRow {
             Self::ParentLink(parent, _) => format!("parent-{parent}"),
             Self::ModelSwitch { turn_id, .. } => format!("model-switch-{turn_id}"),
             Self::PendingHandoff { .. } => "pending-handoff".into(),
+            Self::HtmlRender { item_id, .. } => format!("html-{item_id}"),
         }
     }
 
@@ -957,6 +964,9 @@ impl TimelineRow {
                 false,
                 kit,
             ),
+            Self::HtmlRender { item_id, reference } => {
+                crate::html_row::render(state, item_id, reference, kit)
+            }
             Self::Outcome { failed: None, .. } => text(t!("Stopped"))
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
@@ -967,7 +977,15 @@ impl TimelineRow {
 
 enum TimelineEntry {
     Item(Item),
-    Streaming { item_id: ItemId, text: String },
+    Streaming {
+        item_id: ItemId,
+        text: String,
+    },
+    /// A finished `html_render` call (see [`TimelineRow::HtmlRender`]).
+    Html {
+        item_id: ItemId,
+        reference: ochre_engine::html_render::Reference,
+    },
 }
 
 /// T3's chat lane padding (48) while an inline details card narrows the column, else `normal`.
@@ -1105,6 +1123,8 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                 .or_default()
                 .push(TimelineEntry::Item(item)),
             stream @ TimelineEntry::Streaming { .. } => streaming.push(stream),
+            // Pages are made from items later; nothing builds one here.
+            TimelineEntry::Html { .. } => {}
         }
     }
     let now = now_millis();
@@ -1132,7 +1152,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             .iter()
             .filter_map(|e| match e {
                 TimelineEntry::Item(item) => Some(item.clone()),
-                TimelineEntry::Streaming { .. } => None,
+                TimelineEntry::Streaming { .. } | TimelineEntry::Html { .. } => None,
             })
             .collect();
         let compacted = items
@@ -1198,21 +1218,40 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                     {
                         continue;
                     }
+                    // The page shows in place of the tool call whatever the tool-call setting.
+                    if let Some(reference) = crate::html_row::reference_of(&item) {
+                        inner.push(TimelineEntry::Html {
+                            item_id: item.id.clone(),
+                            reference,
+                        });
+                        continue;
+                    }
                     if crate::work_log::hidden(&item, mode, &state.settings.hidden_tools) {
                         continue;
                     }
                     inner.push(TimelineEntry::Item(item));
                 }
-                stream => {
+                other => {
                     let _ = index;
-                    inner.push(stream);
+                    inner.push(other);
                 }
             }
         }
         if mode == ochre_engine::settings::ToolCalls::Zen {
-            inner.retain(|e| matches!(e, TimelineEntry::Streaming { .. }));
+            inner.retain(|e| !matches!(e, TimelineEntry::Item(_)));
         }
-        let inner_rows = group_rows(inner, open);
+        let mut inner_rows = group_rows(inner, open);
+        // A finished turn's pages stay out of its "Worked for" fold, before the reply; while it
+        // runs they sit where they happened.
+        let pages: Vec<TimelineRow> = if open {
+            Vec::new()
+        } else {
+            let (pages, rest) = std::mem::take(&mut inner_rows)
+                .into_iter()
+                .partition(|r| matches!(r, TimelineRow::HtmlRender { .. }));
+            inner_rows = rest;
+            pages
+        };
         if !open && !inner_rows.is_empty() && mode != ochre_engine::settings::ToolCalls::Zen {
             let started = turn.started_at.unwrap_or(turn.created_at);
             let elapsed = format_duration(turn.ended_at.unwrap_or(now).saturating_sub(started));
@@ -1233,6 +1272,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
         } else {
             rows.extend(inner_rows);
         }
+        rows.extend(pages);
         // Subagent rows and secret cards stay in view, never folded into the work log, before
         // the reply (T3's lifecycle rows).
         for card in items
@@ -1654,6 +1694,10 @@ fn group_rows(entries: Vec<TimelineEntry>, open: bool) -> Vec<TimelineRow> {
             TimelineEntry::Streaming { item_id, text } => {
                 flush(&mut run, &mut rows);
                 rows.push(TimelineRow::Streaming { item_id, text });
+            }
+            TimelineEntry::Html { item_id, reference } => {
+                flush(&mut run, &mut rows);
+                rows.push(TimelineRow::HtmlRender { item_id, reference });
             }
         }
     }
@@ -3986,6 +4030,203 @@ mod tests {
         let labels: Vec<&str> = refs.iter().map(|r| &body[r.range.clone()]).collect();
         assert_eq!(labels, ["a.rs L1", "i.png", "b.rs"]);
         assert_eq!(refs[1].file.as_deref(), Some("t-1.png"));
+    }
+
+    use ochre_core::{Item, ItemId, ItemKind, Turn, TurnId, TurnStatus};
+    use ochre_engine::{ThreadSummary, ThreadView};
+
+    fn turn(status: TurnStatus) -> Turn {
+        Turn {
+            id: TurnId::from("turn-1"),
+            thread_id: ochre_core::ThreadId::from("thread-a"),
+            status,
+            created_at: 1,
+            started_at: Some(1),
+            ended_at: Some(5_000),
+            checkpoint_before: None,
+            checkpoint_after: None,
+            provider_cursor: None,
+            continuation: false,
+            waiting: false,
+            held: false,
+            idle_compaction: None,
+            scheduled_task_id: None,
+            notification: None,
+            provider: None,
+            provider_instance: None,
+            selection: None,
+        }
+    }
+
+    fn item(id: &str, at: i64, kind: ItemKind) -> Item {
+        Item {
+            id: ItemId::from(id),
+            thread_id: ochre_core::ThreadId::from("thread-a"),
+            turn_id: TurnId::from("turn-1"),
+            kind,
+            created_at: at,
+        }
+    }
+
+    fn render_call(id: &str, at: i64, output: Option<&str>, is_error: bool) -> Item {
+        item(
+            id,
+            at,
+            ItemKind::ToolCall {
+                call_id: format!("call-{id}"),
+                name: "mcp__ochre__html_render".into(),
+                input: serde_json::json!({"html": "<p>x</p>", "title": "Chart", "height": 300}),
+                output: output.map(str::to_owned),
+                is_error,
+            },
+        )
+    }
+
+    fn shown_page() -> String {
+        serde_json::json!({
+            "htmlRender": {"attachmentId": "thread-a-1-html", "title": "Chart", "height": 300},
+            "message": "Shown",
+        })
+        .to_string()
+    }
+
+    fn keys_of(items: Vec<Item>, status: TurnStatus) -> Vec<String> {
+        let state = crate::browser_ui::tests::state();
+        let view = ThreadView {
+            summary: ThreadSummary {
+                thread: crate::side_chat_ui::tests::fixture("thread-a"),
+                activity: ochre_core::ThreadActivity::Idle,
+                pending_requests: 0,
+                pending_questions: 0,
+                plan_ready: false,
+                woke_at: None,
+            },
+            turns: vec![turn(status)],
+            items,
+            requests: Vec::new(),
+        };
+        super::timeline_rows_with(&view, &state, true)
+            .iter()
+            .map(super::TimelineRow::key)
+            .collect()
+    }
+
+    fn reply(id: &str, at: i64) -> Item {
+        item(
+            id,
+            at,
+            ItemKind::AssistantText {
+                text: "Here it is.".into(),
+            },
+        )
+    }
+
+    fn bash(id: &str, at: i64) -> Item {
+        item(
+            id,
+            at,
+            ItemKind::ToolCall {
+                call_id: format!("call-{id}"),
+                name: "Bash".into(),
+                input: serde_json::json!({"command": "ls"}),
+                output: Some("ok".into()),
+                is_error: false,
+            },
+        )
+    }
+
+    #[test]
+    fn a_finished_html_render_is_a_page_row_before_the_reply_and_its_tool_row_is_hidden() {
+        let keys = keys_of(
+            vec![
+                bash("a-bash", 10),
+                render_call("b-page", 20, Some(&shown_page()), false),
+                reply("c-reply", 30),
+            ],
+            TurnStatus::Completed,
+        );
+        assert!(
+            keys.iter().any(|k| k == "html-b-page"),
+            "the page has a row: {keys:?}"
+        );
+        assert!(
+            !keys.iter().any(|k| k == "b-page"),
+            "the tool call has none: {keys:?}"
+        );
+        let page = keys.iter().position(|k| k == "html-b-page").expect("a row");
+        let reply = keys.iter().position(|k| k == "c-reply").expect("a row");
+        assert!(page < reply, "the page comes before the reply: {keys:?}");
+        // The page is not under the turn's "Worked for" fold, which holds the Bash call.
+        let fold = keys
+            .iter()
+            .position(|k| k.starts_with("fold-"))
+            .expect("a row");
+        assert!(fold < page, "{keys:?}");
+    }
+
+    #[test]
+    fn a_turn_with_only_a_page_has_no_fold() {
+        let keys = keys_of(
+            vec![
+                render_call("b-page", 20, Some(&shown_page()), false),
+                reply("c-reply", 30),
+            ],
+            TurnStatus::Completed,
+        );
+        assert_eq!(keys, ["html-b-page", "c-reply"]);
+    }
+
+    #[test]
+    fn a_failed_or_running_html_render_stays_an_ordinary_tool_row() {
+        let failed = keys_of(
+            vec![
+                render_call("b-page", 20, Some("The page needs a title."), true),
+                reply("c-reply", 30),
+            ],
+            TurnStatus::Completed,
+        );
+        assert!(!failed.iter().any(|k| k.starts_with("html-")), "{failed:?}");
+        let running = keys_of(
+            vec![render_call("b-page", 20, None, false)],
+            TurnStatus::Running,
+        );
+        assert!(
+            !running.iter().any(|k| k.starts_with("html-")),
+            "{running:?}"
+        );
+        // A result with no reference in it is no page either.
+        let plain = keys_of(
+            vec![render_call(
+                "b-page",
+                20,
+                Some("{\"message\": \"Shown\"}"),
+                false,
+            )],
+            TurnStatus::Completed,
+        );
+        assert!(!plain.iter().any(|k| k.starts_with("html-")), "{plain:?}");
+    }
+
+    #[test]
+    fn while_a_turn_runs_its_page_sits_where_it_happened() {
+        let keys = keys_of(
+            vec![
+                bash("a-bash", 10),
+                render_call("b-page", 20, Some(&shown_page()), false),
+                bash("c-bash", 30),
+            ],
+            TurnStatus::Running,
+        );
+        let a = keys
+            .iter()
+            .position(|k| k.starts_with("group-a-bash"))
+            .expect("a row");
+        let page = keys.iter().position(|k| k == "html-b-page").expect("a row");
+        let c = keys
+            .iter()
+            .position(|k| k.starts_with("group-c-bash"))
+            .expect("a row");
+        assert!(a < page && page < c, "{keys:?}");
     }
 
     use super::format_duration;

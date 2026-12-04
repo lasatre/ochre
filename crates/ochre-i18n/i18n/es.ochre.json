@@ -283,6 +283,7 @@
   "b63b6faa0c48a8c4": "Salida del terminal. Escribe para enviar teclas al shell.",
   "b63c3f4d13a217da": "{done_added} temas añadidos",
   "b6561a59f63d6b28": "Elegir un color para {label}",
+  "b6df1e7ae98ddd23": "No se pudo cargar {title}",
   "b72882e7d04f647b": "Cuándo pasan los hilos a Resueltos por sí solos.",
   "b7421265124b7f4f": "Premium {amount}",
   "b83ee7e6ab6b09ff": "Apunta un cliente MCP a Ochre para que un agente controle los hilos. Los agentes que lanzan un comando usan `ochre mcp`; los que llaman a una URL usan el endpoint de abajo con el token como Bearer.",

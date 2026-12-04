@@ -2,7 +2,7 @@
 //! glass opacity, effort display, and the Advanced fold with panel animations and composer
 //! context; each row's reset button shows only while its value differs from the default.
 
-use ochre_engine::settings::{Appearance, EffortDisplay};
+use ochre_engine::settings::{Appearance, EffortDisplay, HtmlPreviewWidth};
 use ochre_i18n::{Msg, msg, t};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::{Kit, Slider, Switch};
@@ -143,6 +143,69 @@ pub(crate) fn effort_row(state: &AppState, kit: &Kit) -> El {
                 t!("Reset effort display to default"),
                 kit,
                 |a| a.effort_display = EffortDisplay::Word,
+            ))
+            .child(select),
+    )
+}
+
+/// T3's HTML preview width row: how far an HTML reply may grow past the chat column.
+pub(crate) fn html_preview_width_row(state: &AppState, kit: &Kit) -> El {
+    let current = state.settings.appearance.html_preview_width;
+    let items = vec![
+        ("chat".to_owned(), t!("Match chat (default)")),
+        ("wide".to_owned(), t!("Wide")),
+        ("full".to_owned(), t!("Full", context = "chat width")),
+    ];
+    let (selected, shown) = match current {
+        HtmlPreviewWidth::Chat => ("chat", t!("Match chat", context = "HTML preview width")),
+        HtmlPreviewWidth::Wide => ("wide", t!("Wide")),
+        HtmlPreviewWidth::Full => ("full", t!("Full", context = "chat width")),
+    };
+    let select = row()
+        .key("appearance-html-preview-width")
+        .role("button")
+        .label(t!("HTML preview width"))
+        .focusable(true)
+        .w(160.0)
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_strong)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            tx.popup_menu(
+                rune::PopupMenu::picker(items.clone(), selected),
+                "appearance-html-preview-width",
+                |state: &mut AppState, picked, _| {
+                    let width = match picked {
+                        Some("wide") => HtmlPreviewWidth::Wide,
+                        Some("full") => HtmlPreviewWidth::Full,
+                        Some(_) => HtmlPreviewWidth::Chat,
+                        None => return,
+                    };
+                    state.set_appearance(true, |a| a.html_preview_width = width);
+                },
+            );
+        })
+        .child(text(shown).font(kit.ty.ui).color(kit.c.text_base).grow(1.0))
+        .child(rune::icon(&icons::CHEVRON_DOWN, 12.0).color(kit.c.icon_faint));
+    settings_row(
+        kit,
+        &t!("HTML preview width"),
+        Some(&t!(
+            "Let HTML previews in a chat grow wider than its messages, which stay centered."
+        )),
+        row()
+            .gap(8.0)
+            .center_y()
+            .children(reset_button(
+                current != HtmlPreviewWidth::Chat,
+                t!("Reset HTML preview width to default"),
+                kit,
+                |a| a.html_preview_width = HtmlPreviewWidth::Chat,
             ))
             .child(select),
     )

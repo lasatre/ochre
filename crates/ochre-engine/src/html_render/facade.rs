@@ -16,11 +16,11 @@ use crate::html_render::proxy::fake_ip_warning;
 use crate::html_render::service::{
     HtmlHost, HtmlPreview, HtmlRenderError, HtmlSource, failure, new_attachment_id, page_path,
 };
+use crate::html_render::snapshot::{self, Snapshot, SnapshotKey};
 use crate::html_render::theme::{self, Theme};
 use crate::html_render::{
     COLUMN_WIDTH, MAX_TITLE_LENGTH, MEASURE_WIDTHS, Reference, bootstrap, clamp_height,
 };
-use crate::themes::Mode;
 
 const MIN_PREVIEW_WIDTH: u32 = 240;
 const MAX_PREVIEW_WIDTH: u32 = 1_600;
@@ -51,22 +51,6 @@ impl Ochre {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-    }
-
-    /// The page's theme for an appearance: the theme the person uses in that appearance.
-    pub fn html_render_theme(&self, dark: bool) -> Theme {
-        let appearance = self.settings().appearance;
-        let id = if dark {
-            appearance.dark_theme
-        } else {
-            appearance.light_theme
-        };
-        let mode = if dark { Mode::Dark } else { Mode::Light };
-        let colors = self
-            .theme(&id)
-            .map(|t| t.colors_for(mode).unwrap_or(&t.colors).clone())
-            .unwrap_or_else(|| crate::themes::default_colors(mode).clone());
-        theme::theme(&colors, dark)
     }
 
     async fn page_source(&self, source: HtmlSource) -> Result<String, HtmlRenderError> {
@@ -110,12 +94,14 @@ impl Ochre {
         let host = self.html_host().ok_or_else(|| {
             failure("No HTML capture view is available. Ochre's window may be starting, or not running. html_render still publishes a page without a preview.")
         })?;
-        let dark = match appearance {
-            Some("dark") => true,
-            Some("light") => false,
-            _ => host.dark().await,
-        };
-        let theme = self.html_render_theme(dark);
+        let theme = host
+            .theme(match appearance {
+                Some("dark") => Some(true),
+                Some("light") => Some(false),
+                _ => None,
+            })
+            .await;
+        let dark = theme.dark;
         let shot = self
             .with_capture(&host, CAPTURE_TIMEOUT, |capturer| {
                 let html = Arc::new(prepared.html.clone());
@@ -263,5 +249,69 @@ impl Ochre {
     /// The published page's file, for the window.
     pub fn html_render_file(&self, attachment_id: &str) -> Option<std::path::PathBuf> {
         page_path(&self.attachments_dir(), attachment_id)
+    }
+
+    /// The timeline's picture of a published page: the page at `width` in `theme`, saved next
+    /// to it, or the one saved before with the same key. `scale` is the display's.
+    pub async fn html_snapshot(
+        &self,
+        attachment_id: &str,
+        width: f32,
+        scale: f32,
+        theme: &Theme,
+    ) -> Result<Snapshot, String> {
+        let dir = self.attachments_dir();
+        let file = page_path(&dir, attachment_id).ok_or("the page has no valid name")?;
+        let key = SnapshotKey::new(attachment_id, width, scale, theme);
+        let found = {
+            let (dir, key) = (dir.clone(), key.clone());
+            tokio::task::spawn_blocking(move || snapshot::find(&dir, &key))
+                .await
+                .map_err(|e| e.to_string())?
+        };
+        if let Some(found) = found {
+            return Ok(found);
+        }
+        let html = tokio::task::spawn_blocking(move || std::fs::read_to_string(file))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|_| "the page's file is missing".to_owned())?;
+        let host = self.html_host().ok_or("Ochre's window is closed.")?;
+        let fragment = theme.fragment();
+        let css_width = key.width;
+        let css_scale = scale;
+        let dark = theme.dark;
+        let (png, content) = self
+            .with_capture(&host, CAPTURE_TIMEOUT, |capturer| async move {
+                let content = capturer
+                    .load(Arc::new(html), css_width, dark, &fragment)
+                    .await?;
+                let captured = content.clamp(1, snapshot::MAX_SIDE);
+                let scale = snapshot::effective_scale(css_scale, captured);
+                let png = capturer
+                    .screenshot_scaled(css_width, captured, scale)
+                    .await?;
+                Ok((png, content))
+            })
+            .await?;
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png)
+            .map_err(|_| "the picture could not be read".to_owned())?;
+        let path = dir.join(key.file_name(content));
+        {
+            let (dir, path, key) = (dir.clone(), path.clone(), key.clone());
+            tokio::task::spawn_blocking(move || {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(&path, bytes)?;
+                snapshot::prune(&dir, &key);
+                Ok::<(), std::io::Error>(())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("the picture could not be saved: {e}"))?;
+        }
+        Ok(Snapshot {
+            path,
+            content_height: content,
+        })
     }
 }

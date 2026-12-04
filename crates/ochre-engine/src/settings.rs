@@ -412,6 +412,8 @@ pub struct Appearance {
     /// 50-200; 100 is the theme as designed.
     pub contrast: u16,
     pub chat_width: ChatWidth,
+    /// T3's `htmlPreviewWidth`: how wide an HTML reply may grow past the chat column.
+    pub html_preview_width: HtmlPreviewWidth,
     /// Show the thread details card (T3's floating card) over the chat.
     pub thread_details: bool,
     /// T3's "Render math": typeset LaTeX in messages and Markdown previews (off by default).
@@ -508,6 +510,7 @@ impl Default for Appearance {
             dark_theme: "default".into(),
             contrast: 100,
             chat_width: ChatWidth::Comfortable,
+            html_preview_width: HtmlPreviewWidth::Chat,
             thread_details: true,
             render_math: false,
             glass_opacity: glass_default(),
@@ -537,6 +540,16 @@ pub enum ColorScheme {
 pub enum ChatWidth {
     #[default]
     Comfortable,
+    Wide,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HtmlPreviewWidth {
+    /// As wide as the chat column.
+    #[default]
+    Chat,
     Wide,
     Full,
 }

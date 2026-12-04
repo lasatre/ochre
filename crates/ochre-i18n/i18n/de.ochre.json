@@ -283,6 +283,7 @@
   "b63b6faa0c48a8c4": "Terminal-Ausgabe. Tippe, um Tasten an die Shell zu senden.",
   "b63c3f4d13a217da": "{done_added} Designs hinzugefügt",
   "b6561a59f63d6b28": "Farbe für {label} auswählen",
+  "b6df1e7ae98ddd23": "{title} konnte nicht geladen werden",
   "b72882e7d04f647b": "Wann Threads von selbst nach „Abgeschlossen“ wechseln.",
   "b7421265124b7f4f": "Premium {amount}",
   "b83ee7e6ab6b09ff": "Richte einen MCP-Client auf Ochre, damit ein Agent Threads steuern kann. Agenten, die einen Befehl starten, verwenden `ochre mcp`; Agenten, die eine URL aufrufen, nutzen den Endpunkt unten mit dem Token als Bearer.",
