@@ -25,7 +25,7 @@ const THREAD_ELEMENT: &str = "<context kind=\"thread\" id=\"";
 const LABEL_MAX_CHARS: usize = 200;
 /// T3's `COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS` and `clampContextText` marker.
 const TERMINAL_MAX_CHARS: usize = 64_000;
-const TRUNCATION_MARKER: &str = "\n… truncated …";
+pub(crate) const TRUNCATION_MARKER: &str = "\n… truncated …";
 /// T3's `ASSISTANT_CITATION_CONTEXT_LENGTH` and `ASSISTANT_CITATION_MAX_TEXT_LENGTH`.
 const CONTEXT_LENGTH: usize = 32;
 pub(crate) const MAX_CITATION_LENGTH: usize = 8_000;
@@ -303,14 +303,14 @@ fn fence_language(path: &str) -> String {
     }
 }
 
-fn indent(text: &str) -> String {
+pub(crate) fn indent(text: &str) -> String {
     text.split('\n')
         .map(|l| format!("  {l}"))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn escape_attribute(value: &str) -> String {
+pub(crate) fn escape_attribute(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -318,7 +318,7 @@ fn escape_attribute(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn unescape_attribute(value: &str) -> String {
+pub(crate) fn unescape_attribute(value: &str) -> String {
     value
         .replace("&quot;", "\"")
         .replace("&lt;", "<")
@@ -341,7 +341,7 @@ fn is_context_tag(rest: &str) -> bool {
 }
 
 /// T3's `escapeComposerContextPayloadText`: payload text can't close the envelope.
-fn escape_payload(text: &str) -> String {
+pub(crate) fn escape_payload(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (i, c) in text.char_indices() {
         if c == '<' && is_context_tag(&text[i + 1..]) {
@@ -353,7 +353,7 @@ fn escape_payload(text: &str) -> String {
     out
 }
 
-fn unescape_payload(text: &str) -> String {
+pub(crate) fn unescape_payload(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("&lt;") {
@@ -534,7 +534,7 @@ impl Citation {
 }
 
 /// JavaScript's `text.replace(/\s+/g, " ")`.
-fn collapse(text: &str) -> String {
+pub(crate) fn collapse(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut space = false;
     for c in text.chars() {
@@ -798,6 +798,10 @@ pub(crate) enum ChipKind {
     Review(ReviewComment),
     Terminal(TerminalContext),
     Thread(ThreadContext),
+    /// A preview annotation (T3's Annotate tool).
+    Preview(crate::annotation::PreviewAnnotation),
+    /// T3's `element` kind: one picked element. Messages sent by T3 carry it.
+    Element(String),
     Citation,
 }
 
@@ -808,6 +812,8 @@ impl ChipKind {
             ChipKind::Review(c) => Some(("Review comment", &c.context_id)),
             ChipKind::Terminal(t) => Some(("Terminal", &t.context_id)),
             ChipKind::Thread(t) => Some(("Thread", &t.context_id)),
+            ChipKind::Preview(p) => Some(("Preview annotation", &p.context_id)),
+            ChipKind::Element(id) => Some(("Element", id)),
             ChipKind::Citation => None,
         }
     }
@@ -820,6 +826,10 @@ pub(crate) fn chip_kind(id: &str) -> Option<ChipKind> {
         TerminalContext::parse(id).map(ChipKind::Terminal)
     } else if id.starts_with(THREAD_ELEMENT) {
         ThreadContext::parse(id).map(ChipKind::Thread)
+    } else if id.starts_with(crate::annotation::PREVIEW_ELEMENT) {
+        crate::annotation::PreviewAnnotation::parse(id).map(ChipKind::Preview)
+    } else if id.starts_with(crate::annotation::ELEMENT_ELEMENT) {
+        crate::annotation::element_context_id(id).map(ChipKind::Element)
     } else if id.starts_with("[Assistant quote](") {
         Citation::parse(id).map(|_| ChipKind::Citation)
     } else {
@@ -952,6 +962,31 @@ fn expand_citations(prompt: &str) -> String {
 /// Sent text read back: the envelope and citation block taken off the end, and each chip they
 /// stand for found in what remains (range, id, label), in order.
 pub(crate) fn parse_wire(text: &str) -> (String, Vec<(Range<usize>, String, String)>) {
+    // Attachment links follow the envelope when a message was sent with files (the composer
+    // appends them to what it serialized): set them aside and put them back after the text.
+    let mut tail = "";
+    let mut text = text;
+    if let Some(close) = text.rfind(ENVELOPE_CLOSE) {
+        let end = close + ENVELOPE_CLOSE.len();
+        let after = &text[end..];
+        if !after.trim().is_empty()
+            && after
+                .split_whitespace()
+                .all(|piece| piece.contains("](attachment:"))
+        {
+            tail = after;
+            text = &text[..end];
+        }
+    }
+    let (body, chips) = parse_wire_tail(text);
+    if tail.is_empty() {
+        return (body, chips);
+    }
+    // Chips come before the links, so their ranges still hold.
+    (format!("{body}{tail}"), chips)
+}
+
+fn parse_wire_tail(text: &str) -> (String, Vec<(Range<usize>, String, String)>) {
     let mut body = text.to_owned();
     let mut elements: Vec<(String, String)> = Vec::new();
     let mut citations: Vec<CitationEntry> = Vec::new();
@@ -1004,6 +1039,8 @@ pub(crate) fn parse_wire(text: &str) -> (String, Vec<(Range<usize>, String, Stri
             .strip_prefix("Review comment: ")
             .or_else(|| inner.strip_prefix("Terminal: "))
             .or_else(|| inner.strip_prefix("Thread: "))
+            .or_else(|| inner.strip_prefix("Preview annotation: "))
+            .or_else(|| inner.strip_prefix("Element: "))
             && let Some((label, id)) = marker.rsplit_once("; ref=")
             && let Some((_, element)) = elements.iter().find(|(e, _)| e == id)
         {
@@ -1089,6 +1126,75 @@ mod tests {
             ReviewComment::parse(&c.element()).map(|c| c.text),
             Some(c.text)
         );
+    }
+
+    #[test]
+    fn preview_annotation_chips_send_t3s_marker_and_envelope_and_come_back() {
+        let annotation: crate::annotation::Annotation = serde_json::from_value(serde_json::json!({
+            "id": "annotation_a_1", "pageUrl": "http://localhost:5173/", "pageTitle": "Home",
+            "comment": "Round the corners",
+            "elements": [{
+                "id": "element_a_2",
+                "element": {
+                    "pageUrl": "http://localhost:5173/", "pageTitle": "Home", "tagName": "div",
+                    "selector": ".card", "htmlPreview": "<div class=\"card\" />",
+                    "componentName": "Card",
+                    "source": {"functionName": "Card", "fileName": "/src/Card.tsx",
+                               "lineNumber": 7, "columnNumber": 3},
+                    "stack": [], "styles": "border-radius: 0px;", "pickedAt": "now"
+                },
+                "rect": {"x": 0, "y": 0, "width": 10, "height": 10}
+            }],
+            "regions": [], "strokes": [],
+            "styleChanges": [{"property": "border-radius", "previousValue": "0px", "value": "8px"}]
+        }))
+        .expect("annotation");
+        let record = crate::annotation::PreviewAnnotation::new(&annotation, false);
+        let id = record.element();
+        let label = crate::annotation::PreviewAnnotation::label_of(&annotation);
+        assert_eq!(label, "Round the corners");
+        let text = format!("fix {label} please");
+        let at = "fix ".len();
+        let wire = to_wire(&text, [(at..at + label.len(), id.as_str())]);
+        assert_eq!(
+            wire,
+            format!(
+                "fix [Preview annotation: Round the corners; ref=preview-annotation_annotation_a_1] please\n\n<t3_context version=\"1\">\n{id}\n</t3_context>"
+            )
+        );
+        assert!(wire.contains("component: Card\n  source: /src/Card.tsx:7:3\n"));
+        assert!(wire.contains("- border-radius: 0px → 8px\n"));
+        let (body, chips) = parse_wire(&wire);
+        assert_eq!(
+            body,
+            "fix [Preview annotation: Round the corners; ref=preview-annotation_annotation_a_1] please"
+        );
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].1, id);
+        assert_eq!(chips[0].2, label);
+        assert!(matches!(chip_kind(&id), Some(ChipKind::Preview(_))));
+        // Files attached to the message come after the envelope and leave the chip alone.
+        let with_file = format!(
+            "{wire}
+
+![shot.png](attachment:a.png)"
+        );
+        let (body, chips) = parse_wire(&with_file);
+        assert!(body.ends_with(
+            "please
+
+![shot.png](attachment:a.png)"
+        ));
+        assert_eq!((chips.len(), chips[0].1.as_str()), (1, id.as_str()));
+        // T3's `element` kind reads back as a chip too.
+        let bare =
+            "<context kind=\"element\" id=\"element_x1\">\nurl: http://x/\ntag: div\n</context>";
+        let wire = format!(
+            "see [Element: div; ref=element_x1]\n\n<t3_context version=\"1\">\n{bare}\n</t3_context>"
+        );
+        let (_, chips) = parse_wire(&wire);
+        assert_eq!(chips[0].1, bare);
+        assert_eq!(chips[0].2, "div");
     }
 
     #[test]

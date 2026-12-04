@@ -2,6 +2,8 @@
 
 mod acp_ui;
 mod actions;
+mod annotation;
+mod annotation_card;
 mod antigravity_ui;
 mod app;
 mod appearance_ui;
@@ -9,6 +11,7 @@ mod attachments;
 mod auth_ui;
 mod branches;
 mod browser_agent;
+mod browser_annotate;
 mod browser_float;
 mod browser_settings;
 mod browser_tools;

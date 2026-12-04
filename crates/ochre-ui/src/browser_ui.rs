@@ -357,7 +357,7 @@ fn combo_command(
 }
 
 impl AppState {
-    fn browser_thread(&self) -> Option<ThreadId> {
+    pub(crate) fn browser_thread(&self) -> Option<ThreadId> {
         self.selected.clone()
     }
 
@@ -949,6 +949,10 @@ impl AppState {
 
     /// What a page reported.
     pub(crate) fn browser_event(&mut self, tab: &str, event: ViewEvent, tx: &mut Tx) {
+        // T3 ends a pick when the page starts a navigation: its overlay goes with the document.
+        if matches!(event, ViewEvent::Navigating(_)) {
+            self.annotate_dropped(tab);
+        }
         if let Some(combo) = self.apply_event(tab, event) {
             self.forwarded_key(&combo, tx);
         }
@@ -1282,6 +1286,16 @@ impl AppState {
             Some(Tab::Browser(id)) if self.right_panel_open() => Some(id.clone()),
             _ => None,
         };
+        // T3 cancels a pick when its tab stops being the shown one.
+        if let Some(running) = self.browser.tools.annotate.as_ref().map(|a| a.tab.clone())
+            && active.as_deref() != Some(running.as_str())
+        {
+            self.annotate_cancel();
+        }
+        #[cfg(debug_assertions)]
+        if let Some(id) = &active {
+            self.debug_annotate_tick(id, tx);
+        }
         let empty_shown = active
             .as_deref()
             .and_then(|id| self.browser.tab(id))
@@ -1923,5 +1937,232 @@ mod tests {
         state.ochre.preview_close(&thread, Some(&id));
         state.browser_refresh_tabs();
         assert!(!state.browser.has_page(&id));
+    }
+
+    /// A submitted annotation as the overlay returns it: one element, a region and a style
+    /// change, its crop rect, and the pixel ratio of the capture.
+    fn submitted(submission: &str) -> serde_json::Value {
+        let element = serde_json::json!({
+            "pageUrl": "http://localhost:3000/", "pageTitle": "App", "tagName": "button",
+            "selector": "#go", "htmlPreview": "<button id=\"go\">Go</button>",
+            "componentName": null, "source": null, "stack": [], "styles": "color: red;",
+            "pickedAt": "now"
+        });
+        serde_json::json!({
+            "status": "submitted",
+            "annotation": {
+                "id": "annotation_t_1", "pageUrl": "http://localhost:3000/", "pageTitle": "App",
+                "comment": "Make it bigger",
+                "elements": [{"id": "element_t_2", "element": element,
+                              "rect": {"x": 10, "y": 10, "width": 80, "height": 24}}],
+                "regions": [{"id": "region_t_3", "rect": {"x": 100, "y": 10, "width": 40, "height": 40}}],
+                "strokes": [],
+                "styleChanges": [{"targetId": "element_t_2", "selector": "#go", "property": "font-size",
+                                   "previousValue": "16px", "value": "24px"}],
+                "screenshot": null, "createdAt": "now"
+            },
+            "cropRect": {"x": -10, "y": -10, "width": 160, "height": 80},
+            "submission": submission,
+            "devicePixelRatio": 1
+        })
+    }
+
+    fn capture_png() -> String {
+        use base64::Engine;
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(300, 200, image::Rgba([240, 235, 225, 255]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("png");
+        base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+    }
+
+    /// Opens a loaded tab and starts an annotation on it; returns the tab and its session.
+    fn annotating(state: &mut AppState) -> (String, u64) {
+        let (id, _) = state
+            .open_tab_core(Some("http://localhost:3000/"))
+            .expect("opens");
+        state.apply_event(&id, ViewEvent::Loaded("http://localhost:3000/".into()));
+        state.annotate_toggle(&id);
+        let seq = state.browser.tools.annotate.as_ref().expect("running").seq;
+        (id, seq)
+    }
+
+    #[test]
+    fn an_annotation_runs_the_overlay_and_lands_in_the_composer() {
+        use crate::browser_annotate::Step;
+        let mut state = state();
+        state.browser_factory();
+        let (id, seq) = annotating(&mut state);
+        let view = fake(&state).view(0).expect("view");
+        let calls = || view.calls();
+        // The page gets the keyboard and its own world; the frame is asked for.
+        assert!(calls().contains(&"focus".to_owned()));
+        assert!(
+            calls()
+                .iter()
+                .any(|c| c.contains("ochre.annotate.pageWorld"))
+        );
+        assert!(
+            calls()
+                .iter()
+                .any(|c| c.starts_with("cdp Page.getFrameTree"))
+        );
+        assert!(state.browser.tools.annotating(&id));
+        // An answer for an older annotation changes nothing.
+        assert!(!state.annotate_advance(&id, seq + 1, Step::Frame(Ok(serde_json::json!({})))));
+        let frame = serde_json::json!({"frameTree": {"frame": {"id": "F1"}}});
+        state.annotate_advance(&id, seq, Step::Frame(Ok(frame)));
+        assert!(calls().iter().any(|c| {
+            c.starts_with("cdp Page.createIsolatedWorld")
+                && c.contains("\"frameId\":\"F1\"")
+                && c.contains("ochre-annotate")
+        }));
+        state.annotate_advance(
+            &id,
+            seq,
+            Step::World(Ok(serde_json::json!({"executionContextId": 7}))),
+        );
+        let start = calls()
+            .into_iter()
+            .find(|c| c.starts_with("cdp Runtime.evaluate") && c.contains("\"contextId\":7"))
+            .expect("overlay started in its world");
+        assert!(
+            start.contains("\"awaitPromise\":true") && start.contains("data-ochre-annotation-ui")
+        );
+        // Submitted: the viewport is captured next.
+        state.annotate_advance(&id, seq, Step::Result(Ok(submitted("attach"))));
+        assert!(
+            calls()
+                .iter()
+                .any(|c| c.starts_with("cdp Page.captureScreenshot"))
+        );
+        assert!(
+            state.browser.tools.annotating(&id),
+            "the overlay stays up for the capture"
+        );
+        let attached = state.annotate_advance(
+            &id,
+            seq,
+            Step::Screenshot(Ok(serde_json::json!({"data": capture_png()}))),
+        );
+        assert!(attached);
+        assert!(!state.browser.tools.annotating(&id));
+        // Taken down in its world, and the page's own world let go.
+        assert!(calls().iter().any(
+            |c| c.contains("\"contextId\":7") && c.contains("__ochreAnnotateControl?.finish()")
+        ));
+        // The composer holds the chip, and the crop as an image.
+        let pills: Vec<String> = state
+            .cs()
+            .edit
+            .pills()
+            .map(|(_, id)| id.to_owned())
+            .collect();
+        assert_eq!(pills.len(), 1);
+        assert!(pills[0].starts_with(
+            "<context kind=\"preview-annotation\" id=\"preview-annotation_annotation_t_1\">"
+        ));
+        assert!(pills[0].contains("screenshot: ref=image_annotation_t_1"));
+        assert!(state.cs().edit.text.contains("Make it bigger"));
+        let pending = &state.cs().pending;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].name, "preview-annotation-annotation_t_1.png");
+        assert!(pending[0].image());
+        // The 160x80 crop rect starts above and left of the capture: clipped to its corner.
+        let saved = state.ochre.attachments_dir().join(&pending[0].file);
+        let crop = image::open(saved).expect("png");
+        assert_eq!((crop.width(), crop.height()), (150, 70));
+        assert!(state.toasts.is_empty());
+    }
+
+    #[test]
+    fn an_annotation_without_a_screenshot_is_kept_and_says_so() {
+        use crate::browser_annotate::Step;
+        let mut state = state();
+        state.browser_factory();
+        let (id, seq) = annotating(&mut state);
+        state.annotate_advance(&id, seq, Step::Result(Ok(submitted("attach"))));
+        // The capture failed.
+        assert!(state.annotate_advance(&id, seq, Step::Screenshot(Err("gone".into()))));
+        assert!(state.cs().pending.is_empty());
+        let pill = state
+            .cs()
+            .edit
+            .pills()
+            .next()
+            .map(|(_, id)| id.to_owned())
+            .expect("chip");
+        assert!(!pill.contains("screenshot: ref="));
+        let toast = state.toasts.last().expect("toast");
+        assert_eq!(toast.title, "Could not capture the picked element");
+        assert_eq!(
+            toast.description.as_deref(),
+            Some("The annotation was kept without the screenshot.")
+        );
+        assert!(toast.error);
+    }
+
+    #[test]
+    fn cancelling_takes_the_overlay_down_and_a_navigation_just_ends_it() {
+        use crate::browser_annotate::Step;
+        let mut state = state();
+        state.browser_factory();
+        let (id, seq) = annotating(&mut state);
+        let view = fake(&state).view(0).expect("view");
+        state.annotate_advance(
+            &id,
+            seq,
+            Step::Frame(Ok(
+                serde_json::json!({"frameTree": {"frame": {"id": "F1"}}}),
+            )),
+        );
+        state.annotate_advance(
+            &id,
+            seq,
+            Step::World(Ok(serde_json::json!({"executionContextId": 9}))),
+        );
+        // The button again is Esc: the overlay is cancelled in its world.
+        state.annotate_toggle(&id);
+        assert!(!state.browser.tools.annotating(&id));
+        assert!(view.calls().iter().any(
+            |c| c.contains("\"contextId\":9") && c.contains("__ochreAnnotateControl?.cancel()")
+        ));
+        // The settled promise of the cancelled overlay changes nothing.
+        assert!(!state.annotate_advance(
+            &id,
+            seq,
+            Step::Result(Ok(serde_json::json!({"status": "cancelled"})))
+        ));
+        assert!(state.cs().edit.pills().next().is_none());
+        // A navigation drops the annotation with its document.
+        state.annotate_toggle(&id);
+        assert!(state.browser.tools.annotating(&id));
+        state.annotate_dropped(&id);
+        assert!(!state.browser.tools.annotating(&id));
+        // A pick the overlay could not finish (its world was destroyed) ends it too.
+        state.annotate_toggle(&id);
+        let seq = state.browser.tools.annotate.as_ref().expect("running").seq;
+        state.annotate_advance(&id, seq, Step::Result(Err("destroyed".into())));
+        assert!(!state.browser.tools.annotating(&id));
+    }
+
+    #[test]
+    fn the_button_is_off_until_the_page_has_rendered() {
+        let mut state = state();
+        state.browser_factory();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        let tab = |s: &AppState| s.browser.tab(&id).expect("tab").clone();
+        state.apply_event(&id, ViewEvent::Loaded("https://example.com/".into()));
+        assert!(state.annotate_available(&tab(&state)));
+        state.apply_event(
+            &id,
+            ViewEvent::Failed {
+                url: "https://example.com/".into(),
+                description: "ERR_CONNECTION_REFUSED".into(),
+            },
+        );
+        assert!(!state.annotate_available(&tab(&state)));
     }
 }

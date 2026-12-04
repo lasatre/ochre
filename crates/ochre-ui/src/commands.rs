@@ -477,6 +477,9 @@ pub(crate) fn chip_icon(id: &str) -> Option<&'static rune::Icon> {
             return Some(&crate::icons::TERMINAL_SQUARE);
         }
         Some(crate::review::ChipKind::Thread(_)) => return Some(&crate::icons::MESSAGES_SQUARE),
+        Some(crate::review::ChipKind::Preview(_) | crate::review::ChipKind::Element(_)) => {
+            return Some(&crate::icons::MOUSE_POINTER_CLICK);
+        }
         None => {}
     }
     let path = id.rsplit_once("](").map(|(_, p)| p.trim_end_matches(')'))?;

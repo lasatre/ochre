@@ -44,6 +44,13 @@ pub(crate) struct BrowserTools {
     pub(crate) custom_url: TextEdit,
     /// Which tab the width and height fields show.
     pub(crate) fields_for: Option<(String, Viewport)>,
+    /// The Annotate tool's running annotation, and how many have started.
+    pub(crate) annotate: Option<Box<crate::browser_annotate::Annotate>>,
+    pub(crate) annotate_seq: u64,
+    #[cfg(debug_assertions)]
+    pub(crate) debug_annotate: Option<Box<crate::browser_annotate::DebugScript>>,
+    #[cfg(debug_assertions)]
+    pub(crate) debug_annotate_started: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

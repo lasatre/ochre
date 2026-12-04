@@ -188,6 +188,7 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
         },
     )
     .group_opacity(0.0, 1.0);
+    let annotate = annotate_button(state, tab, kit);
     let float_id = tab.tab_id.clone();
     let float = icon_button(
         "browser-float",
@@ -262,10 +263,65 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
                 .child(nav)
                 .child(address)
                 .child(open_external)
+                .child(annotate)
                 .child(float)
                 .child(more),
         )
         .child(bar)
+}
+
+/// T3's Annotate button (`PreviewChromeRow.tsx`, `onPickElement`): secondary while a pick runs,
+/// its icon in the accent, off while the page has not rendered.
+fn annotate_button(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
+    let active = state.browser.tools.annotating(&tab.tab_id);
+    let enabled = state.annotate_available(tab);
+    let unreachable = matches!(tab.nav, NavStatus::LoadFailed { .. });
+    let label = if active {
+        t!("Cancel annotation")
+    } else {
+        t!("Annotate preview")
+    };
+    let help = if unreachable {
+        t!("Page didn't load. Pick is unavailable until the page renders")
+    } else if active {
+        t!("Cancel annotation (Esc)")
+    } else {
+        t!("Annotate elements, regions, and drawings")
+    };
+    let id = tab.tab_id.clone();
+    let button = el()
+        .key("browser-annotate")
+        .role("button")
+        .label(label)
+        .help(help)
+        .checked(active)
+        .size(24.0, 24.0)
+        .center()
+        .radius(kit.radius.md)
+        .child(glyph(
+            &icons::MOUSE_POINTER_CLICK,
+            14.0,
+            if active {
+                kit.c.icon_accent
+            } else if enabled {
+                kit.c.icon_muted
+            } else {
+                kit.c.icon_faint
+            },
+        ));
+    let button = if active {
+        button.fill(kit.c.hover)
+    } else {
+        button
+    };
+    if enabled || active {
+        button
+            .focusable(true)
+            .hover(kit.c.hover)
+            .on_press_tx(move |state: &mut AppState, _: &mut Tx| state.annotate_toggle(&id))
+    } else {
+        button.opacity(0.5)
+    }
 }
 
 fn empty_title() -> TextStyle {

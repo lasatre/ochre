@@ -216,7 +216,14 @@ pub(crate) fn strip(state: &AppState, kit: &Kit, pane: &crate::composer::Pane) -
 /// lightbox; cards open the file.
 pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option<El> {
     use ochre_engine::provider::attachments::{image_type, references};
-    let refs = references(source);
+    // A preview annotation's screenshot shows in its card (T3 does the same).
+    let refs: Vec<_> = references(source)
+        .into_iter()
+        .filter(|r| {
+            !r.label
+                .starts_with(crate::annotation_card::SCREENSHOT_PREFIX)
+        })
+        .collect();
     if refs.is_empty() {
         return None;
     }

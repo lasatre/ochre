@@ -93,6 +93,12 @@ pub(crate) enum Incoming {
     BrowserEvent(String, ochre_webview::ViewEvent),
     /// A web view has results waiting for the UI thread.
     BrowserPending(String),
+    /// The Annotate tool's page answered one of its protocol calls.
+    Annotate {
+        tab: String,
+        seq: u64,
+        step: crate::browser_annotate::Step,
+    },
     /// An agent's browser tool asks the window for something.
     AgentBrowser(Box<crate::browser_agent::BrowserJob>),
     /// A signal to a process finished.
@@ -1019,6 +1025,10 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::BrowserPending(tab) => self.browser_pending(&tab),
+                Incoming::Annotate { tab, seq, step } => {
+                    self.annotate_step(&tab, seq, step, tx);
+                    changed = true;
+                }
                 Incoming::AgentBrowser(job) => {
                     self.agent_browser_job(*job);
                     changed = true;
@@ -2367,7 +2377,7 @@ impl AppState {
     }
 
     /// Files saved for the subject composer join its pending ones, within T3's limits.
-    fn attached(&mut self, result: Result<Vec<crate::attachments::Pending>, String>) {
+    pub(crate) fn attached(&mut self, result: Result<Vec<crate::attachments::Pending>, String>) {
         let mut files = match result {
             Ok(files) => files,
             Err(error) => return self.say(error),

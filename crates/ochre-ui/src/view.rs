@@ -1351,6 +1351,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 .items_end()
                 .gap(2.0)
                 .hover_group()
+                .children(crate::annotation_card::cards(state, source, kit))
                 .children(crate::attachments::message_media(state, source, kit))
                 .child(
                     col()
