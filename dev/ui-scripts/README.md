@@ -43,6 +43,11 @@ need a project with `main.rs` and `todo.md`, as the 2.2 seeding has.
 `browser.json` opens a Browser tab on `THREAD_KEY` (`recent`), types `localhost:3000/app` and presses Enter (`after`).
 The headless stand-in for the web view answers a load as `OCHRE_FAKE_WEBVIEW=ok|refused|download` says; in a real
 window (debug builds) `OCHRE_DEBUG_OPEN_BROWSER=<url>` opens that address in a tab once a thread shows.
+Agent browser tools (a real window, no input injection): start the UI on a throwaway home, then
+`ochre thread send <thread> "mcp-script:<file.json>"` with `OCHRE_CLAUDE_BIN` set to `ochre-fake-claude`; the fake
+runs the file's list of `{"name", "arguments"}` tool calls (and `{"sleep_ms"}`) on the thread's MCP server and writes
+every answer to `<file>.out.json`. An argument written `aria-ref=@text` becomes the ref of the line of the last
+`preview_snapshot` tree that contains `text`.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;

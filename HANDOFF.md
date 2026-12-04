@@ -605,3 +605,37 @@ floating over the page (a native window covers rune), the Zoom row of the More m
 (native menus have no inline buttons) and Appearance is a flat radio list, `browserLinkTarget` is
 saved but chat and terminal links are not intercepted (rune opens markdown links itself, Ochre has no
 terminal links), configured `previewUrl`s are not probed when no server listens there.
+
+## Phase 6 step 3: T3's agent browser tools (2026-12-04)
+`refactor(webview)` first: CDP goes through WebView2's COM API, no debugging port (ADR-021; unsafe is
+allowed in `ochre-webview` only). Then `crates/ochre-engine/src/automation/`: plain async Rust over a
+`PageLink` (CDP, usable from any thread) and a `PreviewHost` (open, attach, navigate, close, resize,
+appearance, reveal, `is_shown`); `ochre-ui`'s `browser_agent.rs` is the window's side (a request travels
+to the UI thread as a `BrowserJob` and answers through a oneshot; page events go back through a
+broadcast channel; a page evicted by the six-page limit is made again for the next call). `snapshot.rs`
+builds T3's `ariaSnapshot({mode:"ai", boxes:true})` text from `Accessibility.getFullAXTree` (iframes
+merged in via `DOM.describeNode` + `frameId`) and `DOMSnapshot.captureSnapshot` (boxes, `cursor=pointer`,
+link targets); refs are `ochre-<generation>-eN` (T3's `t3-` prefix is agent-facing, so it is Ochre's) and
+die on a new snapshot, a frame navigation, a dialog closing or control changing hands. `control.rs` is
+`SessionControl`: tabs belong to the thread whose agent opened them (a user's tab is unclaimed); a
+person's own trusted input in the page (the page script posts `input`) takes control for 5 s, which moves
+the generation and interrupts an action in flight; the agent's own CDP input is ignored for a short echo
+window. Limits: 8 tabs per agent, 32 overall. `ochre-mcp/src/preview_tools.rs` has the twelve tools with
+T3's schemas and descriptions (golden test names the few edits); gated at call time by Settings > Browser
+"Agent browser access" or the project's override (T3 reads it when the agent session starts).
+Verified in a real window: open, snapshot, type, select, click by ref, evaluate, wait_for, a confirm()
+dialog (click returns when it opens, `preview_status` shows it, `preview_dialog`), upload through an
+intercepted file chooser, hover, press, scroll, drag, background tab (`open:false`) with a screenshot, an
+iframe, `save:true` PNG, resize, appearance, a failed navigation, close; no port listens but Ochre's own
+MCP one. `OCHRE_DEBUG_AX_DUMP=<file>` (debug builds) writes the raw AX and DOM snapshots; the fake
+Claude's `mcp-script:<file>` prompt runs a JSON list of tool calls and writes `<file>.out.json`.
+Not ported: `preview_recording_start`/`stop` (the recording step); browser profiles (`profileId`, `profiles`
+in status); HTTP sign-in challenges (WebView2 shows its own prompt; `authChallengeId` is never set);
+T3's idle-tab reclaim (30 min) and the 5 s grace on closing; Playwright's selector engines beyond
+`aria-ref`, CSS, `css=`, `xpath=`, `text=` and `role=name[...]` (no `>>` chains or `:has-text`);
+cross-process iframes (their content is not in the tree and their elements cannot be targeted); native
+HTML5 drag and drop (drag sends mouse events only); `[cursor=pointer]` and `box` come from one DOM
+snapshot per capture, a generic wrapper without text, focus or a hand cursor is left out of the tree;
+the file chooser status has no `accept` list; T3's `toolIcon` on results; keeping the agent's tab shown
+between tool calls of a running turn (`PreviewAgentActivity`: the tab is revealed when it opens only);
+a human has no "Take control" button, as T3's desktop has none: the page's own input does it.
