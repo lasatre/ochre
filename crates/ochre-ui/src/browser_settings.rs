@@ -347,3 +347,31 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
             vec![frame_rate, key_presses, mouse_presses],
         ))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::settings_view::Scoped;
+
+    #[test]
+    fn a_project_overrides_agent_browser_access_and_resets_it() {
+        let mut state = crate::browser_ui::tests::state();
+        let project = ochre_core::ProjectId::from("project-a");
+        state.settings_project = Some(project.clone());
+        // Switching it off in project scope is that project's override only.
+        state.edit_scoped(|s| s.browser.agent_access = !s.browser.agent_access);
+        assert!(state.settings.browser.agent_access);
+        let overrides = &state.settings.project_overrides["project-a"];
+        assert_eq!(overrides.agent_browser_access, Some(false));
+        assert!(!state.scoped().browser.agent_access);
+        assert!(state.settings.for_project("project-b").browser.agent_access);
+        // Reset drops the override, and with it the project's entry.
+        state.reset_override(Scoped::AgentBrowserAccess);
+        assert!(!state.settings.project_overrides.contains_key("project-a"));
+        assert!(state.scoped().browser.agent_access);
+        // With every project in scope the setting changes for all of them.
+        state.settings_project = None;
+        state.edit_scoped(|s| s.browser.agent_access = false);
+        assert!(!state.settings.browser.agent_access);
+        assert!(!state.settings.for_project("project-a").browser.agent_access);
+    }
+}
