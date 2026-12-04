@@ -55,6 +55,15 @@ pub(crate) fn register_window(window: &rune::WindowHandle) {
     WINDOW.with(|slot| *slot.borrow_mut() = Some(window.clone()));
 }
 
+/// The main window's native handle, for moving a page back into it.
+pub(crate) fn main_parent() -> Option<ochre_webview::ParentWindow> {
+    let window = WINDOW.with(|w| w.borrow().clone())?;
+    let parent: ochre_webview::ParentWindow = Rc::new(move |lend| {
+        let _ = window.with_raw_handle(lend);
+    });
+    Some(parent)
+}
+
 /// `OCHRE_FAKE_WEBVIEW=ok|refused|download`: how the headless stand-in answers a load, so the
 /// tab's states can be snapped without a browser.
 #[cfg(any(test, debug_assertions))]
@@ -144,7 +153,7 @@ pub(crate) fn airspace_visible(a: Airspace) -> bool {
 
 /// One live web view.
 pub(crate) struct Page {
-    view: Box<dyn View>,
+    view: Rc<dyn View>,
     thread: ThreadId,
     pub(crate) visible: Cell<bool>,
     /// The agent browser tools read this page's protocol events.
@@ -213,6 +222,11 @@ impl Page {
         self.view.as_ref()
     }
 
+    /// The view, for a window that takes the page over.
+    pub(crate) fn view_rc(&self) -> Rc<dyn View> {
+        self.view.clone()
+    }
+
     /// Gives the page the keyboard once it is on screen.
     pub(crate) fn focus_page(&self) {
         self.focus_pending.set(true);
@@ -230,9 +244,16 @@ impl Browser {
             return;
         }
         self.rects.insert(tab.to_owned(), (bounds, scale));
-        if let Some(page) = self.pages.get(tab) {
+        if !self.popped(tab)
+            && let Some(page) = self.pages.get(tab)
+        {
             page.view.set_bounds(bounds, scale);
         }
+    }
+
+    /// Where the tab's placeholder last was.
+    pub(crate) fn rect_of(&self, tab: &str) -> Option<(Bounds, f32)> {
+        self.rects.get(tab).copied()
     }
 
     pub(crate) fn tab(&self, id: &str) -> Option<&PreviewTab> {
@@ -397,10 +418,10 @@ impl AppState {
     fn make_factory(&mut self) -> Option<Box<dyn ViewFactory>> {
         #[cfg(windows)]
         if WINDOW.with(|w| w.borrow().is_some()) {
-            let parent: ochre_webview::wry_view::ParentWindow = Rc::new(|mut lend| {
+            let parent: ochre_webview::wry_view::ParentWindow = Rc::new(|lend| {
                 WINDOW.with(|slot| {
                     if let Some(window) = slot.borrow().as_ref() {
-                        let _ = window.with_raw_handle(&mut lend);
+                        let _ = window.with_raw_handle(lend);
                     }
                 });
             });
@@ -504,7 +525,7 @@ impl AppState {
                 self.browser.pages.insert(
                     tab.to_owned(),
                     Page {
-                        view,
+                        view: Rc::from(view),
                         thread: thread.clone(),
                         visible: Cell::new(false),
                         agent_subscribed: false,
@@ -540,7 +561,7 @@ impl AppState {
                 .browser
                 .pages
                 .iter()
-                .filter(|(id, _)| id.as_str() != keep)
+                .filter(|(id, _)| id.as_str() != keep && !self.browser.popped(id))
                 .min_by_key(|(_, p)| p.last_shown.get())
                 .map(|(id, _)| id.clone());
             match oldest {
@@ -752,6 +773,7 @@ impl AppState {
             }
             self.ochre.preview_close(&thread, Some(tab));
         }
+        self.browser_popout_close(tab);
         self.browser.pages.remove(tab);
         self.browser.rects.remove(tab);
         self.browser_refresh_tabs();
@@ -1234,6 +1256,9 @@ impl AppState {
         let shown = std::mem::take(&mut *self.browser.shown.borrow_mut());
         let stamp = self.browser.stamp.get() + 1;
         for (id, page) in &self.browser.pages {
+            if self.browser.popped(id) {
+                continue;
+            }
             let placeholder_shown = shown.contains(id);
             let bounds = self.browser.rects.get(id).map(|(b, _)| b);
             let overlay_open =
@@ -1334,6 +1359,7 @@ impl AppState {
         if let Some(id) = &active {
             self.debug_annotate_tick(id, tx);
             self.debug_capture_tick(id, tx);
+            self.debug_popout_tick(id, tx);
         }
         let empty_shown = active
             .as_deref()

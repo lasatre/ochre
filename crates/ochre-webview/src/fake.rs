@@ -153,6 +153,9 @@ impl View for FakeView {
             .borrow_mut()
             .push((event.to_owned(), handler));
     }
+    fn move_to(&self, _parent: &crate::ParentWindow) {
+        self.0.log("move to window");
+    }
     fn focus(&self) {
         self.0.log("focus");
     }

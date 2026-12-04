@@ -44,6 +44,8 @@ pub(crate) struct BrowserTools {
     pub(crate) custom_url: TextEdit,
     /// Settings > Browser profiles.
     pub(crate) profiles: Box<crate::browser_profiles::ProfilesUi>,
+    /// Tabs whose page is in a window of its own.
+    pub(crate) popouts: HashMap<String, std::rc::Rc<crate::browser_popout::Popout>>,
     /// Which tab the width and height fields show.
     pub(crate) fields_for: Option<(String, Viewport)>,
     /// The Annotate tool's running annotation, and how many have started.
@@ -233,6 +235,17 @@ impl AppState {
             .item(PopupItem::new("devtools", jsx!("Open DevTools")).enabled(live))
             .item(
                 PopupItem::new(
+                    "popout",
+                    if self.browser.popped(tab) {
+                        t!("Close separate preview window")
+                    } else {
+                        t!("Open separate preview window")
+                    },
+                )
+                .enabled(live),
+            )
+            .item(
+                PopupItem::new(
                     "device-toolbar",
                     if toolbar {
                         t!("Hide device toolbar")
@@ -297,6 +310,7 @@ impl AppState {
                             page.view().open_devtools();
                         }
                     }
+                    "popout" => state.browser_popout_toggle(&tab),
                     "device-toolbar" => state.browser_toggle_device_toolbar(&tab),
                     "zoom-out" => state.browser_zoom(&tab, ZoomChange::Out),
                     "zoom-in" => state.browser_zoom(&tab, ZoomChange::In),

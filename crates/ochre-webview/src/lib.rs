@@ -12,6 +12,11 @@ pub mod wry_view;
 
 use std::rc::Rc;
 
+use raw_window_handle::WindowHandle;
+
+/// Lends a window's native handle to the closure it is given.
+pub type ParentWindow = Rc<dyn Fn(&mut dyn for<'a> FnMut(WindowHandle<'a>))>;
+
 /// Where a view sits in its parent window, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bounds {
@@ -150,6 +155,9 @@ pub trait View {
     /// Calls `handler` for every protocol `event` the page raises; the event's domain must be
     /// enabled first.
     fn cdp_subscribe(&self, event: &str, handler: CdpEventHandler);
+    /// Moves the page into another window (it keeps loading and stays interactive). Its bounds
+    /// are then in that window's coordinates.
+    fn move_to(&self, parent: &ParentWindow);
     /// Gives the page keyboard focus.
     fn focus(&self);
     /// Takes keyboard focus back to the window's own UI.

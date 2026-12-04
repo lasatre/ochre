@@ -14,6 +14,7 @@ mod browser_agent;
 mod browser_annotate;
 mod browser_capture;
 mod browser_float;
+mod browser_popout;
 mod browser_profiles;
 mod browser_settings;
 mod browser_tools;
@@ -108,6 +109,7 @@ pub fn run(ochre: Ochre, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
     };
     rune::App::new(spec)
         .on_window(browser_ui::register_window)
+        .on_close(|state, tx| state.browser_popouts_close_all(tx))
         .init(move || {
             let mut state = AppState::new(ochre, rt);
             state.first_run_gate();

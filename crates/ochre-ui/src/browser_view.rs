@@ -69,6 +69,25 @@ pub(crate) fn surface(state: &AppState, tab_id: &str, kit: &Kit, overlays: &mut 
 fn placeholder(state: &AppState, tab_id: &str, kit: &Kit) -> El {
     state.browser.mark_shown(tab_id);
     let id = tab_id.to_owned();
+    if state.browser.popped(tab_id) {
+        // The page is in a window of its own: say so, and offer the way back.
+        let back_id = tab_id.to_owned();
+        return col()
+            .key(format!("browser-view-{tab_id}"))
+            .w_full()
+            .grow(1.0)
+            .center()
+            .gap(12.0)
+            .fill(kit.c.bg_base)
+            .child(
+                Button::new(t!("Close separate preview window"))
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |state: &mut AppState| state.browser_popout_close(&back_id))
+                    .build(kit)
+                    .key("browser-popout-close"),
+            );
+    }
     el().key(format!("browser-view-{tab_id}"))
         .w_full()
         .grow(1.0)

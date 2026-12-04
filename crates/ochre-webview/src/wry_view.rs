@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use raw_window_handle::WindowHandle;
+use raw_window_handle::RawWindowHandle;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
     NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows,
@@ -15,8 +15,7 @@ use wry::{
 use crate::cdp::Cdp;
 use crate::{Bounds, CdpEventHandler, CdpReply, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
 
-/// Lends the parent window's native handle to the closure it is given.
-pub type ParentWindow = Rc<dyn Fn(&mut dyn for<'a> FnMut(WindowHandle<'a>))>;
+pub use crate::ParentWindow;
 
 /// The page's own scripts: report address changes, the icon and the shortcuts the UI owns.
 const PAGE_SCRIPT: &str = r#"(() => {
@@ -224,6 +223,17 @@ impl View for WryView {
     }
     fn cdp_subscribe(&self, event: &str, handler: CdpEventHandler) {
         self.cdp.subscribe(event, handler).unwrap_or_default();
+    }
+    fn move_to(&self, parent: &ParentWindow) {
+        let mut hwnd = None;
+        parent(&mut |handle| {
+            if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                hwnd = Some(win32.hwnd.get());
+            }
+        });
+        if let Some(hwnd) = hwnd {
+            self.with(|w| w.reparent(hwnd));
+        }
     }
     fn focus(&self) {
         self.with(|w| w.focus());
