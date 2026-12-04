@@ -373,15 +373,35 @@ pub(crate) fn named(name: &str) -> rune::Family {
     rune::Family::Named(leaked)
 }
 
-/// The sans and mono slots' families: the user's ahead of the defaults.
-pub(crate) fn families(t: &ochre_engine::settings::Typography) -> (String, String) {
+/// The system CJK families behind the UI font for a locale. Han characters are shared between
+/// Japanese, Chinese and Korean, so without a language tag the system fallback picks one font
+/// for kanji-only runs and another for runs with kana. Naming the locale's font first keeps a
+/// language's text in one face. Windows names; other platforms keep the default fallback.
+fn cjk_families(locale: &str) -> &'static str {
+    if !cfg!(windows) {
+        return "";
+    }
+    match locale {
+        "ja" => "Yu Gothic UI, Meiryo UI",
+        "ko" => "Malgun Gothic",
+        "zh" => "Microsoft YaHei UI",
+        _ => "",
+    }
+}
+
+/// The sans and mono slots' families: the user's ahead of the defaults, then the locale's CJK font.
+pub(crate) fn families(t: &ochre_engine::settings::Typography, locale: &str) -> (String, String) {
+    let cjk = cjk_families(locale);
     let with = |custom: &str, default: &str| {
+        let mut list = default.to_owned();
         let c = custom.trim();
-        if c.is_empty() {
-            default.to_owned()
-        } else {
-            format!("{c}, {default}")
+        if !c.is_empty() {
+            list = format!("{c}, {list}");
         }
+        if !cjk.is_empty() {
+            list = format!("{list}, {cjk}");
+        }
+        list
     };
     (
         with(&t.interface_font, "Inter"),
@@ -465,6 +485,25 @@ fn typography(kit: &mut Kit, t: &ochre_engine::settings::Typography) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cjk_locales_get_their_font_behind_the_ui_font() {
+        let t = ochre_engine::settings::Typography::default();
+        let (sans, mono) = families(&t, "ja");
+        let (en_sans, en_mono) = families(&t, "en");
+        assert_eq!(
+            (en_sans.as_str(), en_mono.as_str()),
+            ("Inter", "ui-monospace")
+        );
+        if cfg!(windows) {
+            assert_eq!(sans, "Inter, Yu Gothic UI, Meiryo UI");
+            assert!(mono.starts_with("ui-monospace, Yu Gothic UI"));
+            assert!(families(&t, "zh").0.ends_with("Microsoft YaHei UI"));
+            assert!(families(&t, "ko").0.ends_with("Malgun Gothic"));
+        } else {
+            assert_eq!(sans, "Inter");
+        }
+    }
 
     #[test]
     fn every_theme_parses_every_role_in_both_appearances() {

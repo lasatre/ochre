@@ -786,7 +786,11 @@ impl AppState {
     pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
         // The interface and code fonts follow Typography (T3's `--font-sans` / `--font-mono`).
-        let families = crate::theme::families(&self.settings.appearance.typography);
+        ochre_i18n::ensure_language(&self.settings.language);
+        let families = crate::theme::families(
+            &self.settings.appearance.typography,
+            &ochre_i18n::active_locale(),
+        );
         if self.applied_families.as_ref() != Some(&families) {
             tx.set_font_families(families.0.clone(), families.1.clone());
             self.applied_families = Some(families);
