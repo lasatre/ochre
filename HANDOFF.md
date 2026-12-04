@@ -639,3 +639,32 @@ snapshot per capture, a generic wrapper without text, focus or a hand cursor is 
 the file chooser status has no `accept` list; T3's `toolIcon` on results; keeping the agent's tab shown
 between tool calls of a running turn (`PreviewAgentActivity`: the tab is revealed when it opens only);
 a human has no "Take control" button, as T3's desktop has none: the page's own input does it.
+
+## Phase 6 step 4: T3's Annotate tool (2026-12-04)
+The Browser toolbar's Annotate button (MousePointerClick, T3's tooltips and labels) starts T3's overlay
+in the page: `crates/ochre-ui/src/annotate/overlay.js` is `PickPreload.ts` as plain JS (tools Select/Region/
+Draw/Erase, marquee up to 20 elements, comment box, style editor with `styleChanges`, Attach, Ctrl+Enter
+sends, "Capturing…"), `overlay.css` is T3's generated Tailwind sheet (`--t3-` renamed `--ochre-`), the host
+carries `data-ochre-annotation-ui`. `page_world.js` is react-grab's `getElementContext` (selector finder,
+html preview, computed styles, component name, fiber stack). `browser_annotate.rs` drives it over the
+page's CDP link: `Page.createIsolatedWorld` + `Runtime.evaluate(awaitPromise)` (the promise settles on
+submit or cancel), the element handoff to the page world is a composed CustomEvent whose detail is a JSON
+string, then `Page.captureScreenshot`, `annotation::crop_png` (T3's `cropAnnotationScreenshot` math), and the
+overlay is taken down. `annotation.rs` is the wire: T3's `preview-annotation` record, the `<context>`
+element and `[Preview annotation: <label>; ref=<id>]` marker (the chip carries the element as its id, as
+review comments do; `review.rs` `ChipKind::Preview`/`Element` read it back), clamps (8000 comment, 4000
+html/styles), the English target summary and its localized plural form. The crop is a pending image
+`preview-annotation-<id>.png`; Ctrl+Enter sends the composer. A sent message shows T3's card
+(`annotation_card.rs`): screenshot, page, comment, localized summary, style change count, elements.
+`parse_wire` now tolerates attachment links after the envelope. Esc and the button cancel; a navigation or
+leaving the tab ends it. Debug builds: `OCHRE_DEBUG_ANNOTATE=<json>` drives the overlay with CDP input
+(`dev/annotate/`, README there). Verified in a real window: two elements (one inside an open shadow
+root), a style change, a region, a drawing, Attach and Ctrl+Enter; a React 19 dev page gives
+`component: Button`.
+Not ported: voice input in the overlay (Phase 6 voice); react-grab's bippy hook, `Xt` component frames and
+source-map symbolication (T3 sends only `stack[0]`, a host frame with no file, so the wire is the same);
+the overlay's key isolation runs from pick start, so a page listener registered earlier sees keys typed
+in the overlay first; the "page didn't load" reason is the button's tooltip (disabled button), as in T3,
+not a toast; the sent bubble still shows the screenshot's link under the card; the screenshot's
+`image` context record (Ochre's images are attachment links, so `screenshot: ref=` names an id with no
+envelope entry); a bare `element` pick has no producer (T3 has none either; it only reads back).
