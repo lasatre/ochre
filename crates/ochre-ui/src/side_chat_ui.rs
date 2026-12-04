@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use ochre_core::{RequestKind, Thread, ThreadActivity, ThreadId};
 use ochre_engine::settings::SideThreadOpenTarget;
 use ochre_engine::{ThreadSummary, ThreadView};
+use ochre_i18n::{Msg, jsx, msg, t};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
@@ -16,15 +17,16 @@ use crate::files::Tab;
 use crate::icons;
 use crate::view::{glyph, non_empty_title};
 
-pub(crate) const DEFAULT_TITLE: &str = "Side chat";
-const COULD_NOT_START: &str = "Could not start a side chat.";
-const NO_LONGER_AVAILABLE: &str = "The side chat is no longer available.";
-const COULD_NOT_SEND: &str = "Could not send the side chat message.";
+pub(crate) const DEFAULT_TITLE: Msg = msg!("Side chat");
+const COULD_NOT_START: Msg = msg!("Could not start a side chat.");
+const NO_LONGER_AVAILABLE: Msg = msg!("The side chat is no longer available.");
+const COULD_NOT_SEND: Msg = msg!("Could not send the side chat message.");
 /// Why a draft, which has no thread to fork, offers no side chat.
-pub(crate) const STARTS_AFTER_FIRST_MESSAGE: &str = "Side chats start after the first message.";
-const AFTER_FIRST_MESSAGE: &str = "Available after the first message.";
-pub(crate) const LAUNCHER_DESCRIPTION: &str =
-    "Ask a side question while this thread keeps working.";
+pub(crate) const STARTS_AFTER_FIRST_MESSAGE: Msg =
+    msg!("Side chats start after the first message.");
+const AFTER_FIRST_MESSAGE: Msg = msg!("Available after the first message.");
+pub(crate) const LAUNCHER_DESCRIPTION: Msg =
+    msg!("Ask a side question while this thread keeps working.");
 
 /// T3's `parseSideChatCommand`: `/side [prompt]` or `/btw [prompt]` as the whole message. The
 /// prompt, which may be empty.
@@ -46,20 +48,21 @@ pub(crate) fn parse_command(text: &str) -> Option<String> {
 /// Why `thread` cannot start a side chat, in T3's order (`sideChatDisabledReason`); no thread is
 /// a draft. T3's other reasons (an environment still loading or too old, a worktree still being
 /// set up) do not arise: Ochre's engine is in-process and a thread's folder exists once it does.
-pub(crate) fn disabled_reason(thread: Option<&Thread>) -> Option<&'static str> {
+pub(crate) fn disabled_reason(thread: Option<&Thread>) -> Option<Msg> {
     let Some(thread) = thread else {
         return Some(STARTS_AFTER_FIRST_MESSAGE);
     };
     if thread.side_chat.is_some() {
-        Some("Side chats cannot start side chats.")
+        Some(msg!("Side chats cannot start side chats."))
     } else if thread.delegated_from.is_some() || thread.provider_subagent.is_some() {
-        Some("Subagent threads cannot start side chats.")
+        Some(msg!("Subagent threads cannot start side chats."))
     } else {
         None
     }
 }
 
-/// What a side chat tab's dot says (T3's `sideChatTabState`).
+/// What a side chat tab's dot says (T3's `sideChatTabState`): an English key, shown through
+/// [`tab_state_label`].
 pub(crate) fn tab_state(view: &ThreadView) -> Option<&'static str> {
     let waiting = |wanted: fn(&RequestKind) -> bool| {
         view.requests
@@ -115,21 +118,36 @@ pub(crate) fn resolve_target(
     }
 }
 
+/// A tab state of [`tab_state`] in the active language.
+pub(crate) fn tab_state_label(state: &str) -> String {
+    match state {
+        "needs approval" => t!("needs approval"),
+        "needs input" => t!("needs input"),
+        _ => t!("running", context = "side chat status"),
+    }
+}
+
 /// The details card's "Side chats" heading.
 pub(crate) fn side_chats_heading(running: usize) -> String {
     if running > 0 {
-        format!("Side chats \u{b7} {running} running")
+        t!(
+            "Side chats \u{b7} {runningSideChats} running",
+            runningSideChats = running
+        )
     } else {
-        "Side chats".to_owned()
+        t!("Side chats")
     }
 }
 
 /// The details card's "Lineage" heading.
 pub(crate) fn lineage_heading(running: usize) -> String {
     if running > 0 {
-        format!("Lineage \u{b7} {running} running")
+        t!("Lineage \u{b7} {running} running", running = running)
     } else {
-        "Lineage".to_owned()
+        t!(
+            "Lineage",
+            context = "thread details item: parent and child agents"
+        )
     }
 }
 
@@ -164,18 +182,26 @@ pub(crate) fn waiting_title(children: &[(bool, bool)]) -> String {
         "you"
     };
     let side = children.iter().filter(|(_, side)| *side).count();
-    if count == 1 {
-        let kind = if side == 1 { "Side chat" } else { "Subagent" };
-        return format!("{kind} needs {need}");
-    }
     let kind = if side == count {
-        "side chats"
+        "sideChat"
     } else if side == 0 {
-        "subagents"
+        "subagent"
     } else {
-        "threads"
+        "thread"
     };
-    format!("{count} {kind} need {need}")
+    if count == 1 {
+        return t!(
+            "{kind, select, sideChat {{need, select, input {Side chat needs input} approval {Side chat needs approval} other {Side chat needs you}}} other {{need, select, input {Subagent needs input} approval {Subagent needs approval} other {Subagent needs you}}}}",
+            kind = kind,
+            need = need
+        );
+    }
+    t!(
+        "{kind, select, sideChat {{need, select, input {{count} side chats need input} approval {{count} side chats need approval} other {{count} side chats need you}}} subagent {{need, select, input {{count} subagents need input} approval {{count} subagents need approval} other {{count} subagents need you}}} other {{need, select, input {{count} threads need input} approval {{count} threads need approval} other {{count} threads need you}}}}",
+        kind = kind,
+        need = need,
+        count = count.to_string()
+    )
 }
 
 /// T3's `composerThreadItems` side chat rows: the open thread's own side chats that have a
@@ -217,13 +243,13 @@ pub(crate) struct SideChats {
 
 impl AppState {
     /// Why the open thread cannot start a side chat.
-    pub(crate) fn side_chat_reason(&self) -> Option<&'static str> {
+    pub(crate) fn side_chat_reason(&self) -> Option<Msg> {
         disabled_reason(self.view().map(|t| &t.summary.thread))
     }
 
     /// The slash menu's `/side` and `/btw` rows: listed where side chats are offered, with the
     /// reason that stops them in place of their description.
-    pub(crate) fn side_chat_menu(&self) -> Option<Option<&'static str>> {
+    pub(crate) fn side_chat_menu(&self) -> Option<Option<Msg>> {
         Some(self.side_chat_reason())
     }
 
@@ -265,7 +291,7 @@ impl AppState {
                 let context = crate::review::ThreadContext::new(id.as_str(), &title);
                 crate::commands::Entry {
                     name: title,
-                    description: "Side chat".to_owned(),
+                    description: t!("Side chat"),
                     badge: None,
                     pick: crate::commands::Pick::Thread(context.element(), context.label()),
                     icon: Some(&icons::MESSAGES_SQUARE),
@@ -291,9 +317,9 @@ impl AppState {
         let model = self.picker_model_value();
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
-            let said = |error: String, fallback: &str| {
+            let said = |error: String, fallback: Msg| {
                 if error.trim().is_empty() {
-                    fallback.to_owned()
+                    fallback.text()
                 } else {
                     error
                 }
@@ -306,7 +332,7 @@ impl AppState {
                 // A side chat that did not get its message is thrown away; one that did stays.
                 if ochre.read_thread(&id).is_none() {
                     let _ = ochre.delete_thread_if_unused(&id).await;
-                    return Err(NO_LONGER_AVAILABLE.to_owned());
+                    return Err(NO_LONGER_AVAILABLE.text());
                 }
                 if let Some(text) = message
                     && let Err(error) = ochre.send(&id, &text).await
@@ -371,8 +397,8 @@ impl AppState {
     pub(crate) fn send_side_command(&mut self, prompt: String) {
         if let Some(reason) = self.side_chat_reason() {
             self.toast(
-                "Side chat not started",
-                Some(reason.to_owned()),
+                t!("Side chat not started"),
+                Some(reason.text()),
                 false,
                 ochre_engine::source_control::Cta::None,
             );
@@ -661,7 +687,7 @@ impl AppState {
             }
             Err(error) => {
                 self.toast(
-                    "Could not delete the side chat",
+                    t!("Could not delete the side chat"),
                     (!error.trim().is_empty()).then_some(error),
                     true,
                     ochre_engine::source_control::Cta::None,
@@ -701,7 +727,7 @@ pub(crate) fn tab_title(state: &AppState, id: &ThreadId) -> String {
         .panes
         .get(id)
         .and_then(|p| p.view.as_ref())
-        .map_or_else(|| DEFAULT_TITLE.to_owned(), |v| non_empty_title(&v.summary))
+        .map_or_else(|| DEFAULT_TITLE.text(), |v| non_empty_title(&v.summary))
 }
 
 /// The side chats of `parent` that wait on the user, with what each asks (T3 rolls a side
@@ -753,8 +779,8 @@ pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
             .collect::<Vec<_>>(),
     );
     let (icon, action) = match first_need {
-        Need::Approval => (&icons::SHIELD_QUESTION, "Open approval"),
-        Need::Input => (&icons::MESSAGE_CIRCLE, "Open question"),
+        Need::Approval => (&icons::SHIELD_QUESTION, jsx!("Open approval")),
+        Need::Input => (&icons::MESSAGE_CIRCLE, jsx!("Open question")),
     };
     let link = |key: String, id: ThreadId, label: String, color: rune::Color| {
         el().key(key)
@@ -790,7 +816,7 @@ pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
         row()
             .key("side-chat-waiting")
             .role("status")
-            .label("Side chat waiting")
+            .label(t!("Side chat waiting"))
             .w_full()
             .min_h(32.0)
             .px(4.0)
@@ -808,14 +834,14 @@ pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
             .child(link(
                 "side-waiting-open".to_owned(),
                 first.thread.id.clone(),
-                action.to_owned(),
+                action,
                 kit.c.text_accent,
             )),
     )
 }
 
 /// The tab's dot: static, muted while it runs, the info color when it waits on the user.
-pub(crate) fn tab_dot(state: &AppState, id: &ThreadId, kit: &Kit) -> Option<(El, &'static str)> {
+pub(crate) fn tab_dot(state: &AppState, id: &ThreadId, kit: &Kit) -> Option<(El, String)> {
     let view = state.side_chats.panes.get(id)?.view.as_ref()?;
     let said = tab_state(view)?;
     let color = if said == "running" {
@@ -829,7 +855,7 @@ pub(crate) fn tab_dot(state: &AppState, id: &ThreadId, kit: &Kit) -> Option<(El,
             .radius(3.0)
             .fill(color)
             .a11y_hidden(),
-        said,
+        tab_state_label(said),
     ))
 }
 
@@ -841,9 +867,9 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
     let add_id = id.clone();
     let delete_id = id.clone();
     let close_id = id.clone();
-    let tool = |icon: &'static rune::Icon, label: &'static str| {
+    let tool = |icon: &'static rune::Icon, label: String| {
         el().role("button")
-            .label(label)
+            .label(label.clone())
             .help(label)
             .size(24.0, 24.0)
             .center()
@@ -870,7 +896,7 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                 .truncate(),
         )
         .child(
-            Button::new("Add to chat")
+            Button::new(jsx!("Add to chat"))
                 .control_size(ControlSize::Mini)
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |state: &mut AppState| state.add_side_to_chat(&add_id))
@@ -878,13 +904,13 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                 .key("side-add-to-chat")
                 .opacity(if can_add { 1.0 } else { 0.5 })
                 .help(if can_add {
-                    "Adds this side chat to the main thread's next message."
+                    t!("Adds this side chat to the main thread's next message.")
                 } else {
-                    AFTER_FIRST_MESSAGE
+                    AFTER_FIRST_MESSAGE.text()
                 }),
         )
         .child(
-            tool(&icons::TRASH, "Delete side chat")
+            tool(&icons::TRASH, t!("Delete side chat"))
                 .key("side-delete")
                 .opacity(if view.is_some() { 1.0 } else { 0.4 })
                 .on_press(move |state: &mut AppState| {
@@ -894,12 +920,12 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                 }),
         )
         .child(
-            tool(&icons::CLOSE, "Close side chat")
+            tool(&icons::CLOSE, t!("Close side chat"))
                 .key("side-close")
                 .on_press(move |state: &mut AppState| state.close_side_pane(&close_id)),
         );
     let body = match view {
-        None => text("This side chat was deleted.")
+        None => text(jsx!("This side chat was deleted."))
             .font(kit.ty.small)
             .color(kit.c.text_muted)
             .padding(12.0),
@@ -955,26 +981,29 @@ pub(crate) fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.side_chats.delete_confirm = None)
                 .build(kit),
         )
         .child(
-            Button::new("Delete")
+            Button::new(jsx!("Delete"))
                 .variant(ButtonVariant::Danger)
                 .on_press(move |state: &mut AppState| state.delete_side_chat(confirm_id.clone()))
                 .build(kit)
                 .key("delete-side-chat-confirm"),
         );
-    Dialog::new("delete-side-chat", format!("Delete side chat \"{title}\"?"))
-        .description("This permanently clears its conversation history.")
-        .width(440.0)
-        .fit()
-        .open(true)
-        .on_close(|state: &mut AppState| state.side_chats.delete_confirm = None)
-        .child(actions)
-        .build(kit, overlays);
+    Dialog::new(
+        "delete-side-chat",
+        t!("Delete side chat \"{title}\"?", title = title),
+    )
+    .description(t!("This permanently clears its conversation history."))
+    .width(440.0)
+    .fit()
+    .open(true)
+    .on_close(|state: &mut AppState| state.side_chats.delete_confirm = None)
+    .child(actions)
+    .build(kit, overlays);
 }
 
 #[cfg(test)]
@@ -1062,12 +1091,12 @@ pub(crate) mod tests {
         // A side chat is told so before it is told it is a subagent.
         assert_eq!(
             disabled_reason(Some(&both)),
-            Some("Side chats cannot start side chats.")
+            Some(msg!("Side chats cannot start side chats."))
         );
         both.side_chat = None;
         assert_eq!(
             disabled_reason(Some(&both)),
-            Some("Subagent threads cannot start side chats.")
+            Some(msg!("Subagent threads cannot start side chats."))
         );
     }
 

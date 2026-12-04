@@ -3,14 +3,20 @@
 //! is `ochre_engine::scratch`.
 
 use ochre_core::{Project, ProjectId, ThreadId};
+use ochre_i18n::{jsx, t};
 use rune::{El, Icon, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::{icons, view};
 
-/// The built-in project's name, and what every surface calls it.
+/// The built-in project's stored name; surfaces show [`no_project_label`].
 pub(crate) const NO_PROJECT: &str = "No project";
+
+/// What every surface calls the built-in project.
+pub(crate) fn no_project_label() -> String {
+    t!("No project")
+}
 
 /// What the interface knows about the "No project" project.
 #[derive(Default)]
@@ -98,9 +104,9 @@ impl AppState {
                 self.new_thread(project_id);
             }
             Err(error) => self.toast(
-                "Could not start without a project",
+                t!("Could not start without a project"),
                 Some(if error.is_empty() {
-                    "An error occurred.".to_owned()
+                    t!("An error occurred.")
                 } else {
                     error
                 }),
@@ -146,15 +152,15 @@ impl AppState {
         self.scratch.turning = false;
         match result {
             Ok(()) => self.toast(
-                "Project created",
+                t!("Project created"),
                 Some(title),
                 false,
                 ochre_engine::source_control::Cta::None,
             ),
             Err(error) => self.toast(
-                "Could not turn thread into a project",
+                t!("Could not turn thread into a project"),
                 Some(if error.is_empty() {
-                    "An error occurred.".to_owned()
+                    t!("An error occurred.")
                 } else {
                     error
                 }),
@@ -192,7 +198,7 @@ fn selector(kit: &Kit, label: &str, style: TextStyle) -> El {
     row()
         .key("draft-project-trigger")
         .role("button")
-        .label("Choose a project")
+        .label(t!("Choose a project"))
         .focusable(true)
         .px(6.0)
         .gap(4.0)
@@ -220,19 +226,25 @@ pub(crate) fn draft_hero(state: &AppState, kit: &Kit, project: Option<&Project>)
     if scratch_draft && state.in_triage_draft() {
         return crate::triage_ui::draft_hero(state, kit);
     }
-    let plain = |label: &'static str| text(label).font(heading(400.0)).color(kit.c.text_base);
+    let plain = |label: String| text(label).font(heading(400.0)).color(kit.c.text_base);
     let headline = match project {
-        Some(_) if scratch_draft => plain("What should we work on?"),
-        _ => plain("What should we build?"),
+        Some(_) if scratch_draft => plain(jsx!("What should we work on?")),
+        _ => plain(t!("What should we build?")),
     };
     let headline = match project {
-        Some(p) if !scratch_draft => row()
-            .key("draft-heading")
-            .gap(2.0)
-            .center_y()
-            .child(plain("What should we build in"))
-            .child(selector(kit, &p.name, heading(500.0)))
-            .child(plain("?")),
+        Some(p) if !scratch_draft => {
+            // One sentence for translators; the selector sits where the project goes.
+            const SLOT: &str = "\u{1}";
+            let sentence = t!("What should we build in {project}?", project = SLOT);
+            let (before, after) = sentence.split_once(SLOT).unwrap_or((sentence.as_str(), ""));
+            row()
+                .key("draft-heading")
+                .gap(2.0)
+                .center_y()
+                .child(plain(before.trim().to_owned()))
+                .child(selector(kit, &p.name, heading(500.0)))
+                .child(plain(after.trim_end().to_owned()))
+        }
         _ => row().child(headline),
     };
     let hero = col()
@@ -246,14 +258,13 @@ pub(crate) fn draft_hero(state: &AppState, kit: &Kit, project: Option<&Project>)
         return hero;
     }
     if scratch_draft {
-        return hero.child(
-            row()
-                .h(24.0)
-                .center_y()
-                .child(selector(kit, NO_PROJECT, kit.ty.ui)),
-        );
+        return hero.child(row().h(24.0).center_y().child(selector(
+            kit,
+            &no_project_label(),
+            kit.ty.ui,
+        )));
     }
-    let mut link = Button::new("or start without a project")
+    let mut link = Button::new(jsx!("or start without a project"))
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .on_press(|state: &mut AppState| {
@@ -269,7 +280,7 @@ pub(crate) fn draft_hero(state: &AppState, kit: &Kit, project: Option<&Project>)
 
 /// T3's `NoProjectsHero` buttons: Add project, and Start without a project where it works.
 pub(crate) fn start_without_button(kit: &Kit) -> El {
-    Button::new("Start without a project")
+    Button::new(jsx!("Start without a project"))
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Outline)
         .icon(dashed_message())

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ochre_engine::host_resources::{HostResourcesGuard, Level, Reading};
+use ochre_i18n::t;
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -66,14 +67,14 @@ fn rows(reading: &Reading) -> Vec<Row> {
             tone: cpu_tone,
             value: s
                 .cpu_utilization
-                .map_or_else(|| "Unavailable".to_owned(), |u| format!("{}%", percent(u))),
+                .map_or_else(|| t!("Unavailable"), |u| format!("{}%", percent(u))),
             tooltip: if cpu_tone == Tone::Normal {
-                match s.cpu_count {
-                    1 => "1 CPU".to_owned(),
-                    n => format!("{n} CPUs"),
-                }
+                t!(
+                    "{count, plural, one {{count} CPU} other {{count} CPUs}}",
+                    count = s.cpu_count
+                )
             } else {
-                "Work waits for a free CPU or for the disk, so agents run slowly.".to_owned()
+                t!("Work waits for a free CPU or for the disk, so agents run slowly.")
             },
         },
         Row {
@@ -87,9 +88,12 @@ fn rows(reading: &Reading) -> Vec<Row> {
                 format_bytes(s.total_memory_bytes)
             ),
             tooltip: if p.memory == Level::None {
-                format!("{} available", format_bytes(s.available_memory_bytes))
+                t!(
+                    "{available} available",
+                    available = format_bytes(s.available_memory_bytes)
+                )
             } else {
-                "Agents keep waiting while the system frees up memory.".to_owned()
+                t!("Agents keep waiting while the system frees up memory.")
             },
         },
     ];
@@ -100,8 +104,8 @@ fn rows(reading: &Reading) -> Vec<Row> {
             label: "Disk",
             fill: Some(percent(total.saturating_sub(free) as f64 / total as f64)),
             tone: tone_of(p.disk),
-            value: format!("{} free", format_bytes(free)),
-            tooltip: "Where Ochre keeps its data and worktrees".to_owned(),
+            value: t!("{free} free", free = format_bytes(free)),
+            tooltip: t!("Where Ochre keeps its data and worktrees"),
         });
     }
     out
@@ -153,6 +157,14 @@ pub(crate) fn block(state: &AppState, kit: &Kit) -> Option<El> {
     Some(out)
 }
 
+fn label_text(label: &str) -> String {
+    match label {
+        "CPU" => t!("CPU", context = "machine load row label"),
+        "Memory" => t!("Memory", context = "machine load row label"),
+        _ => t!("Disk", context = "machine load row label"),
+    }
+}
+
 fn usage_row(r: Row, kit: &Kit) -> El {
     let bar_color = match r.tone {
         Tone::Error => kit.c.danger.fg,
@@ -183,7 +195,7 @@ fn usage_row(r: Row, kit: &Kit) -> El {
     row()
         .key(format!("thread-details-machine-{}", r.label.to_lowercase()))
         .role("meter")
-        .label(format!("{}: {}", r.label, r.value))
+        .label(format!("{}: {}", label_text(r.label), r.value))
         .help(r.tooltip)
         .w_full()
         .h(24.0)
@@ -193,7 +205,7 @@ fn usage_row(r: Row, kit: &Kit) -> El {
         .radius(8.0)
         .hover(kit.c.text_base.alpha(0.08))
         .child(
-            text(r.label)
+            text(label_text(r.label))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted)
                 .w(46.0),

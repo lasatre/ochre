@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use ochre_engine::host_pressure::{Hide, hide, shown_kinds};
 use ochre_engine::host_resources::{HostResourcesGuard, Pressure};
+use ochre_i18n::{jsx, t};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -39,26 +40,28 @@ fn starts_group(kinds: &[&str], index: usize) -> bool {
     index == 0 || title_group(kinds[index]) != title_group(kinds[index - 1])
 }
 
-fn kind_title(kind: &str) -> &'static str {
+fn kind_title(kind: &str) -> String {
     match kind {
-        "memory" => "Memory is slowing agents down",
-        "disk" => "Almost out of disk space",
-        _ => "Machine overloaded",
+        "memory" => t!("Memory is slowing agents down"),
+        "disk" => t!("Almost out of disk space"),
+        _ => t!("Machine overloaded"),
     }
 }
 
 fn kind_explanation(kind: &str, disk_free: Option<u64>) -> String {
     match kind {
-        "memory" => "Agents keep waiting while the system frees up memory, so they may stop responding. Stopping the largest agent helps the rest.".to_owned(),
+        "memory" => t!(
+            "Agents keep waiting while the system frees up memory, so they may stop responding. Stopping the largest agent helps the rest."
+        ),
         "disk" => match disk_free {
-            None => "Agents fail once the disk is full. Remove worktrees you no longer need.".to_owned(),
-            Some(free) => format!(
-                "{} left where Ochre keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need.",
-                format_bytes(free)
+            None => t!("Agents fail once the disk is full. Remove worktrees you no longer need."),
+            Some(free) => t!(
+                "{free} left where Ochre keeps its data and worktrees. Agents fail once it is full. Remove worktrees you no longer need.",
+                free = format_bytes(free)
             ),
         },
-        "cpu" => "Work waits for a free CPU most of the time, so agents and builds run slowly.".to_owned(),
-        _ => "Work waits on disk reads and writes most of the time, so agents run slowly.".to_owned(),
+        "cpu" => t!("Work waits for a free CPU most of the time, so agents and builds run slowly."),
+        _ => t!("Work waits on disk reads and writes most of the time, so agents run slowly."),
     }
 }
 
@@ -141,8 +144,8 @@ pub(crate) fn notice(state: &AppState, look: &Look) -> Option<El> {
             row()
                 .key("host-pressure")
                 .role("button")
-                .label(title)
-                .help(title)
+                .label(title.clone())
+                .help(title.clone())
                 .focusable(true)
                 .grow(1.0)
                 .shrink()
@@ -166,8 +169,8 @@ pub(crate) fn notice(state: &AppState, look: &Look) -> Option<El> {
         .child(
             el().key("host-pressure-dismiss")
                 .role("button")
-                .label("Dismiss notice")
-                .help("Dismiss notice")
+                .label(t!("Dismiss notice"))
+                .help(t!("Dismiss notice"))
                 .focusable(true)
                 .size(20.0, 20.0)
                 .center()
@@ -213,7 +216,7 @@ fn details(kinds: &[&'static str], pressure: &Pressure, look: &Look) -> El {
             ),
         );
     }
-    let link = |label: &'static str, key: &'static str, how: Hide| {
+    let link = |label: String, key: &'static str, how: Hide| {
         text(label)
             .key(key)
             .role("button")
@@ -228,12 +231,12 @@ fn details(kinds: &[&'static str], pressure: &Pressure, look: &Look) -> El {
                 .w_full()
                 .gap(12.0)
                 .child(
-                    text("Dismiss notice")
+                    text(jsx!("Dismiss notice"))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 )
                 .child(link(
-                    "Until it clears",
+                    jsx!("Until it clears"),
                     "host-pressure-until-clear",
                     Hide::UntilClear,
                 )),
@@ -242,9 +245,9 @@ fn details(kinds: &[&'static str], pressure: &Pressure, look: &Look) -> El {
             row()
                 .w_full()
                 .gap(12.0)
-                .child(link("For 1 hour", "host-pressure-hour", Hide::Hour))
+                .child(link(jsx!("For 1 hour"), "host-pressure-hour", Hide::Hour))
                 .child(link(
-                    "Until tomorrow",
+                    jsx!("Until tomorrow"),
                     "host-pressure-tomorrow",
                     Hide::Tomorrow,
                 )),

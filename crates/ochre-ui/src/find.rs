@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use ochre_core::{Item, ItemId, ItemKind};
+use ochre_i18n::t;
 use rune::TextEdit;
 use rune::{Color, El, Key, Tx, oklch, row, text};
 use rune_kit::{Case, Kit, TextInput, markdown};
@@ -206,7 +207,7 @@ pub(crate) fn bar(state: &AppState, kit: &Kit) -> Option<El> {
             })
             .min_w(40.0)
     });
-    let step = |icon: &'static rune::Icon, label: &'static str, delta: isize| {
+    let step = |icon: &'static rune::Icon, label: String, delta: isize| {
         let button = icon_action_tx(icon, label, kit, move |state, tx| {
             state.find_step(delta);
             state.reveal_find_match(tx);
@@ -233,8 +234,8 @@ pub(crate) fn bar(state: &AppState, kit: &Kit) -> Option<El> {
             .shadow(4.0, 16.0, Color::BLACK.alpha(0.18))
             .child(
                 TextInput::new(&find.edit)
-                    .label("Find in thread")
-                    .placeholder("Find in thread")
+                    .label(t!("Find in thread"))
+                    .placeholder(t!("Find in thread"))
                     .plain()
                     .width(None)
                     .on_edit(|state: &mut AppState| {
@@ -258,11 +259,11 @@ pub(crate) fn bar(state: &AppState, kit: &Kit) -> Option<El> {
                     .grow(1.0),
             )
             .children(count)
-            .child(step(&icons::CHEVRON_UP, "Previous match", -1))
-            .child(step(&icons::CHEVRON_DOWN, "Next match", 1))
+            .child(step(&icons::CHEVRON_UP, t!("Previous match"), -1))
+            .child(step(&icons::CHEVRON_DOWN, t!("Next match"), 1))
             .child(icon_action_tx(
                 &icons::CLOSE,
-                "Close find",
+                t!("Close find"),
                 kit,
                 |state, tx| state.close_find(tx),
             )),

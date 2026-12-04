@@ -5,6 +5,7 @@
 use ochre_core::{Thread, ThreadActivity, ThreadId};
 use ochre_engine::ThreadSummary;
 use ochre_engine::settings::SideThreadOpenTarget;
+use ochre_i18n::t;
 use rune::{El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -38,13 +39,13 @@ pub(crate) struct Related {
 
 impl Related {
     /// What a click does, as T3's tooltip says.
-    pub(crate) fn hint(&self) -> &'static str {
+    pub(crate) fn hint(&self) -> String {
         match (self.kind, self.of_agent) {
-            (Kind::SideChat, _) => "Open side chat",
-            (Kind::Subagent, _) => "Open subagent",
-            (Kind::Fork, _) => "Open fork in this chat",
-            (Kind::Parent, true) => "Open parent agent in this chat",
-            (Kind::Parent, false) => "Open parent thread in this chat",
+            (Kind::SideChat, _) => t!("Open side chat"),
+            (Kind::Subagent, _) => t!("Open subagent"),
+            (Kind::Fork, _) => t!("Open fork in this chat"),
+            (Kind::Parent, true) => t!("Open parent agent in this chat"),
+            (Kind::Parent, false) => t!("Open parent thread in this chat"),
         }
     }
 
@@ -55,11 +56,11 @@ impl Related {
 }
 
 /// T3's `threadRelationshipStatusLabel`, for the states a thread of Ochre has.
-pub(crate) fn status_label(activity: ThreadActivity) -> &'static str {
+pub(crate) fn status_label(activity: ThreadActivity) -> String {
     match activity {
-        ThreadActivity::Running => "Running",
-        ThreadActivity::WaitingOnRequest => "Waiting",
-        ThreadActivity::Idle => "Idle",
+        ThreadActivity::Running => t!("Running"),
+        ThreadActivity::WaitingOnRequest => t!("Waiting"),
+        ThreadActivity::Idle => t!("Idle"),
     }
 }
 
@@ -269,7 +270,7 @@ fn section(kit: &Kit, key: &'static str, heading: String) -> El {
 fn show_more(hidden: usize, key: String, kit: &Kit) -> El {
     row()
         .role("button")
-        .label(format!("Show {} more", hidden.min(12)))
+        .label(t!("Show {count} more", count = hidden.min(12)))
         .focusable(true)
         .w_full()
         .h(32.0)
@@ -283,7 +284,7 @@ fn show_more(hidden: usize, key: String, kit: &Kit) -> El {
         })
         .child(glyph(&icons::PLUS, 16.0, kit.c.text_muted))
         .child(
-            text(format!("Show {} more", hidden.min(12)))
+            text(t!("Show {count} more", count = hidden.min(12)))
                 .font(kit.ty.small_medium)
                 .color(kit.c.text_muted),
         )
@@ -298,7 +299,7 @@ fn previous_agents(state: &AppState, thread: &Thread, previous: &[Related], kit:
         row()
             .key(key)
             .role("button")
-            .label("Previous agents")
+            .label(t!("Previous agents"))
             .expanded(open)
             .focusable(true)
             .w_full()
@@ -311,7 +312,7 @@ fn previous_agents(state: &AppState, thread: &Thread, previous: &[Related], kit:
             .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
             .child(glyph(&icons::SUBAGENT, 16.0, kit.c.text_muted))
             .child(
-                text("Previous agents")
+                text(t!("Previous agents"))
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_muted)
                     .grow(1.0)
@@ -420,8 +421,8 @@ fn relation_row(r: &Related, kit: &Kit) -> El {
 /// T3's side thread menu: where to open it, outright.
 fn side_menu(id: ThreadId, press: PointerPress, tx: &mut Tx) {
     let menu = PopupMenu::new()
-        .item(PopupItem::new("panel", "Open in side panel"))
-        .item(PopupItem::new("main", "Open in main view"));
+        .item(PopupItem::new("panel", t!("Open in side panel")))
+        .item(PopupItem::new("main", t!("Open in main view")));
     tx.popup_menu(
         menu,
         press,

@@ -7,22 +7,25 @@ use std::collections::{BTreeMap, HashMap};
 use ochre_core::{PermissionMode, ProjectId, ProviderKind, ThreadId};
 use ochre_engine::source_control::Cta;
 use ochre_engine::{LaunchThread, NewWorktree};
+use ochre_i18n::{Msg, jsx, msg, t};
 use rune::Tx;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::attachments::Pending;
 
-pub(crate) const CHOOSE_MODELS: &str = "Choose models";
-pub(crate) const BLOCK_TITLE: &str = "Choose models and a base branch";
-pub(crate) const BLOCK_BODY: &str =
-    "Multiple models need a new thread in a Git project. Each gets its own worktree.";
-pub(crate) const LOCKED_WORKSPACE: &str = "Each model starts in its own worktree.";
-const UNCERTAIN: &str =
-    "The previous request may have started. Open its thread to check before sending again.";
-const RETRY_CONFIRM: &str = "The previous request may already be running. Check its thread first. Allow another send that could create a duplicate thread?";
-const RESTORE_BLOCK: &str =
-    "Return to the original draft and send or clear its current prompt before restoring.";
+pub(crate) const CHOOSE_MODELS: Msg = msg!("Choose models");
+pub(crate) const BLOCK_TITLE: Msg = msg!("Choose models and a base branch");
+pub(crate) const BLOCK_BODY: Msg =
+    msg!("Multiple models need a new thread in a Git project. Each gets its own worktree.");
+pub(crate) const LOCKED_WORKSPACE: Msg = msg!("Each model starts in its own worktree.");
+const UNCERTAIN: Msg =
+    msg!("The previous request may have started. Open its thread to check before sending again.");
+const RETRY_CONFIRM: Msg = msg!(
+    "The previous request may already be running. Check its thread first. Allow another send that could create a duplicate thread?"
+);
+const RESTORE_BLOCK: Msg =
+    msg!("Return to the original draft and send or clear its current prompt before restoring.");
 
 /// One model of the selection: where it runs and its options (T3's `ModelSelection`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,16 +78,20 @@ pub(crate) fn toggle(
 /// The trigger's text: the names joined, or the first two and a count.
 pub(crate) fn trigger_label(names: &[String]) -> String {
     match names {
-        [] => CHOOSE_MODELS.to_owned(),
+        [] => CHOOSE_MODELS.text(),
         [_, _] | [_] => names.join(", "),
-        _ => format!("{}, {} more", names[..2].join(", "), names.len() - 2),
+        _ => t!(
+            "{names}, {count} more",
+            names = names[..2].join(", "),
+            count = names.len() - 2
+        ),
     }
 }
 
 /// The trigger's tooltip: every name.
 pub(crate) fn all_names(names: &[String]) -> String {
     if names.is_empty() {
-        CHOOSE_MODELS.to_owned()
+        CHOOSE_MODELS.text()
     } else {
         names.join(", ")
     }
@@ -120,7 +127,7 @@ pub(crate) fn resolve_targets(
         .iter()
         .map(|pick| {
             if !available(pick) {
-                return Err(format!("Provider for {} is unavailable.", name(pick)));
+                return Err(t!("Provider for {name} is unavailable.", name = name(pick)));
             }
             Ok(Target {
                 pick: pick.clone(),
@@ -173,8 +180,8 @@ pub(crate) fn restore_block(
     draft_exists: bool,
     send_in_flight: bool,
     draft_has_content: bool,
-) -> Option<&'static str> {
-    (!draft_exists || send_in_flight || draft_has_content).then_some(RESTORE_BLOCK)
+) -> Option<String> {
+    (!draft_exists || send_in_flight || draft_has_content).then(|| RESTORE_BLOCK.text())
 }
 
 /// A permission mode the provider offers, else the cautious one.
@@ -191,11 +198,10 @@ pub(crate) fn mode_for(kind: ProviderKind, mode: PermissionMode) -> PermissionMo
 
 /// "Started 2 threads in background" (T3's plural).
 pub(crate) fn started_title(count: usize) -> String {
-    if count == 1 {
-        "Started 1 thread in background".to_owned()
-    } else {
-        format!("Started {count} threads in background")
-    }
+    t!(
+        "{count, plural, one {Started {count} thread in background} other {Started {count} threads in background}}",
+        count = count
+    )
 }
 
 /// A toast button's effect.
@@ -420,7 +426,12 @@ impl AppState {
         };
         let base = self.draft_base_ref();
         if send_blocked(picks.len(), true, self.is_git_folder(), base.as_deref()) {
-            self.toast(BLOCK_TITLE, Some(BLOCK_BODY.to_owned()), false, Cta::None);
+            self.toast(
+                BLOCK_TITLE.text(),
+                Some(BLOCK_BODY.text()),
+                false,
+                Cta::None,
+            );
             return true;
         }
         let message = crate::attachments::message_with(typed, &self.cs().pending);
@@ -482,7 +493,7 @@ impl AppState {
                     pick: target.pick,
                     thread,
                     may_have_started: false,
-                    error: Some(UNCERTAIN.to_owned()),
+                    error: Some(UNCERTAIN.text()),
                 }),
                 Attempt::Fresh(thread) => {
                     self.spawn_target(
@@ -580,20 +591,20 @@ impl AppState {
                     self.fanout.uncertain.insert(retry_key.clone(), thread);
                 }
                 let description = if error.trim().is_empty() {
-                    "Failed to send message.".to_owned()
+                    t!("Failed to send message.")
                 } else {
                     error
                 };
-                let title = format!("Could not start {model}");
+                let title = t!("Could not start {model}", model = model.as_str());
                 match self.fanout.uncertain.get(&retry_key).cloned() {
                     Some(retained) => {
                         let actions = vec![
                             (
-                                "Open thread".to_owned(),
+                                jsx!("Open thread"),
                                 ToastAction::OpenThread(retained.clone()),
                             ),
                             (
-                                "Allow retry".to_owned(),
+                                t!("Allow retry"),
                                 ToastAction::AllowRetry {
                                     key: retry_key,
                                     thread: retained,
@@ -638,13 +649,12 @@ impl AppState {
         }
         self.fanout.recoveries.insert(id, (run.recovery, failed));
         self.toast_with(
-            "A background prompt could not be sent",
-            Some(
+            t!("A background prompt could not be sent"),
+            Some(t!(
                 "Your newer draft is unchanged. Restore the failed prompt when this composer is empty."
-                    .to_owned(),
-            ),
+            )),
             true,
-            vec![("Restore prompt".to_owned(), ToastAction::RestorePrompt { run: id })],
+            vec![(t!("Restore prompt"), ToastAction::RestorePrompt { run: id })],
         );
     }
 
@@ -738,20 +748,20 @@ pub(crate) fn retry_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<rune:
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.fanout.retry_confirm = None)
                 .build(kit),
         )
         .child(
-            Button::new("Allow retry")
+            Button::new(t!("Allow retry"))
                 .variant(ButtonVariant::Danger)
                 .on_press(|state: &mut AppState| state.confirm_retry())
                 .build(kit)
                 .key("fanout-retry-confirm"),
         );
-    Dialog::new("fanout-retry", "Allow retry")
-        .description(RETRY_CONFIRM)
+    Dialog::new("fanout-retry", t!("Allow retry"))
+        .description(RETRY_CONFIRM.text())
         .width(440.0)
         .fit()
         .open(true)
@@ -908,7 +918,8 @@ mod tests {
     fn restore_prompt_waits_for_an_empty_original_draft() {
         assert_eq!(restore_block(true, false, false), None);
         let reason = Some(
-            "Return to the original draft and send or clear its current prompt before restoring.",
+            "Return to the original draft and send or clear its current prompt before restoring."
+                .to_owned(),
         );
         assert_eq!(restore_block(false, false, false), reason);
         assert_eq!(restore_block(true, true, false), reason);
@@ -1043,7 +1054,7 @@ mod tests {
         assert!(state.send_multi("fix it"));
         assert_eq!(
             state.toasts.last().map(|t| t.title.as_str()),
-            Some(BLOCK_TITLE)
+            Some(BLOCK_TITLE.source)
         );
         assert_eq!(state.cs().edit.text, "fix it");
         assert!(state.fanout.runs.is_empty());
@@ -1142,7 +1153,7 @@ mod tests {
             .iter()
             .find(|t| t.id == restore)
             .and_then(|t| t.description.clone());
-        assert_eq!(said.as_deref(), Some(RESTORE_BLOCK));
+        assert_eq!(said.as_deref(), Some(RESTORE_BLOCK.source));
         assert_eq!(state.cs().edit.text, "something newer");
         state.cs_mut().edit.replace_text("");
         state.restore_prompt(run, restore);

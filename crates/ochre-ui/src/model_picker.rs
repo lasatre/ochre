@@ -4,6 +4,7 @@
 
 use ochre_core::{PermissionMode, ProviderKind};
 use ochre_engine::models::{ModelInfo, ModelOption};
+use ochre_i18n::{jsx, t};
 use rune::{Color, El, Icon, Key, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, TextArea, TextInput, popover};
 
@@ -105,12 +106,12 @@ fn permission_glyph(mode: PermissionMode) -> &'static Icon {
     }
 }
 
-fn permission_description(mode: PermissionMode) -> &'static str {
+fn permission_description(mode: PermissionMode) -> String {
     match mode {
-        PermissionMode::Supervised => "Ask before commands and file changes.",
-        PermissionMode::AcceptEdits => "Auto-approve edits, ask before other actions.",
-        PermissionMode::FullAccess => "Allow commands and edits without prompts.",
-        PermissionMode::Plan => "Plan first; nothing changes until you approve the plan.",
+        PermissionMode::Supervised => t!("Ask before commands and file changes."),
+        PermissionMode::AcceptEdits => t!("Auto-approve edits, ask before other actions."),
+        PermissionMode::FullAccess => t!("Allow commands and edits without prompts."),
+        PermissionMode::Plan => t!("Plan first; nothing changes until you approve the plan."),
     }
 }
 
@@ -159,7 +160,7 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     row()
         .key(state.ckey("model-picker-trigger"))
         .role("button")
-        .label("Model, reasoning and permissions")
+        .label(t!("Model, reasoning and permissions"))
         .focusable(true)
         .h(28.0)
         .px(8.0)
@@ -244,7 +245,7 @@ fn multi_trigger(
 }
 
 fn word_help(word: &str) -> String {
-    format!("Reasoning: {word}")
+    t!("Reasoning: {word}", word = word)
 }
 
 /// The popover and its click-away layer, pushed into the overlay layer while open.
@@ -264,7 +265,7 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let body = col()
         .key("model-picker")
         .role("dialog")
-        .label("Model picker")
+        .label(t!("Model picker"))
         .w(540.0)
         .on_key(owned_key(|state: &mut AppState, event| {
             if matches!(event.key, Key::Escape) {
@@ -317,7 +318,7 @@ fn rail(state: &AppState, kit: &Kit) -> El {
         let enabled = state.settings.provider(kind).enabled;
         let usable = enabled && !state.provider_locked(kind, None);
         let label = if !enabled {
-            format!("{}: Disabled in settings.", kind.label())
+            t!("{label}: Disabled in settings.", label = kind.label())
         } else if usable {
             kind.label().to_owned()
         } else {
@@ -357,7 +358,10 @@ fn rail(state: &AppState, kit: &Kit) -> El {
         let usable =
             agent.enabled && !state.provider_locked(ProviderKind::Acp, Some(agent.id.as_str()));
         let label = if !agent.enabled {
-            format!("{}: Disabled in settings.", agent.label)
+            t!(
+                "{label}: Disabled in settings.",
+                label = agent.label.as_str()
+            )
         } else if usable {
             agent.label.clone()
         } else {
@@ -438,8 +442,8 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
         .child(
             col().grow(1.0).shrink().min_w(0.0).child(
                 TextArea::new(&state.cs().picker.query)
-                    .label("Search models")
-                    .placeholder("Search models...")
+                    .label(t!("Search models"))
+                    .placeholder(t!("Search models..."))
                     .plain()
                     .width(None)
                     .auto_grow(1, 1)
@@ -470,14 +474,14 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
                 .padding(6.0)
                 .gap(6.0)
                 .child(
-                    text("Model id, or empty for the provider's default")
+                    text(t!("Model id, or empty for the provider's default"))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted)
                         .wrap(),
                 )
                 .child(
                     TextInput::new(&state.cs().picker.model)
-                        .label("Model")
+                        .label(t!("Model"))
                         .placeholder("provider/model")
                         .width(None)
                         .on_edit(|state: &mut AppState| {
@@ -506,7 +510,7 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
         // T3's `getModelDisabledReason`: nothing while the picker is busy, and a thread that
         // cannot switch providers keeps its own models only.
         let blocked = if state.launching && state.subject_id().is_none() {
-            Some(crate::provider_switch::PICKER_DISABLED.to_owned())
+            Some(crate::provider_switch::PICKER_DISABLED.text())
         } else if state.provider_locked(kind, tab_instance.as_deref()) {
             Some(crate::provider_switch::model_reason())
         } else {
@@ -545,22 +549,25 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
             }
         } else if !older.is_empty() {
             list = list.child(
-                text("Show more")
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_muted)
-                    .px(10.0)
-                    .py(7.0)
-                    .key("picker-show-more")
-                    .role("button")
-                    .focusable(true)
-                    .on_press(owned(|state: &mut AppState| {
-                        state.cs_mut().picker.more = true
-                    })),
+                text(t!(
+                    "Show more",
+                    context = "expands the list of older models"
+                ))
+                .font(kit.ty.ui)
+                .color(kit.c.text_muted)
+                .px(10.0)
+                .py(7.0)
+                .key("picker-show-more")
+                .role("button")
+                .focusable(true)
+                .on_press(owned(|state: &mut AppState| {
+                    state.cs_mut().picker.more = true
+                })),
             );
         }
         if current.is_empty() && older.is_empty() {
             list = list.child(
-                text("No models match.")
+                text(jsx!("No models match."))
                     .font(kit.ty.ui)
                     .color(kit.c.text_muted)
                     .px(10.0)
@@ -708,7 +715,11 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
                 .h(40.0)
                 .px(8.0)
                 .center_y()
-                .child(text("Reasoning").font(kit.ty.ui).color(kit.c.text_muted))
+                .child(
+                    text(t!("Reasoning", context = "model option name"))
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_muted),
+                )
                 .child(el().grow(1.0))
                 .children(model.as_ref().map(|m| {
                     text(short_name(&m.name).to_owned())
@@ -735,11 +746,14 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
         column = column.child(column_heading(kit, o.label.clone()));
         if o.kind == "boolean" {
             let on = state.cs().picker.options.get(&o.id).map(String::as_str) == Some("true");
-            for (label, value) in [("On", true), ("Off", false)] {
+            for (label, value) in [
+                (t!("On", context = "option state"), true),
+                (t!("Off", context = "option state"), false),
+            ] {
                 column = column.child(choice_row(
                     kit,
                     format!("picker-option-{}-{value}", o.id),
-                    label.into(),
+                    label,
                     on == value,
                     o.id.clone(),
                     value.to_string(),
@@ -784,40 +798,53 @@ fn footer(state: &AppState, kit: &Kit) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted);
     if option(&model, FAST).is_some() {
         let fast = state.cs().picker.options.get(FAST).map(String::as_str) == Some("true");
-        let segment = |label: &'static str, on: bool, icon: Option<&'static Icon>, value: bool| {
-            row()
-                .key(format!("picker-speed-{}", label.to_lowercase()))
-                .role("radio")
-                .label(label)
-                .focusable(true)
-                .h(24.0)
-                .px(8.0)
-                .gap(4.0)
-                .center_y()
-                .radius(kit.radius.sm)
-                .fill(if on {
-                    kit.c.layer_03
-                } else {
-                    Color::TRANSPARENT
-                })
-                .on_press(owned(move |state: &mut AppState| {
-                    state.set_model_option(FAST.into(), value.to_string())
-                }))
-                .children(icon.map(|i| rune::icon(i, 12.0).color(kit.c.icon_muted)))
-                .child(text(label).font(kit.ty.small_medium).color(if on {
-                    kit.c.text_base
-                } else {
-                    kit.c.text_muted
-                }))
-        };
+        let segment =
+            |id: &str, label: String, on: bool, icon: Option<&'static Icon>, value: bool| {
+                row()
+                    .key(format!("picker-speed-{id}"))
+                    .role("radio")
+                    .label(label.clone())
+                    .focusable(true)
+                    .h(24.0)
+                    .px(8.0)
+                    .gap(4.0)
+                    .center_y()
+                    .radius(kit.radius.sm)
+                    .fill(if on {
+                        kit.c.layer_03
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .on_press(owned(move |state: &mut AppState| {
+                        state.set_model_option(FAST.into(), value.to_string())
+                    }))
+                    .children(icon.map(|i| rune::icon(i, 12.0).color(kit.c.icon_muted)))
+                    .child(text(label).font(kit.ty.small_medium).color(if on {
+                        kit.c.text_base
+                    } else {
+                        kit.c.text_muted
+                    }))
+            };
         bar = bar.child(
             row()
                 .padding(2.0)
                 .gap(2.0)
                 .radius(kit.radius.md)
                 .fill(kit.c.text_base.alpha(0.04))
-                .child(segment("Standard", !fast, None, false))
-                .child(segment("Fast", fast, Some(&icons::BOLT), true)),
+                .child(segment(
+                    "standard",
+                    t!("Standard", context = "response speed"),
+                    !fast,
+                    None,
+                    false,
+                ))
+                .child(segment(
+                    "fast",
+                    t!("Fast", context = "response speed"),
+                    fast,
+                    Some(&icons::BOLT),
+                    true,
+                )),
         );
     }
     if let Some(effort) = option(&model, EFFORT)
@@ -835,7 +862,9 @@ fn footer(state: &AppState, kit: &Kit) -> El {
                 .key("picker-ultracode")
                 .role("switch")
                 .label("Ultracode")
-                .help("Extra high effort plus multi-agent workflow orchestration")
+                .help(t!(
+                    "Extra high effort plus multi-agent workflow orchestration"
+                ))
                 .focusable(true)
                 .h(28.0)
                 .px(8.0)
@@ -876,7 +905,7 @@ fn footer(state: &AppState, kit: &Kit) -> El {
         row()
             .key("permissions-trigger")
             .role("button")
-            .label("Permissions")
+            .label(t!("Permissions"))
             .focusable(true)
             .h(28.0)
             .px(8.0)
@@ -948,7 +977,7 @@ fn permissions_card(state: &AppState, kit: &Kit) -> El {
         .padding(12.0)
         .gap(8.0)
         .child(
-            text("Permissions")
+            text(t!("Permissions"))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         )

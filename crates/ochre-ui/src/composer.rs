@@ -357,7 +357,9 @@ mod tests {
         state.as_pane(&Some(side), |state| {
             assert_eq!(
                 state.side_chat_menu(),
-                Some(Some("Side chats cannot start side chats."))
+                Some(Some(ochre_i18n::msg!(
+                    "Side chats cannot start side chats."
+                )))
             );
         });
     }

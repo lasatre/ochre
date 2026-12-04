@@ -5,6 +5,7 @@
 use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone};
 use ochre_core::{Millis, Shelf, ThreadActivity, ThreadId};
 use ochre_engine::ThreadSummary;
+use ochre_i18n::t;
 use rune::{El, row, text};
 
 use crate::app::AppState;
@@ -56,24 +57,31 @@ pub(crate) fn presets(now: Millis) -> Vec<Preset> {
             until: at.timestamp_millis(),
         });
     };
-    push("In 1 hour".into(), now_at + Duration::hours(1), false);
-    push("In 3 hours".into(), now_at + Duration::hours(3), false);
+    let in_hours = |count: i64| {
+        t!(
+            "{count, plural, one {In {count} hour} other {In {count} hours}}",
+            count = count
+        )
+    };
+    push(in_hours(1), now_at + Duration::hours(1), false);
+    push(in_hours(3), now_at + Duration::hours(3), false);
     if let Some(evening) = at_time(today, 18) {
         // T3 names a today preset by its own hour: before 12 morning, before 17 afternoon.
-        push("This evening".into(), evening, true);
+        push(t!("This evening"), evening, true);
     }
     if let Some(tomorrow) = today.succ_opt().and_then(|d| at_time(d, 9)) {
-        push("Tomorrow".into(), tomorrow, true);
+        push(t!("Tomorrow"), tomorrow, true);
     }
     let to_monday = (7 - today.weekday().num_days_from_monday()) % 7;
     let monday = today + chrono::Days::new(if to_monday == 0 { 7 } else { to_monday.into() });
     if let Some(next) = at_time(monday, 9) {
-        let label = if monday == today + chrono::Days::new(1) {
-            "Tomorrow"
+        let tomorrow = monday == today + chrono::Days::new(1);
+        let label = if tomorrow {
+            t!("Tomorrow")
         } else {
-            "Next week"
+            t!("Next week")
         };
-        push(label.into(), next, label == "Tomorrow");
+        push(label, next, tomorrow);
     }
     out.sort_by_key(|p| p.until);
     out.dedup_by_key(|p| p.until / 60_000);
@@ -91,9 +99,12 @@ pub(crate) fn snooze_menu(now: Millis) -> rune::PopupMenu {
     });
     rune::PopupMenu::new()
         .items(presets)
-        .item(rune::PopupItem::new("snooze-forever", "Indefinitely"))
+        .item(rune::PopupItem::new(
+            "snooze-forever",
+            t!("Indefinitely", context = "snooze until woken by hand"),
+        ))
         .separator()
-        .item(rune::PopupItem::new("snooze-custom", "Custom…"))
+        .item(rune::PopupItem::new("snooze-custom", t!("Custom…")))
 }
 
 /// When a snoozed row wakes: "now", "45m", "3h", "2d", or "∞".
@@ -102,13 +113,16 @@ pub(crate) fn wake_label(until: Option<Millis>, now: Millis) -> String {
         return "∞".into();
     };
     if until <= now {
-        return "now".into();
+        return t!("now", context = "a snoozed thread wakes now");
     }
     let minutes = (until.div_euclid(60_000) - now.div_euclid(60_000)).max(1);
     match minutes {
-        m if m < 60 => format!("{m}m"),
-        m if m < 24 * 60 => format!("{}h", (m + 59) / 60),
-        m => format!("{}d", (m + 24 * 60 - 1) / (24 * 60)),
+        m if m < 60 => t!("{minutes}m", minutes = m.to_string()),
+        m if m < 24 * 60 => t!("{hours}h", hours = ((m + 59) / 60).to_string()),
+        m => t!(
+            "{days}d",
+            days = ((m + 24 * 60 - 1) / (24 * 60)).to_string()
+        ),
     }
 }
 
@@ -205,12 +219,47 @@ pub(crate) enum UndoKind {
 }
 
 impl UndoKind {
-    fn verb(self) -> &'static str {
+    /// The footer's short summary: "Settled 3,".
+    fn short(self, count: usize) -> String {
         match self {
-            UndoKind::Settled => "Settled",
-            UndoKind::Snoozed => "Snoozed",
-            UndoKind::Unpinned => "Unpinned",
-            UndoKind::Archived => "Archived",
+            UndoKind::Settled => t!(
+                "{count, plural, =1 {Settled,} other {Settled {count},}}",
+                count = count
+            ),
+            UndoKind::Snoozed => t!(
+                "{count, plural, =1 {Snoozed,} other {Snoozed {count},}}",
+                count = count
+            ),
+            UndoKind::Unpinned => t!(
+                "{count, plural, =1 {Unpinned,} other {Unpinned {count},}}",
+                count = count
+            ),
+            UndoKind::Archived => t!(
+                "{count, plural, =1 {Archived,} other {Archived {count},}}",
+                count = count
+            ),
+        }
+    }
+
+    /// The whole sentence screen readers hear.
+    fn summary(self, count: usize) -> String {
+        match self {
+            UndoKind::Settled => t!(
+                "Settled {count, plural, one {{count} thread} other {{count} threads}}",
+                count = count
+            ),
+            UndoKind::Snoozed => t!(
+                "Snoozed {count, plural, one {{count} thread} other {{count} threads}}",
+                count = count
+            ),
+            UndoKind::Unpinned => t!(
+                "Unpinned {count, plural, one {{count} thread} other {{count} threads}}",
+                count = count
+            ),
+            UndoKind::Archived => t!(
+                "Archived {count, plural, one {{count} thread} other {{count} threads}}",
+                count = count
+            ),
         }
     }
 }
@@ -231,17 +280,12 @@ pub(crate) fn notice(state: &AppState, look: &Look) -> Option<El> {
     let kit = &look.kit;
     let side = &look.side;
     let n = undo.threads.len();
-    let summary = if n == 1 {
-        format!("{},", undo.kind.verb())
-    } else {
-        format!("{} {n},", undo.kind.verb())
-    };
-    let noun = if n == 1 { "thread" } else { "threads" };
+    let summary = undo.kind.short(n);
     Some(
         row()
             .key("undo-notice")
             .role("status")
-            .label(format!("{} {n} {noun}", undo.kind.verb()))
+            .label(undo.kind.summary(n))
             .grow(1.0)
             .shrink()
             .min_w(0.0)
@@ -251,7 +295,7 @@ pub(crate) fn notice(state: &AppState, look: &Look) -> Option<El> {
             .justify_end()
             .child(text(summary).font(kit.ty.small).color(side.muted))
             .child(
-                text("Ctrl+Z to undo")
+                text(t!("{shortcut} to undo", shortcut = "Ctrl+Z"))
                     .key("undo-button")
                     .role("button")
                     .focusable(true)

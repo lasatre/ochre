@@ -1,6 +1,7 @@
 //! T3's proposed-plan card (`chat/ProposedPlanCard.tsx`): a "Plan" badge and the plan's title, its
 //! Markdown (a ten-line preview when long, with Expand plan), and an actions menu.
 
+use ochre_i18n::{jsx, t};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Markdown};
 
@@ -16,7 +17,7 @@ pub(crate) fn title(markdown: &str) -> String {
         .find(|l| l.starts_with('#'))
         .map(|l| l.trim_start_matches('#').trim().to_owned())
         .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| "Proposed plan".into())
+        .unwrap_or_else(|| t!("Proposed plan"))
 }
 
 /// The body without the title heading (shown in the header) and a "Summary" heading after it.
@@ -100,8 +101,11 @@ pub(crate) fn card(
     let toggle_key = format!("{key}-expanded");
     let source = markdown.to_owned();
     let menu = rune::PopupMenu::new()
-        .item(rune::PopupItem::new("copy", "Copy to clipboard"))
-        .item(rune::PopupItem::new("download", "Download as markdown"));
+        .item(rune::PopupItem::new("copy", t!("Copy to clipboard")))
+        .item(rune::PopupItem::new(
+            "download",
+            jsx!("Download as markdown"),
+        ));
     let actions_key = format!("{key}-actions");
     let anchor = actions_key.clone();
     let header = row()
@@ -116,7 +120,7 @@ pub(crate) fn card(
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text("Plan")
+                    text(t!("Plan", context = "badge, noun"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_base)
                         .px(6.0)
@@ -134,8 +138,8 @@ pub(crate) fn card(
         .child(
             el().key(actions_key)
                 .role("button")
-                .label("Plan actions")
-                .help("Plan actions")
+                .label(t!("Plan actions"))
+                .help(t!("Plan actions"))
                 .focusable(true)
                 .size(24.0, 24.0)
                 .center()
@@ -153,7 +157,7 @@ pub(crate) fn card(
                                 let text = source.clone();
                                 tx.save_file(
                                     rune::FileDialogOptions {
-                                        title: "Download plan".into(),
+                                        title: t!("Download plan"),
                                         file_name: Some(file_name(&text)),
                                         ..Default::default()
                                     }
@@ -162,9 +166,10 @@ pub(crate) fn card(
                                         if let Ok(Some(path)) = picked
                                             && let Err(e) = std::fs::write(&path, &text)
                                         {
-                                            state.error = Some(format!(
-                                                "Could not save {}: {e}",
-                                                path.display()
+                                            state.error = Some(t!(
+                                                "Could not save {path}: {error}",
+                                                path = path.display().to_string(),
+                                                error = e.to_string()
                                             ));
                                         }
                                     },
@@ -209,9 +214,9 @@ pub(crate) fn card(
         .children(fold.then(|| {
             row().w_full().mt(16.0).justify_center().child(
                 Button::new(if expanded {
-                    "Collapse plan"
+                    t!("Collapse plan")
                 } else {
-                    "Expand plan"
+                    t!("Expand plan")
                 })
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)

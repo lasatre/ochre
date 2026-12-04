@@ -3,6 +3,7 @@
 
 use ochre_core::{Notification, PullRequestLink};
 use ochre_engine::pr_watch::{Target, parse_pull_request_url};
+use ochre_i18n::{jsx, t};
 use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
 
@@ -10,7 +11,11 @@ use crate::app::AppState;
 use crate::icons;
 use crate::view::glyph;
 
-const WATCHING_HINT: &str = "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts. Click to stop.";
+fn watching_hint() -> String {
+    jsx!(
+        "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts. Click to stop."
+    )
+}
 
 fn target_of(link: &PullRequestLink) -> Target {
     Target {
@@ -44,7 +49,11 @@ pub(crate) fn watch_eye(key: String, link: &PullRequestLink, kit: &Kit) -> El {
     row()
         .key(key)
         .role("button")
-        .label(format!("Stop watching #{}. {WATCHING_HINT}", link.number))
+        .label(format!(
+            "{}. {}",
+            t!("Stop watching #{number}", number = link.number),
+            watching_hint()
+        ))
         .focusable(true)
         .padding(4.0)
         .radius(kit.radius.sm)
@@ -96,7 +105,11 @@ pub(crate) fn linked_rows(state: &AppState, kit: &Kit, branch_pr: Option<&str>) 
                 .center_y()
                 .radius(8.0)
                 .role("link")
-                .label(format!("Pull request #{}: {title}", link.number))
+                .label(t!(
+                    "Pull request #{number}: {title}",
+                    number = link.number,
+                    title = title.as_str()
+                ))
                 .focusable(true)
                 .hover(hover)
                 .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
@@ -123,23 +136,27 @@ pub(crate) fn linked_rows(state: &AppState, kit: &Kit, branch_pr: Option<&str>) 
                     row()
                         .key(menu_key)
                         .role("button")
-                        .label(format!("Actions for #{}", link.number))
+                        .label(t!("Actions for #{number}", number = link.number))
                         .focusable(true)
                         .padding(4.0)
                         .radius(kit.radius.sm)
                         .hover(kit.c.hover)
                         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
                             let mut menu = rune::PopupMenu::new()
-                                .item(rune::PopupItem::new("copy", "Copy link"))
-                                .item(rune::PopupItem::new("open", "Open"));
+                                .item(rune::PopupItem::new("copy", jsx!("Copy link")))
+                                .item(rune::PopupItem::new(
+                                    "open",
+                                    t!("Open", context = "verb, opens the background thread"),
+                                ));
                             if open {
                                 menu = menu.item(if watching {
-                                    rune::PopupItem::new("unwatch", "Stop watching")
+                                    rune::PopupItem::new("unwatch", t!("Stop watching"))
                                 } else {
-                                    rune::PopupItem::new("watch", "Watch for changes")
+                                    rune::PopupItem::new("watch", t!("Watch for changes"))
                                 });
                             }
-                            menu = menu.item(rune::PopupItem::new("unlink", "Unlink from thread"));
+                            menu =
+                                menu.item(rune::PopupItem::new("unlink", t!("Unlink from thread")));
                             let target = target.clone();
                             tx.popup_menu(
                                 menu,
@@ -239,16 +256,16 @@ impl AppState {
                 .await
             {
                 Ok(o) if o.state.is_some() => crate::app::Incoming::Toast {
-                    title: format!(
-                        "#{} is already {}",
-                        target.number,
-                        o.state.unwrap_or_default()
+                    title: t!(
+                        "#{number} is already {state}",
+                        number = target.number,
+                        state = o.state.unwrap_or_default()
                     ),
-                    description: Some("There is nothing to watch.".into()),
+                    description: Some(t!("There is nothing to watch.")),
                 },
                 Ok(_) => crate::app::Incoming::Done,
                 Err(e) => crate::app::Incoming::Toast {
-                    title: "Could not update the watch".into(),
+                    title: t!("Could not update the watch"),
                     description: Some(e.to_string()),
                 },
             }
@@ -260,7 +277,7 @@ impl AppState {
             Some("copy") => {
                 tx.copy(target.url.clone());
                 self.toast(
-                    "PR link copied",
+                    t!("PR link copied"),
                     None,
                     false,
                     ochre_engine::source_control::Cta::None,
@@ -283,7 +300,7 @@ impl AppState {
                     {
                         Ok(_) => crate::app::Incoming::Done,
                         Err(e) => crate::app::Incoming::Toast {
-                            title: "Could not unlink the pull request".into(),
+                            title: t!("Could not unlink the pull request"),
                             description: Some(e.to_string()),
                         },
                     }
@@ -305,21 +322,22 @@ pub(crate) fn watch_banner(state: &AppState, kit: &Kit) -> Option<El> {
     let waiting = watched.iter().any(|l| l.watch_holds());
     let labels: Vec<String> = watched
         .iter()
-        .map(|l| format!("Watching pull request #{}", l.number))
+        .map(|l| t!("Watching pull request #{number}", number = l.number))
         .collect();
     let (title, description) = match labels.as_slice() {
         [only] => (
-            format!(
-                "{} \u{b7} {only}",
-                if waiting { "Waiting" } else { "Running" }
-            ),
+            if waiting {
+                t!("Waiting \u{b7} {label}", label = only.as_str())
+            } else {
+                t!("Running \u{b7} {label}", label = only.as_str())
+            },
             None,
         ),
         many => (
             if waiting {
-                format!("Waiting on {} monitors", many.len())
+                t!("Waiting on {count} monitors", count = many.len())
             } else {
-                format!("Running {} monitors", many.len())
+                t!("Running {count} monitors", count = many.len())
             },
             Some(many.join(", ")),
         ),
@@ -355,10 +373,10 @@ pub(crate) fn watch_banner(state: &AppState, kit: &Kit) -> Option<El> {
                     .truncate(),
             )
             .child(
-                text("Stop")
+                text(jsx!("Stop", context = "verb, stops background work"))
                     .key("watch-banner-stop")
                     .role("button")
-                    .label("Stop watching")
+                    .label(t!("Stop watching"))
                     .focusable(true)
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_base)
@@ -377,7 +395,7 @@ impl AppState {
             match ochre.end_pull_request_watches(&thread).await {
                 Ok(()) => crate::app::Incoming::Done,
                 Err(e) => crate::app::Incoming::Toast {
-                    title: "Could not stop watching".into(),
+                    title: t!("Could not stop watching"),
                     description: Some(e.to_string()),
                 },
             }

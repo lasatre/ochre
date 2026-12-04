@@ -3,6 +3,7 @@
 
 use ochre_core::{Item, ItemId, ItemKind, SecretStatus};
 use ochre_engine::secret_requests::SecretAnswer;
+use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
@@ -31,9 +32,9 @@ pub(crate) fn render(item: &Item, state: &AppState, kit: &Kit) -> El {
     };
     if *status != SecretStatus::Pending {
         let (icon, said) = match status {
-            SecretStatus::Saved => (&icons::LOCK, "Saved securely and kept private"),
-            SecretStatus::Declined => (&icons::SHIELD_OFF, "Declined"),
-            _ => (&icons::SHIELD_OFF, "Request ended"),
+            SecretStatus::Saved => (&icons::LOCK, t!("Saved securely and kept private")),
+            SecretStatus::Declined => (&icons::SHIELD_OFF, t!("Declined")),
+            _ => (&icons::SHIELD_OFF, t!("Request ended")),
         };
         return row()
             .key(item.id.to_string())
@@ -55,7 +56,7 @@ pub(crate) fn render(item: &Item, state: &AppState, kit: &Kit) -> El {
             label.clone(),
             placeholder
                 .clone()
-                .unwrap_or_else(|| "Paste the secret".into()),
+                .unwrap_or_else(|| t!("Paste the secret")),
             true,
         )]
     } else {
@@ -113,7 +114,7 @@ pub(crate) fn render(item: &Item, state: &AppState, kit: &Kit) -> El {
                 .gap(4.0)
                 .child(
                     row().child(
-                        Button::new(format!("Open {host}"))
+                        Button::new(t!("Open {host}", host = host.as_str()))
                             .variant(ButtonVariant::Outline)
                             .control_size(ControlSize::Small)
                             .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
@@ -145,7 +146,7 @@ pub(crate) fn render(item: &Item, state: &AppState, kit: &Kit) -> El {
                 } else {
                     &icons::EYE
                 },
-                "Show value",
+                t!("Show {label}", label = field_label.as_str()),
                 kit,
                 move |state: &mut AppState, _| {
                     if !state.secret_revealed.remove(&k2) {
@@ -178,14 +179,14 @@ pub(crate) fn render(item: &Item, state: &AppState, kit: &Kit) -> El {
             .gap(8.0)
             .center_y()
             .child(
-                Button::new("Save securely")
+                Button::new(jsx!("Save securely"))
                     .disabled(!filled || busy)
                     .on_press(move |state: &mut AppState| state.save_secret(&save_id))
                     .build(kit)
                     .key("secret-save"),
             )
             .child(
-                Button::new("Decline")
+                Button::new(jsx!("Decline"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .disabled(busy)
@@ -195,12 +196,12 @@ pub(crate) fn render(item: &Item, state: &AppState, kit: &Kit) -> El {
             ),
     );
     let privacy = match (*file, fields.is_empty()) {
-        (false, _) => "Stored securely, never shown to the agent",
+        (false, _) => t!("Stored securely, never shown to the agent"),
         (true, true) => {
-            "Kept out of chat, in a private file this agent's commands can read for 24 hours"
+            t!("Kept out of chat, in a private file this agent's commands can read for 24 hours")
         }
         (true, false) => {
-            "Kept out of chat, in private files this agent's commands can read for 24 hours"
+            t!("Kept out of chat, in private files this agent's commands can read for 24 hours")
         }
     };
     body.child(

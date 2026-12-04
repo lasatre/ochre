@@ -2,6 +2,7 @@
 //! action prepares a session and opens a "No project" draft with the playbook linked; the draft's
 //! hero explains the rest. The engine side is `ochre_engine::triage`.
 
+use ochre_i18n::{jsx, t};
 use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
 
@@ -46,17 +47,19 @@ impl AppState {
     /// An error toast that is never auto-dismissed and offers the CLI command.
     fn triage_failed(&mut self, description: String) {
         let description = if description.is_empty() {
-            "An error occurred.".to_owned()
+            t!("An error occurred.")
         } else {
             description
         };
         self.toast_edit(|toast| {
-            toast.title = "Could not start triage".to_owned();
-            toast.description = Some(format!(
-                "{description} Run {CLI_COMMAND} in a terminal instead."
+            toast.title = t!("Could not start triage");
+            toast.description = Some(t!(
+                "{description} Run {command} in a terminal instead.",
+                description = description.as_str(),
+                command = CLI_COMMAND
             ));
             toast.error = true;
-            toast.copy = Some(("Copy command".to_owned(), CLI_COMMAND.to_owned()));
+            toast.copy = Some((t!("Copy command"), CLI_COMMAND.to_owned()));
         });
     }
 
@@ -64,7 +67,7 @@ impl AppState {
     /// playbook linked in the composer.
     pub(crate) fn start_triage(&mut self) {
         if !self.scratch.available {
-            self.triage_failed("This machine cannot start threads without a project.".to_owned());
+            self.triage_failed(t!("This machine cannot start threads without a project."));
             return;
         }
         if self.triage.running.is_some() {
@@ -112,7 +115,7 @@ impl AppState {
             return;
         }
         let id = self.toast_edit(|toast| {
-            toast.title = "Starting triage…".to_owned();
+            toast.title = t!("Starting triage…");
             toast.loading = true;
         });
         if let Some(running) = self.triage.running.as_mut() {
@@ -133,7 +136,7 @@ impl AppState {
         }
         match result {
             Err(error) => self.triage_failed(if error.is_empty() {
-                "Ochre could not open a new thread.".to_owned()
+                t!("Ochre could not open a new thread.")
             } else {
                 error
             }),
@@ -175,19 +178,18 @@ impl AppState {
 
 /// T3's `TriageDraftHero`, in place of "What should we work on?".
 pub(crate) fn draft_hero(state: &AppState, kit: &Kit) -> El {
-    let heading = text("What went wrong?")
+    let heading = text(jsx!("What went wrong?"))
         .font(crate::scratch_ui::heading(400.0))
         .color(kit.c.text_base);
     let machine = row()
         .key("triage-machine")
         .gap(6.0)
         .center_y()
-        .help(
-            "The agent reads Ochre's logs and source here, and asks before it applies a fix or \
-             posts anything.",
-        )
+        .help(t!(
+            "The agent reads Ochre's logs and source here, and asks before it applies a fix or posts anything."
+        ))
         .child(
-            text("This machine")
+            text(t!("This machine"))
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
@@ -199,8 +201,8 @@ pub(crate) fn draft_hero(state: &AppState, kit: &Kit) -> El {
     let copy = row()
         .key("triage-copy-command")
         .role("button")
-        .label("Copy command")
-        .help("Copy command, for a terminal")
+        .label(t!("Copy command"))
+        .help(jsx!("Copy command, for a terminal"))
         .focusable(true)
         .gap(4.0)
         .center_y()
@@ -209,10 +211,10 @@ pub(crate) fn draft_hero(state: &AppState, kit: &Kit) -> El {
         .hover(kit.c.hover)
         .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.copy_triage_command(tx))
         .children(if state.triage.copied {
-            vec![text("Copied").font(kit.ty.ui).color(kit.c.text_muted)]
+            vec![text(jsx!("Copied")).font(kit.ty.ui).color(kit.c.text_muted)]
         } else {
             vec![
-                text("or run").font(kit.ty.ui).color(kit.c.text_muted),
+                text(jsx!("or run")).font(kit.ty.ui).color(kit.c.text_muted),
                 text(CLI_COMMAND).font(kit.ty.mono).color(kit.c.text_muted),
             ]
         });

@@ -562,7 +562,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
                     &icons::FOLDER_GIT_2,
                 )
                 .label("Workspace")
-                .help(crate::fanout::LOCKED_WORKSPACE),
+                .help(crate::fanout::LOCKED_WORKSPACE.text()),
             );
         }
         let (label, icon) = if state.draft_worktree {

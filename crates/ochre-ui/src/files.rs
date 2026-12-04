@@ -39,7 +39,7 @@ impl Tab {
             Tab::Diff => "Diff".into(),
             Tab::Files => "Files".into(),
             Tab::File(path) => path.rsplit('/').next().unwrap_or(path).to_owned(),
-            Tab::Side(_) => crate::side_chat_ui::DEFAULT_TITLE.into(),
+            Tab::Side(_) => crate::side_chat_ui::DEFAULT_TITLE.text(),
         }
     }
 }
@@ -673,7 +673,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             title = crate::side_chat_ui::tab_title(state, side);
             dot = crate::side_chat_ui::tab_dot(state, side, kit);
         }
-        let said = dot.as_ref().map(|(_, said)| *said);
+        let said = dot.as_ref().map(|(_, said)| said.clone());
         let tab_icon: &'static rune::Icon = match tab {
             Tab::Diff => &icons::DIFF,
             Tab::Files => &icons::FOLDER,

@@ -7,6 +7,7 @@ use ochre_core::{
     ThreadId, TurnId,
 };
 use ochre_engine::{ThreadSummary, ThreadView};
+use ochre_i18n::{jsx, t};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, ScrollBar as _, Spinner, TextArea,
@@ -120,7 +121,7 @@ pub(crate) fn glyph(icon: &'static Icon, size: f32, color: Color) -> El {
 
 fn icon_action(
     icon: &'static Icon,
-    label: &'static str,
+    label: impl Into<String>,
     kit: &Kit,
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
@@ -130,7 +131,7 @@ fn icon_action(
 /// A header tool that needs a started thread: dimmed, and saying so, until there is one.
 fn thread_tool(
     icon: &'static Icon,
-    label: &'static str,
+    label: String,
     enabled: bool,
     kit: &Kit,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -139,9 +140,10 @@ fn thread_tool(
         return icon_action_tx(icon, label, kit, on_press);
     }
     el().role("button")
-        .label(label)
-        .help(format!(
-            "{label}: send the first message to start the thread"
+        .label(label.clone())
+        .help(t!(
+            "{label}: send the first message to start the thread",
+            label = label
         ))
         .size(28.0, 28.0)
         .center()
@@ -152,11 +154,11 @@ fn thread_tool(
 /// T3's empty right panel: "Open a surface", one row per surface Ochre has.
 fn surface_launcher(state: &AppState, kit: &Kit) -> El {
     let has_thread = state.thread.is_some();
-    let surface = |icon: &'static Icon, label: &'static str, key: char| {
+    let surface = |icon: &'static Icon, id: &str, label: String, key: char| {
         let mut row_el = row()
-            .key(format!("surface-{}", label.to_lowercase()))
+            .key(format!("surface-{id}"))
             .role("button")
-            .label(label)
+            .label(label.clone())
             .w(240.0)
             .h(30.0)
             .px(10.0)
@@ -179,24 +181,28 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
         } else {
             row_el = row_el
                 .opacity(0.4)
-                .help("Send the first message to start the thread");
+                .help(t!("Send the first message to start the thread"));
         }
         row_el
     };
     let mut list = col().gap(2.0).items_center().child(
-        text("Open a surface")
+        text(t!("Open a surface"))
             .font(kit.ty.ui_medium)
             .color(kit.c.text_base)
             .pb(8.0),
     );
-    let terminal = surface(&icons::TERMINAL, "Terminal", 'T');
-    let files = surface(&icons::FOLDER, "Files", 'F');
-    let diff = surface(&icons::DIFF, "Diff", 'D');
+    let terminal = surface(&icons::TERMINAL, "terminal", t!("Terminal"), 'T');
+    let files = surface(&icons::FOLDER, "files", t!("Files"), 'F');
+    let diff = surface(&icons::DIFF, "diff", t!("Diff"), 'D');
     // T3 offers a side chat from the launcher too, and says why when it is not available.
     let reason = state.side_chat_reason();
-    let side = surface(&icons::MESSAGES_SQUARE, "Side chat", 'S')
+    let side = surface(&icons::MESSAGES_SQUARE, "side-chat", t!("Side chat"), 'S')
         .key("surface-side-chat")
-        .help(reason.unwrap_or(crate::side_chat_ui::LAUNCHER_DESCRIPTION));
+        .help(
+            reason
+                .unwrap_or(crate::side_chat_ui::LAUNCHER_DESCRIPTION)
+                .text(),
+        );
     let side = if reason.is_some() {
         side.focusable(false).opacity(0.4)
     } else {
@@ -256,12 +262,13 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
 
 pub(crate) fn icon_action_tx(
     icon: &'static Icon,
-    label: &'static str,
+    label: impl Into<String>,
     kit: &Kit,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let label = label.into();
     el().role("button")
-        .label(label)
+        .label(label.clone())
         .help(label)
         .size(28.0, 28.0)
         .center()
@@ -287,14 +294,14 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .disabled(in_flight)
                 .on_press(|state: &mut AppState| state.cancel_rollback())
                 .build(kit),
         )
         .child(
-            Button::new("Revert files too")
+            Button::new(jsx!("Revert files too"))
                 .variant(ButtonVariant::Danger)
                 .disabled(in_flight || !can_restore)
                 .on_press(|state: &mut AppState| state.rollback(true))
@@ -302,7 +309,7 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .key("rollback-restore-files"),
         )
         .child(
-            Button::new("Revert and keep changes")
+            Button::new(jsx!("Revert and keep changes"))
                 .variant(if in_flight {
                     ButtonVariant::Loading
                 } else {
@@ -313,10 +320,10 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .build(kit)
                 .key("rollback-keep-changes"),
         );
-    Dialog::new("rollback", "Edit from here?")
-        .description(
-            "Rewind chat to before this message. Your prompt and attachments return to the composer. \u{201c}Revert files too\u{201d} also undoes your own edits.",
-        )
+    Dialog::new("rollback", jsx!("Edit from here?"))
+        .description(jsx!(
+            "Rewind chat to before this message. Your prompt and attachments return to the composer. \u{201c}Revert files too\u{201d} also undoes your own edits."
+        ))
         .width(440.0)
         .fit()
         .open(true)
@@ -364,7 +371,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .as_ref()
         .and_then(|id| state.projects.iter().find(|project| &project.id == id));
     let title = if state.draft_project.is_some() {
-        "New thread".to_owned()
+        t!("New thread")
     } else {
         state
             .thread
@@ -383,14 +390,14 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
     if state.sidebar_hidden {
         header = header.child(icon_action(
             &icons::SIDEBAR,
-            "Show sidebar (Ctrl+B)",
+            format!("{} (Ctrl+B)", t!("Show sidebar")),
             kit,
             |state| state.sidebar_hidden = false,
         ));
     }
     if let Some(project) = header_project {
         let name = if state.is_scratch(&project.id) {
-            crate::scratch_ui::NO_PROJECT.to_owned()
+            crate::scratch_ui::no_project_label()
         } else {
             project.name.clone()
         };
@@ -417,7 +424,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .children(state.thread.as_ref().map(|thread| {
             let thread_id = thread.summary.thread.id.clone();
             let menu = thread_popup_menu(state, &thread.summary);
-            icon_action_tx(&icons::ELLIPSIS, "Thread actions", kit, move |_, tx| {
+            icon_action_tx(&icons::ELLIPSIS, t!("Thread actions"), kit, move |_, tx| {
                 let thread_id = thread_id.clone();
                 tx.popup_menu(
                     menu.clone(),
@@ -432,7 +439,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .children(state.thread.as_ref().map(|_| {
             icon_action(
                 &icons::PANEL_TOP_RIGHT,
-                "Toggle thread details",
+                t!("Toggle thread details"),
                 kit,
                 |state| state.toggle_thread_details(),
             )
@@ -441,7 +448,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         .child(
             thread_tool(
                 &icons::PANEL_BOTTOM,
-                "Toggle bottom panel: terminal (Ctrl+`)",
+                format!("{} (Ctrl+`)", t!("Toggle bottom panel: terminal")),
                 state.thread.is_some(),
                 kit,
                 |state, tx| state.toggle_terminal(tx),
@@ -449,7 +456,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             .key("toggle-terminal"),
         )
         .child(
-            icon_action_tx(&icons::PANEL, "Toggle right panel", kit, |state, _| {
+            icon_action_tx(&icons::PANEL, t!("Toggle right panel"), kit, |state, _| {
                 state.toggle_right_panel()
             })
             .key("toggle-right-panel"),
@@ -467,14 +474,16 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             .padding(28.0)
             .gap(8.0)
             .child(
-                text("Your coding agents, in one place")
+                text(t!("Your coding agents, in one place"))
                     .font(kit.ty.ui_medium)
                     .color(kit.c.text_base),
             )
             .child(
-                text("Select a thread, or compose a new one from the sidebar.")
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_muted),
+                text(t!(
+                    "Select a thread, or compose a new one from the sidebar."
+                ))
+                .font(kit.ty.ui)
+                .color(kit.c.text_muted),
             )
     };
 
@@ -574,7 +583,7 @@ pub(crate) fn drop_overlay(kit: &Kit) -> El {
                         .border(1.0, kit.c.bg_accent.alpha(0.25))
                         .child(glyph(&icons::PAPERCLIP, 16.0, kit.c.bg_accent))
                         .child(
-                            text("Drop files to attach")
+                            text(jsx!("Drop files to attach"))
                                 .font(kit.ty.ui_medium)
                                 .color(kit.c.text_base),
                         ),
@@ -688,7 +697,7 @@ impl TimelineRow {
                 false,
                 kit,
             ),
-            Self::Outcome { failed: None, .. } => text("Stopped")
+            Self::Outcome { failed: None, .. } => text(t!("Stopped"))
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
                 .px(4.0),
@@ -732,9 +741,9 @@ pub(crate) fn timeline_in(
         let running = thread.summary.activity != ThreadActivity::Idle;
         return col().w_full().grow(1.0).center().padding(24.0).child(
             text(if running {
-                "Waiting for Claude Code\u{2026}"
+                t!("Waiting for {provider}\u{2026}", provider = "Claude Code")
             } else {
-                "No messages yet. Start the conversation below."
+                t!("No messages yet. Start the conversation below.")
             })
             .font(kit.ty.ui)
             .color(kit.c.text_muted),
@@ -948,9 +957,9 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             let started = turn.started_at.unwrap_or(turn.created_at);
             let elapsed = format_duration(turn.ended_at.unwrap_or(now).saturating_sub(started));
             let label = if turn.status == ochre_core::TurnStatus::Interrupted {
-                format!("You stopped after {elapsed}")
+                t!("You stopped after {duration}", duration = elapsed)
             } else {
-                format!("Worked for {elapsed}")
+                t!("Worked for {duration}", duration = elapsed)
             };
             let expanded = unfold || state.expanded.contains(&format!("fold-{}", turn.id));
             rows.push(TimelineRow::Fold {
@@ -1057,7 +1066,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             .center_y()
             .child(glyph(&icons::ALERT, 12.0, kit.c.icon_faint))
             .child(
-                text("Ochre restarted and resumed this turn")
+                text(t!("Ochre restarted and resumed this turn"))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -1154,7 +1163,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                         .group_opacity(0.0, 1.0)
                         .child(icon_action(
                             &icons::PENCIL,
-                            "Edit from here",
+                            t!("Edit from here"),
                             kit,
                             move |state| state.request_rollback(action_id.clone()),
                         ))
@@ -1184,40 +1193,49 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                     .find(|x| x.id == item.turn_id)
                     .and_then(|x| x.idle_compaction)
             });
-            let tokens = match (before, after) {
-                (Some(b), Some(a)) => format!(
-                    " {} → {} tokens",
+            let counts = match (before, after) {
+                (Some(b), Some(a)) => Some((
                     crate::commands::compact_tokens(*b),
-                    crate::commands::compact_tokens(*a)
+                    crate::commands::compact_tokens(*a),
+                )),
+                _ => None,
+            };
+            let with_counts = |title: String| match &counts {
+                Some((before, after)) => t!(
+                    "{title} {before} → {after} tokens",
+                    title = title,
+                    before = before,
+                    after = after
                 ),
-                _ => String::new(),
+                None => title,
             };
             let label = if *running {
                 match idle {
                     Some(IdleCompaction::BeforeCacheExpires) => {
-                        "Compacting before the cache expires\u{2026}".to_owned()
+                        t!("Compacting before the cache expires\u{2026}")
                     }
-                    Some(IdleCompaction::OnReturn) => "Compacting\u{2026}".to_owned(),
-                    None => "Compacting context".to_owned(),
+                    Some(IdleCompaction::OnReturn) => t!("Compacting\u{2026}"),
+                    None => t!("Compacting context"),
                 }
             } else if let Some(why) = failed {
                 if why.trim().is_empty() {
-                    "Context compaction failed".to_owned()
+                    t!("Context compaction failed")
                 } else {
-                    format!("Context compaction failed \u{b7} {}", why.trim())
+                    t!(
+                        "Context compaction failed \u{b7} {reason}",
+                        reason = why.trim()
+                    )
                 }
             } else if *stopped {
-                "Context compaction stopped".to_owned()
+                t!("Context compaction stopped")
             } else {
-                match idle {
+                with_counts(match idle {
                     Some(IdleCompaction::BeforeCacheExpires) => {
-                        format!("Auto-compacted before cache expiry{tokens}")
+                        t!("Auto-compacted before cache expiry")
                     }
-                    Some(IdleCompaction::OnReturn) => {
-                        format!("Context compacted before sending{tokens}")
-                    }
-                    None => format!("Context compacted{tokens}"),
-                }
+                    Some(IdleCompaction::OnReturn) => t!("Context compacted before sending"),
+                    None => t!("Context compacted"),
+                })
             };
             crate::commands::divider(
                 item.id.to_string(),
@@ -1230,12 +1248,9 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 kit,
             )
         }
-        ItemKind::NewSession => crate::commands::divider(
-            item.id.to_string(),
-            &icons::ERASER,
-            "New session".into(),
-            kit,
-        ),
+        ItemKind::NewSession => {
+            crate::commands::divider(item.id.to_string(), &icons::ERASER, t!("New session"), kit)
+        }
         ItemKind::Handoff { handoff } => {
             // The turn it fed failed before the provider took it (T3's failed handoff item).
             let failed = handoff.delivery.is_none()
@@ -1302,7 +1317,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             .fill(kit.c.danger.bg)
             .border(1.0, kit.c.danger.border)
             .child(
-                text("Error")
+                text(t!("Error"))
                     .font(kit.ty.small_medium)
                     .color(kit.c.danger.fg),
             )
@@ -1524,10 +1539,17 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, kit: &Kit) -> El {
             let mut detail = command.map_or_else(|| pretty_json(input), str::to_owned);
             match output {
                 Some(output) if !output.trim().is_empty() => {
-                    detail.push_str(if *is_error { "\n\nError\n" } else { "\n\n" });
+                    detail.push_str("\n\n");
+                    if *is_error {
+                        detail.push_str(&t!("Error"));
+                        detail.push('\n');
+                    }
                     detail.push_str(output);
                 }
-                Some(_) => detail.push_str("\n\nNo output."),
+                Some(_) => {
+                    detail.push_str("\n\n");
+                    detail.push_str(&jsx!("No output."));
+                }
                 None => {}
             }
             detail
@@ -1570,10 +1592,20 @@ fn render_parent_link(parent: &ThreadId, side: bool, state: &AppState, kit: &Kit
     let title = state
         .ochre
         .read(|s| s.threads.get(parent).map(|t| t.title.clone()))
-        .unwrap_or_else(|| "Parent thread".into());
+        .unwrap_or_else(|| t!("Parent thread"));
     let open = parent.clone();
     let openable = state.selected.as_ref() != Some(parent);
-    let label = if side { "Context from" } else { "Subagent of" };
+    let label = if side {
+        t!(
+            "Context from",
+            context = "divider label; the parent thread title follows as a link"
+        )
+    } else {
+        t!(
+            "Subagent of",
+            context = "divider label; the parent thread title follows as a link"
+        )
+    };
     let icon = if side {
         &icons::MESSAGES_SQUARE
     } else {
@@ -1601,8 +1633,8 @@ fn render_parent_link(parent: &ThreadId, side: bool, state: &AppState, kit: &Kit
         row()
             .key("open-parent-thread")
             .role("button")
-            .label("Open parent thread")
-            .help("Open parent thread")
+            .label(t!("Open parent thread"))
+            .help(t!("Open parent thread"))
             .focusable(true)
             .min_w(0.0)
             .shrink()
@@ -1679,16 +1711,24 @@ fn provider_subagent_bar(state: &AppState, kit: &Kit) -> Option<El> {
             };
             Some(match &turn.status {
                 ochre_core::TurnStatus::Queued | ochre_core::TurnStatus::Running => {
-                    format!("Working {}", elapsed(now))
+                    t!(
+                        "{label} {elapsed}",
+                        label = t!("Working"),
+                        elapsed = elapsed(now)
+                    )
                 }
                 ochre_core::TurnStatus::Completed => {
-                    format!("Completed in {}", elapsed(turn.ended_at.unwrap_or(now)))
+                    t!(
+                        "{label} in {elapsed}",
+                        label = t!("Completed"),
+                        elapsed = elapsed(turn.ended_at.unwrap_or(now))
+                    )
                 }
-                ochre_core::TurnStatus::Interrupted => "Interrupted".into(),
-                ochre_core::TurnStatus::Failed { .. } => "Failed".into(),
+                ochre_core::TurnStatus::Interrupted => t!("Interrupted"),
+                ochre_core::TurnStatus::Failed { .. } => t!("Failed"),
             })
         })
-        .unwrap_or_else(|| "Starting".into());
+        .unwrap_or_else(|| t!("Starting"));
     Some(
         row()
             .key("provider-subagent-bar")
@@ -1702,7 +1742,11 @@ fn provider_subagent_bar(state: &AppState, kit: &Kit) -> Option<El> {
             .border(1.0, kit.c.border_base)
             .fill(kit.c.layer_01.alpha(0.7))
             .role("status")
-            .label(format!("{model} subagent: {status}"))
+            .label(t!(
+                "{model} subagent: {status}",
+                model = model.as_str(),
+                status = status.as_str()
+            ))
             .child(rune::icon(icon, 15.0).color(tint))
             .child(
                 text(model)
@@ -1715,12 +1759,12 @@ fn provider_subagent_bar(state: &AppState, kit: &Kit) -> Option<El> {
             .child(text(status).font(kit.ty.small).color(kit.c.text_muted))
             .child(el().grow(1.0))
             .child(
-                text("Runs on its own")
+                text(jsx!("Runs on its own"))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             )
             .child(
-                Button::new("Open parent")
+                Button::new(jsx!("Open parent"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
@@ -1748,6 +1792,18 @@ fn delegated_child(item: &Item) -> Option<ThreadId> {
         .next()?
         .ok()?;
     value["task_id"].as_str().map(ThreadId::from)
+}
+
+/// A [`subagent_status`] key in the active language.
+fn subagent_status_label(status: &str) -> String {
+    match status {
+        "Queued" => t!("Queued"),
+        "Waiting" => t!("Waiting"),
+        "Running" => t!("Running"),
+        "Completed" => t!("Completed"),
+        "Failed" => t!("Failed"),
+        _ => t!("Stopped"),
+    }
 }
 
 /// T3's subagent row labels, and whether the child still works.
@@ -1785,7 +1841,7 @@ fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) 
                 .next_back();
             Some((t.title.clone(), last))
         })
-        .unwrap_or_else(|| ("Subagent".into(), None));
+        .unwrap_or_else(|| (t!("Subagent"), None));
     let title = title
         .strip_prefix("Subagent:")
         .map(str::trim)
@@ -1813,8 +1869,8 @@ fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) 
     row()
         .key(item.id.to_string())
         .role("button")
-        .label(format!("Open {title}"))
-        .help(status)
+        .label(t!("Open {title}", title = title.as_str()))
+        .help(subagent_status_label(status))
         .focusable(true)
         .w_full()
         .px(4.0)
@@ -1849,11 +1905,11 @@ fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) 
                         .truncate(),
                 ),
         )
-        .children(
-            detail
-                .is_some()
-                .then(|| text(status).font(kit.ty.small).color(kit.c.text_faint)),
-        )
+        .children(detail.is_some().then(|| {
+            text(subagent_status_label(status))
+                .font(kit.ty.small)
+                .color(kit.c.text_faint)
+        }))
         .child(text("\u{203a}").font(kit.ty.small).color(kit.c.text_faint))
 }
 
@@ -1886,11 +1942,11 @@ fn render_subagent(item: &Item, state: &AppState, kit: &Kit) -> El {
                 .and_then(serde_json::Value::as_str)
                 .and_then(|prompt| prompt.lines().next())
         })
-        .unwrap_or("Subagent");
+        .map_or_else(|| t!("Subagent"), str::to_owned);
     let status = if output.is_some() {
-        "Finished"
+        t!("Finished")
     } else {
-        "Working"
+        t!("Working")
     };
     row()
         .key(item.id.to_string())
@@ -1953,14 +2009,14 @@ pub(crate) fn render_questions(
         .key(format!("question-header-{}", request.id))
         .role("button")
         .label(if folded {
-            "Show the question and its options"
+            t!("Show the question and its options")
         } else {
-            "Hide the question and its options"
+            t!("Hide the question and its options")
         })
         .help(if folded {
-            "Show the question and its options"
+            t!("Show the question and its options")
         } else {
-            "Hide the question and its options"
+            t!("Hide the question and its options")
         })
         .focusable(true)
         .w_full()
@@ -1974,7 +2030,7 @@ pub(crate) fn render_questions(
         .child(glyph(&icons::MESSAGE, 15.0, kit.c.info.icon))
         .child(
             text(if q.header.is_empty() {
-                "Question".to_owned()
+                t!("Question")
             } else {
                 q.header.clone()
             })
@@ -2016,8 +2072,8 @@ pub(crate) fn render_questions(
         .child(
             el().key(format!("question-dismiss-{}", request.id))
                 .role("button")
-                .label("Dismiss question without answering")
-                .help("Dismiss question without answering")
+                .label(t!("Dismiss question without answering"))
+                .help(t!("Dismiss question without answering"))
                 .focusable(true)
                 .size(24.0, 24.0)
                 .center()
@@ -2137,11 +2193,11 @@ pub(crate) fn render_questions(
     let (submit_id, submit_texts) = (request.id.clone(), texts.clone());
     card = card.child(
         TextInput::new(edit)
-            .label("Answer")
+            .label(t!("Answer"))
             .placeholder(if q.options.is_empty() {
-                "Type your answer"
+                t!("Type your answer")
             } else {
-                "Type your own answer, or leave this blank to use the selected option"
+                t!("Type your own answer, or leave this blank to use the selected option")
             })
             .width(None)
             .on_edit(move |state: &mut AppState| {
@@ -2161,22 +2217,25 @@ pub(crate) fn render_questions(
     if step > 0 {
         let back_id = request.id.clone();
         buttons = buttons.child(
-            Button::new("Previous")
-                .control_size(ControlSize::Small)
-                .variant(ButtonVariant::Outline)
-                .on_press(move |state: &mut AppState| state.previous_question(&back_id))
-                .build(kit)
-                .key("question-previous"),
+            Button::new(t!(
+                "Previous",
+                context = "button that goes to the previous question"
+            ))
+            .control_size(ControlSize::Small)
+            .variant(ButtonVariant::Outline)
+            .on_press(move |state: &mut AppState| state.previous_question(&back_id))
+            .build(kit)
+            .key("question-previous"),
         );
     }
     let next_id = request.id.clone();
     buttons = buttons.child(
         Button::new(if !last {
-            "Next question"
+            t!("Next question")
         } else if step > 0 {
-            "Submit answers"
+            t!("Submit answers")
         } else {
-            "Submit answer"
+            t!("Submit answer")
         })
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Submit)
@@ -2215,7 +2274,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                 .center_y()
                 .child(glyph(&icons::ALERT, 15.0, kit.c.warning.icon))
                 .child(
-                    text(format!("Approve {tool_name}"))
+                    text(t!("Approve {tool}", tool = tool_name.as_str()))
                         .font(kit.ty.ui_medium)
                         .color(kit.c.text_base)
                         .grow(1.0)
@@ -2224,7 +2283,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                         .truncate(),
                 )
                 .child(
-                    Button::new("Deny")
+                    Button::new(jsx!("Deny"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Outline)
                         .on_press(move |state: &mut AppState| {
@@ -2233,7 +2292,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                         .build(kit),
                 )
                 .child(
-                    Button::new("Allow")
+                    Button::new(jsx!("Allow", context = "verb, grant a permission"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Submit)
                         .on_press(move |state: &mut AppState| {
@@ -2254,9 +2313,9 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                 .on_press(move |state: &mut AppState| state.toggle_expanded(toggle_id.clone()))
                 .child(
                     text(if expanded {
-                        "Hide input"
+                        t!("Hide input")
                     } else {
-                        "Review input"
+                        t!("Review input")
                     })
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
@@ -2315,7 +2374,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                         .wrap(),
                 )
                 .child(
-                    Button::new("Dismiss")
+                    Button::new(jsx!("Dismiss"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .on_press(act(pane, |state: &mut AppState| {
@@ -2374,7 +2433,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                     .w_full()
                     .gap(4.0)
                     .child(
-                        text(format!("Approval needed from {title}"))
+                        text(t!("Approval needed from {title}", title = title.as_str()))
                             .font(kit.ty.small_medium)
                             .color(kit.c.text_base)
                             .px(4.0),
@@ -2410,15 +2469,15 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .children((!running).then(|| glyph(&icons::ALERT, 12.0, kit.c.warning.icon)))
                 .child(
                     text(if running {
-                        format!("Working… {elapsed}")
+                        t!("Working… {elapsed}", elapsed = elapsed.as_str())
                     } else if state.view().is_some_and(|t| {
                         t.requests.iter().any(|r| {
                             r.decision.is_none() && matches!(r.kind, RequestKind::Questions { .. })
                         })
                     }) {
-                        "Waiting for your answer".into()
+                        t!("Waiting for your answer")
                     } else {
-                        "Waiting for approval".into()
+                        jsx!("Waiting for approval")
                     })
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
@@ -2457,9 +2516,9 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         for (turn_id, message, _) in queued.iter().take(shown) {
             let (send_id, edit_id, remove_id) = (turn_id.clone(), turn_id.clone(), turn_id.clone());
             let edit_text = message.clone();
-            let tool = |icon: &'static Icon, label: &'static str| {
+            let tool = |icon: &'static Icon, label: String| {
                 el().role("button")
-                    .label(label)
+                    .label(label.clone())
                     .help(label)
                     .size(22.0, 22.0)
                     .center()
@@ -2497,11 +2556,11 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                             .child(
                                 row()
                                     .role("button")
-                                    .label("Send now")
+                                    .label(jsx!("Send now"))
                                     .help(if state.is_running() && state.steers(false) {
-                                        "Send into the current turn"
+                                        t!("Send into the current turn")
                                     } else {
-                                        "Start a turn with this message"
+                                        t!("Start a turn with this message")
                                     })
                                     .focusable(true)
                                     .h(22.0)
@@ -2515,16 +2574,20 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                                     }))
                                     .child(glyph(&icons::ARROW_UP, 12.0, kit.c.icon_muted))
                                     .child(
-                                        text("Send now").font(kit.ty.small).color(kit.c.text_muted),
+                                        text(jsx!("Send now"))
+                                            .font(kit.ty.small)
+                                            .color(kit.c.text_muted),
                                     ),
                             )
-                            .child(tool(&icons::PENCIL, "Edit in the composer").on_press_tx(
-                                act_tx(pane, move |state: &mut AppState, tx: &mut Tx| {
-                                    state.edit_queued(edit_id.clone(), edit_text.clone(), tx)
-                                }),
-                            ))
                             .child(
-                                tool(&icons::CLOSE, "Remove from queue").on_press(act(
+                                tool(&icons::PENCIL, t!("Edit in the composer")).on_press_tx(
+                                    act_tx(pane, move |state: &mut AppState, tx: &mut Tx| {
+                                        state.edit_queued(edit_id.clone(), edit_text.clone(), tx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                tool(&icons::CLOSE, jsx!("Remove from queue")).on_press(act(
                                     pane,
                                     move |state: &mut AppState| {
                                         state.remove_queued(remove_id.clone())
@@ -2538,16 +2601,26 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             list = list.child(
                 row()
                     .role("button")
-                    .label(if all { "Show fewer" } else { "Show all queued" })
+                    .label(if all {
+                        t!("Show fewer")
+                    } else {
+                        t!(
+                            "{count, plural, one {Show all {count} queued} other {Show all {count} queued}}",
+                            count = queued.len()
+                        )
+                    })
                     .focusable(true)
                     .gap(4.0)
                     .center_y()
                     .on_press(|state: &mut AppState| state.toggle_expanded("queued-all".into()))
                     .child(
                         text(if all {
-                            "Show fewer".to_owned()
+                            t!("Show fewer")
                         } else {
-                            format!("Show all {} queued", queued.len())
+                            t!(
+                                "{count, plural, one {Show all {count} queued} other {Show all {count} queued}}",
+                                count = queued.len()
+                            )
                         })
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
@@ -2591,12 +2664,12 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .border(1.0, kit.c.border_muted)
                 .child(glyph(&icons::ERASER, 14.0, kit.c.icon_muted))
                 .child(
-                    text("Your next message starts a fresh session")
+                    text(t!("Your next message starts a fresh session"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_base),
                 )
                 .child(
-                    text("The agent won't see earlier messages in this thread.")
+                    text(t!("The agent won't see earlier messages in this thread."))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted)
                         .grow(1.0)
@@ -2605,7 +2678,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                         .truncate(),
                 )
                 .child(
-                    text("Keep the current session")
+                    text(t!("Keep the current session"))
                         .key("keep-session")
                         .role("button")
                         .focusable(true)
@@ -2632,7 +2705,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .fill(kit.c.layer_01)
                 .border(1.0, kit.c.border_muted)
                 .child(
-                    text("Plan ready")
+                    text(t!("Plan ready"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_muted),
                 )
@@ -2655,17 +2728,17 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         pane.clone(),
     );
     let input = TextArea::new(&state.cs().edit)
-        .label("Message")
+        .label(t!("Message", context = "noun, label of the message input"))
         .placeholder(if state.pending_approval().is_some() {
-            "Send feedback to decline this request"
+            t!("Send feedback to decline this request")
         } else if plan.is_some() {
-            "Add feedback to refine the plan, or leave this blank to implement it"
+            t!("Add feedback to refine the plan, or leave this blank to implement it")
         } else if !state.any_provider_enabled() {
-            "Enable a provider in Settings to send a message"
+            t!("Enable a provider in Settings to send a message")
         } else if !state.has_subject() {
-            "Choose a project above to start a thread"
+            t!("Choose a project above to start a thread")
         } else {
-            "Ask anything. @ files, $ skills, / commands"
+            t!("Ask anything. @ files, $ skills, / commands")
         })
         .plain()
         .width(None)
@@ -2692,13 +2765,13 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         ))
         .key(state.ckey("composer"));
     let mut footer = row().w_full().h(32.0).gap(4.0).center_y().child(
-        icon_action_tx(&icons::PAPERCLIP, "Attach files", kit, {
+        icon_action_tx(&icons::PAPERCLIP, t!("Attach files"), kit, {
             let pane = pane.clone();
             move |_, tx| {
                 let pane = pane.clone();
                 tx.open_files(
                     rune::FileDialogOptions {
-                        title: "Attach files".into(),
+                        title: t!("Attach files"),
                         ..Default::default()
                     },
                     move |state: &mut AppState, picked, _| {
@@ -2719,14 +2792,20 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .key(state.ckey("idle-compaction"))
                 .role("switch")
                 .label(if compact {
-                    "Compact first"
+                    t!("Compact first")
                 } else {
-                    "Keep full history"
+                    t!("Keep full history")
                 })
                 .help(if compact {
-                    format!("Next send compacts {label} tokens first. Click to keep full history")
+                    t!(
+                        "Next send compacts {tokens} tokens first. Click to keep full history",
+                        tokens = label.as_str()
+                    )
                 } else {
-                    format!("Next send keeps all {label} tokens. Click to compact first")
+                    t!(
+                        "Next send keeps all {tokens} tokens. Click to compact first",
+                        tokens = label.as_str()
+                    )
                 })
                 .focusable(true)
                 .h(26.0)
@@ -2740,10 +2819,11 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 }))
                 .child(glyph(&icons::MINIMIZE, 13.0, kit.c.icon_muted))
                 .child(
-                    text(format!(
-                        "{} {label}",
-                        if compact { "Compact" } else { "Keep" }
-                    ))
+                    text(if compact {
+                        t!("Compact {tokens}", tokens = label.as_str())
+                    } else {
+                        t!("Keep {tokens}", tokens = label.as_str())
+                    })
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_muted),
                 ),
@@ -2829,8 +2909,11 @@ fn stash_badge(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         row()
             .key(state.ckey("stash-badge"))
             .role("button")
-            .label(format!("Stashed prompts: {count}. Open stash."))
-            .help("Stash (Ctrl+S)")
+            .label(t!("Stashed prompts: {count}. Open stash.", count = count))
+            .help(format!(
+                "{} (Ctrl+S)",
+                t!("Stash", context = "noun, saved prompts set aside for later")
+            ))
             .focusable(true)
             .h(24.0)
             .px(8.0)
@@ -2843,13 +2926,16 @@ fn stash_badge(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             }))
             .child(glyph(&icons::BOOKMARK, 12.0, kit.c.icon_muted))
             .child(
-                text("Stash")
-                    .font(kit.ty.small)
-                    .color(if state.cs().stash_open {
-                        kit.c.text_base
-                    } else {
-                        kit.c.text_muted
-                    }),
+                text(t!(
+                    "Stash",
+                    context = "noun, saved prompts set aside for later"
+                ))
+                .font(kit.ty.small)
+                .color(if state.cs().stash_open {
+                    kit.c.text_base
+                } else {
+                    kit.c.text_muted
+                }),
             )
             .child(
                 text(count.to_string())
@@ -2870,15 +2956,17 @@ fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .padding(10.0)
                 .gap(2.0)
                 .child(
-                    text("Nothing stashed yet.")
+                    text(jsx!("Nothing stashed yet."))
                         .font(kit.ty.ui_medium)
                         .color(kit.c.text_base),
                 )
                 .child(
-                    text("Press Ctrl+S with a prompt in the composer to stash it.")
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted)
-                        .wrap(),
+                    text(t!(
+                        "Press Ctrl+S with a prompt in the composer to stash it."
+                    ))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .wrap(),
                 ),
         );
     }
@@ -2917,8 +3005,8 @@ fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 )
                 .child(
                     el().role("button")
-                        .label("Delete stashed prompt")
-                        .help("Delete stashed prompt")
+                        .label(t!("Delete stashed prompt"))
+                        .help(t!("Delete stashed prompt"))
                         .size(20.0, 20.0)
                         .center()
                         .radius(kit.radius.sm)
@@ -2954,9 +3042,12 @@ fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .center_y()
                 .child(glyph(&icons::BOOKMARK, 12.0, kit.c.icon_muted))
                 .child(
-                    text("Stash")
-                        .font(kit.ty.small_medium)
-                        .color(kit.c.text_base),
+                    text(t!(
+                        "Stash",
+                        context = "noun, saved prompts set aside for later"
+                    ))
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_base),
                 )
                 .child(
                     text(state.memory.stash.len().to_string())
@@ -2989,25 +3080,37 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     };
     if state.is_running() && !state.cs().edit.text.trim().is_empty() {
         let steer = state.steers(false);
-        let (label, icon, other) = if steer {
-            ("Steer message", &icons::CORNER_UP_RIGHT, "queue")
+        let (label, icon, help) = if steer {
+            (
+                t!("Steer message"),
+                &icons::CORNER_UP_RIGHT,
+                t!(
+                    "{label}; {shortcut} to queue instead",
+                    label = t!("Steer message"),
+                    shortcut = "Ctrl+Enter"
+                ),
+            )
         } else {
-            ("Queue message", &icons::LIST_PLUS, "steer")
+            (
+                t!("Queue message"),
+                &icons::LIST_PLUS,
+                t!(
+                    "{label}; {shortcut} to steer instead",
+                    label = t!("Queue message"),
+                    shortcut = "Ctrl+Enter"
+                ),
+            )
         };
-        return round(
-            label.into(),
-            icon,
-            format!("{label}; Ctrl+Enter to {other} instead"),
-        )
-        .key(state.ckey("composer-send"))
-        .on_press(act(pane, |state: &mut AppState| state.send_composer()));
+        return round(label, icon, help)
+            .key(state.ckey("composer-send"))
+            .on_press(act(pane, |state: &mut AppState| state.send_composer()));
     }
     if state.compacts_first() && state.can_send() {
         return row()
             .key(state.ckey("compact-and-send"))
             .role("button")
-            .label("Compact and send")
-            .help("Summarize the history, then send")
+            .label(t!("Compact and send"))
+            .help(t!("Summarize the history, then send"))
             .focusable(true)
             .h(32.0)
             .px(14.0)
@@ -3016,21 +3119,21 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .fill(kit.c.bg_accent)
             .on_press(act(pane, |state: &mut AppState| state.send_composer()))
             .child(
-                text("Compact and send")
+                text(t!("Compact and send"))
                     .font(kit.ty.ui_medium)
                     .color(kit.c.submit_fg),
             );
     }
     if state.can_resume() {
-        return round("Resume thread".into(), &icons::PLAY, "Resume thread".into())
+        return round(t!("Resume thread"), &icons::PLAY, t!("Resume thread"))
             .key(state.ckey("composer-resume"))
             .on_press(act(pane, |state: &mut AppState| state.resume_thread()));
     }
     if state.is_running() {
         return el()
             .role("button")
-            .label("Stop generation")
-            .help("Stop generation")
+            .label(t!("Stop generation"))
+            .help(t!("Stop generation"))
             .size(32.0, 32.0)
             .center()
             .radius(16.0)
@@ -3046,7 +3149,11 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         return row()
             .key(state.ckey("plan-action"))
             .role("button")
-            .label(if refine { "Refine" } else { "Implement" })
+            .label(if refine {
+                t!("Refine")
+            } else {
+                t!("Implement")
+            })
             .focusable(true)
             .h(32.0)
             .px(16.0)
@@ -3061,20 +3168,24 @@ fn primary_composer_action(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 }
             }))
             .child(
-                text(if refine { "Refine" } else { "Implement" })
-                    .font(kit.ty.ui_medium)
-                    .color(kit.c.submit_fg),
+                text(if refine {
+                    t!("Refine")
+                } else {
+                    t!("Implement")
+                })
+                .font(kit.ty.ui_medium)
+                .color(kit.c.submit_fg),
             );
     }
     let enabled = state.can_send();
     let mut button = el()
         .role("button")
         .label(if state.launching {
-            "Starting thread"
+            t!("Starting thread")
         } else {
-            "Send message"
+            t!("Send message")
         })
-        .help("Send message")
+        .help(t!("Send message"))
         .size(32.0, 32.0)
         .center()
         .radius(16.0)
@@ -3132,7 +3243,7 @@ fn pretty_json(value: &serde_json::Value) -> String {
 
 pub(crate) fn non_empty_title(summary: &ThreadSummary) -> String {
     if summary.thread.title.trim().is_empty() {
-        "Untitled thread".into()
+        t!("Untitled thread")
     } else {
         summary.thread.title.clone()
     }
@@ -3149,13 +3260,25 @@ pub(crate) fn now_millis() -> Millis {
 pub(crate) fn compact_elapsed(millis: Millis) -> String {
     let seconds = (millis.max(0) / 1000) as u64;
     if seconds < 60 {
-        "now".into()
+        t!("now")
     } else if seconds < 3600 {
-        format!("{}m", seconds / 60)
+        t!(
+            "{count}m",
+            context = "minutes, abbreviated",
+            count = seconds / 60
+        )
     } else if seconds < 86_400 {
-        format!("{}h", seconds / 3600)
+        t!(
+            "{count}h",
+            context = "hours, abbreviated",
+            count = seconds / 3600
+        )
     } else {
-        format!("{}d", seconds / 86_400)
+        t!(
+            "{count}d",
+            context = "days, abbreviated",
+            count = seconds / 86_400
+        )
     }
 }
 
@@ -3190,78 +3313,100 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     let now = now_millis();
     let mut menu = rune::PopupMenu::new();
     if state.selected.as_ref() == Some(id) {
-        menu = menu.item(PopupItem::new("find", "Find in thread"));
+        menu = menu.item(PopupItem::new("find", t!("Find in thread")));
     }
     if !summary.thread.archived {
         menu = menu
             .item(if shelf.pin.is_some() {
-                PopupItem::new("unpin", "Unpin thread")
+                PopupItem::new("unpin", t!("Unpin thread"))
             } else {
-                PopupItem::new("pin", "Pin thread")
+                PopupItem::new("pin", t!("Pin thread"))
             })
             .item(if shelf.settled_at.is_some() {
-                PopupItem::new("unsettle", "Un-settle thread")
+                PopupItem::new("unsettle", t!("Un-settle thread"))
             } else {
-                PopupItem::new("settle", "Settle thread")
+                PopupItem::new("settle", t!("Settle thread"))
             });
         menu = if shelf.sleeping(now) {
-            menu.item(PopupItem::new("wake", "Wake thread"))
+            menu.item(PopupItem::new("wake", t!("Wake thread")))
         } else {
-            menu.submenu("Snooze", crate::shelf::snooze_menu(now))
+            menu.submenu(
+                t!("Snooze", context = "verb, snooze the thread"),
+                crate::shelf::snooze_menu(now),
+            )
         };
         menu = menu.separator();
     }
     let can_fork = state.fork_point(id).is_some();
     menu = menu
-        .item(PopupItem::new("rename", "Rename thread"))
-        .item(PopupItem::new("retitle", "Regenerate title"))
-        .item(PopupItem::new("fork", "Fork from latest turn").enabled(can_fork))
-        .item(PopupItem::new("tools", "Tools\u{2026}"));
+        .item(PopupItem::new("rename", t!("Rename thread")))
+        .item(PopupItem::new("retitle", t!("Regenerate title")))
+        .item(PopupItem::new("fork", t!("Fork from latest turn")).enabled(can_fork))
+        .item(PopupItem::new("tools", t!("Tools\u{2026}")));
     let project = state
         .projects
         .iter()
         .find(|p| p.id == summary.thread.project_id);
     menu = match (&state.project_scope, project) {
-        (Some(_), _) => menu.item(PopupItem::new("filter-all", "Show all projects")),
-        (None, Some(p)) => menu.item(PopupItem::new("filter", format!("Filter by {}", p.name))),
+        (Some(_), _) => menu.item(PopupItem::new("filter-all", t!("Show all projects"))),
+        (None, Some(p)) => menu.item(PopupItem::new(
+            "filter",
+            t!("Filter by {project}", project = p.name.as_str()),
+        )),
         (None, None) => menu,
     };
     if state.can_turn_into_project(&summary.thread) {
         menu = menu.item(
-            PopupItem::new("turn-into-project", "Turn into project")
+            PopupItem::new("turn-into-project", t!("Turn into project"))
                 .enabled(summary.activity == ThreadActivity::Idle),
         );
     }
     if !summary.thread.archived {
         menu = menu.submenu(
-            "Auto-settle behavior",
+            t!("Auto-settle behavior"),
             rune::PopupMenu::new()
                 .item(
-                    PopupItem::new("auto-settle-follow", "Follow settings")
+                    PopupItem::new("auto-settle-follow", t!("Follow settings"))
                         .checked(!shelf.never_auto_settle),
                 )
                 .item(
-                    PopupItem::new("auto-settle-never", "Never").checked(shelf.never_auto_settle),
+                    PopupItem::new(
+                        "auto-settle-never",
+                        t!("Never", context = "auto-settle never"),
+                    )
+                    .checked(shelf.never_auto_settle),
                 ),
         );
     }
-    let mut copy = rune::PopupMenu::new().item(PopupItem::new("copy-path", "Path"));
+    let mut copy = rune::PopupMenu::new().item(PopupItem::new(
+        "copy-path",
+        t!("Path", context = "copy the file path"),
+    ));
     if summary.thread.worktree.is_some() {
-        copy = copy.item(PopupItem::new("copy-branch", "Branch"));
+        copy = copy.item(PopupItem::new(
+            "copy-branch",
+            t!("Branch", context = "copy the git branch name"),
+        ));
     }
     menu = menu
         .separator()
-        .submenu("Copy", copy.item(PopupItem::new("copy-id", "Thread ID")))
+        .submenu(
+            t!("Copy", context = "submenu of things to copy"),
+            copy.item(PopupItem::new("copy-id", t!("Thread ID"))),
+        )
         .separator();
     menu = if summary.thread.archived {
-        menu.item(PopupItem::new("unarchive", "Unarchive thread"))
+        menu.item(PopupItem::new("unarchive", t!("Unarchive thread")))
     } else {
         menu.item(
-            PopupItem::new("archive", "Archive thread")
+            PopupItem::new("archive", t!("Archive thread"))
                 .enabled(summary.activity == ThreadActivity::Idle),
         )
     };
-    menu.item(PopupItem::new("delete", "Delete"))
+    menu.item(PopupItem::new(
+        "delete",
+        t!("Delete", context = "verb, delete the thread"),
+    ))
 }
 
 /// The thread menu's "Snooze" → "Custom…": wake at a typed time.
@@ -3271,8 +3416,8 @@ fn snooze_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     };
     let valid = crate::shelf::parse_custom(&edit.text, now_millis()).is_some();
     let input = TextInput::new(edit)
-        .label("Wake at")
-        .placeholder("17:30 or 2026-12-01 09:00")
+        .label(t!("Wake at"))
+        .placeholder(t!("17:30 or 2026-12-01 09:00"))
         .width(None)
         .on_edit(|state: &mut AppState| {
             &mut state
@@ -3295,19 +3440,21 @@ fn snooze_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.snooze_custom = None)
                 .build(kit),
         )
         .child(
-            Button::new("Snooze")
+            Button::new(t!("Snooze", context = "verb, snooze the thread"))
                 .disabled(!valid)
                 .on_press(|state: &mut AppState| state.snooze_custom_commit())
                 .build(kit),
         );
-    Dialog::new("snooze-custom", "Snooze until")
-        .description("A time today (or tomorrow, once it has passed), or a date and time.")
+    Dialog::new("snooze-custom", t!("Snooze until"))
+        .description(t!(
+            "A time today (or tomorrow, once it has passed), or a date and time."
+        ))
         .width(400.0)
         .fit()
         .open(true)
@@ -3340,26 +3487,31 @@ fn delete_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.cancel_delete())
                 .build(kit),
         )
         .child(
-            Button::new("Delete thread")
+            Button::new(t!("Delete thread"))
                 .variant(ButtonVariant::Danger)
                 .on_press(|state: &mut AppState| state.delete_thread())
                 .build(kit)
                 .key("delete-thread-confirm"),
         );
-    Dialog::new("delete-thread", format!("Delete thread \"{title}\"?"))
-        .description("This permanently clears conversation history for this thread.")
-        .width(440.0)
-        .fit()
-        .open(true)
-        .on_close(|state: &mut AppState| state.cancel_delete())
-        .child(actions)
-        .build(kit, overlays);
+    Dialog::new(
+        "delete-thread",
+        t!("Delete thread \"{title}\"?", title = title.as_str()),
+    )
+    .description(t!(
+        "This permanently clears conversation history for this thread."
+    ))
+    .width(440.0)
+    .fit()
+    .open(true)
+    .on_close(|state: &mut AppState| state.cancel_delete())
+    .child(actions)
+    .build(kit, overlays);
 }
 
 /// T3's confirm after deleting the only thread in a worktree. Dismissing it keeps the worktree;
@@ -3380,22 +3532,24 @@ fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Keep worktree")
+            Button::new(t!("Keep worktree"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.finish_delete(false))
                 .build(kit)
                 .key("delete-worktree-keep"),
         )
         .child(
-            Button::new("Delete worktree")
+            Button::new(t!("Delete worktree"))
                 .variant(ButtonVariant::Danger)
                 .on_press(|state: &mut AppState| state.finish_delete(true))
                 .build(kit)
                 .key("delete-worktree-confirm"),
         );
-    Dialog::new("delete-worktree", "Delete worktree?")
+    Dialog::new("delete-worktree", t!("Delete worktree?"))
         .description(format!(
-            "This thread is the only one linked to this worktree:\n{path}\n\nDelete the worktree too?"
+            "{}\n{path}\n\n{}",
+            t!("This thread is the only one linked to this worktree:"),
+            t!("Delete the worktree too?")
         ))
         .width(440.0)
         .fit()

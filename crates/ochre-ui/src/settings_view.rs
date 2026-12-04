@@ -511,12 +511,14 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
 
     let scoped = state.scoped();
     let modes = supported_modes(scoped.default_provider);
-    let mode_labels: Vec<&str> = modes.iter().map(|mode| permission_label(*mode)).collect();
+    let mode_labels: Vec<String> = modes.iter().map(|mode| permission_label(*mode)).collect();
     let permission = Select::new("settings-permission", &mode_labels)
         .appearance(SelectAppearance::Field)
         .width(220.0)
         .label(t!("Default permission mode"))
-        .current(Some(permission_label(scoped.default_permission_mode)))
+        .current(Some(
+            permission_label(scoped.default_permission_mode).as_str(),
+        ))
         .open(state.permission_select_open)
         .on_toggle(|state: &mut AppState| {
             state.permission_select_open = !state.permission_select_open;

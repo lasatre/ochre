@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use ochre_i18n::t;
 use rune::{Color, El, Key, Pixels, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -139,10 +140,10 @@ pub(crate) fn strip(state: &AppState, kit: &Kit, pane: &crate::composer::Pane) -
                     .border(1.0, kit.c.border_base)
                     .fill(kit.c.bg_base)
                     .pixels_fit(&pixels, SurfaceFit::Fill)
-                    .child(
-                        el().absolute(42.0, 2.0)
-                            .child(tile_close(format!("Remove {}", p.name), remove)),
-                    ),
+                    .child(el().absolute(42.0, 2.0).child(tile_close(
+                        t!("Remove {name}", name = p.name.as_str()),
+                        remove,
+                    ))),
             );
         } else {
             files = files.child(
@@ -169,7 +170,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit, pane: &crate::composer::Pane) -
                     )
                     .child(
                         el().role("button")
-                            .label(format!("Remove {}", p.name))
+                            .label(t!("Remove {name}", name = p.name.as_str()))
                             .size(20.0, 20.0)
                             .center()
                             .radius(kit.radius.sm)
@@ -213,7 +214,7 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
             out = out.child(
                 el().key(format!("media-{}", gallery[0].0))
                     .role("button")
-                    .label(format!("Preview {}", gallery[0].1))
+                    .label(t!("Preview {name}", name = gallery[0].1.as_str()))
                     .h(192.0)
                     .min_w(96.0)
                     .max_w(560.0)
@@ -232,7 +233,7 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
                     line = line.child(
                         el().key(format!("media-{}", gallery[i].0))
                             .role("button")
-                            .label(format!("Preview {}", gallery[i].1))
+                            .label(t!("Preview {name}", name = gallery[i].1.as_str()))
                             .grow(1.0)
                             .h(if n == 2 { 192.0 } else { 96.0 })
                             .fill(kit.c.layer_02)
@@ -255,14 +256,14 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
             .unwrap_or_default();
         let subtitle = match size {
             Some(size) => format!("{ext} · {}", human_size(size)),
-            None => "Unavailable".into(),
+            None => t!("Unavailable"),
         };
         let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
         out = out.child(
             row()
                 .key(format!("file-{}", r.file))
                 .role("button")
-                .label(format!("Open {}", r.label))
+                .label(t!("Open {title}", title = r.label.as_str()))
                 .w(256.0)
                 .py(8.0)
                 .pl(8.0)
@@ -309,7 +310,7 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .thumbs
         .get(&state.ochre.attachments_dir().join(file), 2000);
     let count = gallery.len();
-    let nav = |icon: &'static rune::Icon, label: &'static str, step: isize| {
+    let nav = |icon: &'static rune::Icon, label: String, step: isize| {
         el().role("button")
             .label(label)
             .size(40.0, 40.0)
@@ -324,7 +325,7 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         col()
             .key("lightbox")
             .role("dialog")
-            .label("Image preview")
+            .label(t!("Image preview"))
             .focusable(true)
             .absolute(0.0, 0.0)
             .w_full()
@@ -351,7 +352,7 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .child(
                 row().w_full().child(el().grow(1.0)).child(
                     el().role("button")
-                        .label("Close image preview")
+                        .label(t!("Close image preview"))
                         .key("lightbox-close")
                         .size(32.0, 32.0)
                         .center()
@@ -369,9 +370,11 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     .min_h(0.0)
                     .gap(12.0)
                     .center_y()
-                    .children((count > 1).then(|| nav(&icons::ARROW_LEFT, "Previous media", -1)))
+                    .children(
+                        (count > 1).then(|| nav(&icons::ARROW_LEFT, t!("Previous media"), -1)),
+                    )
                     .child(el().grow(1.0).h_full().pixels_fit(&pixels, SurfaceFit::Fit))
-                    .children((count > 1).then(|| nav(&icons::ARROW_RIGHT, "Next media", 1))),
+                    .children((count > 1).then(|| nav(&icons::ARROW_RIGHT, t!("Next media"), 1))),
             )
             .child(
                 text(if count > 1 {

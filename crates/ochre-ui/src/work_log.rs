@@ -4,6 +4,7 @@
 
 use ochre_core::{Item, ItemKind};
 use ochre_engine::settings::{HiddenTools, ToolCalls};
+use ochre_i18n::t;
 use serde_json::Value;
 
 use crate::icons;
@@ -105,7 +106,7 @@ pub(crate) fn failed(item: &Item) -> bool {
 /// One call's row label: the command, the file, the search, or the tool's name.
 pub(crate) fn label(item: &Item) -> String {
     let ItemKind::ToolCall { name, input, .. } = &item.kind else {
-        return "Thought".into();
+        return t!("Thought", context = "noun, a reasoning step");
     };
     let detail = match kind(item) {
         Some(Kind::Command) => {
@@ -120,24 +121,22 @@ pub(crate) fn label(item: &Item) -> String {
             .map(str::to_owned),
         _ => None,
     };
-    let verb = match kind(item) {
-        Some(Kind::Read) => "Read",
-        Some(Kind::Edit) => "Edited",
-        Some(Kind::CodeSearch) => "Searched",
-        Some(Kind::WebSearch) => "Searched the web for",
-        _ => "",
+    let Some(detail) = detail else {
+        return name.clone();
     };
-    match (detail, verb) {
-        (Some(d), "") => d,
-        (Some(d), verb) => format!("{verb} {d}"),
-        (None, _) => name.clone(),
+    match kind(item) {
+        Some(Kind::Read) => t!("Read {detail}", detail = detail),
+        Some(Kind::Edit) => t!("Edited {detail}", detail = detail),
+        Some(Kind::CodeSearch) => t!("Searched {detail}", detail = detail),
+        Some(Kind::WebSearch) => t!("Searched the web for {detail}", detail = detail),
+        _ => detail,
     }
 }
 
 /// T3's live label for the newest call of a running group.
 pub(crate) fn live_label(item: &Item) -> String {
     let ItemKind::ToolCall { input, name, .. } = &item.kind else {
-        return "Thinking".into();
+        return t!("Thinking");
     };
     let subject = match kind(item) {
         Some(Kind::Command) => input_str(input, "command").map(program).unwrap_or(name),
@@ -145,16 +144,12 @@ pub(crate) fn live_label(item: &Item) -> String {
     }
     .to_owned();
     if !finished(item) {
-        format!("Running {subject}")
+        t!("Running {subject}", subject = subject)
     } else if failed(item) {
-        format!("Failed {subject}")
+        t!("Failed {subject}", subject = subject)
     } else {
-        format!("Ran {subject}")
+        t!("Ran {subject}", subject = subject)
     }
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// T3's group summary: at most two clauses (commands and edits first), the rest as "other
@@ -171,9 +166,9 @@ pub(crate) fn summary(items: &[Item]) -> String {
     }
     if seen == [Kind::Reasoning] {
         return if items.len() == 1 {
-            "Thought".into()
+            t!("Thought", context = "noun, a reasoning step")
         } else {
-            format!("Thought (×{})", items.len())
+            t!("Thought (×{count})", count = items.len())
         };
     }
     for (order, k) in seen.iter().copied().enumerate() {
@@ -190,20 +185,30 @@ pub(crate) fn summary(items: &[Item]) -> String {
                 .max(usize::from(files.is_empty() && !list.is_empty()))
         };
         let text = match k {
-            Kind::Command => format!("Ran {}", plural(of_kind.len(), "command", "commands")),
-            Kind::Read => format!("Read {}", plural(distinct_files(&of_kind), "file", "files")),
-            Kind::Edit => format!(
-                "Changed {}",
-                plural(distinct_files(&of_kind), "file", "files")
+            Kind::Command => t!(
+                "{count, plural, one {Ran {count} command} other {Ran {count} commands}}",
+                count = of_kind.len()
             ),
-            Kind::CodeSearch => format!("Searched code {}", plural(of_kind.len(), "time", "times")),
-            Kind::WebSearch => {
-                format!(
-                    "Searched the web {}",
-                    plural(of_kind.len(), "time", "times")
-                )
-            }
-            Kind::Other => format!("Used {}", plural(of_kind.len(), "tool", "tools")),
+            Kind::Read => t!(
+                "{count, plural, one {Read {count} file} other {Read {count} files}}",
+                count = distinct_files(&of_kind)
+            ),
+            Kind::Edit => t!(
+                "{count, plural, one {Changed {count} file} other {Changed {count} files}}",
+                count = distinct_files(&of_kind)
+            ),
+            Kind::CodeSearch => t!(
+                "{count, plural, one {Searched code {count} time} other {Searched code {count} times}}",
+                count = of_kind.len()
+            ),
+            Kind::WebSearch => t!(
+                "{count, plural, one {Searched the web {count} time} other {Searched the web {count} times}}",
+                count = of_kind.len()
+            ),
+            Kind::Other => t!(
+                "{count, plural, one {Used {count} tool} other {Used {count} tools}}",
+                count = of_kind.len()
+            ),
             Kind::Reasoning => unreachable!(),
         };
         clauses.push((k, order, text));
@@ -219,9 +224,9 @@ pub(crate) fn summary(items: &[Item]) -> String {
     kept.sort_by_key(|(_, order, _)| *order);
     let mut parts: Vec<String> = kept.into_iter().map(|(_, _, t)| t).collect();
     if rest > 0 {
-        parts.push(format!(
-            "Performed {}",
-            plural(rest, "other action", "other actions")
+        parts.push(t!(
+            "{count, plural, one {Performed {count} other action} other {Performed {count} other actions}}",
+            count = rest
         ));
     }
     for part in parts.iter_mut().skip(1) {
@@ -231,10 +236,18 @@ pub(crate) fn summary(items: &[Item]) -> String {
         }
     }
     match parts.as_slice() {
-        [] => "Worked".into(),
+        [] => t!("Worked"),
         [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [init @ .., last] => format!("{}, and {last}", init.join(", ")),
+        [a, b] => t!(
+            "{first} and {second}",
+            first = a.as_str(),
+            second = b.as_str()
+        ),
+        [init @ .., last] => t!(
+            "{items}, and {last}",
+            items = init.join(", "),
+            last = last.as_str()
+        ),
     }
 }
 

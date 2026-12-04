@@ -14,6 +14,7 @@ use ochre_core::{
 use ochre_engine::settings::{Settings, Webhook};
 use ochre_engine::terminal::{Key, Modifiers, encode_key};
 use ochre_engine::{LaunchThread, Ochre, ThreadSummary, ThreadView, Update};
+use ochre_i18n::t;
 use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
@@ -874,7 +875,7 @@ impl AppState {
                         .find(|e| e.outcome == ochre_engine::cleanup::CleanupOutcome::Failed)
                     {
                         self.toast(
-                            "Cleanup failed",
+                            t!("Cleanup failed"),
                             Some(failure.reason.clone()),
                             true,
                             ochre_engine::source_control::Cta::None,
@@ -992,8 +993,12 @@ impl AppState {
                     if let Some((path, message)) = failed {
                         changed = true;
                         self.toast(
-                            "Failed to delete worktree",
-                            Some(format!("Could not remove {path}. {message}")),
+                            t!("Failed to delete worktree"),
+                            Some(t!(
+                                "Could not remove {path}. {message}",
+                                path = path.as_str(),
+                                message = message.as_str()
+                            )),
                             true,
                             ochre_engine::source_control::Cta::None,
                         );
@@ -1756,7 +1761,7 @@ impl AppState {
                 Some(path) => self.submit_folder(path),
                 None => {
                     if let Some(browse) = self.browse.as_mut() {
-                        browse.error = Some("Enter a full path, such as ~/projects/my-app.".into());
+                        browse.error = Some(t!("Enter a full path, such as ~/projects/my-app."));
                     }
                 }
             },
@@ -1837,8 +1842,13 @@ impl AppState {
         let _operation = self.rt.spawn(async move {
             let result = async {
                 if !root.exists() {
-                    std::fs::create_dir_all(&root)
-                        .map_err(|e| format!("Could not create {}: {e}", root.display()))?;
+                    std::fs::create_dir_all(&root).map_err(|e| {
+                        t!(
+                            "Could not create {path}: {error}",
+                            path = root.display().to_string(),
+                            error = e.to_string()
+                        )
+                    })?;
                 }
                 ochre
                     .create_project(&name, &root.to_string_lossy())
@@ -2184,7 +2194,7 @@ impl AppState {
                 self.composer_changed();
                 self.cs_mut().stash_open = false;
             } else {
-                self.error = Some("Stash is full".into());
+                self.error = Some(t!("Stash is full"));
             }
         } else if self.memory.stash.len() == 1 {
             let id = self.memory.stash[0].id.clone();
@@ -2233,13 +2243,23 @@ impl AppState {
                         .unwrap_or_else(|| "file".into());
                     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     if size == 0 {
-                        return Err(format!("'{name}' is empty or could not be read."));
+                        return Err(t!(
+                            "''{name}'' is empty or could not be read.",
+                            name = name.as_str()
+                        ));
                     }
                     if size > crate::attachments::MAX_FILE_BYTES {
-                        return Err(format!("'{name}' is too large to attach."));
+                        return Err(t!(
+                            "''{name}'' is too large to attach.",
+                            name = name.as_str()
+                        ));
                     }
-                    let bytes = std::fs::read(&path)
-                        .map_err(|_| format!("'{name}' is empty or could not be read."))?;
+                    let bytes = std::fs::read(&path).map_err(|_| {
+                        t!(
+                            "''{name}'' is empty or could not be read.",
+                            name = name.as_str()
+                        )
+                    })?;
                     let file = ochre
                         .save_attachment(&name, &bytes)
                         .map_err(|e| e.to_string())?;
@@ -2271,7 +2291,9 @@ impl AppState {
         let room = 100usize.saturating_sub(self.cs().pending.len());
         if files.len() > room {
             files.truncate(room);
-            self.say("You can attach up to 100 files per message or question response.".into());
+            self.say(t!(
+                "You can attach up to 100 files per message or question response."
+            ));
         }
         // T3's 80 MiB budget for a message's images.
         const IMAGES_MAX: u64 = 80 * 1024 * 1024;
@@ -2295,7 +2317,9 @@ impl AppState {
             true
         });
         if over {
-            self.say("Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.".into());
+            self.say(t!(
+                "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once."
+            ));
         }
         self.cs_mut().pending.append(&mut files);
     }
@@ -2556,7 +2580,9 @@ impl AppState {
 
     pub(crate) fn request_rollback(&mut self, turn_id: TurnId) {
         if self.is_running() {
-            self.error = Some("Interrupt the current turn before reverting checkpoints.".into());
+            self.error = Some(t!(
+                "Interrupt the current turn before reverting checkpoints."
+            ));
             return;
         }
         if self.can_rollback(&turn_id) {
@@ -2657,8 +2683,10 @@ impl AppState {
             self.cs_mut().edit.replace_text(&draft);
             self.question_answers.remove(&key);
             self.toast(
-                "Your typed text was set aside",
-                Some("It will be back in the composer once the question is answered.".into()),
+                t!("Your typed text was set aside"),
+                Some(t!(
+                    "It will be back in the composer once the question is answered."
+                )),
                 false,
                 ochre_engine::source_control::Cta::None,
             );
@@ -3146,7 +3174,7 @@ impl AppState {
             None => {
                 let url = self.settings_edits.webhook_url.text.trim().to_owned();
                 if url.is_empty() {
-                    self.settings_error = Some("Enter a webhook URL first.".into());
+                    self.settings_error = Some(t!("Enter a webhook URL first."));
                     return;
                 }
                 // Both notices start on, matching a freshly written settings.json.
@@ -3283,8 +3311,8 @@ impl AppState {
         if self.provider_locked(kind, instance.as_deref()) {
             if forced {
                 self.toast(
-                    crate::provider_switch::LOCK_TITLE,
-                    Some(crate::provider_switch::LOCK_REASON.into()),
+                    crate::provider_switch::LOCK_TITLE.text(),
+                    Some(crate::provider_switch::LOCK_REASON.text()),
                     false,
                     ochre_engine::source_control::Cta::None,
                 );
@@ -3378,8 +3406,8 @@ impl AppState {
                 self.shelve(id, ochre_engine::ShelfAction::Snooze(Some(reset)))
             }
             _ => self.toast(
-                "Could not snooze thread",
-                Some("The reset time has passed. Retry the thread manually.".into()),
+                t!("Could not snooze thread"),
+                Some(t!("The reset time has passed. Retry the thread manually.")),
                 true,
                 ochre_engine::source_control::Cta::None,
             ),
@@ -4092,7 +4120,7 @@ impl AppState {
             Some(pr) => {
                 tx.copy(pr.url.clone());
                 self.toast(
-                    "PR link copied",
+                    t!("PR link copied"),
                     None,
                     false,
                     ochre_engine::source_control::Cta::None,
@@ -4102,7 +4130,7 @@ impl AppState {
                 let title = thread.summary.thread.title.clone();
                 tx.copy(format!("{title} (thread {})", thread.summary.thread.id));
                 self.toast(
-                    "Thread copied",
+                    t!("Thread copied"),
                     None,
                     false,
                     ochre_engine::source_control::Cta::None,
@@ -4132,12 +4160,12 @@ impl AppState {
         });
         // T3's "Appearance: Light" toast.
         let label = match self.settings.appearance.color_scheme {
-            ColorScheme::System => "System",
-            ColorScheme::Light => "Light",
-            ColorScheme::Dark => "Dark",
+            ColorScheme::System => t!("System"),
+            ColorScheme::Light => t!("Light"),
+            ColorScheme::Dark => t!("Dark"),
         };
         self.toast(
-            format!("Appearance: {label}"),
+            t!("Appearance: {label}", label = label),
             None,
             false,
             ochre_engine::source_control::Cta::None,
@@ -4195,17 +4223,21 @@ fn non_empty(text: &str) -> Option<String> {
 impl AppState {
     /// Imports T3 Code's threads (a copy of its database) and reports the counts.
     pub(crate) fn import_t3(&mut self) {
-        self.import_status = Some("Importing…".into());
+        self.import_status = Some(t!("Importing…"));
         let ochre = self.ochre.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let _operation = self.rt.spawn(async move {
             let line = match ochre.import_t3(None).await {
-                Ok(s) => format!(
-                    "Imported {} projects, {} threads, {} turns ({} items). {} rows T3 had that Ochre cannot show were skipped.",
-                    s.projects, s.threads, s.turns, s.items, s.skipped_in_source
+                Ok(s) => t!(
+                    "Imported {projects} projects, {threads} threads, {turns} turns ({items} items). {skipped} rows T3 had that Ochre cannot show were skipped.",
+                    projects = s.projects,
+                    threads = s.threads,
+                    turns = s.turns,
+                    items = s.items,
+                    skipped = s.skipped_in_source
                 ),
-                Err(error) => format!("Import failed: {error}"),
+                Err(error) => t!("Import failed: {error}", error = error.to_string()),
             };
             if sender.send(Incoming::ImportFinished(line)).is_ok() {
                 wake();

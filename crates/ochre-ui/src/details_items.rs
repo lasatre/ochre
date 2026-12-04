@@ -3,6 +3,7 @@
 //! each block to drag it elsewhere.
 
 use ochre_engine::settings::Appearance;
+use ochre_i18n::{Msg, jsx, msg, t};
 use rune::{El, Phase, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -10,16 +11,30 @@ use crate::app::AppState;
 use crate::icons;
 
 /// (item id, label, shown by default), in T3's menu order: the items Ochre's card has.
-pub(crate) const ITEMS: [(&str, &str, bool); 9] = [
-    ("environment", "Environment and worktree", true),
-    ("scripts", "Project scripts", true),
-    ("branch", "Branch and pull request", true),
-    ("gitActions", "Git actions", true),
-    ("lineage", "Lineage", true),
-    ("sideChats", "Side chats", true),
-    ("usage", "Usage limits", false),
-    ("context", "Context window", false),
-    ("machineLoad", "Machine load", false),
+pub(crate) const ITEMS: [(&str, Msg, bool); 9] = [
+    ("environment", msg!("Environment and worktree"), true),
+    ("scripts", msg!("Project scripts"), true),
+    ("branch", msg!("Branch and pull request"), true),
+    ("gitActions", msg!("Git actions"), true),
+    (
+        "lineage",
+        msg!(
+            "Lineage",
+            context = "thread details item: parent and child agents"
+        ),
+        true,
+    ),
+    ("sideChats", msg!("Side chats"), true),
+    ("usage", msg!("Usage limits"), false),
+    ("context", msg!("Context window"), false),
+    (
+        "machineLoad",
+        msg!(
+            "Machine load",
+            context = "thread details item: CPU, memory and disk use"
+        ),
+        false,
+    ),
 ];
 
 /// The card's blocks in T3's default order, with their item and group.
@@ -83,7 +98,7 @@ fn block_visible(a: &Appearance, block: &str) -> bool {
     }
 }
 
-fn label_of(block: &str) -> &'static str {
+fn label_of(block: &str) -> String {
     let item = item_of(block);
     if block == "relationships" {
         return block_label(block);
@@ -91,14 +106,14 @@ fn label_of(block: &str) -> &'static str {
     ITEMS
         .iter()
         .find(|i| i.0 == item)
-        .map_or(block_label(block), |i| i.1)
+        .map_or_else(|| block_label(block), |i| i.1.text())
 }
 
-fn block_label(block: &str) -> &'static str {
+fn block_label(block: &str) -> String {
     match block {
-        "git" => "Git actions",
-        "relationships" => "Lineage and side chats",
-        _ => "Block",
+        "git" => t!("Git actions"),
+        "relationships" => t!("Lineage and side chats"),
+        _ => t!("Block"),
     }
 }
 
@@ -109,12 +124,12 @@ pub(crate) fn is_default(a: &Appearance) -> bool {
 /// The checklist (T3's `ThreadDetailsItemsMenuItems`).
 pub(crate) fn menu(a: &Appearance) -> rune::PopupMenu {
     let mut m = rune::PopupMenu::new()
-        .item(rune::PopupItem::new("_title", "Show in thread details").enabled(false));
+        .item(rune::PopupItem::new("_title", jsx!("Show in thread details")).enabled(false));
     for (id, label, _) in ITEMS {
-        m = m.item(rune::PopupItem::new(id, label).checked(visible(a, id)));
+        m = m.item(rune::PopupItem::new(id, label.text()).checked(visible(a, id)));
     }
     m.separator()
-        .item(rune::PopupItem::new("_reset", "Reset to default").enabled(!is_default(a)))
+        .item(rune::PopupItem::new("_reset", jsx!("Reset to default")).enabled(!is_default(a)))
 }
 
 fn pick(state: &mut AppState, picked: Option<&str>) {
@@ -151,14 +166,14 @@ pub(crate) fn open_menu(state: &AppState, press: rune::PointerPress, tx: &mut Tx
 pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
     let a = &state.settings.appearance;
     let on = ITEMS.iter().filter(|i| visible(a, i.0)).count();
-    let label = format!("{on} of {} on", ITEMS.len());
+    let label = t!("{enabled} of {total} on", enabled = on, total = ITEMS.len());
     let menu = menu(a);
     row()
         .gap(8.0)
         .center_y()
         .children(crate::appearance_ui::reset_button(
             !is_default(a),
-            "Reset thread details to default",
+            t!("Reset thread details to default"),
             kit,
             |a| {
                 a.thread_details_items.clear();
@@ -169,7 +184,11 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
             row()
                 .key("appearance-thread-details")
                 .role("button")
-                .label(format!("Thread details: {label}"))
+                .label(t!(
+                    "Thread details: {enabled} of {total} on",
+                    enabled = on,
+                    total = ITEMS.len()
+                ))
                 .focusable(true)
                 .w(160.0)
                 .h(28.0)
@@ -244,8 +263,8 @@ fn with_grip(block: &'static str, body: El, kit: &Kit, ids: Vec<&'static str>) -
     let grip = el()
         .key(format!("details-grip-{block}"))
         .role("button")
-        .label(format!("Move {label}"))
-        .help(format!("Move {label}"))
+        .label(t!("Move {label}", label = label.as_str()))
+        .help(t!("Move {label}", label = label.as_str()))
         .absolute(-6.0, 0.0)
         .w(10.0)
         .h(32.0)

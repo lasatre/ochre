@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use ochre_core::handoff::HandoffEndpoint;
 use ochre_core::{ProviderKind, ProviderSelection, Turn, TurnId};
 use ochre_engine::ThreadView;
+use ochre_i18n::{Msg, msg, t};
 use rune::{El, el, row, text};
 use rune_kit::Kit;
 
@@ -18,20 +19,26 @@ use crate::icons;
 use crate::view::glyph;
 
 /// T3's `getStartedThreadModelChangeBlockReason` title and description.
-pub(crate) const LOCK_TITLE: &str = "Start a new chat to switch providers";
-pub(crate) const LOCK_REASON: &str =
-    "This thread does not support switching providers after it has started.";
+pub(crate) const LOCK_TITLE: Msg = msg!("Start a new chat to switch providers");
+pub(crate) const LOCK_REASON: Msg =
+    msg!("This thread does not support switching providers after it has started.");
 /// T3's `ProviderModelPicker` reason while the picker is disabled.
-pub(crate) const PICKER_DISABLED: &str = "Model picker is disabled";
+pub(crate) const PICKER_DISABLED: Msg = msg!("Model picker is disabled");
 
 /// The rail tab's tooltip on a provider the thread cannot switch to.
 pub(crate) fn tab_tooltip(label: &str) -> String {
-    format!("{label} is unavailable in this thread. Start a new thread to switch providers.")
+    t!(
+        "{provider} is unavailable in this thread. Start a new thread to switch providers.",
+        provider = label
+    )
 }
 
 /// T3's `makeModelDisabledReason` text for a model of a provider the thread cannot switch to.
 pub(crate) fn model_reason() -> String {
-    format!("{LOCK_REASON} Start a new thread to use this model.")
+    t!(
+        "{reason} Start a new thread to use this model.",
+        reason = LOCK_REASON.text()
+    )
 }
 
 /// What decides whether a started thread can change provider (T3's
@@ -400,9 +407,9 @@ pub(crate) fn handoff_row(
                         .child(glyph(&icons::ARROW_RIGHT_LEFT, 12.0, tone))
                         .child(
                             text(if pending {
-                                "Context handoff pending"
+                                t!("Context handoff pending")
                             } else {
-                                "Context handoff"
+                                t!("Context handoff")
                             })
                             .font(kit.ty.small_medium)
                             .color(tone),
@@ -528,7 +535,7 @@ mod tests {
             model_reason(),
             "This thread does not support switching providers after it has started. Start a new thread to use this model."
         );
-        assert_eq!(LOCK_TITLE, "Start a new chat to switch providers");
+        assert_eq!(LOCK_TITLE.text(), "Start a new chat to switch providers");
     }
 
     #[test]

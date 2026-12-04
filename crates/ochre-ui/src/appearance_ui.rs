@@ -13,7 +13,7 @@ use crate::settings_view::settings_row;
 /// T3's `SettingResetButton`: shown only when the value is not the default.
 pub(crate) fn reset_button(
     show: bool,
-    label: &'static str,
+    label: impl Into<String>,
     kit: &Kit,
     reset: impl Fn(&mut Appearance) + 'static,
 ) -> Option<El> {

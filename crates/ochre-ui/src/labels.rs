@@ -1,15 +1,27 @@
 //! Small shared domain labels: T3's permission-mode names and the modes a provider enforces.
 
 use ochre_core::{PermissionMode, ProviderKind};
+use ochre_i18n::{Msg, msg};
 
 /// T3's runtime-mode names.
-pub(crate) fn permission_label(mode: PermissionMode) -> &'static str {
+pub(crate) fn permission_label(mode: PermissionMode) -> String {
+    const SUPERVISED: Msg = msg!(
+        "Supervised",
+        context = "permission mode, agent asks before acting"
+    );
+    const ACCEPT_EDITS: Msg = msg!("Auto-accept edits");
+    const FULL_ACCESS: Msg = msg!("Full access");
+    const PLAN: Msg = msg!(
+        "Plan",
+        context = "permission mode, agent plans without editing"
+    );
     match mode {
-        PermissionMode::Supervised => "Supervised",
-        PermissionMode::AcceptEdits => "Auto-accept edits",
-        PermissionMode::FullAccess => "Full access",
-        PermissionMode::Plan => "Plan",
+        PermissionMode::Supervised => SUPERVISED,
+        PermissionMode::AcceptEdits => ACCEPT_EDITS,
+        PermissionMode::FullAccess => FULL_ACCESS,
+        PermissionMode::Plan => PLAN,
     }
+    .text()
 }
 
 /// The permission modes the provider enforces natively; the pickers offer only these.

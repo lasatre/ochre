@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use ochre_i18n::{Msg, msg, t};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -32,7 +33,7 @@ pub(crate) enum Pick {
 pub(crate) struct Entry {
     pub(crate) name: String,
     pub(crate) description: String,
-    pub(crate) badge: Option<&'static str>,
+    pub(crate) badge: Option<Msg>,
     pub(crate) pick: Pick,
     /// A file or folder row of the `@` menu shows its icon instead of `/` or `$`.
     pub(crate) icon: Option<&'static rune::Icon>,
@@ -82,19 +83,19 @@ pub(crate) fn rank(name: &str, query: &str) -> Option<u32> {
 }
 
 /// Short descriptions for Claude Code's own commands (its `init` lists names only).
-fn describe(command: &str) -> &'static str {
+fn describe(command: &str) -> String {
     match command {
-        "init" => "Create a CLAUDE.md for this project",
-        "review" => "Review a pull request",
-        "context" => "Show what is using the context window",
-        "cost" => "Show the token cost of this session",
-        "memory" => "Edit Claude's memory files",
-        "pr-comments" => "Get comments from a pull request",
-        "security-review" => "Review pending changes for security issues",
-        "todos" => "List the current todo items",
-        "autocompact" => "Set when the conversation compacts itself",
-        "usage-limits" => "Show this provider's usage limits",
-        _ => "Run provider command",
+        "init" => t!("Create a CLAUDE.md for this project"),
+        "review" => t!("Review a pull request"),
+        "context" => t!("Show what is using the context window"),
+        "cost" => t!("Show the token cost of this session"),
+        "memory" => t!("Edit Claude's memory files"),
+        "pr-comments" => t!("Get comments from a pull request"),
+        "security-review" => t!("Review pending changes for security issues"),
+        "todos" => t!("List the current todo items"),
+        "autocompact" => t!("Set when the conversation compacts itself"),
+        "usage-limits" => t!("Show this provider's usage limits"),
+        _ => t!("Run provider command"),
     }
 }
 
@@ -107,17 +108,17 @@ pub(crate) fn entries(
     has_messages: bool,
     commands: &[String],
     skills: &[(String, String)],
-    side: Option<Option<&str>>,
+    side: Option<Option<Msg>>,
 ) -> Vec<Entry> {
     let (kind, query) = token.split_at(1);
     let skill = |(name, description): &(String, String)| Entry {
         name: name.clone(),
         description: if description.is_empty() {
-            "Run provider skill".into()
+            t!("Run provider skill")
         } else {
             description.clone()
         },
-        badge: Some("Skill"),
+        badge: Some(msg!("Skill")),
         pick: Pick::Insert(format!("${name} ")),
         icon: None,
     };
@@ -127,7 +128,7 @@ pub(crate) fn entries(
     } else {
         all.push(Entry {
             name: "model".into(),
-            description: "Switch response model for this thread".into(),
+            description: t!("Switch response model for this thread"),
             badge: None,
             pick: Pick::Model,
             icon: None,
@@ -136,13 +137,13 @@ pub(crate) fn entries(
             // T3 lists `/side` and `/btw` where side chats are offered; a reason that stops one
             // shows in place of its description.
             for (name, said) in [
-                ("side", "Ask a side question in a new side chat"),
-                ("btw", "Same as /side"),
+                ("side", msg!("Ask a side question in a new side chat")),
+                ("btw", msg!("Same as /side")),
             ] {
                 if let Some(reason) = side {
                     all.push(Entry {
                         name: name.into(),
-                        description: reason.unwrap_or(said).into(),
+                        description: reason.unwrap_or(said).text(),
                         badge: None,
                         pick: if reason.is_some() {
                             Pick::Disabled
@@ -156,7 +157,7 @@ pub(crate) fn entries(
             if has_messages {
                 all.push(Entry {
                     name: "clear".into(),
-                    description: "Start a fresh session; earlier messages stay visible".into(),
+                    description: t!("Start a fresh session; earlier messages stay visible"),
                     badge: None,
                     pick: Pick::Clear,
                     icon: None,
@@ -165,7 +166,7 @@ pub(crate) fn entries(
             if alone {
                 all.push(Entry {
                     name: "compact".into(),
-                    description: "Summarize the conversation and reduce context usage".into(),
+                    description: t!("Summarize the conversation and reduce context usage"),
                     badge: None,
                     pick: Pick::Insert("/compact ".into()),
                     icon: None,
@@ -179,7 +180,7 @@ pub(crate) fn entries(
                     .filter(|c| !skill_names.contains(&c.as_str()))
                     .map(|c| Entry {
                         name: c.clone(),
-                        description: describe(c).into(),
+                        description: describe(c),
                         badge: None,
                         pick: Pick::Insert(format!("/{c} ")),
                         icon: None,
@@ -296,7 +297,7 @@ pub(crate) fn menu(
                         .truncate(),
                 )
                 .children(entry.badge.map(|b| {
-                    text(b)
+                    text(b.text())
                         .font(kit.ty.small)
                         .color(kit.c.text_muted)
                         .px(6.0)
@@ -311,11 +312,11 @@ pub(crate) fn menu(
         let searching = mentions && state.cs().mention_search.is_none();
         rows = rows.child(
             text(if searching {
-                "Searching workspace files..."
+                t!("Searching workspace files...")
             } else if mentions {
-                "No matching files or folders."
+                t!("No matching files or folders.")
             } else {
-                "No matching command."
+                t!("No matching command.")
             })
             .font(kit.ty.small)
             .color(kit.c.text_muted)

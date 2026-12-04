@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use ochre_i18n::t;
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, MarkdownStyle};
 
@@ -214,9 +215,13 @@ pub(crate) fn with_diagrams(
         let code = shown_code.contains(&frame.index);
         let source = frame.source.to_owned();
         let toggle_key = key.clone();
-        let label = if code { "Show diagram" } else { "Show code" };
+        let label = if code {
+            t!("Show diagram")
+        } else {
+            t!("Show code")
+        };
         let mut bar = row().w_full().gap(4.0).justify_end().child(
-            text(label)
+            text(label.clone())
                 .key(format!("diagram-toggle-{key}"))
                 .role("button")
                 .label(label)
@@ -232,10 +237,10 @@ pub(crate) fn with_diagrams(
         if !code && !frame.open {
             let expand = source.clone();
             bar = bar.child(
-                text("Expand diagram")
+                text(t!("Expand diagram"))
                     .key(format!("diagram-expand-{key}"))
                     .role("button")
-                    .label("Expand diagram")
+                    .label(t!("Expand diagram"))
                     .focusable(true)
                     .font(small)
                     .color(muted)
@@ -267,12 +272,15 @@ pub(crate) fn expanded_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El
     let style = MarkdownStyle::from_kit(kit);
     let body = match rune_kit::mermaid::try_render(src, &style) {
         Ok(el) => el,
-        Err(e) => text(format!("Unable to render diagram: {e}"))
-            .font(kit.ty.small)
-            .color(kit.c.danger.fg)
-            .wrap(),
+        Err(e) => text(t!(
+            "Unable to render diagram: {message}",
+            message = e.to_string()
+        ))
+        .font(kit.ty.small)
+        .color(kit.c.danger.fg)
+        .wrap(),
     };
-    Dialog::new("diagram-expanded", "Mermaid diagram")
+    Dialog::new("diagram-expanded", t!("Mermaid diagram"))
         .width(1100.0)
         .fit()
         .open(true)
@@ -280,7 +288,7 @@ pub(crate) fn expanded_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El
         .child(
             col().w_full().padding(16.0).gap(12.0).child(body).child(
                 row().w_full().justify_end().child(
-                    Button::new("Close")
+                    Button::new(t!("Close"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Outline)
                         .on_press_tx(|state: &mut AppState, _tx: &mut Tx| {

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use ochre_i18n::t;
 use serde::{Deserialize, Serialize};
 
 /// T3's `MAX_STASH_ENTRIES`.
@@ -138,7 +139,7 @@ pub(crate) fn restored(current: &str, prompt: &str) -> String {
 pub(crate) fn snippet(prompt: &str) -> String {
     let collapsed = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
-        return "(empty)".into();
+        return t!("(empty)");
     }
     if collapsed.chars().count() > 90 {
         format!("{}…", collapsed.chars().take(90).collect::<String>())
