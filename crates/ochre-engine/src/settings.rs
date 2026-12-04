@@ -54,6 +54,9 @@ pub struct Settings {
     pub source_control: SourceControl,
     /// T3's worktree cleanup rules.
     pub worktree_cleanup: WorktreeCleanup,
+    /// T3's `storageCleanup.browserArtifactsAfterDays`: delete saved screenshots and recordings
+    /// after this many days (1-3650, `None` keeps them).
+    pub browser_artifacts_after_days: Option<u32>,
     /// T3's auto-settle: when a thread's pull request merges, after this many days without
     /// activity (1-90, `None` off), and whether a thread with a pull request is kept.
     pub auto_settle_on_merge: bool,
@@ -138,6 +141,11 @@ pub struct BrowserSettings {
     pub search_engine: String,
     /// The template of the `custom` engine, kept when another engine is chosen.
     pub custom_search_url: String,
+    /// T3's `browserRecordingFrameRate`: 30 or 60 frames a second.
+    pub recording_frame_rate: u32,
+    /// T3's `browserRecordingShowKeyPresses` and `browserRecordingShowMousePresses`.
+    pub recording_show_key_presses: bool,
+    pub recording_show_mouse_presses: bool,
 }
 
 impl Default for BrowserSettings {
@@ -151,6 +159,9 @@ impl Default for BrowserSettings {
             link_target: "system".to_owned(),
             search_engine: "duckduckgo".to_owned(),
             custom_search_url: String::new(),
+            recording_frame_rate: 30,
+            recording_show_key_presses: false,
+            recording_show_mouse_presses: false,
         }
     }
 }
@@ -662,6 +673,7 @@ impl Settings {
     /// Whether any project's worktrees have a cleanup rule on.
     pub fn any_cleanup(&self) -> bool {
         self.worktree_cleanup.any()
+            || self.browser_artifacts_after_days.is_some()
             || self
                 .project_overrides
                 .values()
@@ -738,6 +750,7 @@ impl Default for Settings {
             keep_awake_while_agents_work: true,
             source_control: SourceControl::default(),
             worktree_cleanup: WorktreeCleanup::default(),
+            browser_artifacts_after_days: None,
             auto_settle_on_merge: true,
             auto_settle_after_days: Some(7),
             auto_settle_keep_prs: false,
@@ -822,6 +835,15 @@ mod browser_tests {
             ("system", "duckduckgo")
         );
         assert_eq!(b.search_template(), crate::preview::DEFAULT_SEARCH_URL);
+        assert_eq!(
+            (
+                b.recording_frame_rate,
+                b.recording_show_key_presses,
+                b.recording_show_mouse_presses,
+                settings.browser_artifacts_after_days
+            ),
+            (30, false, false, None)
+        );
         let mut changed = settings.clone();
         changed.browser.search_engine = "custom".into();
         changed.browser.custom_search_url = "https://s.example/?q=%s".into();

@@ -515,7 +515,7 @@ mod tests {
                     .as_str()
                     .is_some_and(|n| n.starts_with("preview_")))
                 .count(),
-            12
+            14
         );
     }
 

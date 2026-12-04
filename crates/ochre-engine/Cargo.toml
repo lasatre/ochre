@@ -11,6 +11,7 @@ ochre-core.workspace = true
 ochre-git = { path = "../ochre-git" }
 ochre-terminal = { path = "../ochre-terminal" }
 ochre-import = { path = "../ochre-import" }
+ochre-video = { path = "../ochre-video" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
@@ -30,6 +31,9 @@ sha2 = "0.10"
 hmac = "0.12"
 getrandom = "0.4"
 sysinfo.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+ab_glyph = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"

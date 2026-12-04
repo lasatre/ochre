@@ -1100,6 +1100,12 @@ impl PreviewRegistry {
         self.revision.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Tells watchers something about the tabs changed that the registry does not hold (a
+    /// recording began or ended).
+    pub fn touch(&self) {
+        self.bump();
+    }
+
     /// Moves whenever a tab opens, closes or changes.
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Relaxed)

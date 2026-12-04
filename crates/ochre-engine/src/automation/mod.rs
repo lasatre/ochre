@@ -15,7 +15,9 @@ mod tab;
 
 pub use control::{Control, HUMAN_WINDOW, Owner};
 pub use errors::{AutomationError, ControlReason};
-pub use service::{Op, PreviewAutomation, Request, resolve_viewport};
+pub use service::{
+    Op, PREVIEW_RECORDING_STOP_TIMEOUT_MS, PreviewAutomation, Request, resolve_viewport,
+};
 
 use std::future::Future;
 use std::pin::Pin;

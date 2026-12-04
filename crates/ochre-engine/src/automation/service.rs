@@ -15,10 +15,13 @@ use super::{Owner, PageLink, PreviewHost};
 use crate::preview::{
     NavStatus, PreviewRegistry, PreviewTab, Viewport, normalize_preview_url, viewport_preset,
 };
+use crate::recording::{self, Artifact, Env, Recordings};
 
 /// T3's per-agent and overall tab limits.
 pub const AGENT_TAB_LIMIT: usize = 8;
 pub const TAB_LIMIT: usize = 32;
+/// The deadline for ending a recording and handing the file over (T3's own).
+pub const PREVIEW_RECORDING_STOP_TIMEOUT_MS: u64 = 120_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -40,6 +43,8 @@ pub enum Op {
     Hover,
     Select,
     Drag,
+    RecordingStart,
+    RecordingStop,
 }
 
 impl Op {
@@ -64,6 +69,8 @@ impl Op {
             Op::Hover => "hover",
             Op::Select => "select",
             Op::Drag => "drag",
+            Op::RecordingStart => "recordingStart",
+            Op::RecordingStop => "recordingStop",
         }
     }
 
@@ -98,6 +105,8 @@ pub struct Request {
     pub timeout_ms: Option<u64>,
     /// Background metadata reads must not change the agent's current tab.
     pub update_current: bool,
+    /// Where recordings go and how they are made; the facade fills it in.
+    pub recording: Option<Env>,
 }
 
 impl Request {
@@ -109,6 +118,7 @@ impl Request {
             tab_id: None,
             timeout_ms: None,
             update_current: true,
+            recording: None,
         }
     }
 }
@@ -118,6 +128,7 @@ pub struct PreviewAutomation {
     host: Mutex<Option<Arc<dyn PreviewHost>>>,
     tabs: Mutex<HashMap<(ThreadId, String), Arc<TabAuto>>>,
     current: Mutex<HashMap<ThreadId, String>>,
+    recordings: Recordings,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -344,10 +355,10 @@ impl PreviewAutomation {
         let host = self
             .host()
             .ok_or_else(|| AutomationError::no_host(op.name()))?;
-        let timeout_ms = req.timeout_ms.unwrap_or(if op == Op::Open {
-            30_000
-        } else {
-            DEFAULT_TIMEOUT_MS
+        let timeout_ms = req.timeout_ms.unwrap_or(match op {
+            Op::Open => 30_000,
+            Op::RecordingStop => PREVIEW_RECORDING_STOP_TIMEOUT_MS,
+            _ => DEFAULT_TIMEOUT_MS,
         });
         let update = req.update_current;
         let thread = req.thread.clone();
@@ -403,6 +414,8 @@ impl PreviewAutomation {
                 if tab.control.owner() == Owner::Human {
                     return Err(AutomationError::control(ControlReason::HumanControl));
                 }
+                self.recordings.discard(&tab.tab_id).await;
+                reg.touch();
                 host.close_tab(&me, &tab.tab_id).await;
                 self.forget(&me, &tab.tab_id);
                 return Ok(json!({}));
@@ -419,6 +432,8 @@ impl PreviewAutomation {
                 host.set_appearance(&me, &tab.tab_id, &scheme).await;
                 return Ok(json!({"tabId": tab.tab_id, "colorScheme": scheme}));
             }
+            Op::RecordingStart => return self.recording_start(reg, host, &tab, &req).await,
+            Op::RecordingStop => return self.recording_stop(reg, &tab, &req).await,
             _ => {}
         }
         // Everything else works the page.
@@ -602,13 +617,147 @@ impl PreviewAutomation {
                     .await?;
                 Ok(json!({}))
             }
-            Op::Status | Op::Open | Op::Resize | Op::SetColorScheme | Op::Dialog | Op::Close => {
-                Err(AutomationError::execution(
-                    req.op.name(),
-                    "not a page operation",
-                ))
-            }
+            Op::Status
+            | Op::Open
+            | Op::Resize
+            | Op::SetColorScheme
+            | Op::Dialog
+            | Op::Close
+            | Op::RecordingStart
+            | Op::RecordingStop => Err(AutomationError::execution(
+                req.op.name(),
+                "not a page operation",
+            )),
         }
+    }
+
+    // --- recording ----------------------------------------------------------------------------
+
+    async fn recording_start(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        tab: &Arc<TabAuto>,
+        req: &Request,
+    ) -> Result<Value, AutomationError> {
+        let env = req.recording.as_ref().ok_or_else(|| {
+            AutomationError::execution("recordingStart", "recording is unavailable")
+        })?;
+        admit_acting(tab, &req.thread)?;
+        let link = self.attach(host, tab).await?;
+        let started = self.start_recording(env, &req.thread, tab, link).await?;
+        reg.touch();
+        Ok(json!({"tabId": tab.tab_id, "recording": true, "startedAt": started}))
+    }
+
+    async fn recording_stop(
+        &self,
+        reg: &PreviewRegistry,
+        tab: &Arc<TabAuto>,
+        req: &Request,
+    ) -> Result<Value, AutomationError> {
+        let env = req.recording.as_ref().ok_or_else(|| {
+            AutomationError::execution("recordingStop", "recording is unavailable")
+        })?;
+        let stopped = self.recordings.stop(&tab.tab_id).await;
+        reg.touch();
+        let artifact = recording::claim(&env.attachments, &req.thread, stopped?)?;
+        Ok(artifact.json())
+    }
+
+    async fn start_recording(
+        &self,
+        env: &Env,
+        thread: &ThreadId,
+        tab: &Arc<TabAuto>,
+        link: Arc<dyn PageLink>,
+    ) -> Result<String, AutomationError> {
+        let acting = tab.clone();
+        self.recordings
+            .start(
+                env,
+                thread,
+                &tab.tab_id,
+                link,
+                Arc::new(move || acting.control.agent_active()),
+            )
+            .await
+    }
+
+    /// The tabs of `thread` being recorded now.
+    pub fn recording_tabs(&self, thread: &ThreadId) -> Vec<String> {
+        self.recordings.tabs_of(thread)
+    }
+
+    /// A person's screenshot of one of their tabs (the camera button).
+    pub async fn capture_screenshot(
+        &self,
+        reg: &PreviewRegistry,
+        thread: &ThreadId,
+        tab_id: &str,
+        env: &Env,
+    ) -> Result<Artifact, String> {
+        let (host, tab) = self.human_tab(reg, thread, tab_id)?;
+        let link = self.attach(&host, &tab).await.map_err(|e| e.message)?;
+        let shot = link
+            .send("Page.captureScreenshot", json!({"format": "png"}))
+            .await?;
+        let png = shot["data"]
+            .as_str()
+            .and_then(|d| {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD.decode(d).ok()
+            })
+            .ok_or("the page returned no picture")?;
+        let url = link
+            .send("Runtime.evaluate", json!({"expression": "location.href"}))
+            .await
+            .ok()
+            .and_then(|r| r["result"]["value"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        recording::save_screenshot(&env.artifacts, tab_id, &url, &png)
+    }
+
+    /// A person starts recording one of their tabs.
+    pub async fn start_human_recording(
+        &self,
+        reg: &PreviewRegistry,
+        thread: &ThreadId,
+        tab_id: &str,
+        env: &Env,
+    ) -> Result<String, String> {
+        let (host, tab) = self.human_tab(reg, thread, tab_id)?;
+        let link = self.attach(&host, &tab).await.map_err(|e| e.message)?;
+        let started = self
+            .start_recording(env, thread, &tab, link)
+            .await
+            .map_err(|e| e.message);
+        reg.touch();
+        started
+    }
+
+    /// A person ends the recording of one of their tabs; the file stays in the artifacts folder.
+    pub async fn stop_human_recording(
+        &self,
+        reg: &PreviewRegistry,
+        tab_id: &str,
+    ) -> Result<Artifact, String> {
+        let stopped = self.recordings.stop(tab_id).await.map_err(|e| e.message);
+        reg.touch();
+        stopped
+    }
+
+    fn human_tab(
+        &self,
+        reg: &PreviewRegistry,
+        thread: &ThreadId,
+        tab_id: &str,
+    ) -> Result<(Arc<dyn PreviewHost>, Arc<TabAuto>), String> {
+        let host = self.host().ok_or("The preview window is not available.")?;
+        let tab = self
+            .tab_of(reg, thread, tab_id)
+            .ok_or("The browser tab is gone.")?;
+        Ok((host, tab))
     }
 
     // --- status -------------------------------------------------------------------------------
@@ -1601,6 +1750,129 @@ mod tests {
                 .message
                 .starts_with("No preview automation host is available for status.")
         );
+    }
+
+    fn recording_rig() -> Rig {
+        let reg = Arc::new(PreviewRegistry::default());
+        let link = FakeLink::new(|method, params| match method {
+            "Page.captureScreenshot" if params["format"] == "jpeg" => {
+                Ok(json!({"data": crate::recording::test_jpeg(80)}))
+            }
+            "Page.addScriptToEvaluateOnNewDocument" => Ok(json!({"identifier": "s1"})),
+            "Runtime.evaluate" if params["expression"] == "location.href" => {
+                Ok(json!({"result": {"value": "https://app.test/login"}}))
+            }
+            "Runtime.addBinding"
+            | "Runtime.removeBinding"
+            | "Page.removeScriptToEvaluateOnNewDocument"
+            | "Page.startScreencast"
+            | "Page.stopScreencast"
+            | "Page.screencastFrameAck" => Ok(json!({})),
+            _ => script(method, params),
+        });
+        let host = FakeHost::new(reg.clone(), link.clone());
+        let auto = PreviewAutomation::default();
+        auto.set_host(Some(host.clone()));
+        Rig {
+            reg,
+            link,
+            host,
+            auto,
+            me: ThreadId::from("thr_me"),
+        }
+    }
+
+    fn env(dir: &std::path::Path, max: Option<u64>) -> Env {
+        Env {
+            artifacts: dir.join("artifacts"),
+            attachments: dir.join("attachments"),
+            options: recording::Options {
+                fps: 30,
+                show_keys: false,
+                show_mouse: false,
+                max_bytes: max,
+            },
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_agent_records_a_tab_and_gets_the_file_among_its_attachments() {
+        let rig = recording_rig();
+        let dir = tempfile::tempdir().expect("dir");
+        let tab = rig.open().await;
+        let run = |op: Op| {
+            let mut req = Request::new(rig.me.clone(), op, json!({}));
+            req.tab_id = Some(tab.clone());
+            req.timeout_ms = Some(5000);
+            req.recording = Some(env(dir.path(), Some(recording::MAX_AGENT_BYTES)));
+            rig.auto.run(&rig.reg, req)
+        };
+        let stopped = run(Op::RecordingStop)
+            .await
+            .expect_err("nothing recorded yet");
+        assert_eq!(stopped.tag, "PreviewAutomationRecordingNotActiveError");
+        assert_eq!(stopped.message, "No recording is active for this tab.");
+        let started = run(Op::RecordingStart).await.expect("starts");
+        assert_eq!(
+            (started["tabId"].as_str(), started["recording"].as_bool()),
+            (Some(tab.as_str()), Some(true))
+        );
+        let at = started["startedAt"].as_str().expect("time").to_owned();
+        // Starting again says since when, and records nothing twice.
+        assert_eq!(
+            run(Op::RecordingStart).await.expect("again")["startedAt"],
+            at.as_str()
+        );
+        assert_eq!(rig.auto.recording_tabs(&rig.me), std::slice::from_ref(&tab));
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let artifact = run(Op::RecordingStop).await.expect("stops");
+        let path = std::path::PathBuf::from(artifact["path"].as_str().expect("path"));
+        assert!(path.starts_with(dir.path().join("attachments")), "{path:?}");
+        assert_eq!(artifact["mimeType"], "video/mp4");
+        assert_eq!(artifact["tabId"], tab.as_str());
+        let id = artifact["id"].as_str().expect("id");
+        assert!(id.starts_with("thr_me-") && id.ends_with("-mp4"), "{id}");
+        let bytes = std::fs::read(&path).expect("file");
+        assert_eq!(artifact["sizeBytes"], bytes.len());
+        assert_eq!(&bytes[4..8], b"ftyp");
+        assert!(rig.auto.recording_tabs(&rig.me).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_person_records_and_screenshots_into_the_artifacts_folder() {
+        let rig = recording_rig();
+        let dir = tempfile::tempdir().expect("dir");
+        let env = env(dir.path(), None);
+        let tab = rig.open().await;
+        let shot = rig
+            .auto
+            .capture_screenshot(&rig.reg, &rig.me, &tab, &env)
+            .await
+            .expect("screenshot");
+        assert!(
+            shot.path.starts_with(&env.artifacts)
+                && shot.path.extension().is_some_and(|e| e == "png")
+        );
+        assert!(
+            shot.id.starts_with("browser-screenshot-app-test-"),
+            "{}",
+            shot.id
+        );
+        rig.auto
+            .start_human_recording(&rig.reg, &rig.me, &tab, &env)
+            .await
+            .expect("starts");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let video = rig
+            .auto
+            .stop_human_recording(&rig.reg, &tab)
+            .await
+            .expect("stops");
+        assert!(
+            video.path.starts_with(&env.artifacts) && video.id.starts_with("browser-recording-")
+        );
+        assert!(video.size_bytes > 0 && video.path.exists());
+        assert!(rig.auto.stop_human_recording(&rig.reg, &tab).await.is_err());
     }
 
     #[tokio::test]

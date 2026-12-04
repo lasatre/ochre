@@ -306,7 +306,33 @@ impl Ochre {
             }
         }
         entries.extend(self.orphans(&referenced, now, trigger == CleanupTrigger::Manual));
+        entries.extend(self.browser_artifacts_entry());
         entries
+    }
+
+    /// T3's browser artifacts rule: screenshots and recordings older than the setting go.
+    fn browser_artifacts_entry(&self) -> Option<CleanupEntry> {
+        let days = self.settings().browser_artifacts_after_days?;
+        let dir = self.browser_artifacts_dir();
+        let entry = |outcome, reason: String, bytes| CleanupEntry {
+            outcome,
+            reason,
+            path: dir.display().to_string(),
+            project_path: None,
+            thread_title: None,
+            bytes,
+        };
+        Some(
+            match crate::recording::sweep_old(&dir, days, std::time::SystemTime::now()) {
+                Ok(swept) if swept.files > 0 => entry(
+                    CleanupOutcome::Removed,
+                    format!("Removed {} browser artifacts", swept.files),
+                    Some(swept.bytes),
+                ),
+                Ok(_) => entry(CleanupOutcome::Kept, "No expired files".to_owned(), None),
+                Err(error) => entry(CleanupOutcome::Failed, error.to_string(), None),
+            },
+        )
     }
 
     fn has_terminal(&self, ids: &[ThreadId]) -> bool {

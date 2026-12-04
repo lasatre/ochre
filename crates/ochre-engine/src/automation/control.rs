@@ -132,6 +132,15 @@ impl Control {
         inner.human_until = Some(now + HUMAN_WINDOW);
     }
 
+    /// Whether the agent is working the page now, or just was (its input is on screen).
+    pub fn agent_active(&self) -> bool {
+        let inner = self.lock();
+        inner.agent_running > 0
+            || inner
+                .agent_until
+                .is_some_and(|until| Instant::now() < until)
+    }
+
     /// The agent is about to send the page input (its echo is not a human's).
     pub fn agent_input(&self) {
         self.agent_input_at(Instant::now());

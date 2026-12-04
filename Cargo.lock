@@ -3516,14 +3516,17 @@ dependencies = [
 name = "ochre-engine"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "base64 0.22.1",
  "chrono",
  "getrandom 0.4.3",
  "hmac",
+ "image",
  "ochre-core",
  "ochre-git",
  "ochre-import",
  "ochre-terminal",
+ "ochre-video",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3531,6 +3534,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
+ "tiny-skia",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3639,6 +3643,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "ochre-video"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows",
 ]
 
 [[package]]

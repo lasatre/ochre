@@ -761,6 +761,63 @@ impl Ochre {
         self.inner.automation.set_host(host);
     }
 
+    /// Where recordings go and how they are made, from the Browser settings.
+    fn recording_env(&self, by_agent: bool) -> crate::recording::Env {
+        let b = self.settings().browser;
+        crate::recording::Env {
+            artifacts: self.browser_artifacts_dir(),
+            attachments: self.attachments_dir(),
+            options: crate::recording::Options {
+                fps: if b.recording_frame_rate == 60 { 60 } else { 30 },
+                show_keys: b.recording_show_key_presses,
+                show_mouse: b.recording_show_mouse_presses,
+                max_bytes: by_agent.then_some(crate::recording::MAX_AGENT_BYTES),
+            },
+        }
+    }
+
+    /// The camera button: a PNG of the tab, saved with the browser artifacts.
+    pub async fn preview_screenshot(
+        &self,
+        thread_id: &ThreadId,
+        tab_id: &str,
+    ) -> Result<crate::recording::Artifact, String> {
+        let env = self.recording_env(false);
+        self.inner
+            .automation
+            .capture_screenshot(&self.inner.preview, thread_id, tab_id, &env)
+            .await
+    }
+
+    /// The camera button with Shift: starts recording the tab; says since when.
+    pub async fn preview_recording_start(
+        &self,
+        thread_id: &ThreadId,
+        tab_id: &str,
+    ) -> Result<String, String> {
+        let env = self.recording_env(false);
+        self.inner
+            .automation
+            .start_human_recording(&self.inner.preview, thread_id, tab_id, &env)
+            .await
+    }
+
+    /// Ends the recording of a tab; the video stays with the browser artifacts.
+    pub async fn preview_recording_stop(
+        &self,
+        tab_id: &str,
+    ) -> Result<crate::recording::Artifact, String> {
+        self.inner
+            .automation
+            .stop_human_recording(&self.inner.preview, tab_id)
+            .await
+    }
+
+    /// The thread's tabs being recorded now.
+    pub fn preview_recording_tabs(&self, thread_id: &ThreadId) -> Vec<String> {
+        self.inner.automation.recording_tabs(thread_id)
+    }
+
     /// A person's input reached the page: they take control from the agent for a moment.
     pub fn preview_human_input(&self, thread_id: &ThreadId, tab_id: &str) {
         self.inner.automation.human_input(thread_id, tab_id);
@@ -787,6 +844,13 @@ impl Ochre {
     ) -> Result<serde_json::Value, crate::automation::AutomationError> {
         if !self.agent_browser_access(&request.thread) {
             return Err(crate::automation::AutomationError::unavailable());
+        }
+        let mut request = request;
+        if matches!(
+            request.op,
+            crate::automation::Op::RecordingStart | crate::automation::Op::RecordingStop
+        ) {
+            request.recording = Some(self.recording_env(true));
         }
         self.inner
             .automation
@@ -4161,6 +4225,7 @@ impl Ochre {
         // As T3, changed cleanup rules sweep at once.
         let sweep = settings.any_cleanup()
             && (before.worktree_cleanup != settings.worktree_cleanup
+                || before.browser_artifacts_after_days != settings.browser_artifacts_after_days
                 || before
                     .project_overrides
                     .iter()

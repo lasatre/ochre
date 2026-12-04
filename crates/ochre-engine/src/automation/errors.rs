@@ -195,6 +195,34 @@ impl AutomationError {
         }
     }
 
+    pub fn recording_not_active() -> Self {
+        Self::new(
+            "PreviewAutomationRecordingNotActiveError",
+            "No recording is active for this tab.",
+        )
+    }
+
+    pub fn recording_empty() -> Self {
+        Self::new(
+            "PreviewAutomationExecutionError",
+            "The recording captured no frames.",
+        )
+    }
+
+    pub fn recording_too_large() -> Self {
+        Self::new(
+            "PreviewAutomationRecordingTooLargeError",
+            "The recording exceeds 50 MiB. Make a shorter recording.",
+        )
+    }
+
+    pub fn recording_transfer() -> Self {
+        Self::new(
+            "PreviewAutomationRecordingTransferError",
+            "Preview recording could not be saved to the agent environment.",
+        )
+    }
+
     /// An argument the schema allows but the operation cannot use.
     pub fn invalid_request(message: impl Into<String>) -> Self {
         Self::new("invalid_request", message)

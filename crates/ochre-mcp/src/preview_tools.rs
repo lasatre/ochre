@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::tools::ToolError;
 
-pub const NAMES: [&str; 12] = [
+pub const NAMES: [&str; 14] = [
     "preview_dialog",
     "preview_status",
     "preview_open",
@@ -22,6 +22,8 @@ pub const NAMES: [&str; 12] = [
     "preview_act",
     "preview_evaluate",
     "preview_wait_for",
+    "preview_recording_start",
+    "preview_recording_stop",
     "preview_list",
     "preview_close",
 ];
@@ -231,6 +233,20 @@ pub fn definitions() -> Vec<Value> {
             }),
             &[],
             annotations("Wait for preview page condition", true, false, true),
+        ),
+        def(
+            "preview_recording_start",
+            "Start recording the chosen tab.",
+            json!({ "tabId": tab_id() }),
+            &[],
+            annotations("Start browser recording", false, false, false),
+        ),
+        def(
+            "preview_recording_stop",
+            "Stop recording the chosen tab. Returns a local path to the recording file (max 50 MiB).",
+            json!({ "tabId": tab_id() }),
+            &[],
+            annotations("Stop browser recording", false, false, false),
         ),
         def(
             "preview_list",
@@ -446,55 +462,11 @@ async fn invoke(ochre: &Ochre, me: &ThreadId, op: Op, args: &Value) -> Result<Va
     ochre.preview_automation(request).await.map_err(failure)
 }
 
-fn slug(url: &str) -> String {
-    let host = url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_lowercase))
-        .unwrap_or_default();
-    let mut out = String::new();
-    for ch in host.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let out: String = out.trim_matches('-').chars().take(40).collect();
-    let out = out.trim_end_matches('-').to_owned();
-    if out.is_empty() {
-        "site".to_owned()
-    } else {
-        out
-    }
-}
-
-fn base36(mut n: u128) -> String {
-    if n == 0 {
-        return "0".into();
-    }
-    let mut digits = Vec::new();
-    while n > 0 {
-        digits.push(char::from_digit((n % 36) as u32, 36).unwrap_or('0'));
-        n /= 36;
-    }
-    digits.iter().rev().collect()
-}
-
 fn save_screenshot(ochre: &Ochre, page_url: &str, png: &[u8]) -> Result<String, ToolError> {
     let dir = ochre.browser_artifacts_dir();
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let unique: String = uuid::Uuid::new_v4()
-        .simple()
-        .to_string()
-        .chars()
-        .take(8)
-        .collect();
     let path = dir.join(format!(
-        "browser-screenshot-{}-{}-{unique}.png",
-        slug(page_url),
-        base36(millis)
+        "{}.png",
+        ochre_engine::recording::screenshot_id(page_url)
     ));
     std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&path, png))
@@ -702,6 +674,12 @@ pub async fn call(
             }
             invoke(ochre, me, Op::WaitFor, args).await
         }
+        "preview_recording_start" => {
+            let mut started = invoke(ochre, me, Op::RecordingStart, args).await?;
+            started["maxSizeBytes"] = json!(ochre_engine::recording::MAX_AGENT_BYTES);
+            Ok(started)
+        }
+        "preview_recording_stop" => invoke(ochre, me, Op::RecordingStop, args).await,
         "preview_list" => {
             if !ochre.agent_browser_access(me) {
                 return Err(failure(AutomationError::unavailable()));
@@ -801,6 +779,14 @@ mod tests {
             "Wait until all given locator, selector, text, and URL conditions match in the chosen tab."
         );
         assert_eq!(
+            description("preview_recording_start"),
+            "Start recording the chosen tab."
+        );
+        assert_eq!(
+            description("preview_recording_stop"),
+            "Stop recording the chosen tab. Returns a local path to the recording file (max 50 MiB)."
+        );
+        assert_eq!(
             description("preview_list"),
             t3("List this thread's preview tabs. Only `runtime:'server'` entries can be automated here. Others are in the user's local desktop app. Never pass a non-server `tabId` to a `preview_*` tool. Tell the user that tab is on their local desktop and this environment cannot reach it.")
                 .split(" Only ")
@@ -859,6 +845,38 @@ mod tests {
                 .map(Vec::len),
             Some(17)
         );
+    }
+
+    /// T3's `preview_recording_start` and `preview_recording_stop` take only the tab, and are
+    /// annotated as non-destructive open-world tools.
+    #[test]
+    fn the_recording_tools_match_t3s_schemas() {
+        for (name, title) in [
+            ("preview_recording_start", "Start browser recording"),
+            ("preview_recording_stop", "Stop browser recording"),
+        ] {
+            let def = definitions()
+                .into_iter()
+                .find(|d| d["name"] == name)
+                .expect("defined");
+            assert_eq!(
+                def["inputSchema"],
+                json!({
+                    "type": "object",
+                    "properties": { "tabId": { "type": "string", "minLength": 1, "maxLength": 128 } },
+                    "required": [],
+                })
+            );
+            assert_eq!(
+                def["annotations"],
+                json!({"title": title, "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true})
+            );
+            assert!(writes(name));
+        }
+        let names: Vec<&str> = NAMES.to_vec();
+        let at = |n: &str| names.iter().position(|x| *x == n).expect("listed");
+        assert_eq!(at("preview_recording_start"), at("preview_wait_for") + 1);
+        assert_eq!(at("preview_recording_stop"), at("preview_wait_for") + 2);
     }
 
     #[test]
