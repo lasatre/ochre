@@ -21,6 +21,10 @@ const MAX_LISTED_OMITTED_ITEMS: usize = 20;
 /// The title of the handoff a budget-exhausted or lost session starts a fresh one with.
 pub const RECOVERED_TITLE: &str = "Recovered context";
 pub const PROVIDER_HANDOFF_TITLE: &str = "Provider handoff";
+/// The title of the handoff a fork that could not branch the conversation natively starts with.
+pub const FORK_TITLE: &str = "Fork context";
+/// The title of the handoff of history from before a thread ran here.
+pub const IMPORTED_TITLE: &str = "Imported context";
 
 /// The notice a fork shows when the source conversation could not be forked natively and the
 /// fork started a fresh session with the history (T3's "Native fork failed" system notice).
@@ -59,6 +63,8 @@ pub enum HandoffStrategy {
     FullThreadSummary,
     /// The target's session already holds the thread up to the last turn it ran.
     DeltaSinceTargetLastSeen,
+    /// History given as it is (T3's `manual_context`): what an import carried over.
+    ManualContext,
 }
 
 impl HandoffStrategy {
@@ -66,6 +72,7 @@ impl HandoffStrategy {
         match self {
             HandoffStrategy::FullThreadSummary => "full_thread_summary",
             HandoffStrategy::DeltaSinceTargetLastSeen => "delta_since_target_last_seen",
+            HandoffStrategy::ManualContext => "manual_context",
         }
     }
 }
@@ -147,6 +154,9 @@ pub struct ContextHandoff {
     pub covered_to: u64,
     pub covered_turns: Vec<TurnId>,
     pub history: HandoffHistory,
+    /// T3's `summaryText` of an import: the imported conversation as one block of text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// Replaced by a newer handoff, or its session was dropped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub superseded: bool,
@@ -399,6 +409,12 @@ pub fn historical_message(item: &Item, turn: &Turn) -> Option<HistoricalMessage>
             )
         }
         ItemKind::Error { message } => (MessageRole::Assistant, "error", "failed", message.clone()),
+        ItemKind::Interrupt { message } => (
+            MessageRole::Assistant,
+            "run_interrupt_result",
+            "interrupted",
+            message.clone(),
+        ),
         ItemKind::ProposedPlan { markdown } => (
             MessageRole::Assistant,
             "proposed_plan",
@@ -937,8 +953,11 @@ pub fn prepare(
     now: Millis,
     ended: Option<(&TurnId, &TurnStatus)>,
 ) -> Option<Item> {
-    if thread.side_chat.is_some() || thread.provider_subagent.is_some() {
+    if thread.provider_subagent.is_some() {
         return None;
+    }
+    if thread.side_chat.is_some() && thread.pending_context == Some(PendingContext::Fork) {
+        return prepare_side_chat(state, thread, turn_id, user_item, now);
     }
     let turns: Vec<&Turn> = state.turns_of(&thread.id).collect();
     let ordinal = |id: &TurnId| {
@@ -956,7 +975,8 @@ pub fn prepare(
         .collect();
     let switched = source.iter().any(|t| !same_provider(thread, t));
     let native = thread.provider_session_id.is_some();
-    if source.is_empty() || (!native && !switched && !thread.recover_context) {
+    let pending = thread.pending_context;
+    if source.is_empty() || (!native && !switched && !thread.recover_context && pending.is_none()) {
         return None;
     }
     let last_seen = if native {
@@ -977,7 +997,7 @@ pub fn prepare(
     };
     // A session that resumes holds what its own provider ran; only another provider's turns
     // are news to it.
-    if native && covered.iter().all(|t| same_provider(thread, t)) {
+    if native && pending.is_none() && covered.iter().all(|t| same_provider(thread, t)) {
         return None;
     }
     let items: Vec<&Item> = state
@@ -1004,28 +1024,144 @@ pub fn prepare(
         items.last().map(|i| &i.id),
     );
     let selected = select_history(&messages, &coverage, 0, &[], handoff_byte_cap(token_cap()));
-    let endpoint = |provider, instance, model| HandoffEndpoint {
+    let to = endpoint(
+        thread.provider,
+        thread.provider_instance.clone(),
+        thread.model.clone(),
+    );
+    let from = match last.provider {
+        Some(provider) => endpoint(
+            provider,
+            last.provider_instance.clone(),
+            last.selection.as_ref().and_then(|s| s.model.clone()),
+        ),
+        None => to.clone(),
+    };
+    let (title, strategy, summary) = match pending {
+        Some(PendingContext::Fork) => (FORK_TITLE, HandoffStrategy::FullThreadSummary, None),
+        Some(PendingContext::Imported) => (
+            IMPORTED_TITLE,
+            HandoffStrategy::ManualContext,
+            Some(legacy_import_summary(
+                messages
+                    .iter()
+                    .filter(|m| matches!(m.kind.as_str(), "user_message" | "assistant_message"))
+                    .map(|m| (m.role, m.text.as_str())),
+            )),
+        ),
+        None => (
+            if thread.recover_context || !switched {
+                RECOVERED_TITLE
+            } else {
+                PROVIDER_HANDOFF_TITLE
+            },
+            if native {
+                HandoffStrategy::DeltaSinceTargetLastSeen
+            } else {
+                HandoffStrategy::FullThreadSummary
+            },
+            None,
+        ),
+    };
+    let handoff = ContextHandoff {
+        title: title.into(),
+        strategy,
+        from,
+        to,
+        covered_from,
+        covered_to,
+        covered_turns: covered.iter().map(|t| t.id.clone()).collect(),
+        history: HandoffHistory {
+            messages: selected.messages,
+            coverage,
+            omitted_items: selected.omitted_items,
+            omitted_item_ids: selected.omitted_item_ids,
+        },
+        summary,
+        superseded: false,
+        delivery: None,
+    };
+    Some(Item {
+        id: item_id_before(user_item),
+        thread_id: thread.id.clone(),
+        turn_id: turn_id.clone(),
+        kind: ItemKind::Handoff {
+            handoff: Box::new(handoff),
+        },
+        created_at: now,
+    })
+}
+
+fn endpoint(
+    provider: ProviderKind,
+    instance: Option<String>,
+    model: Option<String>,
+) -> HandoffEndpoint {
+    HandoffEndpoint {
         provider,
         instance,
         model,
+    }
+}
+
+/// A side chat that could not branch the parent's conversation natively starts a fresh session
+/// handed the parent's history through its source turn (T3's portable fork), then the digest
+/// of what the parent did since. The side chat's own timeline never shows it.
+fn prepare_side_chat(
+    state: &State,
+    thread: &Thread,
+    turn_id: &TurnId,
+    user_item: &ItemId,
+    now: Millis,
+) -> Option<Item> {
+    let side = thread.side_chat.as_ref()?;
+    let through = side.source_turn_id.as_ref()?;
+    let parent = state.threads.get(&side.parent_thread_id)?;
+    let turns: Vec<&Turn> = state.turns_of(&parent.id).collect();
+    let covered: Vec<&Turn> = turns
+        .iter()
+        .copied()
+        .filter(|t| &t.id <= through && in_context(parent, &t.id) && is_source(t, &t.status))
+        .collect();
+    let (first, last) = (covered.first()?, covered.last()?);
+    let ordinal = |id: &TurnId| {
+        turns
+            .iter()
+            .position(|t| &t.id == id)
+            .map_or(0, |p| p as u64 + 1)
     };
-    let from = match last.provider {
-        Some(provider) => endpoint(provider, last.provider_instance.clone(), None),
-        None => endpoint(thread.provider, thread.provider_instance.clone(), None),
-    };
+    let items: Vec<&Item> = state
+        .items_of(&parent.id)
+        .filter(|i| {
+            !matches!(i.kind, ItemKind::Handoff { .. }) && covered.iter().any(|t| t.id == i.turn_id)
+        })
+        .collect();
+    let messages: Vec<HistoricalMessage> = items
+        .iter()
+        .filter_map(|i| {
+            let turn = covered.iter().find(|t| t.id == i.turn_id)?;
+            let mut m = historical_message(i, turn)?;
+            m.run_status = run_status_text(&turn.status);
+            Some(m)
+        })
+        .collect();
+    let (covered_from, covered_to) = (ordinal(&first.id), ordinal(&last.id));
+    let coverage = handoff_coverage(
+        &parent.id,
+        covered_from,
+        covered_to,
+        items.first().map(|i| &i.id),
+        items.last().map(|i| &i.id),
+    );
+    let selected = select_history(&messages, &coverage, 0, &[], handoff_byte_cap(token_cap()));
     let handoff = ContextHandoff {
-        title: if thread.recover_context || !switched {
-            RECOVERED_TITLE
-        } else {
-            PROVIDER_HANDOFF_TITLE
-        }
-        .into(),
-        strategy: if native {
-            HandoffStrategy::DeltaSinceTargetLastSeen
-        } else {
-            HandoffStrategy::FullThreadSummary
-        },
-        from,
+        title: FORK_TITLE.into(),
+        strategy: HandoffStrategy::FullThreadSummary,
+        from: endpoint(
+            parent.provider,
+            parent.provider_instance.clone(),
+            last.selection.as_ref().and_then(|s| s.model.clone()),
+        ),
         to: endpoint(
             thread.provider,
             thread.provider_instance.clone(),
@@ -1040,6 +1176,7 @@ pub fn prepare(
             omitted_items: selected.omitted_items,
             omitted_item_ids: selected.omitted_item_ids,
         },
+        summary: None,
         superseded: false,
         delivery: None,
     };
@@ -1052,6 +1189,71 @@ pub fn prepare(
         },
         created_at: now,
     })
+}
+
+const LEGACY_IMPORT_HEADER: &str = "Imported conversation history from before this thread ran here. Use it as context; do not repeat it unless the user asks.";
+const LEGACY_IMPORT_MAX_CHARS: i64 = 32_000;
+
+/// T3's `makeLegacyImportSummary`: the imported conversation as `User:` / `Assistant:` sections,
+/// newest first up to 32,000 characters (an older one that does not fit is cut at a word with
+/// "... " in front), oldest first in the text.
+pub fn legacy_import_summary<'a>(
+    sections: impl DoubleEndedIterator<Item = (MessageRole, &'a str)>,
+) -> String {
+    let units = |s: &str| s.encode_utf16().count() as i64;
+    let mut selected: Vec<String> = Vec::new();
+    let mut remaining = LEGACY_IMPORT_MAX_CHARS - units(LEGACY_IMPORT_HEADER) - 2;
+    for (role, body) in sections.rev() {
+        if remaining <= 0 {
+            break;
+        }
+        let label = match role {
+            MessageRole::User => "User",
+            MessageRole::Assistant => "Assistant",
+        };
+        let full = format!("{label}:\n{body}");
+        if units(&full) <= remaining {
+            remaining -= units(&full) + 2;
+            selected.push(full);
+            continue;
+        }
+        let prefix = format!("{label}:\n... ");
+        let budget = remaining - units(&prefix);
+        if budget <= 0 {
+            continue;
+        }
+        let body_units: Vec<u16> = body.encode_utf16().collect();
+        let mut start = (body_units.len() as i64 - budget).max(0) as usize;
+        let is_space = |u: u16| char::from_u32(u32::from(u)).is_some_and(char::is_whitespace);
+        // Land on a word boundary: skip to the next whitespace when the cut is mid-word.
+        if start > 0
+            && !is_space(body_units[start - 1])
+            && body_units.get(start).is_some_and(|u| !is_space(*u))
+            && let Some(next) = body_units[start..].iter().position(|u| is_space(*u))
+        {
+            start += next;
+        }
+        // Never start inside a surrogate pair.
+        if start > 0
+            && (0xdc00..=0xdfff).contains(&body_units.get(start).copied().unwrap_or(0))
+            && (0xd800..=0xdbff).contains(&body_units[start - 1])
+        {
+            start += 1;
+        }
+        let suffix = String::from_utf16_lossy(&body_units[start.min(body_units.len())..]);
+        let suffix = suffix.trim_start();
+        if suffix.is_empty() {
+            continue;
+        }
+        let text = format!("{prefix}{suffix}");
+        remaining -= units(&text) + 2;
+        selected.push(text);
+    }
+    selected.reverse();
+    std::iter::once(LEGACY_IMPORT_HEADER.to_owned())
+        .chain(selected)
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The handoff items of `thread` for its active provider that a new handoff or a lost session

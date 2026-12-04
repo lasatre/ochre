@@ -108,6 +108,7 @@ fn import_from(conn: &Connection) -> Result<ImportPlan, ImportError> {
     import.threads()?;
     import.turns()?;
     import.items()?;
+    import.mark_imported_context();
     Ok(import.plan)
 }
 
@@ -127,6 +128,29 @@ struct Import<'a> {
 impl Import<'_> {
     fn stats(&mut self) -> &mut ImportStats {
         &mut self.plan.stats
+    }
+
+    /// A thread with history but no provider session to resume starts its first turn here with
+    /// that history as T3's "Imported context" handoff. One that carries its session resumes the
+    /// provider's own conversation instead (T3's `importedNativeSession`).
+    fn mark_imported_context(&mut self) {
+        let with_history: std::collections::BTreeSet<&ThreadId> = self
+            .plan
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.kind,
+                    ItemKind::UserMessage { .. } | ItemKind::AssistantText { .. }
+                )
+            })
+            .map(|i| &i.thread_id)
+            .collect();
+        for thread in &mut self.plan.threads {
+            if thread.provider_session_id.is_none() && with_history.contains(&thread.id) {
+                thread.pending_context = Some(ochre_core::PendingContext::Imported);
+            }
+        }
     }
 
     fn projects(&mut self) -> Result<(), ImportError> {
@@ -332,6 +356,7 @@ impl Import<'_> {
                 parked_sessions: Vec::new(),
                 context_boundary: None,
                 recover_context: false,
+                pending_context: None,
                 forked_from: None,
                 worktree: None,
                 context: None,
@@ -614,6 +639,84 @@ impl Import<'_> {
     }
 }
 
+/// T3's context handoff row as a "Context handoff" divider: its endpoints and strategy. The
+/// history it carried went to T3's provider session, not to Ochre's, so it is marked delivered
+/// and carries none. A handoff to or from a provider Ochre cannot run is skipped, as are
+/// merge-back and checkpoint summaries.
+fn imported_handoff(payload: &Value) -> Option<ItemKind> {
+    use ochre_core::handoff::{
+        ContextHandoff, HandoffDelivery, HandoffEndpoint, HandoffHistory, HandoffStrategy,
+    };
+    let strategy = match payload.get("strategy")?.as_str()? {
+        "full_thread_summary" => HandoffStrategy::FullThreadSummary,
+        "delta_since_target_last_seen" => HandoffStrategy::DeltaSinceTargetLastSeen,
+        "manual_context" => HandoffStrategy::ManualContext,
+        _ => return None,
+    };
+    let endpoint = |instance: &str, model: Option<&str>| {
+        Some(HandoffEndpoint {
+            provider: map_provider(instance)?,
+            instance: None,
+            model: model.and_then(normalize_model),
+        })
+    };
+    let to = endpoint(
+        payload.get("toProviderInstanceId")?.as_str()?,
+        payload.get("toModel").and_then(Value::as_str),
+    )?;
+    let from = match payload
+        .get("fromModelSelections")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+    {
+        Some(selection) => endpoint(
+            selection.get("instanceId")?.as_str()?,
+            selection.get("model").and_then(Value::as_str),
+        )?,
+        None => match payload
+            .get("fromProviderInstanceIds")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+        {
+            Some(instance) => endpoint(instance, None)?,
+            None => to.clone(),
+        },
+    };
+    let at = payload
+        .get("startedAt")
+        .and_then(Value::as_str)
+        .and_then(parse_millis)
+        .unwrap_or_default();
+    Some(ItemKind::Handoff {
+        handoff: Box::new(ContextHandoff {
+            title: payload
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Provider handoff")
+                .to_owned(),
+            strategy,
+            from,
+            to,
+            covered_from: 0,
+            covered_to: 0,
+            covered_turns: Vec::new(),
+            history: HandoffHistory::default(),
+            summary: payload
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            superseded: false,
+            delivery: Some(HandoffDelivery {
+                native_session: None,
+                item_ids: Vec::new(),
+                omitted_item_ids: Vec::new(),
+                at,
+            }),
+        }),
+    })
+}
+
 /// `claudeAgent` -> `ClaudeCode`, `opencode` -> `OpenCode`, `codex` -> `Codex`; anything else
 /// Ochre cannot run.
 fn map_provider(t3_provider: &str) -> Option<ProviderKind> {
@@ -662,6 +765,8 @@ fn item_kind_name(kind: &ItemKind) -> &'static str {
         ItemKind::ProposedPlan { .. } => "proposed-plan",
         ItemKind::Compaction { .. } => "compaction",
         ItemKind::NewSession => "new-session",
+        ItemKind::Notice { .. } => "notice",
+        ItemKind::Interrupt { .. } => "interrupt",
         ItemKind::Handoff { .. } => "handoff",
         ItemKind::SecretRequest { .. } => "secret-request",
     }
@@ -747,6 +852,7 @@ fn map_item_kind(
             output: None,
             is_error: failed,
         }),
+        "handoff" => imported_handoff(payload),
         "web_search" => Some(ItemKind::ToolCall {
             call_id: call_id(),
             name: "web_search".to_owned(),

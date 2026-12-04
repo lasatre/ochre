@@ -6,6 +6,7 @@
 //! - `ask`: asks an AskUserQuestion with options Red / Blue, then replies with the answer;
 //!   `ask2` adds a second, multi-select question.
 //! - `fail`: ends the turn with an error result.
+//! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
 //! - `hang`: waits until it receives an interrupt.
 //! - `--version` and `auth status --json` answer for provider checks (`OCHRE_FAKE_CLAUDE_AUTH=out`
 //!   reports signed out).
@@ -414,6 +415,14 @@ fn main() {
             "structured_output": structured,
         }));
         return;
+    }
+    // `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: the conversation to branch is gone, as with a real
+    // Claude whose transcript was deleted.
+    if std::env::args().any(|a| a == "--fork-session")
+        && std::env::var_os("OCHRE_FAKE_CLAUDE_FAIL_FORK").is_some()
+    {
+        eprintln!("No conversation found with session ID");
+        std::process::exit(1);
     }
     let session = if std::env::args().any(|a| a == "--fork-session") {
         uuid()

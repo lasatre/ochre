@@ -4425,7 +4425,7 @@ impl AppState {
     pub(crate) fn fork_point(&self, thread_id: &ThreadId) -> Option<ochre_core::TurnId> {
         self.ochre.read(|s| {
             s.turns_of(thread_id)
-                .filter(|t| !t.status.is_open() && t.provider_cursor.is_some())
+                .filter(|t| !t.status.is_open())
                 .last()
                 .map(|t| t.id.clone())
         })

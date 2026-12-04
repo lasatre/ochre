@@ -855,6 +855,7 @@ fn history_of(
         parked_sessions: Vec::new(),
         context_boundary: None,
         recover_context: false,
+        pending_context: None,
         forked_from: None,
         worktree,
         context: None,

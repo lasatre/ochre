@@ -681,7 +681,7 @@ impl TimelineRow {
             Self::PendingHandoff { from, to } => crate::provider_switch::handoff_row(
                 state,
                 "pending-handoff".into(),
-                from,
+                Some(from),
                 to,
                 true,
                 false,
@@ -845,7 +845,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
     let handed_off: std::collections::HashSet<TurnId> = thread
         .items
         .iter()
-        .filter(|i| matches!(i.kind, ItemKind::Handoff { .. }))
+        .filter(|i| matches!(i.kind, ItemKind::Handoff { .. }) && side_chat.is_none())
         .map(|i| i.turn_id.clone())
         .collect();
     let switches = crate::provider_switch::model_switches(&thread.turns, &handed_off, &|s| {
@@ -868,10 +868,12 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
         let compacted = items
             .iter()
             .any(|i| matches!(i.kind, ItemKind::Compaction { .. }));
-        for item in items
-            .iter()
-            .filter(|i| matches!(i.kind, ItemKind::NewSession | ItemKind::Handoff { .. }))
-        {
+        for item in items.iter().filter(|i| match i.kind {
+            ItemKind::NewSession | ItemKind::Notice { .. } => true,
+            // A side chat's "Context from" divider already marks the context it was handed.
+            ItemKind::Handoff { .. } => side_chat.is_none(),
+            _ => false,
+        }) {
             rows.push(TimelineRow::Item(item.clone()));
         }
         if let Some(label) = switches.get(&turn.id) {
@@ -918,6 +920,8 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                             | ItemKind::Compaction { .. }
                             | ItemKind::NewSession
                             | ItemKind::Handoff { .. }
+                            | ItemKind::Notice { .. }
+                            | ItemKind::Interrupt { .. }
                             | ItemKind::SecretRequest { .. }
                     ) || is_subagent(&item)
                         || position == answer
@@ -1243,13 +1247,38 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             crate::provider_switch::handoff_row(
                 state,
                 item.id.to_string(),
-                &handoff.from,
+                (handoff.strategy != ochre_core::handoff::HandoffStrategy::ManualContext)
+                    .then_some(&handoff.from),
                 &handoff.to,
                 false,
                 failed,
                 kit,
             )
         }
+        ItemKind::Notice { title, message } => col()
+            .key(item.id.to_string())
+            .w_full()
+            .gap(4.0)
+            .py(4.0)
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(glyph(&icons::ALERT, 12.0, kit.c.text_muted))
+                    .child(
+                        text(title)
+                            .font(kit.ty.small_medium)
+                            .color(kit.c.text_muted),
+                    ),
+            )
+            .child(
+                text(message)
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .wrap(),
+            ),
+        // Ochre shows how a turn ended by its own row; the record is for handoffs.
+        ItemKind::Interrupt { .. } => el().key(item.id.to_string()).h(0.0),
         ItemKind::ProposedPlan { markdown } => crate::plan_card::card(
             state,
             item.id.to_string(),
@@ -3181,8 +3210,7 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         };
         menu = menu.separator();
     }
-    let can_fork = ochre_engine::provider::capabilities(summary.thread.provider).rollback
-        && state.fork_point(id).is_some();
+    let can_fork = state.fork_point(id).is_some();
     menu = menu
         .item(PopupItem::new("rename", "Rename thread"))
         .item(PopupItem::new("retitle", "Regenerate title"))

@@ -455,6 +455,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             parked_sessions: Vec::new(),
             context_boundary: None,
             recover_context: false,
+            pending_context: None,
             forked_from: None,
             worktree: None,
             context: None,
@@ -1205,7 +1206,8 @@ fn a_side_chat_branches_the_conversation_natively_when_it_can_else_leans_on_the_
     );
     assert!(!c.is_listed() && s.threads[&t].is_listed());
 
-    // The provider cannot rewind: no session shared, the digest covers the whole parent.
+    // The provider cannot rewind: no session shared. A fresh session is handed the parent's
+    // history through its latest stable turn (a portable fork), then the digest after it.
     let portable = side_chat_of(&mut s, &t, false);
     let c = &s.threads[&portable];
     assert_eq!(
@@ -1216,7 +1218,8 @@ fn a_side_chat_branches_the_conversation_natively_when_it_can_else_leans_on_the_
         ),
         (None, None, false)
     );
-    assert_eq!(c.side_chat.as_ref().unwrap().source_turn_id, None);
+    assert_eq!(c.pending_context, Some(PendingContext::Fork));
+    assert!(c.side_chat.as_ref().unwrap().source_turn_id.is_some());
 
     // A parent without a stable turn (still on its first) has only the digest.
     let (mut fresh, p) = setup();
@@ -1302,7 +1305,7 @@ fn the_digest_is_the_parents_activity_since_the_branch_point_and_goes_out_once()
              - Command: cargo test\n\
              - File change: src/lib.rs\n\n\
              Use thread_read on thread {t} to see the main thread's live state.\n\n\
-             what is it doing?"
+             User message:\nwhat is it doing?"
         )
     );
 
@@ -1338,13 +1341,14 @@ fn an_empty_parent_still_gets_the_framing_note_and_a_reset_retires_the_context()
     assert!(!text.contains("Main thread activity"));
     assert!(text.starts_with("You are in a side chat beside the main thread."));
     assert!(text.ends_with(&format!(
-        "Use thread_read on thread {t} to see the main thread's live state.\n\nq"
+        "Use thread_read on thread {t} to see the main thread's live state.\n\nUser message:\nq"
     )));
     run(
         &mut s,
         Command::ResetProviderSession {
             thread_id: side.clone(),
             clear: true,
+            scheduled: false,
         },
     );
     assert_eq!(

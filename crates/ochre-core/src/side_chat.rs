@@ -126,15 +126,23 @@ pub fn delivers_context(message: &str) -> bool {
     !message.trim_start().starts_with('/')
 }
 
-/// What the agent is sent for `message` on a side chat that has not had its context yet: the
-/// context block, a blank line, then the message.
-pub fn prompt_with_context(state: &State, thread: &Thread, message: &str) -> Option<String> {
+/// The context block a side chat that has not had it yet puts ahead of `message`.
+pub fn prompt_context(state: &State, thread: &Thread, message: &str) -> Option<String> {
     let side = thread.side_chat.as_ref()?;
     if !side.context_pending || !delivers_context(message) {
         return None;
     }
-    let context = context_text(&side.parent_thread_id, &digest_lines(state, side));
-    Some(format!("{context}\n\n{message}"))
+    Some(context_text(
+        &side.parent_thread_id,
+        &digest_lines(state, side),
+    ))
+}
+
+/// What the agent is sent for `message` when no history handoff leads: the context block, then
+/// the message as T3's inline context frames it.
+pub fn prompt_with_context(state: &State, thread: &Thread, message: &str) -> Option<String> {
+    let context = prompt_context(state, thread, message)?;
+    Some(crate::handoff::with_inline_context(&context, message))
 }
 
 /// The side chats of `parent`, then their nested subagents and the parent's own, parents

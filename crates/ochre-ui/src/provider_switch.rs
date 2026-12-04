@@ -36,17 +36,17 @@ pub(crate) fn model_reason() -> String {
 
 /// What decides whether a started thread can change provider (T3's
 /// `threadSupportsProviderHandoff`): every Ochre provider takes a handoff, but the engine refuses
-/// while a turn runs, and a side chat or a provider's subagent keeps the provider it started with.
+/// while a turn runs, and a provider's subagent keeps the provider it started with. A side chat
+/// switches like any thread.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Facts {
-    pub(crate) side_chat: bool,
     pub(crate) subagent: bool,
     pub(crate) running: bool,
 }
 
 impl Facts {
     pub(crate) fn supports_handoff(self) -> bool {
-        !(self.side_chat || self.subagent || self.running)
+        !(self.subagent || self.running)
     }
 }
 
@@ -203,7 +203,6 @@ impl AppState {
     fn switch_facts(&self) -> Option<Facts> {
         let t = &self.view()?.summary.thread;
         Some(Facts {
-            side_chat: t.side_chat.is_some(),
             subagent: t.provider_subagent.is_some(),
             running: self.is_running(),
         })
@@ -364,7 +363,7 @@ fn endpoint(state: &AppState, endpoint: &HandoffEndpoint, kit: &Kit) -> El {
 pub(crate) fn handoff_row(
     state: &AppState,
     key: String,
-    from: &HandoffEndpoint,
+    from: Option<&HandoffEndpoint>,
     to: &HandoffEndpoint,
     pending: bool,
     failed: bool,
@@ -409,17 +408,19 @@ pub(crate) fn handoff_row(
                             .color(tone),
                         ),
                 )
-                .child(
-                    row()
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(6.0)
-                        .center_y()
-                        .opacity(0.8)
-                        .child(endpoint(state, from, kit))
-                        .child(glyph(&icons::ARROW_RIGHT, 12.0, tone))
-                        .child(endpoint(state, to, kit)),
-                ),
+                .child({
+                    let ends = row().shrink().min_w(0.0).gap(6.0).center_y().opacity(0.8);
+                    // History carried in from outside the thread has no side it left.
+                    let ends = match from {
+                        Some(from) => ends.child(endpoint(state, from, kit)).child(glyph(
+                            &icons::ARROW_RIGHT,
+                            12.0,
+                            tone,
+                        )),
+                        None => ends,
+                    };
+                    ends.child(endpoint(state, to, kit))
+                }),
         )
         .child(rule())
 }
@@ -508,19 +509,13 @@ mod tests {
             claude,
             claude
         ));
-        for facts in [
-            Facts {
-                side_chat: true,
-                ..Facts::default()
-            },
-            Facts {
-                subagent: true,
-                ..Facts::default()
-            },
-        ] {
-            assert!(!facts.supports_handoff());
-            assert!(!may_switch(facts, claude, opencode));
-        }
+        let facts = Facts {
+            subagent: true,
+            ..Facts::default()
+        };
+        assert!(!facts.supports_handoff());
+        assert!(!may_switch(facts, claude, opencode));
+        assert!(Facts::default().supports_handoff(), "a side chat switches");
     }
 
     #[test]

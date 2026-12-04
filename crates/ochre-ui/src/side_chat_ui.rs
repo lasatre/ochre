@@ -1013,6 +1013,7 @@ pub(crate) mod tests {
             parked_sessions: Vec::new(),
             context_boundary: None,
             recover_context: false,
+            pending_context: None,
             forked_from: None,
             worktree: None,
             context: None,

@@ -641,6 +641,7 @@ fn clear_keeps_earlier_turns_out_of_every_handoff() {
         Command::ResetProviderSession {
             thread_id: thread_id(),
             clear: true,
+            scheduled: false,
         },
     );
     let t = thread(&s);
@@ -668,6 +669,7 @@ fn a_lost_session_without_clear_recovers_the_thread() {
         Command::ResetProviderSession {
             thread_id: thread_id(),
             clear: false,
+            scheduled: false,
         },
     );
     assert_eq!(thread(&s).context_boundary, None);
@@ -715,7 +717,7 @@ fn rolling_back_across_a_switch_drops_the_session_that_never_saw_the_kept_turns(
 }
 
 #[test]
-fn an_ignored_message_in_a_side_chat_gets_no_handoff() {
+fn a_side_chat_switches_provider_like_any_thread_but_a_subagent_keeps_its_own() {
     let mut s = setup();
     exchange(&mut s, 1, "Fix the parser", "Fixed it.", "claude-1");
     let side = ThreadId::new();
@@ -733,11 +735,23 @@ fn an_ignored_message_in_a_side_chat_gets_no_handoff() {
         s.threads[&side].provider_session_id.is_none(),
         "no native session to resume"
     );
-    let e = refused(
-        &s,
+    run(
+        &mut s,
         Command::SwitchProvider {
             thread_id: side.clone(),
             selection: opencode(),
+        },
+    );
+    assert_eq!(s.threads[&side].provider, ProviderKind::OpenCode);
+    s.threads.get_mut(&side).unwrap().provider_subagent = Some(ProviderSubagent {
+        parent_thread_id: thread_id(),
+        tool_use_id: "tu".into(),
+    });
+    let e = refused(
+        &s,
+        Command::SwitchProvider {
+            thread_id: side,
+            selection: claude(),
         },
     );
     assert!(e.to_string().contains("keeps the provider it started with"));
@@ -799,4 +813,358 @@ fn the_token_cap_is_clamped_to_t3s_range() {
     assert_eq!(handoff::DEFAULT_TOKEN_CAP, 16_000);
     assert_eq!(handoff::handoff_byte_cap(64_000), 64_000);
     assert_eq!(handoff::handoff_byte_cap(10), 40);
+}
+
+fn fork(s: &mut State, up_to: u128) -> ThreadId {
+    let fork = ThreadId::new();
+    run(
+        s,
+        Command::ForkThread {
+            source: thread_id(),
+            up_to: tid(up_to),
+            new_thread_id: fork.clone(),
+            title: "fork".into(),
+        },
+    );
+    fork
+}
+
+fn cursor(s: &mut State, n: u128, cursor: &str) {
+    run(
+        s,
+        Command::RecordTurnCursor {
+            turn_id: tid(n),
+            cursor: cursor.into(),
+        },
+    );
+}
+
+#[test]
+fn a_fork_branches_natively_only_where_t3_would() {
+    // Claude, a completed turn with a cursor, a session: native.
+    let mut s = setup();
+    exchange(&mut s, 1, "Fix the parser", "Fixed it.", "claude-1");
+    cursor(&mut s, 1, "c1");
+    let native = fork(&mut s, 1);
+    let f = &s.threads[&native];
+    assert!(f.provider_fork && f.pending_context.is_none());
+    assert_eq!(f.provider_session_id.as_deref(), Some("claude-1"));
+
+    // A cut that failed has no conversation to branch: portable.
+    send_to(&mut s, 2, "again", None);
+    start(&mut s, 2);
+    run(
+        &mut s,
+        Command::FinishTurn {
+            turn_id: tid(2),
+            status: TurnStatus::Failed {
+                message: "boom".into(),
+            },
+        },
+    );
+    cursor(&mut s, 2, "c2");
+    let portable = fork(&mut s, 2);
+    let f = &s.threads[&portable];
+    assert!(!f.provider_fork && f.provider_session_id.is_none());
+    assert_eq!(f.pending_context, Some(PendingContext::Fork));
+
+    // A provider that cannot rewind: portable, though it has a session and a cursor.
+    let mut s = setup();
+    send_to(&mut s, 1, "Fix the parser", Some(opencode()));
+    start(&mut s, 1);
+    session(&mut s, "oc-1");
+    reply(&mut s, 1, "Fixed it.");
+    finish(&mut s, 1);
+    cursor(&mut s, 1, "c1");
+    let acp = fork(&mut s, 1);
+    let f = &s.threads[&acp];
+    assert_eq!(f.provider, ProviderKind::OpenCode);
+    assert_eq!(f.pending_context, Some(PendingContext::Fork));
+    assert!(f.provider_session_id.is_none() && f.provider_resume_at.is_none());
+}
+
+fn send_in(s: &mut State, thread: &ThreadId, text: &str) -> TurnId {
+    let turn = TurnId::new();
+    run(
+        s,
+        Command::SendMessage {
+            thread_id: thread.clone(),
+            turn_id: turn.clone(),
+            item_id: ItemId::new(),
+            text: text.into(),
+            scheduled_task_id: None,
+            notification: None,
+            selection: None,
+        },
+    );
+    turn
+}
+
+fn handoff_in(s: &State, thread: &ThreadId, turn: &TurnId) -> Option<handoff::ContextHandoff> {
+    s.items_of(thread).find_map(|i| match &i.kind {
+        ItemKind::Handoff { handoff } if i.turn_id == *turn => Some((**handoff).clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_portable_fork_hands_over_its_copied_history_as_fork_context_once() {
+    let mut s = setup();
+    send_to(&mut s, 1, "Fix the parser", Some(opencode()));
+    start(&mut s, 1);
+    session(&mut s, "oc-1");
+    reply(&mut s, 1, "Fixed it.");
+    finish(&mut s, 1);
+    let f = fork(&mut s, 1);
+    let turn = send_in(&mut s, &f, "Now add tests");
+    let handoff = handoff_in(&s, &f, &turn).expect("a handoff feeds the first message");
+    assert_eq!(handoff.title, "Fork context");
+    assert_eq!(handoff.strategy, HandoffStrategy::FullThreadSummary);
+    assert_eq!(
+        (handoff.from.provider, handoff.to.provider),
+        (ProviderKind::OpenCode, ProviderKind::OpenCode)
+    );
+    assert_eq!(handoff.history.messages.len(), 2);
+    assert_eq!(s.threads[&f].pending_context, None);
+}
+
+#[test]
+fn a_fresh_session_cannot_start_while_a_fork_waits_to_branch() {
+    let mut s = setup();
+    exchange(&mut s, 1, "Fix the parser", "Fixed it.", "claude-1");
+    cursor(&mut s, 1, "c1");
+    let f = fork(&mut s, 1);
+    let e = refused(
+        &s,
+        Command::ResetProviderSession {
+            thread_id: f.clone(),
+            clear: true,
+            scheduled: false,
+        },
+    );
+    assert_eq!(
+        e.to_string(),
+        "conflict: A fresh session can't start while a fork or merge is still being applied."
+    );
+}
+
+#[test]
+fn a_scheduled_fresh_session_keeps_a_side_chats_context_and_a_clear_retires_it() {
+    let mut s = setup();
+    exchange(&mut s, 1, "Fix the parser", "Fixed it.", "claude-1");
+    let side = ThreadId::new();
+    run(
+        &mut s,
+        Command::StartSideChat {
+            source: thread_id(),
+            new_thread_id: side.clone(),
+            title: "Side chat".into(),
+            model: None,
+            can_fork: false,
+        },
+    );
+    // Nothing waits to branch, so it may start fresh.
+    s.threads.get_mut(&side).unwrap().pending_context = None;
+    run(
+        &mut s,
+        Command::ResetProviderSession {
+            thread_id: side.clone(),
+            clear: true,
+            scheduled: true,
+        },
+    );
+    assert!(s.threads[&side].side_chat.as_ref().unwrap().context_pending);
+    run(
+        &mut s,
+        Command::ResetProviderSession {
+            thread_id: side.clone(),
+            clear: true,
+            scheduled: false,
+        },
+    );
+    assert!(!s.threads[&side].side_chat.as_ref().unwrap().context_pending);
+}
+
+#[test]
+fn a_side_chat_that_cannot_branch_is_handed_the_parents_history() {
+    let mut s = setup();
+    send_to(&mut s, 1, "Fix the parser", Some(opencode()));
+    start(&mut s, 1);
+    session(&mut s, "oc-1");
+    reply(&mut s, 1, "Fixed it.");
+    finish(&mut s, 1);
+    cursor(&mut s, 1, "c1");
+    let side = ThreadId::new();
+    run(
+        &mut s,
+        Command::StartSideChat {
+            source: thread_id(),
+            new_thread_id: side.clone(),
+            title: "Side chat".into(),
+            model: None,
+            can_fork: ProviderKind::OpenCode.can_rewind(),
+        },
+    );
+    let t = &s.threads[&side];
+    assert_eq!(t.pending_context, Some(PendingContext::Fork));
+    assert_eq!(t.side_chat.as_ref().unwrap().source_turn_id, Some(tid(1)));
+    let turn = send_in(&mut s, &side, "what happened?");
+    let handoff = handoff_in(&s, &side, &turn).expect("the parent's history leads");
+    assert_eq!(handoff.title, "Fork context");
+    assert_eq!(handoff.history.messages.len(), 2);
+    assert!(
+        handoff
+            .history
+            .messages
+            .iter()
+            .all(|m| m.thread_id == thread_id()),
+        "the history is the parent's"
+    );
+    // The digest is still pending for the same prompt; it goes out with it.
+    assert!(s.threads[&side].side_chat.as_ref().unwrap().context_pending);
+}
+
+#[test]
+fn rolling_back_a_provider_that_cannot_rewind_replays_the_kept_turns() {
+    let mut s = setup();
+    send_to(&mut s, 1, "Fix the parser", Some(opencode()));
+    start(&mut s, 1);
+    session(&mut s, "oc-1");
+    reply(&mut s, 1, "Fixed it.");
+    finish(&mut s, 1);
+    exchange(&mut s, 2, "Now add tests", "Added.", "oc-1");
+    run(
+        &mut s,
+        Command::RollbackThread {
+            thread_id: thread_id(),
+            turn_id: tid(2),
+        },
+    );
+    let t = thread(&s);
+    assert_eq!(t.provider_session_id, None);
+    assert!(t.recover_context);
+    send_to(&mut s, 3, "Add docs", None);
+    let (_, h) = handoff_of(&s, 3).expect("the kept turn is replayed");
+    assert_eq!(h.title, "Recovered context");
+    assert_eq!(h.history.messages.len(), 2);
+    assert!(!thread(&s).recover_context);
+}
+
+#[test]
+fn the_imported_summary_is_t3s_newest_first_and_cut_at_a_word() {
+    let header = "Imported conversation history from before this thread ran here. Use it as context; do not repeat it unless the user asks.";
+    let all = [
+        (MessageRole::User, "Fix the parser"),
+        (MessageRole::Assistant, "Fixed it."),
+    ];
+    assert_eq!(
+        handoff::legacy_import_summary(all.into_iter()),
+        format!("{header}\n\nUser:\nFix the parser\n\nAssistant:\nFixed it.")
+    );
+    // The newest sections are kept whole; the oldest that does not fit is cut at a word.
+    let long = "word ".repeat(7_000);
+    let text = handoff::legacy_import_summary(
+        [
+            (MessageRole::User, long.as_str()),
+            (MessageRole::Assistant, "the answer"),
+        ]
+        .into_iter(),
+    );
+    assert!(text.starts_with(header));
+    assert!(text.ends_with("Assistant:\nthe answer"));
+    let cut = text.split("\n\n").nth(1).unwrap();
+    assert!(cut.starts_with("User:\n... word"), "{}", &cut[..30]);
+    assert!(text.encode_utf16().count() <= 32_000);
+}
+
+#[test]
+fn a_native_fork_that_could_not_start_becomes_a_portable_one_with_a_notice() {
+    let mut s = setup();
+    exchange(&mut s, 1, "Fix the parser", "Fixed it.", "claude-1");
+    cursor(&mut s, 1, "c1");
+    let f = fork(&mut s, 1);
+    let turn = send_in(&mut s, &f, "go on");
+    assert!(handoff_in(&s, &f, &turn).is_none(), "the branch has it all");
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: turn.clone(),
+        },
+    );
+    let d = run(
+        &mut s,
+        Command::NativeForkFailed {
+            thread_id: f.clone(),
+            turn_id: turn.clone(),
+            failure: "No conversation found".into(),
+        },
+    );
+    assert!(
+        d.effects
+            .iter()
+            .any(|e| matches!(e, Effect::StopSession { .. }))
+    );
+    let t = &s.threads[&f];
+    assert!(!t.provider_fork && t.provider_session_id.is_none());
+    assert_eq!(t.pending_context, None);
+    let handoff = handoff_in(&s, &f, &turn).expect("a fresh session is handed the history");
+    assert_eq!(handoff.title, "Fork context");
+    let notice = s.items_of(&f).find_map(|i| match &i.kind {
+        ItemKind::Notice { title, message } => Some((title.clone(), message.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        notice,
+        Some((
+            "Native fork failed".into(),
+            "Could not fork the source conversation natively (No conversation found). Started a fresh session with its history.".into()
+        ))
+    );
+}
+
+#[test]
+fn an_interrupt_is_recorded_for_the_handoff_with_t3s_reasons() {
+    let mut s = setup();
+    send_to(&mut s, 1, "Fix the parser", None);
+    start(&mut s, 1);
+    run(
+        &mut s,
+        Command::Interrupt {
+            thread_id: thread_id(),
+        },
+    );
+    send_to(&mut s, 2, "again", None);
+    run(
+        &mut s,
+        Command::Interrupt {
+            thread_id: thread_id(),
+        },
+    );
+    let stopped: Vec<(TurnId, String)> = s
+        .items
+        .values()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Interrupt { message } => Some((i.turn_id.clone(), message.clone())),
+            _ => None,
+        })
+        .collect();
+    let of = |n| {
+        stopped
+            .iter()
+            .find(|(t, _)| *t == tid(n))
+            .map(|(_, m)| m.as_str())
+    };
+    assert_eq!(of(1), Some("Stopped by user"));
+    assert_eq!(of(2), Some("Run interrupted before provider start"));
+    let item = s
+        .items
+        .values()
+        .find(|i| matches!(i.kind, ItemKind::Interrupt { .. }) && i.turn_id == tid(1))
+        .unwrap();
+    let m = handoff::historical_message(item, &s.turns[&tid(1)]).unwrap();
+    assert_eq!(
+        (m.kind.as_str(), m.status.as_str()),
+        ("run_interrupt_result", "interrupted")
+    );
+    assert_eq!(m.text, "Stopped by user");
 }

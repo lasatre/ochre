@@ -545,3 +545,26 @@ mod checkpoint_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod rewind_tests {
+    use super::capabilities;
+    use ochre_core::ProviderKind;
+
+    /// The core decides forks and rollbacks from `can_rewind`; it must say what the adapters do.
+    #[test]
+    fn the_core_knows_which_providers_can_rewind() {
+        for kind in [
+            ProviderKind::ClaudeCode,
+            ProviderKind::Codex,
+            ProviderKind::OpenCode,
+            ProviderKind::Kiro,
+            ProviderKind::Grok,
+            ProviderKind::Fx,
+            ProviderKind::Antigravity,
+            ProviderKind::Acp,
+        ] {
+            assert_eq!(capabilities(kind).rollback, kind.can_rewind(), "{kind:?}");
+        }
+    }
+}

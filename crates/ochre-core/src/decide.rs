@@ -218,6 +218,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     parked_sessions: Vec::new(),
                     context_boundary: None,
                     recover_context: false,
+                    pending_context: None,
                     forked_from: None,
                     worktree: worktree.clone(),
                     context: None,
@@ -675,6 +676,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             let user_item = user_item.id;
             drop_native_session(state, &mut t, &mut d);
             t.recover_context = true;
+            t.pending_context = None;
             d.effects.push(Effect::StopSession {
                 thread_id: thread_id.clone(),
             });
@@ -685,6 +687,41 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             d.events.push(Event::ThreadUpserted { thread: t });
             d.events
                 .extend(handoff.map(|item| Event::ItemUpserted { item }));
+        }
+        Command::NativeForkFailed {
+            thread_id,
+            turn_id,
+            failure,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let turn = turn(state, turn_id)?;
+            let (user_item, _) = turn_message(state, turn_id)?;
+            drop_native_session(state, &mut t, &mut d);
+            t.pending_context = Some(PendingContext::Fork);
+            // The digest went out with the prompt that failed.
+            if let Some(side) = t.side_chat.as_mut() {
+                side.context_pending = true;
+            }
+            d.effects.push(Effect::StopSession {
+                thread_id: thread_id.clone(),
+            });
+            let handoff = handoff::prepare(state, &t, &turn.id, &user_item.id, now, None);
+            t.pending_context = None;
+            d.events.push(Event::ThreadUpserted { thread: t });
+            d.events
+                .extend(handoff.map(|item| Event::ItemUpserted { item }));
+            d.events.push(Event::ItemUpserted {
+                item: Item {
+                    id: ItemId::new(),
+                    thread_id: thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                    kind: ItemKind::Notice {
+                        title: handoff::NATIVE_FORK_FAILED_TITLE.into(),
+                        message: handoff::native_fork_failed_message(failure),
+                    },
+                    created_at: now,
+                },
+            });
         }
         Command::RecordHandoffDelivery { turn_id, delivered } => {
             let turn = turn(state, turn_id)?;
@@ -714,11 +751,21 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ItemUpserted { item });
             }
         }
-        Command::ResetProviderSession { thread_id, clear } => {
+        Command::ResetProviderSession {
+            thread_id,
+            clear,
+            scheduled,
+        } => {
             let mut t = thread(state, thread_id)?.clone();
             if state.open_turn(thread_id).is_some() {
                 return Err(CommandError::Conflict(
                     "stop the running turn before starting a fresh session".into(),
+                ));
+            }
+            if *clear && (t.provider_fork || t.pending_context == Some(PendingContext::Fork)) {
+                return Err(CommandError::Conflict(
+                    "A fresh session can't start while a fork or merge is still being applied."
+                        .into(),
                 ));
             }
             drop_native_session(state, &mut t, &mut d);
@@ -732,11 +779,12 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     .map(|x| x.id.clone());
                 t.parked_sessions.clear();
                 t.recover_context = false;
+                t.pending_context = None;
             } else {
                 t.recover_context = state.turns_of(thread_id).any(|x| !x.status.is_open());
             }
-            // A fresh session starts without the parent's context.
-            if let Some(side) = t.side_chat.as_mut() {
+            // A fresh session starts without the parent's context, unless a schedule made it.
+            if !scheduled && let Some(side) = t.side_chat.as_mut() {
                 side.context_pending = false;
             }
             d.events.push(Event::ThreadUpserted { thread: t });
@@ -960,6 +1008,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         turn_id: turn.id.clone(),
                     });
                     finish(state, turn, TurnStatus::Interrupted, now, &mut d);
+                    interrupt_result(turn, "Stopped by user", now, &mut d);
                     continue;
                 }
                 let mut turn = turn.clone();
@@ -1090,6 +1139,9 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             }
             if turn.status.is_open() {
                 finish(state, turn, status.clone(), now, &mut d);
+                if *status == TurnStatus::Interrupted {
+                    interrupt_result(turn, "Stopped by the provider", now, &mut d);
+                }
                 if !busy(state, &turn.thread_id, Some(turn_id)) {
                     if matches!(status, TurnStatus::Failed { .. }) {
                         // T3 holds the queue when the run before it failed.
@@ -1192,18 +1244,16 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     "thread {new_thread_id} exists"
                 )));
             }
-            // The fork resumes the source's conversation when the provider that runs it now ran
-            // that turn; otherwise it starts over and is handed the copied history.
-            let native = ran_on_active(cut, src);
-            let cursor = if native {
-                Some(cut.provider_cursor.clone().ok_or_else(|| {
-                    CommandError::Invalid(
-                        "the provider conversation cannot be forked from that point".into(),
-                    )
-                })?)
-            } else {
-                None
-            };
+            // T3's `decideForkExecution`: the fork resumes the source's conversation only when the
+            // provider that runs it now ran a completed turn, the provider can branch there and
+            // the conversation has a session and a cursor for it; otherwise it starts a fresh
+            // session handed the copied history ("Fork context").
+            let native = src.provider.can_rewind()
+                && ran_on_active(cut, src)
+                && cut.status == TurnStatus::Completed
+                && src.provider_session_id.is_some()
+                && cut.provider_cursor.is_some();
+            let cursor = cut.provider_cursor.clone().filter(|_| native);
             let copies: Vec<(&Turn, TurnId)> = state
                 .turns_of(source)
                 .filter(|t| t.id <= *up_to)
@@ -1234,6 +1284,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     parked_sessions: Vec::new(),
                     context_boundary: boundary,
                     recover_context: false,
+                    pending_context: (!native).then_some(PendingContext::Fork),
                     forked_from: Some(source.clone()),
                     worktree: src.worktree.clone(),
                     context: None,
@@ -1303,13 +1354,17 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 )));
             }
             // The conversation branches at the parent's latest stable turn when the provider
-            // can; otherwise the digest of the parent's activity is the whole context.
+            // can; otherwise a fresh session is handed the parent's history through that turn
+            // (T3's portable fork). Without a stable turn the digest is the whole context.
             let stable = state
                 .turns_of(source)
                 .filter(|t| t.status == TurnStatus::Completed)
                 .last();
             let cursor = stable.and_then(|t| t.provider_cursor.clone());
-            let native = *can_fork && src.provider_session_id.is_some() && cursor.is_some();
+            let native = *can_fork
+                && src.provider_session_id.is_some()
+                && cursor.is_some()
+                && stable.is_some_and(|t| ran_on_active(t, src));
             let title = match title.trim() {
                 "" => side_chat::SIDE_CHAT_TITLE,
                 t => t,
@@ -1337,6 +1392,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     parked_sessions: Vec::new(),
                     context_boundary: None,
                     recover_context: false,
+                    pending_context: (!native && stable.is_some()).then_some(PendingContext::Fork),
                     forked_from: None,
                     worktree: src.worktree.clone(),
                     context: None,
@@ -1348,11 +1404,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     side_chat: Some(SideChat {
                         parent_thread_id: source.clone(),
                         root_thread_id: side_chat::root_of(state, source),
-                        source_turn_id: if native {
-                            stable.map(|t| t.id.clone())
-                        } else {
-                            None
-                        },
+                        source_turn_id: stable.map(|t| t.id.clone()),
                         context_pending: true,
                         title_from_first_message: true,
                         archived_with_parent: false,
@@ -1393,6 +1445,12 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 // The running provider never got that far: it starts over and is handed the
                 // thread, as after a switch.
                 Some(p) if !ran_on_active(p, &t) => drop_native_session(state, &mut t, &mut d),
+                // A provider that cannot truncate its conversation starts over, and the next
+                // prompt replays the kept turns as a handoff (T3's `ensureRollback`).
+                Some(_) if !t.provider.can_rewind() => {
+                    drop_native_session(state, &mut t, &mut d);
+                    t.recover_context = t.pending_context.is_none();
+                }
                 Some(p) => match &p.provider_cursor {
                     Some(c) => t.provider_resume_at = Some(c.clone()),
                     None => {
@@ -1615,8 +1673,11 @@ fn handoff_item(
     ended: Option<(&TurnId, &TurnStatus)>,
     d: &mut Decision,
 ) -> Option<Item> {
-    let item = handoff::prepare(state, t, turn_id, user_item, now, ended)?;
+    let item = handoff::prepare(state, t, turn_id, user_item, now, ended);
+    // Whatever the thread was waiting to hand over goes with this turn's prompt.
     t.recover_context = false;
+    t.pending_context = None;
+    let item = item?;
     if matches!(&item.kind, ItemKind::Handoff { handoff: h } if h.strategy == handoff::HandoffStrategy::FullThreadSummary)
     {
         // A summary of everything stands in for the ones not delivered yet.
@@ -1646,9 +1707,9 @@ fn switch_provider(
     if state.open_turn(&t.id).is_some() {
         return Err(CommandError::Conflict(handoff::busy_error(&t.id)));
     }
-    if t.side_chat.is_some() || t.provider_subagent.is_some() {
+    if t.provider_subagent.is_some() {
         return Err(CommandError::Invalid(
-            "A side chat or a provider's subagent keeps the provider it started with.".into(),
+            "A provider's subagent keeps the provider it started with.".into(),
         ));
     }
     let available = !matches!(to.provider, ProviderKind::Codex)
@@ -1673,6 +1734,11 @@ fn switch_provider(
         d.events.push(Event::TurnUpserted { turn: old });
     }
     let leaving = (t.provider, t.provider_instance.clone());
+    // A conversation still waiting to branch from its source is not the new provider's: it
+    // starts from the source's history instead ("Fork context").
+    if t.provider_fork {
+        t.pending_context = Some(PendingContext::Fork);
+    }
     if t.provider_session_id.is_some() || t.provider_resume_at.is_some() {
         t.parked_sessions
             .retain(|s| (s.provider, s.instance.clone()) != leaving);
@@ -1699,6 +1765,9 @@ fn switch_provider(
         t.provider_resume_at = back.resume_at;
         t.provider_fork = back.fork;
         t.context = back.context;
+        if back.fork && t.pending_context == Some(PendingContext::Fork) {
+            t.pending_context = None;
+        }
     }
     t.provider = to.provider;
     t.provider_instance = to.instance.clone();
@@ -1770,15 +1839,13 @@ fn dispatch(
             .any(|i| i.turn_id == turn.id && matches!(i.kind, ItemKind::Handoff { .. }));
         if !planned {
             let mut thread = thread.clone();
-            let recovering = thread.recover_context;
+            let waiting = (thread.recover_context, thread.pending_context);
             let item = handoff_item(state, &mut thread, &turn.id, &user_item.id, now, ended, d);
-            if item.is_some() {
-                if thread.recover_context != recovering {
-                    d.events.push(Event::ThreadUpserted { thread });
-                }
-                d.events
-                    .extend(item.map(|item| Event::ItemUpserted { item }));
+            if (thread.recover_context, thread.pending_context) != waiting {
+                d.events.push(Event::ThreadUpserted { thread });
             }
+            d.events
+                .extend(item.map(|item| Event::ItemUpserted { item }));
         }
     }
     d.events.push(Event::TurnUpserted { turn: t });
@@ -1788,6 +1855,27 @@ fn dispatch(
         text,
     });
     Ok(())
+}
+
+/// T3's `run_interrupt_result`: the turn's record of how it was stopped, which a handoff
+/// carries. A turn the provider never started has its own reason.
+fn interrupt_result(turn: &Turn, reason: &str, now: Millis, d: &mut Decision) {
+    let message = if turn.started_at.is_none() {
+        "Run interrupted before provider start"
+    } else {
+        reason
+    };
+    d.events.push(Event::ItemUpserted {
+        item: Item {
+            id: ItemId::new(),
+            thread_id: turn.thread_id.clone(),
+            turn_id: turn.id.clone(),
+            kind: ItemKind::Interrupt {
+                message: message.into(),
+            },
+            created_at: now,
+        },
+    });
 }
 
 fn finish(state: &State, turn: &Turn, status: TurnStatus, now: Millis, d: &mut Decision) {

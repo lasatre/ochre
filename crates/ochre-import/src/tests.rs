@@ -665,3 +665,110 @@ fn t3_settle_and_snooze_state_comes_across() {
     );
     assert_eq!(shelf("{}"), ochre_core::Shelf::default());
 }
+
+#[test]
+fn handoff_rows_come_across_and_a_thread_without_a_session_gets_imported_context() {
+    let (_dir, conn) = fixture_db();
+    conn.execute(
+        "INSERT INTO projection_projects VALUES ('p1', 'Alpha', 'C:/work/alpha', NULL, '[]', ?, ?, NULL)",
+        [ts("2026-01-01"), ts("2026-01-01")],
+    )
+    .expect("insert project");
+    for (id, session) in [("t1", Some("claude-session-1")), ("t2", None)] {
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads
+             (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, archived_at, deleted_at, payload_json)
+             VALUES (?1, 'p1', ?1, 'claudeAgent', 'full-access', 'default', ?2, ?2, NULL, NULL, '{}')",
+            rusqlite::params![id, ts("2026-02-01")],
+        )
+        .expect("insert thread");
+        if let Some(session) = session {
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_provider_threads
+                 (provider_thread_id, thread_id, provider, provider_session_id, status, first_run_ordinal, last_run_ordinal, updated_at, payload_json)
+                 VALUES ('pt1', ?1, 'claudeAgent', NULL, 'active', 1, 1, ?2, ?3)",
+                rusqlite::params![
+                    id,
+                    ts("2026-02-02"),
+                    format!(r#"{{"nativeThreadRef": {{"nativeId": "{session}"}}}}"#)
+                ],
+            )
+            .expect("insert provider thread");
+        }
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs
+             (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+             VALUES ('r-' || ?1, ?1, 1, 'claudeAgent', 'completed', ?2, ?2, '{}')",
+            rusqlite::params![id, ts("2026-02-04")],
+        )
+        .expect("insert run");
+    }
+    let insert_item = |id: &str, thread: &str, ordinal: i64, kind: &str, payload: &str| {
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items
+             (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+             VALUES (?1, ?2, 'r-' || ?2, ?3, ?4, 'completed', ?5, ?6)",
+            rusqlite::params![id, thread, ordinal, kind, ts("2026-02-04"), payload],
+        )
+        .expect("insert item");
+    };
+    for thread in ["t1", "t2"] {
+        insert_item(
+            &format!("{thread}-u"),
+            thread,
+            1,
+            "user_message",
+            r#"{"text": "hello"}"#,
+        );
+    }
+    insert_item(
+        "h1",
+        "t1",
+        2,
+        "handoff",
+        r#"{"title": "Provider handoff", "strategy": "delta_since_target_last_seen",
+            "fromProviderInstanceIds": ["opencode"], "toProviderInstanceId": "claudeAgent",
+            "fromModelSelections": [{"instanceId": "opencode", "model": "big-pickle"}],
+            "toModel": "claude-sonnet-4-5", "startedAt": "2026-02-04T12:00:00.000Z"}"#,
+    );
+    // A merge-back summary has no Ochre counterpart.
+    insert_item(
+        "h2",
+        "t1",
+        3,
+        "handoff",
+        r#"{"strategy": "fork_delta_summary", "fromProviderInstanceIds": [],
+            "toProviderInstanceId": "claudeAgent"}"#,
+    );
+
+    let plan = crate::import_from(&conn).expect("import");
+    let (with_session, without) = (&plan.threads[0], &plan.threads[1]);
+    assert_eq!(
+        with_session.pending_context, None,
+        "its provider conversation resumes"
+    );
+    assert_eq!(
+        without.pending_context,
+        Some(ochre_core::PendingContext::Imported)
+    );
+    let handoffs: Vec<_> = plan
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Handoff { handoff } => Some(handoff),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(handoffs.len(), 1);
+    let h = handoffs[0];
+    assert_eq!(h.title, "Provider handoff");
+    assert_eq!(
+        h.strategy,
+        ochre_core::handoff::HandoffStrategy::DeltaSinceTargetLastSeen
+    );
+    assert_eq!(h.from.provider, ProviderKind::OpenCode);
+    assert_eq!(h.from.model.as_deref(), Some("big-pickle"));
+    assert_eq!(h.to.provider, ProviderKind::ClaudeCode);
+    assert!(h.delivery.is_some(), "it went to T3's session, not Ochre's");
+    assert_eq!(plan.stats.skipped["item:type-handoff"], 1);
+}

@@ -14,6 +14,17 @@ pub enum Command {
         thread_id: ThreadId,
         #[serde(default = "clear_default")]
         clear: bool,
+        /// A scheduled run's fresh session is a side conversation: a side chat keeps the
+        /// parent's context for its next turn.
+        #[serde(default)]
+        scheduled: bool,
+    },
+    /// T3's native fork failed to start (the source's session is gone): the turn starts a
+    /// fresh session handed the source's history ("Fork context"), with a notice.
+    NativeForkFailed {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        failure: String,
     },
     /// T3's `provider.switch`: the thread runs on another provider from its next message on,
     /// which carries the conversation so far. Refused while a turn runs. The same provider with

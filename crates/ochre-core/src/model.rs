@@ -79,6 +79,13 @@ impl ProviderKind {
         ProviderKind::Fx,
     ];
 
+    /// The provider's conversation can be rewound or branched at an earlier turn (T3's
+    /// `canForkThread` and `providerCanRollbackConversation`); the others take the kept
+    /// conversation again as a handoff. Kept in step with the adapters' `Capabilities.rollback`.
+    pub fn can_rewind(self) -> bool {
+        self == ProviderKind::ClaudeCode
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::ClaudeCode => "Claude Code",
@@ -318,6 +325,11 @@ pub struct Thread {
     /// thread's history missing from the provider carries it as "Recovered context".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recover_context: bool,
+    /// The next prompt carries the thread's history as a handoff with this title, though no
+    /// provider switch happened: a fork that could not branch the conversation, or history
+    /// imported from before the thread ran here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_context: Option<PendingContext>,
     /// The thread this one was forked from.
     #[serde(default)]
     pub forked_from: Option<ThreadId>,
@@ -434,8 +446,9 @@ pub struct Shelf {
 pub struct SideChat {
     pub parent_thread_id: ThreadId,
     pub root_thread_id: ThreadId,
-    /// The parent's latest stable turn the side chat branched from; `None` when the parent had
-    /// none (or its conversation cannot be forked), so the digest is the whole context.
+    /// The parent's latest stable turn the side chat branched from, natively or by a portable
+    /// handoff of the history through it; `None` when the parent had none, so the digest is
+    /// the whole context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_turn_id: Option<TurnId>,
     /// The parent's activity has not been sent to the agent yet: the first message that sends
@@ -448,6 +461,18 @@ pub struct SideChat {
     /// Archived by the parent's archive, so unarchiving the parent restores it.
     #[serde(default)]
     pub archived_with_parent: bool,
+}
+
+/// Why a thread's next prompt carries its history (T3's "Fork context" and "Imported context"
+/// handoffs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingContext {
+    /// The conversation could not be forked natively: a portable fork (or a side chat) starts a
+    /// fresh session handed the source's history.
+    Fork,
+    /// History from before the thread ran here, with no provider session to hold it.
+    Imported,
 }
 
 /// Which parent tool call a provider's subagent thread belongs to.
@@ -773,6 +798,16 @@ pub enum ItemKind {
     },
     /// The thread started a fresh provider session here (T3's "New session" divider).
     NewSession,
+    /// A system notice in the turn, e.g. T3's "Native fork failed".
+    Notice {
+        title: String,
+        message: String,
+    },
+    /// Why a turn was interrupted (T3's `run_interrupt_result`); part of the history a handoff
+    /// carries, not a row of its own.
+    Interrupt {
+        message: String,
+    },
     /// The history a new provider session was handed ahead of this turn's message (T3's
     /// `handoff` turn item); its id is the handoff's id.
     Handoff {

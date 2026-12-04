@@ -421,6 +421,9 @@ struct Inner {
     turn_spans: Mutex<HashMap<TurnId, tracing::Span>>,
     /// The handoffs each started turn's prompt carries, recorded once the provider starts it.
     deliveries: Mutex<HashMap<TurnId, Vec<HandoffDeliveryRecord>>>,
+    /// Turns whose session branches a native fork that has not reported a session yet, with the
+    /// prompt they started with: a failure before then falls back to a portable fork.
+    fork_starts: Mutex<HashMap<TurnId, (ThreadId, String)>>,
     /// Woken when settings are saved, for tasks that follow a setting.
     settings_changed: tokio::sync::Notify,
     /// T3's resource monitor: the owner's process tree, sampled while someone watches.
@@ -514,6 +517,7 @@ impl Ochre {
                 scratch: Default::default(),
                 turn_spans: Mutex::new(HashMap::new()),
                 deliveries: Mutex::new(HashMap::new()),
+                fork_starts: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
                 process_monitor: crate::process_monitor::ProcessMonitor::new(std::process::id()),
                 host_resources: crate::host_resources::HostResources::new(),
@@ -745,6 +749,17 @@ impl Ochre {
                 turn_id,
                 text,
             } => {
+                if self.read(|s| {
+                    s.threads
+                        .get(&thread_id)
+                        .is_some_and(|t| t.provider_fork && t.provider_session_id.is_some())
+                }) {
+                    self.inner
+                        .fork_starts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(turn_id.clone(), (thread_id.clone(), text.clone()));
+                }
                 // A thread whose provider changed carries the conversation so far ahead of the
                 // user's text (T3's inline handoff); a slash command keeps it for the next one.
                 let delivery = self.read(|s| {
@@ -754,6 +769,7 @@ impl Ochre {
                         .inline_context
                         .then(|| handoff::deliver_for_turn(s, t, turn, &text))
                 });
+                let mut leading = String::new();
                 let text = match delivery {
                     Some(handoff::Delivery::Context { context, delivered }) => {
                         self.inner
@@ -771,7 +787,8 @@ impl Ochre {
                                     })
                                     .collect(),
                             );
-                        handoff::with_inline_context(&context, &text)
+                        leading = context;
+                        text
                     }
                     Some(handoff::Delivery::BudgetExhausted) => {
                         self.recover_context(thread_id, turn_id, text);
@@ -779,14 +796,18 @@ impl Ochre {
                     }
                     _ => text,
                 };
-                // A side chat's first prompt carries the parent's activity (the user's own
-                // message is what the transcript shows).
-                let text = self
-                    .read(|s| {
-                        let t = s.threads.get(&thread_id)?;
-                        ochre_core::side_chat::prompt_with_context(s, t, &text)
-                    })
-                    .unwrap_or(text);
+                // A side chat's first prompt carries the parent's activity after the history
+                // handoff (the user's own message is what the transcript shows).
+                if let Some(context) = self.read(|s| {
+                    let t = s.threads.get(&thread_id)?;
+                    ochre_core::side_chat::prompt_context(s, t, &text)
+                }) {
+                    if !leading.is_empty() {
+                        leading.push_str("\n\n");
+                    }
+                    leading.push_str(&context);
+                }
+                let text = handoff::with_inline_context(&leading, &text);
                 let provider = self.read(|s| s.threads.get(&thread_id).map(|t| t.provider.label()));
                 let span = tracing::info_span!(
                     "provider.turn",
@@ -1021,6 +1042,11 @@ impl Ochre {
                 }
                 SessionOutput::SessionId(session_id) => {
                     self.note_session_opened(&thread_id);
+                    self.inner
+                        .fork_starts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|_, (t, _)| *t != thread_id);
                     Command::RecordProviderSession {
                         thread_id,
                         session_id,
@@ -1029,6 +1055,7 @@ impl Ochre {
                 SessionOutput::ResetSession => Command::ResetProviderSession {
                     thread_id,
                     clear: false,
+                    scheduled: false,
                 },
                 SessionOutput::TurnStarted(turn_id) => {
                     if let Some(span) = self.turn_spans().get(&turn_id) {
@@ -1092,6 +1119,16 @@ impl Ochre {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&turn_id);
+                    let forking = self
+                        .inner
+                        .fork_starts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&turn_id);
+                    if let (Some((_, text)), TurnStatus::Failed { message }) = (forking, &status) {
+                        self.fall_back_to_portable_fork(thread_id, turn_id, message.clone(), text);
+                        continue;
+                    }
                     if let Some(span) = self.turn_spans().remove(&turn_id) {
                         match &status {
                             TurnStatus::Failed { message } => {
@@ -1850,6 +1887,43 @@ impl Ochre {
         });
     }
 
+    /// The source's conversation could not be forked (its session is gone): the turn starts a
+    /// fresh session handed the source's history, and the thread says so (T3's "Native fork
+    /// failed"). The turn's prompt goes out again without the digest the failed one carried.
+    fn fall_back_to_portable_fork(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        failure: String,
+        text: String,
+    ) {
+        let ochre = self.clone();
+        tokio::spawn(async move {
+            let fell_back = ochre
+                .dispatch(Command::NativeForkFailed {
+                    thread_id: thread_id.clone(),
+                    turn_id: turn_id.clone(),
+                    failure: failure.clone(),
+                })
+                .await;
+            if fell_back.is_ok() {
+                ochre.run_effect(Effect::StartTurn {
+                    thread_id,
+                    turn_id,
+                    text,
+                });
+                return;
+            }
+            let _ = ochre.inner.outputs.send((
+                thread_id,
+                SessionOutput::TurnFinished {
+                    turn_id,
+                    status: TurnStatus::Failed { message: failure },
+                },
+            ));
+        });
+    }
+
     /// T3's title rule for a side chat: its first message replaces the title it started with,
     /// unless someone renamed it.
     async fn title_side_chat_from(&self, thread_id: &ThreadId, message: &str) {
@@ -2568,6 +2642,7 @@ impl Ochre {
         self.dispatch(Command::ResetProviderSession {
             thread_id: thread_id.clone(),
             clear: true,
+            scheduled: false,
         })
         .await?;
         let marker = ItemId::new();
@@ -3280,18 +3355,7 @@ impl Ochre {
             turn_id: turn_id.clone(),
         };
         if !restore_files {
-            self.read(|s| -> Result<(), CommandError> {
-                let t = s
-                    .threads
-                    .get(thread_id)
-                    .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
-                if !provider::capabilities(t.provider).rollback {
-                    return Err(CommandError::Invalid(
-                        "This provider does not support reverting conversation history. Start a new thread instead.".into(),
-                    ));
-                }
-                decide(s, &command, 0).map(|_| ())
-            })?;
+            self.read(|s| -> Result<(), CommandError> { decide(s, &command, 0).map(|_| ()) })?;
             return self.dispatch(command).await;
         }
         if !self.restore_isolated(thread_id) {
@@ -3302,11 +3366,6 @@ impl Ochre {
                 .threads
                 .get(thread_id)
                 .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
-            if !provider::capabilities(t.provider).rollback {
-                return Err(CommandError::Invalid(
-                    "This provider does not support reverting conversation history. Start a new thread instead.".into(),
-                ));
-            }
             decide(s, &command, 0)?;
             let checkpoint = s
                 .turns
@@ -3340,16 +3399,6 @@ impl Ochre {
         up_to: &TurnId,
         title: &str,
     ) -> Result<ThreadId, OchreError> {
-        let provider = self
-            .read(|s| s.threads.get(source).map(|t| t.provider))
-            .ok_or_else(|| CommandError::NotFound(format!("thread {source}")))?;
-        if !provider::capabilities(provider).rollback {
-            return Err(CommandError::Invalid(format!(
-                "{} cannot fork its conversation",
-                provider.label()
-            ))
-            .into());
-        }
         let new_thread_id = ThreadId::new();
         self.dispatch(Command::ForkThread {
             source: source.clone(),
