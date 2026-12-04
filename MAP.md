@@ -23,6 +23,8 @@ telemetry, desktop auto-update, issue trackers, source-control hosts other than 
 | `ochre-ui` | rune desktop UI | `apps/web`, `apps/desktop` |
 | `ochre-git` | checkpoints as hidden refs, diffs, restore | `apps/server/src/checkpointing` |
 | `ochre-terminal` | PTY + terminal grid, UI-agnostic | `apps/server/src` terminal code |
+| `ochre-webview` | safe WebView2 child window behind a trait (fake for tests), CDP over COM, HTTP sign-in holds; unsafe allowed here only (ADR-021) | `apps/desktop/src/preview` (Electron) |
+| `ochre-video` | H.264/MP4 encoding with Windows Media Foundation for browser recordings; unsafe allowed here only | `apps/desktop/src/preview` recording, `apps/web/src/browser/browserRecording.ts` |
 
 ## Waves
 

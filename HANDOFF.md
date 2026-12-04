@@ -6,7 +6,8 @@ newest). Codex is deferred.
 ## Where it stands (2026-12-03)
 - Waves 0-3, Phase 4 (4.1-4.9) and Phase 5 are done except Codex (deferred). Phase 5: 5.8 is done;
   5.1-5.7 (PDF, Office, audio/video, notebooks, fonts, archives, SQLite viewers) are not planned.
-  Next is Phase 6, and only on purpose.
+  Phase 6's preview browser is done (see "Preview browser" below). Next: the open Phase 6 and
+  Phase 7 items.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
   `OPENCODE_CONFIG_CONTENT`).
@@ -560,185 +561,93 @@ English besides names, ids and provider-reported text.
   version (MSI versions are numeric); the release workflow has not run (it needs the
   `lasatre/ochre` repository); the winget manifest needs a real release URL and SHA256.
 
-## Phase 6 step 2: the Browser tab (2026-12-04)
-`crates/ochre-webview` is the only code that touches `wry` (WebView2 child windows, safe API, a fake
-for tests). Engine: `preview.rs` (T3's address-bar rules, per-project history in
-`<home>/browser/history.json`, the per-thread tab registry behind `Ochre::preview_*` so step 3's agent
-tools can use it); the browser profile is `<home>/browser/default`; CDP goes through WebView2's COM API, no
-debugging port (ADR-021). UI: `browser_ui.rs` (views, events,
-airspace), `browser_view.rs` (toolbar, empty state, unreachable and download pages).
-Choices: pages stay alive per tab, six at most (least recently shown closed, reloaded from the registry
-on return, back history lost); a page hides whenever any rune overlay or toast is open, the panel is
-hidden or another tab shows (no rect test: overlays have no readable rect); the loading bar is stepped
-(a third asked, two thirds titled), the stop cross replaces T3's spinning arrow; page failures are read
-from Chromium's error page text; `previewFocus` is "browser tab showing and no other field focused";
-pages hand over the keys of `FORWARDED_COMMANDS` (page script posts them, the key rules resolve them).
-Not ported: favicons are recorded but not drawn; the `browserLinkTarget`/search-engine settings, zoom,
-find, annotate, capture, float and the More menu (2b and later); terminal links (Ochre has none);
-configured `previewUrl` servers in the empty state; incognito/profiles; the tab strip has no
-per-surface duplicate; Download reveals the saved file's folder rather than re-downloading.
+## Preview browser (Phase 6, 2026-12-04)
+Done, in steps 2-6 and a round of fixes (last commit of the round: `docs: the preview browser is done`).
 
-## Phase 6 step 2b: browser tools (2026-12-04)
-`fix(preview)` d7a... first: `previewFocus` is the page's own focus report (page script posts focus
-and blur) or a `browser-*` toolbar key; every overlay builder is tracked (`Browser::track`): modals
-hide the page, other overlay roots report their rects and hide it only when one intersects the page
-rect (a root as large as the window is a dismiss layer and does not count; unmeasured counts).
-Then: `ochre-webview` has a CDP connection per page (`cdp.rs`, over COM, ADR-021; emulated media, device metrics override, hard reload, clear cookies and cache),
-wry zoom and DevTools. `browser_tools.rs`/`browser_tools_view.rs`: native More menu, zoom (T3's
-levels), appearance, find bar (page script, count by text nodes), device toolbar with T3's presets
-and viewport layout math (the page's native window is letterboxed and the override is told the CSS
-size times the zoom). `browser_settings.rs`: Settings > Browser (agent access, link target,
-floating preview, search engine + custom URL, default size/zoom/appearance). `browser_float.rs`:
-the floating player (header drag, top-left resize, Open in right panel, close; closing the panel
-floats the tab when Auto-show floating preview is on). Favicons are fetched once per origin
-(`<home>/browser/favicons`) and drawn in tabs and cards; project-script `previewUrl`s order and
-address the empty state's servers.
-Debug-only dev hooks: `OCHRE_DEBUG_OPEN_BROWSER`, `OCHRE_DEBUG_BROWSER_SETUP`
-(`zoom=1.5;device=iphone-se;appearance=dark`), `OCHRE_DEBUG_BROWSER_LOG`, `OCHRE_FAKE_WEBVIEW`.
-Not ported: browser profiles (Default/Incognito, add/remove/clear, default profile; one profile
-folder only), `browserArtifactsAfterDays` and the Recordings section (with recording), cookie import
-and passkeys, the per-project agent-access override has an engine field but no UI row, the separate
-preview window ("Open separate preview window"), annotate/capture buttons, the device toolbar's
-aspect lock and drag-resize rails, the floating player's obstacle avoidance and snapping (it is
-placed above the composer once and can be dragged), the find bar sits under the toolbar instead of
-floating over the page (a native window covers rune), the Zoom row of the More menu is three items
-(native menus have no inline buttons) and Appearance is a flat radio list, `browserLinkTarget` is
-saved but chat and terminal links are not intercepted (rune opens markdown links itself, Ochre has no
-terminal links), configured `previewUrl`s are not probed when no server listens there.
+**Where it lives.** `crates/ochre-webview` is the only code that touches `wry`/WebView2 (child windows, a
+safe trait API, `fake.rs` for tests; `cdp.rs` speaks CDP through WebView2's COM API with no debugging port
+and `auth.rs` holds HTTP sign-in requests; unsafe is allowed in this crate and `ochre-video` only, ADR-021).
+`crates/ochre-video` encodes H.264/MP4 with Windows Media Foundation (the OS encoder, BGRA to NV12 in Rust).
+`ochre-engine`: `preview.rs` (T3's address-bar rules, per-project history in `<home>/browser/history.json`,
+the per-thread tab registry, viewport and zoom math, the viewport rail resize math), `browser_profile.rs`,
+`automation/` (the agent tools' engine: plain async Rust over a `PageLink` and a `PreviewHost`; `snapshot.rs`
+builds T3's `ariaSnapshot` text from the AX tree and DOMSnapshot, refs are `ochre-<generation>-eN`;
+`control.rs` is `SessionControl`; `focus.rs` is the focus emulation), `recording/`, `terminal_links.rs`,
+`port_scanner.rs` (configured `previewUrl` probing). `ochre-mcp/src/preview_tools.rs` has the twelve tools
+with T3's schemas and descriptions (golden test). `ochre-ui`: `browser_ui.rs` (views, events, airspace),
+`browser_view.rs` (toolbar, empty state, error pages), `browser_tools*.rs` (More menu, zoom, appearance, find,
+device toolbar, rails, aspect lock), `browser_agent.rs` (the window's side of the tools: a request travels to
+the UI thread as a `BrowserJob`), `browser_annotate.rs` + `annotate/` (T3's Annotate overlay as plain JS/CSS),
+`annotation.rs` / `annotation_card.rs` (the wire and the sent card), `browser_capture.rs` (camera button),
+`browser_settings.rs`, `browser_profiles.rs`, `browser_popout.rs`, `browser_float.rs` (floating player),
+`browser_auth.rs` (HTTP sign-in card), `links_ui.rs`.
 
-## Phase 6 step 3: T3's agent browser tools (2026-12-04)
-`refactor(webview)` first: CDP goes through WebView2's COM API, no debugging port (ADR-021; unsafe is
-allowed in `ochre-webview` only). Then `crates/ochre-engine/src/automation/`: plain async Rust over a
-`PageLink` (CDP, usable from any thread) and a `PreviewHost` (open, attach, navigate, close, resize,
-appearance, reveal, `is_shown`); `ochre-ui`'s `browser_agent.rs` is the window's side (a request travels
-to the UI thread as a `BrowserJob` and answers through a oneshot; page events go back through a
-broadcast channel; a page evicted by the six-page limit is made again for the next call). `snapshot.rs`
-builds T3's `ariaSnapshot({mode:"ai", boxes:true})` text from `Accessibility.getFullAXTree` (iframes
-merged in via `DOM.describeNode` + `frameId`) and `DOMSnapshot.captureSnapshot` (boxes, `cursor=pointer`,
-link targets); refs are `ochre-<generation>-eN` (T3's `t3-` prefix is agent-facing, so it is Ochre's) and
-die on a new snapshot, a frame navigation, a dialog closing or control changing hands. `control.rs` is
-`SessionControl`: tabs belong to the thread whose agent opened them (a user's tab is unclaimed); a
-person's own trusted input in the page (the page script posts `input`) takes control for 5 s, which moves
-the generation and interrupts an action in flight; the agent's own CDP input is ignored for a short echo
-window. Limits: 8 tabs per agent, 32 overall. `ochre-mcp/src/preview_tools.rs` has the twelve tools with
-T3's schemas and descriptions (golden test names the few edits); gated at call time by Settings > Browser
-"Agent browser access" or the project's override (T3 reads it when the agent session starts).
-Verified in a real window: open, snapshot, type, select, click by ref, evaluate, wait_for, a confirm()
-dialog (click returns when it opens, `preview_status` shows it, `preview_dialog`), upload through an
-intercepted file chooser, hover, press, scroll, drag, background tab (`open:false`) with a screenshot, an
-iframe, `save:true` PNG, resize, appearance, a failed navigation, close; no port listens but Ochre's own
-MCP one. `OCHRE_DEBUG_AX_DUMP=<file>` (debug builds) writes the raw AX and DOM snapshots; the fake
-Claude's `mcp-script:<file>` prompt runs a JSON list of tool calls and writes `<file>.out.json`.
-Not ported: `preview_recording_start`/`stop` (the recording step); browser profiles (`profileId`, `profiles`
-in status); HTTP sign-in challenges (WebView2 shows its own prompt; `authChallengeId` is never set);
-T3's idle-tab reclaim (30 min) and the 5 s grace on closing; Playwright's selector engines beyond
-`aria-ref`, CSS, `css=`, `xpath=`, `text=` and `role=name[...]` (no `>>` chains or `:has-text`);
-cross-process iframes (their content is not in the tree and their elements cannot be targeted); native
-HTML5 drag and drop (drag sends mouse events only); `[cursor=pointer]` and `box` come from one DOM
-snapshot per capture, a generic wrapper without text, focus or a hand cursor is left out of the tree;
-the file chooser status has no `accept` list; T3's `toolIcon` on results; keeping the agent's tab shown
-between tool calls of a running turn (`PreviewAgentActivity`: the tab is revealed when it opens only);
-a human has no "Take control" button, as T3's desktop has none: the page's own input does it.
+**Choices worth knowing.** A native web view covers anything rune draws over it, so: pages stay alive per tab
+(six at most, least recently shown closed and reloaded from the registry), a page hides while any modal or
+intersecting overlay is open, and everything that T3 draws over the page sits beside it: the find bar and the
+HTTP sign-in card under the toolbar, the device viewport rails in the margin the layout leaves for them, the
+floating player's resize handles around it. Agents: tabs belong to the thread that opened them (8 per agent, 32
+overall); a person's own input in the page takes control for 5 s; the agent's input is focus-emulated
+(`Emulation.setFocusEmulationEnabled`) while it uses the page, for the whole turn (T3's `PreviewAgentActivity`,
+fed by `TurnStarted`/`TurnFinished`), for 5 s idle outside a turn, and while a screencast runs, which is also
+what keeps a hidden tab painting for a recording. A new tab made with an address waits for the document's own
+ready state, since its load event is gone before the agent attaches (this was the 15 s wait of `preview_open`).
+An agent's idle tab (hidden, 30 min unused) gives its slot to a new tab only when all 32 are taken (T3's
+`freeIdleAgentSlot`). Results of tools that work a page carry T3's `toolIcon`; the work log shows that page's
+favicon. HTTP Basic and Digest prompts are held (`BasicAuthenticationRequested`), shown as T3's "Browser
+dialog", and reported by `preview_status` as an `auth` dialog; an agent can only dismiss it with its
+`authChallengeId`. The configured `previewUrl`s are handed to the port scanner while the empty state shows.
+Annotation envelopes keep T3's `screenshot: ref=` line but name the attachment Ochre sends
+(`preview-annotation-<id>.png`); the sent bubble hides that link. The floating player keeps the page's shape, starts
+under the details card, stays out of the composer and the card (T3's `previewMiniPlayerLayout`).
 
-## Phase 6 step 4: T3's Annotate tool (2026-12-04)
-The Browser toolbar's Annotate button (MousePointerClick, T3's tooltips and labels) starts T3's overlay
-in the page: `crates/ochre-ui/src/annotate/overlay.js` is `PickPreload.ts` as plain JS (tools Select/Region/
-Draw/Erase, marquee up to 20 elements, comment box, style editor with `styleChanges`, Attach, Ctrl+Enter
-sends, "Capturing…"), `overlay.css` is T3's generated Tailwind sheet (`--t3-` renamed `--ochre-`), the host
-carries `data-ochre-annotation-ui`. `page_world.js` is react-grab's `getElementContext` (selector finder,
-html preview, computed styles, component name, fiber stack). `browser_annotate.rs` drives it over the
-page's CDP link: `Page.createIsolatedWorld` + `Runtime.evaluate(awaitPromise)` (the promise settles on
-submit or cancel), the element handoff to the page world is a composed CustomEvent whose detail is a JSON
-string, then `Page.captureScreenshot`, `annotation::crop_png` (T3's `cropAnnotationScreenshot` math), and the
-overlay is taken down. `annotation.rs` is the wire: T3's `preview-annotation` record, the `<context>`
-element and `[Preview annotation: <label>; ref=<id>]` marker (the chip carries the element as its id, as
-review comments do; `review.rs` `ChipKind::Preview`/`Element` read it back), clamps (8000 comment, 4000
-html/styles), the English target summary and its localized plural form. The crop is a pending image
-`preview-annotation-<id>.png`; Ctrl+Enter sends the composer. A sent message shows T3's card
-(`annotation_card.rs`): screenshot, page, comment, localized summary, style change count, elements.
-`parse_wire` now tolerates attachment links after the envelope. Esc and the button cancel; a navigation or
-leaving the tab ends it. Debug builds: `OCHRE_DEBUG_ANNOTATE=<json>` drives the overlay with CDP input
-(`dev/annotate/`, README there). Verified in a real window: two elements (one inside an open shadow
-root), a style change, a region, a drawing, Attach and Ctrl+Enter; a React 19 dev page gives
-`component: Button`.
-Not ported: voice input in the overlay (Phase 6 voice); react-grab's bippy hook, `Xt` component frames and
-source-map symbolication (T3 sends only `stack[0]`, a host frame with no file, so the wire is the same);
-the overlay's key isolation runs from pick start, so a page listener registered earlier sees keys typed
-in the overlay first; the "page didn't load" reason is the button's tooltip (disabled button), as in T3,
-not a toast; the sent bubble still shows the screenshot's link under the card; the screenshot's
-`image` context record (Ochre's images are attachment links, so `screenshot: ref=` names an id with no
-envelope entry); a bare `element` pick has no producer (T3 has none either; it only reads back).
+**Debug-only hooks** (debug builds): `OCHRE_DEBUG_OPEN_BROWSER=<url|blank>`, `OCHRE_DEBUG_BROWSER_SETUP`
+(`zoom=1.5;device=iphone-se;appearance=dark`), `OCHRE_DEBUG_BROWSER_LOG`, `OCHRE_FAKE_WEBVIEW=ok|refused|download`,
+`OCHRE_DEBUG_AX_DUMP=<file>`, `OCHRE_DEBUG_ANNOTATE=<json>` (`dev/annotate/`),
+`OCHRE_DEBUG_BROWSER_CAPTURE=screenshot|record:<secs>`, `OCHRE_DEBUG_BROWSER_POPOUT=<secs>`,
+`OCHRE_DEBUG_AUTH_ANSWER=user:password`. The fake Claude's `mcp-script:<file>` prompt runs a JSON list of tool
+calls (`@tab` is the last tabId, `@auth` the last `authChallengeId`, `aria-ref=@text` a ref from the last
+snapshot) and writes `<file>.out.json` with each answer and its `ms`; drive it with
+`ochre thread send <thread> "mcp-script:<file>"` and `OCHRE_CLAUDE_BIN` set to the fake. Real-window checks use
+throwaway `OCHRE_HOME`; no OS input is injected, so rune controls cannot be pressed in a real window (the
+headless `ochre ui --script` covers them).
 
-## Phase 6 step 5: screenshot and recording (2026-12-04)
-The Browser toolbar's camera button (between Annotate and Float, T3's tooltip "Screenshot · Shift-click to
-record", "Stop recording" while recording) and `preview_recording_start` / `preview_recording_stop`.
-`crates/ochre-video` encodes H.264 into MP4 with Windows Media Foundation's sink writer (the OS encoder: no
-codec shipped, no licence, no C dependency; BGRA is converted to NV12 in Rust). It is the second crate allowed
-`unsafe` (same lint pattern as `ochre-webview`), safe API only. `crates/ochre-engine/src/recording/`:
-`session.rs` runs CDP `Page.startScreencast` (JPEG q90, acked at once; a `captureScreenshot` first and last so
-a still or hidden page still makes a video) plus a page script (`input.js`, `Runtime.addBinding`) reporting the
-person's pointer and keys; a worker thread decodes and feeds `timeline.rs`, which writes one frame per
-`1/fps` (30 or 60) holding the latest picture (T3's compositor timer does the same), letterboxes a resized page
-into the first frame's even size and draws `overlay.rs` (mouse-press ring, key badge, the person's cursor;
-the agent's cursor and click ring are already drawn into the page by its input). Files:
-`<home>/browser/artifacts/browser-recording-<ms36>-<8>.mp4` and `browser-screenshot-<site>-<ms36>-<8>.png`
-(`preview_snapshot save:true` uses the same names and folder). `Settings.browser_artifacts_after_days`
-(Maintenance > "Artifacts and logs") is applied by the cleanup sweep (hourly, on a change, "Delete now").
-Agent recordings stop themselves just under 50 MiB (the file is kept), stop returns T3's artifact record
-`{id, tabId, path, mimeType, sizeBytes, createdAt}` after moving the file into `<home>/attachments` as
-`<thread>-<uuid>-mp4.mp4`; stop's deadline is 120 s. Settings > Browser > Recordings has the frame rate, key
-and mouse press switches. Debug builds: `OCHRE_DEBUG_BROWSER_CAPTURE=screenshot|record:<secs>` presses the
-camera on the first loaded page.
-Verified in a real window with ffprobe: a 5 s recording of a CSS-animated page is H.264, 560x716, 151 frames at
-30 fps (the square moves between frames), 71 KB; an agent recording (open, start, click, stop) is a 99 frame
-mp4 in the attachments showing the click.
-Not ported: T3's pulsing recording dot (a static red dot: no continuous animation); hardware encoding (the
-software MFT is used); WebM / VP9 fallback (MP4 only); keeping a recorded tab painting while hidden (a hidden
-page gives only its first and last picture); T3 refuses a recording over 50 MiB where Ochre truncates it;
-person recordings have no size cap; the cursor and badge colours do not follow the theme; the toast has no
-disabled state for "Copied!" (it reads "Copied!" for two seconds); the recording indicator for a tab started
-by an agent only refreshes when the tab registry moves (it does on start and stop); T3's "Storage" page row for
-rotated logs (Ochre has none).
+**Settings and data.** Settings > Browser (agent access with a per-project override, link target, floating
+preview, search engine, default size/zoom/appearance, recordings, browser profiles); Maintenance > "Artifacts
+and logs" (`browser_artifacts_after_days`, hourly sweep). Profiles are folders `<home>/browser/profiles/<id>`
+(Incognito is WebView2 InPrivate, its folder deleted at start); artifacts `<home>/browser/artifacts`; favicons
+`<home>/browser/favicons`; recordings an agent stops are moved to `<home>/attachments`.
 
-## Phase 6 step 6: profiles, separate window, project access, links (2026-12-04)
-Commits: 4e90ad2 (ADR-021 amended: unsafe in `ochre-webview` and `ochre-video` only), fb6d0c5 (profiles),
-c0ec302 (separate window), 2fb9aa0 (project access), and 58f4c4f (links, with this note).
-
-**Browser profiles.** `ochre-engine/src/browser_profile.rs` is T3's `browserProfile.ts` (built-in Default and
-Incognito, 24 profiles, 48-char names, ids and names from `preview_open`), `BrowserSettings.profiles` and
-`default_profile_id`. One WebView2 environment per profile folder `<home>/browser/profiles/<id>` (`WryFactory`
-keeps one `WebContext` per folder; the old `<home>/browser/default` is moved there at start); Incognito is
-WebView2's InPrivate mode and its folder is deleted at start. Settings > Browser > Browser profiles (`browser_profiles.rs`:
-Add profile > Blank profile, rename, Set as default, Clear cookies and cache, Remove profile and data with
-a confirmation); the tab's profile is a badge in the toolbar (when it is not the default) and "Profile: {name}"
-in the More menu; the add menu's Browser entry has a profile list; Incognito visits stay out of Recently used;
-"Reopen closed tab" keeps the profile. `preview_open` takes `profileId` (id or name, T3's schema and unknown-profile
-error), `preview_status` lists `profiles`, `defaultProfileId` and each tab's `profileId`. Clear cookies and cache
-runs in a live page of the profile or, when none is open, in a hidden page made for it. Checked in a real
-window through the agent tools (`scratchpad/pr-prof.json`): a cookie set in Default is not in Work, both persist
-across closing the tab, an Incognito cookie is gone after its tab closes.
-Not ported: "Import from" (cookies from other browsers) and passkeys (T3's desktop-only heavy features); T3's
-open tabs of a removed profile stay open, Ochre closes them (a folder in use cannot be deleted); the empty-panel
-launcher list has no profile chevron (the add menu does); Incognito tabs share one private session until the
-last of them closes.
-
-**Separate preview window** (`browser_popout.rs`). The More menu's Open/Close separate preview window moves the
-tab's live web view (`View::move_to`, wry `reparent`) into a second rune window (`rune::open_window`, always on
-top) that fills it; the panel shows a note and "Close separate preview window". T3 mirrors screencast frames into
-a window you cannot use; Ochre's stays interactive and keeps painting. Closing the window or the tab, or quitting,
-puts the page back. Debug builds: `OCHRE_DEBUG_BROWSER_POPOUT=<seconds>`. Not ported: the window title does not
-follow the page's later titles; no "skip taskbar".
-
-**Per-project agent browser access.** Settings > Browser follows the "Applying settings for" picker; the Agent
-browser access row is a `scoped_row` (Overridden for this project / Inherited from all projects, reset). The other
-rows are inert in project scope (device settings), as T3.
-
-**Links.** `links_ui.rs`: `open_link` is T3's `useOpenLink`: with "Open links in" on Ochre, an http(s) link in the
-chat (every Markdown view) opens in a Browser tab of the open thread; Ctrl or the command key forces the system
-browser; anything else goes to the system. Terminals: `ochre-engine/src/terminal_links.rs` finds T3's URLs and file
-paths (with `:line:col`, the shorter reading when the whole text is no file, quoted paths); hovering one underlines
-it with a hand cursor, a click opens it: a URL as a chat link, a path in the Files tab when it is a file of the
-workspace (at its line), else in the system's program. A path is a link only when it exists. Not ported: links
-across wrapped lines (the screen has no wrap flag), T3's compiler-format refinements (`.NET :line N`, pdb frames,
-Maven `:[l,c]`), paths relative to the terminal's own cwd (the workspace folder is used), the 250 ms hover delay.
-
+**Not ported (and why).**
+- Voice input in the overlay (Phase 6 voice); react-grab's bippy hook, `Xt` frames and source maps (T3 sends only
+  `stack[0]`); the overlay's key isolation starts at pick start; a bare `element` pick (T3 has no producer either).
+- Cookie import ("Import from") and passkeys (desktop-only heavy features); T3 keeps the open tabs of a removed
+  profile, Ochre closes them (a folder in use cannot be deleted); Incognito tabs share one private session until
+  the last closes; the launcher list has no profile chevron.
+- HTTP sign-in: proxy challenges (WebView2 does not say it is a proxy, so there is no "The proxy" prefix) and
+  NTLM/Negotiate (WebView2 raises the event for Basic and Digest only; the rest use the browser's own prompt).
+  The card sits under the toolbar, not over the page. A dismissed prompt leaves the page as WebView2 shows it
+  (its error page) where T3 shows the 401 body.
+- Agent tools: T3's 5 s grace on closing a tab; Playwright selector engines beyond `aria-ref`, CSS, `css=`,
+  `xpath=`, `text=` and `role=name[...]` (no `>>` chains or `:has-text`); cross-process iframes (their content
+  is not in the tree); native HTML5 drag and drop (drag sends mouse events only); a generic wrapper without text,
+  focus or a hand cursor is left out of the snapshot; no "Take control" button (the page's own input does it, as
+  T3's desktop). Idle tabs are reclaimed only when full, there is no 1-minute sweep (T3's desktop has none either).
+- Recording: T3's pulsing dot (a static red dot: no continuous animation); hardware encoding; WebM/VP9; MP4 only;
+  an agent recording over 50 MiB is truncated and kept where T3 refuses; person recordings have no size cap; the
+  cursor and key badge colours do not follow the theme; the "Copied!" toast has no disabled state; the recording
+  indicator of an agent's tab refreshes only when the tab registry moves; T3's "Storage" row for rotated logs.
+- Separate preview window: the title does not follow later page titles; no "skip taskbar".
+- Floating player: the chat column does not reflow around it as T3's canvas does; position and width are not kept
+  after it closes; no pill over the page (Ochre has a header with Open in right panel and Close; T3's pop-out
+  pill action is the separate window in the More menu); the player's size is that of the page when it floated.
+- Device toolbar: no size pill over the page while dragging a rail (the toolbar's fields show the size); no 150 ms
+  commit delay for arrow keys; with the aspect locked, a typed size brings the other side on Enter or blur, not
+  per keystroke.
+- Browser: the find bar sits under the toolbar (a native window covers rune); the Zoom row of the More menu is three
+  items and Appearance a flat radio list (native menus have no inline buttons); Download reveals the saved folder
+  rather than re-downloading; the tab strip has no per-surface duplicate; the work log's page icon only shows for
+  origins whose favicon was fetched in this run; HTML visual replies and MCP Apps (Phase 6 "Needs the webview":
+  the webview now exists, they are not built); terminal links across wrapped lines (the grid has no wrap flag),
+  T3's compiler-format refinements (`.NET :line N`, pdb frames, Maven `:[l,c]`), paths relative to a terminal's
+  own cwd (the workspace folder is used), the 250 ms hover delay.

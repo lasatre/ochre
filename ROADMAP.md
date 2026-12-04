@@ -120,9 +120,9 @@ drawing) for each. Today they show "The file is binary and cannot be displayed a
 
 | Item | Size | Note |
 |---|---|---|
-| Preview browser (WebView2) + dev-server detection + agent `preview_*` tools + element picker | XL | Highest-value item here for web work |
+| Preview browser (WebView2) + dev-server detection + agent `preview_*` tools + element picker | XL | ✅ done 2026-12-04 (the Browser tab with T3's address-bar rules, history, tabs, profiles and Incognito, zoom, find, device toolbar with aspect lock and rails, Annotate, screenshot and MP4 recording, floating player, separate window, HTTP sign-in prompts, per-project agent access, links from the chat and terminals; the twelve `preview_*` agent tools over CDP with T3's schemas, control rules, focus emulation and tab reclaim; local-server detection with `previewUrl` probing. Not ported: see HANDOFF) |
 | PR review page, review guides, stacks; issues (GitHub/Linear/Jira) | XL | Needs 2.7 first |
-| HTML visual replies, MCP Apps UI | L | Needs the webview |
+| HTML visual replies, MCP Apps UI | L | Needs the webview; the webview now exists (the preview browser), these are not built |
 | Workflows engine | XL | Needs a JS/TS runtime or a redesign |
 | Voice input (local Whisper / cloud STT) | XL | |
 | Multi-repo projects, SnapShots, prompt links, other git hosts | L each | |
