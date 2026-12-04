@@ -654,7 +654,7 @@ and logs" (`browser_artifacts_after_days`, hourly sweep). Profiles are folders `
 
 ## HTML visual replies, step 1 (Phase 6, 2026-12-04)
 `html_preview` and `html_render` (T3's `toolkits/html`) with the storage and the capture view. Step 2 (the timeline
-row, hiding the tool's work-log row, "Open full screen", timeline snapshots) is not built.
+row, hiding the tool's work-log row, "Open full screen", timeline snapshots) is the next section.
 
 **Where it lives.** `ochre-engine` `html_render/`: `bootstrap.rs` (T3's `injectHtmlRenderBootstrap`; the page script
 posts through `window.ipc` when it has no parent frame, ids are `ochre-theme` / `ochre-contain-scroll` /
@@ -687,3 +687,58 @@ same view (6 s for all; a failure publishes without heights), previews take 20 s
 - A page whose subresources never finish, or that navigates while loading, waits for the 20 s timeout, as T3's does.
 - The host to page messages (`theme_message`, `deliver_script`) and the readers in `protocol.rs` are built and tested, not
   yet used; CLI-started owners have no window, so previews there say so and renders publish without heights.
+
+## HTML visual replies, step 2 (Phase 6, 2026-12-04)
+The timeline row, its snapshots and "Open full screen". Commits 4c767dd (row) and the one after it (full screen).
+
+**A deliberate difference from T3.** T3 keeps every page live in the timeline (an iframe each). Ochre shows a cached
+PNG of the page and runs one live view only for full screen, because a live child web view in a scrolling list cannot be
+clipped to it, takes the wheel from the list, draws over overlays (menus, toasts, dialogs) and costs 30-80 MB each.
+
+**Row.** `html_row.rs`. `view.rs` turns a completed, non-error `html_render` tool item (`reference_from_tool_call` on its
+output) into `TimelineRow::HtmlRender`, placed after the turn's "Worked for" fold and before the reply (while the turn
+runs, where it happened); its tool row is not drawn; a failed or running call stays a tool row. The row is as wide as the
+preview lane (`lane`: T3's `resolveChatCanvasLayout` without a floating player; Settings > Appearance > HTML preview
+width, T3's Match chat / Wide / Full) and as tall as `frame_height` says, using the picture's measured height (or the last
+one in the 200-entry height cache) where T3 uses the live page's. A static placeholder shows while it renders, "Unable to
+load {title}" when it cannot. The hover action is T3's "Open full screen" (Maximize icon, top right, tooltip left).
+Rune's virtual list puts its own layout callback on a row's root, so the row's column is measured by an inner element.
+
+**Snapshots.** `ochre-engine` `html_render/snapshot.rs` and `Ochre::html_snapshot(page, width, scale, theme)`: the page
+file is loaded in the capture view at the width rounded down to 8 px, shot at the display scale (`captureBeyondViewport`,
+at most 8192 px a side) and saved as `<attachments>/<page>.w<width>.s<scale%>.t<theme hash>.h<css height>.png`. A key found
+on disk is returned without a capture. A new theme removes the page's other-theme pictures, at most 6 per page are kept,
+and `delete_thread_pages` removes them with the thread. The UI (`html_rows_tick`, every frame) asks only for rows built in
+the last 3 s, one request per key, and shows the newest finished picture while a new one renders. Decoded images are let go
+of (rows not built in 3 s, beyond 12 pictures or 192 MB, oldest first). The page's theme is `theme::html_theme`: the roles
+the window paints with (the theme-editor draft, the theme-lacks-this-appearance flip and the contrast slider included), so
+pictures match what is on screen; `HtmlHost::theme` replaced `dark`.
+
+**Full screen.** `html_dialog.rs`. One more sandboxed view (`Capturer::show` serves the page through request interception
+as the capture view does; the task that holds the `Capturer` ends when the dialog closes). The modal is the only overlay:
+it reserves the page area's rect and the view hides when any overlay built above it covers the rect
+(`Browser::overlays_above`). Sizes are T3's: card `min(92vw, 1176px)`, at most `min(86vh, 100vh-160px)` tall, `p-4`; zoom
+50% to 200% in 25% steps sets the view's page zoom, so the layout width is `width / zoom`; Close, Zoom out, Reset zoom, Zoom
+in and "Expanded {title} preview" are T3's strings. Links, images and shortcuts a page posts count only while someone is
+using the page: the host asks the browser (`capture::user_is_active`: `navigator.userActivation` read in an isolated world
+the page's scripts cannot change) and acts only on a yes, T3's activation rule. A link goes through `open_link` (the
+Browser tab or the system browser per the setting; Ctrl or the Windows key is the system browser); inline images open the
+lightbox (saved under `attachments/html-images`, removed when the dialog closes); a key runs only if it matches a chord of
+one of T3's `HTML_RENDER_SHORTCUT_COMMANDS` and no other binding; Escape closes. Open pages get theme changes through the
+host message.
+
+**Debug hooks (debug builds).** `OCHRE_DEBUG_HTML_SNAPSHOT=<png>` (every picture is this file, for headless checks with no
+capture view), `OCHRE_DEBUG_HTML_DIALOG=<zoom%>` (opens the first page on screen full screen) and
+`OCHRE_DEBUG_FLIP_SCHEME=<secs>` (switches light and dark once). The fake Claude's `mcp-script` now also reports
+`html_render` calls as tool calls, so the page shows on the thread.
+
+**Not ported (and why).**
+- T3's "Page unavailable / Reconnect to the environment and try again." toast is for a remote asset URL; a missing local
+  file shows "Unable to load {title}" instead.
+- A live page in the timeline (the difference above): a page's animation or interaction is only in full screen; the
+  picture has no selection, wheel scrolling or find, and chat find does not search a page.
+- Pictures over 8192 px a side are cut. Images at a web address open through the link rules (system or Browser tab), not the
+  lightbox: the viewer reads files, and fetching a page's remote image needs the proxy that refuses private addresses.
+- The dialog's page scrolls inside the card rather than the card scrolling (a native view cannot sit in a scroll area), and
+  the card has no shadow. T3's `onFullscreenChange` pin (for its virtualized rows) has nothing to do here.
+- A language or font change does not reach an open page.

@@ -106,6 +106,10 @@ pub(crate) enum Incoming {
     /// The HTML capture drive asks the window for something.
     HtmlCapture(Box<crate::html_capture::CaptureJob>),
     /// A timeline picture of an HTML reply was made (its path and the page's height), or not.
+    HtmlDialog {
+        generation: u64,
+        event: crate::html_dialog::DialogEvent,
+    },
     HtmlSnapshot {
         key: ochre_engine::html_render::snapshot::SnapshotKey,
         result: Result<(std::path::PathBuf, u32), String>,
@@ -327,6 +331,11 @@ pub(crate) struct AppState {
     pub(crate) thumbs: crate::attachments::Thumbnails,
     /// The timeline's HTML replies: their pictures and where their rows sit.
     pub(crate) html_rows: Box<crate::html_row::HtmlRows>,
+    /// An HTML reply open full screen.
+    pub(crate) html_dialog: Option<Box<crate::html_dialog::HtmlDialog>>,
+    pub(crate) html_dialog_generation: u64,
+    /// Image files made for the viewer that were still open when their dialog closed.
+    pub(crate) html_stale_images: Vec<std::path::PathBuf>,
     /// The lightbox: `(file, label)` of each image and the one shown.
     pub(crate) lightbox: Option<(Vec<(String, String)>, usize)>,
     /// Files are being dragged over the chat (T3's drop overlay).
@@ -615,6 +624,9 @@ impl AppState {
             skill_descriptions: None,
             thumbs: Default::default(),
             html_rows: Default::default(),
+            html_dialog: None,
+            html_dialog_generation: 0,
+            html_stale_images: Vec::new(),
             lightbox: None,
             drop_hover: false,
             memory,
@@ -879,6 +891,8 @@ impl AppState {
         changed |= self.servers_tick(tx);
         changed |= self.browser_tick(tx);
         changed |= self.html_rows_tick();
+        changed |= self.html_dialog_tick();
+        self.html_images_sweep();
         changed |= self.pressure_notice_tick(tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
@@ -1051,6 +1065,10 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::HtmlCapture(job) => self.html_capture_job(*job),
+                Incoming::HtmlDialog { generation, event } => {
+                    self.html_dialog_event(generation, event, tx);
+                    changed = true;
+                }
                 Incoming::HtmlSnapshot { key, result } => {
                     self.html_snapshot_ready(key, result);
                     changed = true;
@@ -4061,6 +4079,10 @@ impl AppState {
     }
 
     /// Runs `operation` off the UI thread and delivers its message to `poll`.
+    pub(crate) fn rt_handle(&self) -> &Handle {
+        &self.rt
+    }
+
     pub(crate) fn spawn_message(&self, operation: impl Future<Output = Incoming> + Send + 'static) {
         let sender = self.sender.clone();
         let wake = self.wake.clone();

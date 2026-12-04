@@ -7,6 +7,9 @@ use serde_json::Value;
 use super::MAX_TITLE_LENGTH;
 use super::bootstrap::{KEY_DOWN_METHOD, OPEN_IMAGE_METHOD, OPEN_LINK_METHOD, SIZE_CHANGED_METHOD};
 
+/// The most a page may post in one message.
+pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkRequest {
     pub id: Value,
@@ -165,7 +168,8 @@ pub fn read_key_down(data: &Value) -> Option<KeyDown> {
 /// What an IPC string from a page means: one of the four messages above, or nothing. Pages can
 /// post anything, so anything else is dropped.
 pub fn read_ipc(text: &str) -> Option<PageMessage> {
-    if text.len() > 200_000 {
+    // Inlined images ride in the open-image message, so it may be big.
+    if text.len() > MAX_MESSAGE_BYTES {
         return None;
     }
     let data: Value = serde_json::from_str(text).ok()?;

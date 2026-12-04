@@ -39,10 +39,20 @@ pub(crate) enum CaptureJob {
         reply: Reply<Theme>,
     },
     Cdp {
+        target: Target,
         method: String,
         params: Value,
         reply: Reply<Result<Value, String>>,
     },
+}
+
+/// Which of the window's HTML views a protocol call is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// The hidden view that renders pictures.
+    Capture,
+    /// The live view of the full-screen dialog with this generation.
+    Dialog(u64),
 }
 
 /// The capture view and where its protocol events go.
@@ -119,16 +129,18 @@ impl HtmlHost for WindowHtmlHost {
 }
 
 /// The capture view's protocol connection for the drive.
-struct CaptureLink {
-    sender: std::sync::mpsc::Sender<Incoming>,
-    wake: rune::Waker,
-    events: broadcast::Sender<CdpEvent>,
+pub(crate) struct CaptureLink {
+    pub(crate) sender: std::sync::mpsc::Sender<Incoming>,
+    pub(crate) wake: rune::Waker,
+    pub(crate) events: broadcast::Sender<CdpEvent>,
+    pub(crate) target: Target,
 }
 
 impl PageLink for CaptureLink {
     fn send(&self, method: &str, params: Value) -> BoxFut<'_, Result<Value, String>> {
         let (reply, answer) = oneshot::channel();
         let job = CaptureJob::Cdp {
+            target: self.target,
             method: method.to_owned(),
             params,
             reply,
@@ -175,6 +187,7 @@ impl AppState {
                         sender: self.sender.clone(),
                         wake: self.wake.clone(),
                         events,
+                        target: Target::Capture,
                     }) as Arc<dyn PageLink>
                 });
                 let _ = reply.send(link);
@@ -192,23 +205,47 @@ impl AppState {
                 let _ = reply.send(theme);
             }
             CaptureJob::Cdp {
+                target,
                 method,
                 params,
                 reply,
-            } => match &self.browser.html.view {
-                Some(capture) => capture.view.cdp_send(
-                    &method,
-                    params,
-                    None,
-                    Box::new(move |answer| {
-                        let _ = reply.send(answer);
-                    }),
-                ),
-                None => {
-                    let _ = reply.send(Err("The capture view is closed.".to_owned()));
+            } => {
+                let view = match target {
+                    Target::Capture => self.browser.html.view.as_ref().map(|c| c.view.as_ref()),
+                    Target::Dialog(generation) => self.html_dialog_view(generation),
+                };
+                match view {
+                    Some(view) => view.cdp_send(
+                        &method,
+                        params,
+                        None,
+                        Box::new(move |answer| {
+                            let _ = reply.send(answer);
+                        }),
+                    ),
+                    None => {
+                        let _ = reply.send(Err("The capture view is closed.".to_owned()));
+                    }
                 }
-            },
+            }
         }
+    }
+
+    /// The loopback proxy every HTML view goes through, started on first use.
+    pub(crate) fn html_proxy_port(&self) -> Result<u16, String> {
+        let mut proxy = self
+            .browser
+            .html
+            .proxy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if proxy.is_none() {
+            *proxy = Some(
+                PublicProxy::start()
+                    .map_err(|e| format!("the capture proxy could not start: {e}"))?,
+            );
+        }
+        Ok(proxy.as_ref().map(PublicProxy::port).unwrap_or_default())
     }
 
     /// Makes the capture view when it is not there; where its protocol events go.
@@ -216,21 +253,7 @@ impl AppState {
         if let Some(capture) = &self.browser.html.view {
             return Ok(capture.events.clone());
         }
-        let proxy_port = {
-            let mut proxy = self
-                .browser
-                .html
-                .proxy
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if proxy.is_none() {
-                *proxy = Some(
-                    PublicProxy::start()
-                        .map_err(|e| format!("the capture proxy could not start: {e}"))?,
-                );
-            }
-            proxy.as_ref().map(PublicProxy::port).unwrap_or_default()
-        };
+        let proxy_port = self.html_proxy_port()?;
         let spec = ViewSpec {
             tab_id: "html-capture".to_owned(),
             zoom: 1.0,
@@ -257,25 +280,31 @@ impl AppState {
             1.0,
         );
         view.set_visible(true);
-        let events = broadcast::channel(1024).0;
-        for name in EVENTS {
-            let (events, method) = (events.clone(), name.to_owned());
-            view.cdp_subscribe(
-                name,
-                std::rc::Rc::new(move |params, _session| {
-                    let _ = events.send(CdpEvent {
-                        method: method.clone(),
-                        params,
-                    });
-                }),
-            );
-        }
+        let events = relay_events(view.as_ref());
         self.browser.html.view = Some(Box::new(CaptureView {
             view,
             events: events.clone(),
         }));
         Ok(events)
     }
+}
+
+/// Sends the protocol events a capture reads from `view` into a channel the drive listens to.
+pub(crate) fn relay_events(view: &dyn View) -> broadcast::Sender<CdpEvent> {
+    let events = broadcast::channel(1024).0;
+    for name in EVENTS {
+        let (events, method) = (events.clone(), name.to_owned());
+        view.cdp_subscribe(
+            name,
+            std::rc::Rc::new(move |params, _session| {
+                let _ = events.send(CdpEvent {
+                    method: method.clone(),
+                    params,
+                });
+            }),
+        );
+    }
+    events
 }
 
 #[cfg(test)]
@@ -332,6 +361,7 @@ mod tests {
         // The fake view has no protocol script: its refusal comes back as the answer.
         let (reply, answer) = oneshot::channel();
         state.html_capture_job(CaptureJob::Cdp {
+            target: Target::Capture,
             method: "Page.enable".into(),
             params: serde_json::json!({}),
             reply,
@@ -343,6 +373,7 @@ mod tests {
         done.blocking_recv().expect("closed");
         let (reply, answer) = oneshot::channel();
         state.html_capture_job(CaptureJob::Cdp {
+            target: Target::Capture,
             method: "Page.enable".into(),
             params: serde_json::json!({}),
             reply,

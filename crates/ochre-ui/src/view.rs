@@ -333,6 +333,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::git_actions::overlay(state, &kit, &mut overlays);
     {
         let from = overlays.len();
+        crate::html_dialog::dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "html-dialog", true);
+    }
+    {
+        let from = overlays.len();
         crate::attachments::lightbox(state, &kit, &mut overlays);
         state
             .browser
@@ -347,6 +354,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     // A web view is a native window above this surface: it steps aside for what overlaps it.
     state.browser_sync_visibility();
+    state.html_dialog_sync_visibility();
     rune_kit::root(root, overlays)
 }
 

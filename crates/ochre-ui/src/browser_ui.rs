@@ -324,6 +324,21 @@ impl Browser {
         )
     }
 
+    /// Whether an overlay built after `id` (so drawn above it) covers any of `page`.
+    pub(crate) fn overlays_above(&self, id: &str, page: [f32; 4]) -> bool {
+        let rects = self.overlay_rects.borrow();
+        let entries = self.overlay_entries.borrow();
+        let Some(at) = entries.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        overlays_block_page(
+            page,
+            self.window_size.get(),
+            &entries[at + 1..],
+            &|id, i| rects.get(&format!("{id}#{i}")).copied(),
+        )
+    }
+
     /// Marks this tab's placeholder as laid out in this frame.
     pub(crate) fn mark_shown(&self, id: &str) {
         let mut shown = self.shown.borrow_mut();

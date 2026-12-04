@@ -20,6 +20,8 @@ use rune::{El, Pixels, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::{AppState, Incoming};
+use crate::icons;
+use crate::view::glyph;
 
 /// T3's `MAX_MEASURED_CONTENT_HEIGHTS`: pages whose last height a remounted row opens at.
 pub(crate) const MAX_HEIGHTS: usize = 200;
@@ -130,6 +132,13 @@ pub(crate) struct HtmlRows {
     heights: RefCell<HeightCache>,
     /// Pages whose rows were built lately, by when.
     wanted: RefCell<HashMap<String, f64>>,
+    /// The references of the rows built lately, for the debug hook that opens one full screen.
+    #[cfg(debug_assertions)]
+    debug_refs: RefCell<HashMap<String, Reference>>,
+    #[cfg(debug_assertions)]
+    debug_opened: bool,
+    #[cfg(debug_assertions)]
+    debug_flipped: bool,
     /// Each row's column (its x and width) and the display scale, as last laid out.
     columns: HashMap<String, ([f32; 2], f32)>,
 }
@@ -215,6 +224,10 @@ pub(crate) fn render(state: &AppState, item_id: &ItemId, reference: &Reference, 
     let rows = &*state.html_rows;
     let id = reference.attachment_id.clone();
     rows.wanted.borrow_mut().insert(id.clone(), state.clock);
+    #[cfg(debug_assertions)]
+    rows.debug_refs
+        .borrow_mut()
+        .insert(id.clone(), reference.clone());
     let column = rows.columns.get(&id).copied();
     let (x, width) = column.map_or((0.0, COLUMN_WIDTH as f32), |(c, _)| (c[0], c[1]));
     let lane = column.map_or(Lane { offset: 0.0, width }, |_| lane_of(state, x, width));
@@ -258,6 +271,8 @@ pub(crate) fn render(state: &AppState, item_id: &ItemId, reference: &Reference, 
             .fill(kit.c.layer_01.alpha(0.5))
     };
     let column_id = id.clone();
+    let opened = reference.clone();
+    let open_label = t!("Open full screen");
     // The timeline puts its own layout callback on a row's root, so this one sits inside it.
     col()
         .key(format!("html-render-{item_id}"))
@@ -279,6 +294,32 @@ pub(crate) fn render(state: &AppState, item_id: &ItemId, reference: &Reference, 
                 })
                 .child(row().ml(lane.offset).child(frame)),
         )
+        .child(
+            row()
+                .absolute(0.0, 8.0)
+                .w_full()
+                .pr(8.0 + (width - lane.width - lane.offset).max(0.0))
+                .child(el().grow(1.0))
+                .child(
+                    el().key(format!("html-open-{item_id}"))
+                        .role("button")
+                        .label(open_label.clone())
+                        .help(open_label)
+                        .help_side(rune::Side::Left)
+                        .focusable(true)
+                        .size(24.0, 24.0)
+                        .center()
+                        .radius(kit.radius.md)
+                        .fill(kit.c.surface_float)
+                        .border(1.0, kit.c.border_base)
+                        .hover(kit.c.hover)
+                        .group_opacity(0.0, 1.0)
+                        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                            state.open_html_dialog(opened.clone(), Some(tx))
+                        })
+                        .child(glyph(&icons::MAXIMIZE, 14.0, kit.c.icon_muted)),
+                ),
+        )
 }
 
 /// `OCHRE_DEBUG_HTML_SNAPSHOT=<png>`: every page's picture is this file, saved where the engine
@@ -298,6 +339,49 @@ fn debug_premade_picture(ochre: &ochre_engine::Ochre, key: &SnapshotKey) {
 }
 
 impl AppState {
+    /// `OCHRE_DEBUG_FLIP_SCHEME=<secs>`: switches light and dark once after that long, for
+    /// real-window checks that re-render pictures (debug builds).
+    #[cfg(debug_assertions)]
+    fn debug_flip_scheme(&mut self) {
+        let Some(after) = std::env::var("OCHRE_DEBUG_FLIP_SCHEME")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+        else {
+            return;
+        };
+        if self.html_rows.debug_flipped || self.clock < after {
+            return;
+        }
+        self.html_rows.debug_flipped = true;
+        let dark = crate::theme::is_dark(&self.settings.appearance, self.system_dark.get());
+        let to = if dark {
+            ochre_engine::settings::ColorScheme::Light
+        } else {
+            ochre_engine::settings::ColorScheme::Dark
+        };
+        self.set_appearance(true, |a| a.color_scheme = to);
+    }
+
+    /// `OCHRE_DEBUG_HTML_DIALOG=<zoom percent>`: opens the first HTML reply on screen full screen
+    /// once (debug builds; real-window checks have no input to press the button with).
+    #[cfg(debug_assertions)]
+    fn debug_open_html_dialog(&mut self) {
+        let Ok(zoom) = std::env::var("OCHRE_DEBUG_HTML_DIALOG") else {
+            return;
+        };
+        if self.html_rows.debug_opened || self.html_dialog.is_some() {
+            return;
+        }
+        let Some(reference) = self.html_rows.debug_refs.borrow().values().next().cloned() else {
+            return;
+        };
+        self.html_rows.debug_opened = true;
+        self.open_html_dialog(reference, None);
+        if let Ok(percent) = zoom.trim().parse::<u32>() {
+            self.html_dialog_zoom(percent);
+        }
+    }
+
     /// Asks for the pictures of the rows on screen at their width in the theme now, and lets go
     /// of decoded pictures nothing shows. Called every frame, cheap while nothing is wanted.
     pub(crate) fn html_rows_tick(&mut self) -> bool {
@@ -312,6 +396,11 @@ impl AppState {
                 .collect()
         };
         self.html_rows.evict(clock);
+        #[cfg(debug_assertions)]
+        {
+            self.debug_open_html_dialog();
+            self.debug_flip_scheme();
+        }
         if wanted.is_empty() {
             return false;
         }

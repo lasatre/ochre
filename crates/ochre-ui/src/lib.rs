@@ -40,6 +40,7 @@ mod folders;
 mod fuzzy;
 mod git_actions;
 mod html_capture;
+mod html_dialog;
 mod html_row;
 mod icons;
 mod keybindings_ui;
