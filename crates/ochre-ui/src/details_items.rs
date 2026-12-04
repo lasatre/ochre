@@ -11,11 +11,19 @@ use crate::app::AppState;
 use crate::icons;
 
 /// (item id, label, shown by default), in T3's menu order: the items Ochre's card has.
-pub(crate) const ITEMS: [(&str, Msg, bool); 9] = [
+pub(crate) const ITEMS: [(&str, Msg, bool); 10] = [
     ("environment", msg!("Environment and worktree"), true),
     ("scripts", msg!("Project scripts"), true),
     ("branch", msg!("Branch and pull request"), true),
     ("gitActions", msg!("Git actions"), true),
+    (
+        "servers",
+        msg!(
+            "Servers",
+            context = "thread details item: running dev servers"
+        ),
+        true,
+    ),
     (
         "lineage",
         msg!(
@@ -38,11 +46,12 @@ pub(crate) const ITEMS: [(&str, Msg, bool); 9] = [
 ];
 
 /// The card's blocks in T3's default order, with their item and group.
-const BLOCKS: [(&str, &str, &str); 8] = [
+const BLOCKS: [(&str, &str, &str); 9] = [
     ("environment", "environment", "workspace"),
     ("scripts", "scripts", "workspace"),
     ("branch", "branch", "versionControl"),
     ("git", "gitActions", "versionControl"),
+    ("servers", "servers", ""),
     // Lineage and Side chats are two items of one block.
     ("relationships", "lineage", ""),
     ("usage", "usage", ""),
@@ -336,6 +345,7 @@ mod tests {
                 "scripts",
                 "branch",
                 "git",
+                "servers",
                 "relationships",
                 "usage",
                 "context",
@@ -352,6 +362,7 @@ mod tests {
                 "machineLoad",
                 "branch",
                 "git",
+                "servers",
                 "relationships",
                 "usage"
             ]

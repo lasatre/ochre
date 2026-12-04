@@ -82,6 +82,8 @@ pub(crate) enum Incoming {
     TraceIdCopyDone(String),
     /// The Diagnostics page's reading of the process tree finished.
     ProcessRead,
+    /// Stopping a thread's dev server finished.
+    ServerStopped(Result<(), ochre_engine::port_scanner::StopError>),
     /// A signal to a process finished.
     ProcessSignaled {
         start_time_ms: u64,
@@ -498,6 +500,8 @@ pub(crate) struct AppState {
     pub(crate) diagnostics: Box<crate::diagnostics_ui::DiagnosticsPage>,
     /// The thread details card's Machine load block.
     pub(crate) machine_load: Box<crate::machine_load::MachineLoad>,
+    /// The thread details card's Servers block.
+    pub(crate) servers: Box<crate::servers_ui::Servers>,
     /// The sidebar's machine-pressure notice.
     pub(crate) pressure_notice: Box<crate::pressure_notice::PressureNotice>,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
@@ -723,6 +727,7 @@ impl AppState {
             usage_page: Default::default(),
             diagnostics: Default::default(),
             machine_load: Default::default(),
+            servers: Default::default(),
             pressure_notice: Default::default(),
             diagram_code: Default::default(),
             system_dark: Default::default(),
@@ -814,6 +819,7 @@ impl AppState {
         changed |= self.welcome_terminal_tick(clock, tx);
         changed |= self.process_monitor_tick(clock, tx);
         changed |= self.machine_load_tick(tx);
+        changed |= self.servers_tick(tx);
         changed |= self.pressure_notice_tick(tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
@@ -966,6 +972,10 @@ impl AppState {
                     result,
                 } => {
                     self.process_signaled(start_time_ms, signal, result);
+                    changed = true;
+                }
+                Incoming::ServerStopped(result) => {
+                    self.server_stopped(result);
                     changed = true;
                 }
                 Incoming::TraceIdCopyDone(cell) => {

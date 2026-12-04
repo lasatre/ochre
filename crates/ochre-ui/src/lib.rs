@@ -47,6 +47,7 @@ mod schedules_ui;
 mod scratch_ui;
 mod search;
 mod secret_card;
+mod servers_ui;
 mod settings_view;
 mod shelf;
 mod side_chat_ui;

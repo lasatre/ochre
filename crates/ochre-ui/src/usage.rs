@@ -64,6 +64,7 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             "usage" => limits_block(state, thread, kit),
             "relationships" => crate::relationships_ui::block(state, thread, kit),
             "context" => thread.context.as_ref().map(|c| context_row(c, kit)),
+            "servers" => crate::servers_ui::block(state, kit),
             "machineLoad" => crate::machine_load::block(state, kit),
             _ => None,
         }

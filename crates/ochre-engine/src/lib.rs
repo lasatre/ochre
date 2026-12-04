@@ -13,6 +13,7 @@ pub mod models;
 mod notify;
 mod ochre;
 pub mod paths;
+pub mod port_scanner;
 pub mod process;
 pub mod process_monitor;
 pub mod project_file;

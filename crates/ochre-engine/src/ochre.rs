@@ -430,6 +430,8 @@ struct Inner {
     process_monitor: crate::process_monitor::ProcessMonitor,
     /// T3's `HostResources`: machine load and pressure, sampled while someone watches.
     host_resources: crate::host_resources::HostResources,
+    /// T3's `PortDiscovery`: the dev servers threads started, polled while someone retains it.
+    port_scanner: crate::port_scanner::PortScanner,
 }
 
 /// The variant name of a derived `Debug` value, without formatting its fields: the writer
@@ -476,6 +478,7 @@ impl Ochre {
         let recover = ochre_core::recovery(&state, provider::now_ms());
         let (outputs, rx) = mpsc::unbounded_channel();
         let terminals = crate::terminals::Terminals::new(&config.home);
+        let terminals_for_ports = terminals.clone();
         let config_home = config.home.clone();
         let mcp_port = config.mcp_port;
         let ochre = Self {
@@ -521,6 +524,10 @@ impl Ochre {
                 settings_changed: tokio::sync::Notify::new(),
                 process_monitor: crate::process_monitor::ProcessMonitor::new(std::process::id()),
                 host_resources: crate::host_resources::HostResources::new(),
+                port_scanner: crate::port_scanner::PortScanner::new({
+                    let terminals = terminals_for_ports;
+                    move || terminals.roots()
+                }),
             }),
         };
         for cmd in recover {
@@ -636,6 +643,48 @@ impl Ochre {
                 std::sync::Arc::new(crate::host_resources::Reading::unknown())
             }
         }
+    }
+
+    /// T3's `PortDiscovery`: keeps the dev-server scanner polling every 3 s while the guard is
+    /// held. The Servers section holds it while it is on screen.
+    pub fn retain_port_scanner(&self) -> crate::port_scanner::PortScannerGuard {
+        self.inner.port_scanner.retain()
+    }
+
+    /// The scanner's latest polled servers and a count that moves only when they changed.
+    pub fn polled_servers(
+        &self,
+    ) -> (
+        u64,
+        std::sync::Arc<Vec<crate::port_scanner::DiscoveredLocalServer>>,
+    ) {
+        let scanner = &self.inner.port_scanner;
+        let latest = scanner.latest();
+        (scanner.seq(), latest)
+    }
+
+    /// The local servers threads started (T3's `discoveredServers`), read now; with a thread,
+    /// only the ones its terminals and agent started. Blocks for the scan, so call it off the
+    /// UI thread. Read-only: it starts nothing and signals nothing.
+    pub fn discovered_servers(
+        &self,
+        thread_id: Option<&ThreadId>,
+    ) -> Vec<crate::port_scanner::DiscoveredLocalServer> {
+        let mut servers = self.inner.port_scanner.scan(&[]);
+        if let Some(thread_id) = thread_id {
+            servers.retain(|s| s.belongs_to(thread_id));
+        }
+        servers
+    }
+
+    /// T3's `stopLocalServer`: stops a listed server of a thread's. Blocks, so call it off the
+    /// UI thread.
+    pub fn stop_local_server(
+        &self,
+        pid: u32,
+        port: u16,
+    ) -> Result<(), crate::port_scanner::StopError> {
+        self.inner.port_scanner.stop_server(pid, port)
     }
 
     /// The process monitor, for the latest reading, its history and readings on request.
@@ -985,6 +1034,10 @@ impl Ochre {
             env.extend(provider::opencode_permission_env(permission_mode));
         }
         env.extend(provider::acp_env(thread.provider));
+        env.push((
+            crate::port_scanner::AGENT_THREAD_ENV.to_owned(),
+            thread_id.as_str().to_owned(),
+        ));
         provider::spawn_with(
             thread.provider,
             provider::AcpExtras {

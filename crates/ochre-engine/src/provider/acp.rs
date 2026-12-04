@@ -1662,6 +1662,9 @@ fn start(config: &SessionConfig, args: &[String], remove: &[String]) -> std::io:
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn()?;
+    if let Some(pid) = child.id() {
+        crate::port_scanner::register_agent(&config.thread_id, pid);
+    }
     let missing = || std::io::Error::other("child stdio missing");
     let stdin = child.stdin.take().ok_or_else(missing)?;
     let stdout = child.stdout.take().ok_or_else(missing)?;

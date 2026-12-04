@@ -78,6 +78,11 @@ impl Terminals {
         } = shell;
         self.start_saver();
         let key = (thread_id.clone(), terminal_id.to_owned());
+        let mut env = env;
+        env.insert(
+            crate::port_scanner::AGENT_THREAD_ENV.to_owned(),
+            thread_id.as_str().to_owned(),
+        );
         let mut live = self.live();
         if let Some(entry) = live
             .get(&key)
@@ -185,6 +190,25 @@ impl Terminals {
                 }
             }
         }
+    }
+
+    /// The running shells as roots of the port scanner: servers below one belong to its terminal.
+    pub(crate) fn roots(&self) -> Vec<crate::port_scanner::Root> {
+        self.live()
+            .iter()
+            .filter(|(_, e)| e.terminal.exit_status().is_none())
+            .filter_map(|((thread_id, terminal_id), e)| {
+                Some(crate::port_scanner::Root {
+                    pid: e.terminal.pid()?,
+                    owner: crate::port_scanner::Owner::Terminal(
+                        crate::port_scanner::TerminalOwner {
+                            thread_id: thread_id.clone(),
+                            terminal_id: terminal_id.clone(),
+                        },
+                    ),
+                })
+            })
+            .collect()
     }
 
     /// The live terminals of a thread, by id.

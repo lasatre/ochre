@@ -2951,6 +2951,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "ureq",
+ "url",
  "uuid",
  "walkdir",
  "which",

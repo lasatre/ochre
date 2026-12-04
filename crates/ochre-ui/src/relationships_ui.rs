@@ -256,7 +256,7 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
     Some(out)
 }
 
-fn section(kit: &Kit, key: &'static str, heading: String) -> El {
+pub(crate) fn section(kit: &Kit, key: &'static str, heading: String) -> El {
     col().key(key).w_full().px(2.0).pt(4.0).pb(2.0).child(
         row().w_full().h(28.0).px(10.0).center_y().child(
             text(heading)
