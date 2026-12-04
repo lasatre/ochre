@@ -89,6 +89,11 @@ fn placeholder(state: &AppState, tab_id: &str, kit: &Kit) -> El {
                     .key("browser-popout-close"),
             );
     }
+    let rails = state
+        .browser
+        .tab(tab_id)
+        .map(|tab| crate::browser_tools_view::viewport_rails(state, tab, kit))
+        .unwrap_or_default();
     el().key(format!("browser-view-{tab_id}"))
         .w_full()
         .grow(1.0)
@@ -96,6 +101,7 @@ fn placeholder(state: &AppState, tab_id: &str, kit: &Kit) -> El {
         .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
             state.browser_layout(&id, rect, tx.scale());
         })
+        .children(rails)
 }
 
 fn icon_button(

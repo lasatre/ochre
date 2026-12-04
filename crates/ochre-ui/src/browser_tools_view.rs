@@ -156,6 +156,157 @@ fn preset_label(preset: &ochre_engine::preview::ViewportPreset) -> String {
     )
 }
 
+/// T3's lock: a pressed button while the viewport keeps its ratio.
+fn aspect_button(
+    locked: bool,
+    enabled: bool,
+    kit: &Kit,
+    on: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let tooltip = if locked {
+        jsx!("Unlock aspect ratio")
+    } else {
+        jsx!("Lock aspect ratio")
+    };
+    let label = if locked {
+        t!("Unlock viewport aspect ratio")
+    } else {
+        t!("Lock viewport aspect ratio")
+    };
+    let icon = if locked {
+        &icons::LINK_2
+    } else {
+        &icons::UNLINK_2
+    };
+    let button = el()
+        .key("browser-device-aspect")
+        .role("button")
+        .label(label)
+        .help(tooltip)
+        .checked(locked)
+        .size(24.0, 24.0)
+        .center()
+        .radius(kit.radius.md)
+        .child(glyph(
+            icon,
+            14.0,
+            if locked {
+                kit.c.text_base
+            } else if enabled {
+                kit.c.icon_muted
+            } else {
+                kit.c.icon_faint
+            },
+        ));
+    let button = if locked {
+        button.fill(kit.c.hover)
+    } else {
+        button
+    };
+    if enabled {
+        button.focusable(true).hover(kit.c.hover).on_press_tx(on)
+    } else {
+        button.opacity(0.5)
+    }
+}
+
+/// The rails around a device viewport (T3's `BrowserViewportResizeHandles`): left, right and
+/// bottom edges and the two bottom corners, drawn beside the page in the margin the layout
+/// leaves for them, so no native page window covers them.
+pub(crate) fn viewport_rails(state: &AppState, tab: &PreviewTab, kit: &Kit) -> Vec<El> {
+    let Some(area) = state.browser.tools.areas.get(&tab.tab_id).map(|(a, _)| *a) else {
+        return Vec::new();
+    };
+    if tab.viewport == Viewport::Fill {
+        return Vec::new();
+    }
+    let (bounds, _) = crate::browser_tools::page_bounds(area, &tab.viewport, tab.zoom);
+    let rail = ochre_engine::preview::VIEWPORT_RESIZE_RAIL;
+    let (left, top) = (bounds.x - area[0], bounds.y - area[1]);
+    let (right, bottom) = (left + bounds.width, top + bounds.height);
+    let active = state
+        .browser
+        .tools
+        .rail
+        .as_ref()
+        .is_some_and(|r| r.is_for(&tab.tab_id));
+    use ochre_engine::preview::ResizeDirection as D;
+    let handles = [
+        (
+            D::West,
+            "west",
+            t!("Resize browser viewport from left edge"),
+            rune::Cursor::ResizeEw,
+            [left - rail, top, rail, bounds.height],
+            [3.0, 28.0],
+        ),
+        (
+            D::East,
+            "east",
+            t!("Resize browser viewport from right edge"),
+            rune::Cursor::ResizeEw,
+            [right, top, rail, bounds.height],
+            [3.0, 28.0],
+        ),
+        (
+            D::South,
+            "south",
+            t!("Resize browser viewport from bottom edge"),
+            rune::Cursor::ResizeNs,
+            [left, bottom, bounds.width, rail],
+            [28.0, 3.0],
+        ),
+        (
+            D::SouthWest,
+            "southwest",
+            t!("Resize browser viewport from bottom-left corner"),
+            rune::Cursor::ResizeNesw,
+            [left - rail, bottom, rail, rail],
+            [6.0, 6.0],
+        ),
+        (
+            D::SouthEast,
+            "southeast",
+            t!("Resize browser viewport from bottom-right corner"),
+            rune::Cursor::ResizeNwse,
+            [right, bottom, rail, rail],
+            [6.0, 6.0],
+        ),
+    ];
+    handles
+        .into_iter()
+        .map(|(direction, name, label, cursor, [x, y, w, h], [gw, gh])| {
+            let (drag_tab, key_tab) = (tab.tab_id.clone(), tab.tab_id.clone());
+            el().key(format!("browser-viewport-rail-{name}"))
+                .role("button")
+                .label(t!(
+                    "{label}. Use arrow keys to resize.",
+                    label = label.as_str()
+                ))
+                .absolute(x, y)
+                .size(w, h)
+                .center()
+                .hit()
+                .cursor(cursor)
+                .focusable(true)
+                .hover(kit.c.hover)
+                .on_drag(
+                    move |state: &mut AppState, drag: &mut rune::Drag, _tx: &mut Tx| {
+                        state.viewport_rail_drag(&drag_tab, direction, drag);
+                    },
+                )
+                .on_key(move |state: &mut AppState, event, _tx| {
+                    state.viewport_rail_key(&key_tab, direction, event)
+                })
+                .child(el().size(gw, gh).radius(2.0).fill(if active {
+                    kit.c.text_base
+                } else {
+                    kit.c.icon_faint
+                }))
+        })
+        .collect()
+}
+
 /// T3's `BrowserDeviceToolbar`: preset, width \u{d7} height, rotate, close.
 pub(crate) fn device_toolbar(
     state: &AppState,
@@ -196,6 +347,9 @@ pub(crate) fn device_toolbar(
                     Some(0) | None => state.browser_set_viewport(&id, Viewport::Fill),
                     Some(i) => {
                         let p = &VIEWPORT_PRESETS[i - 1];
+                        if let Some(ratio) = state.browser.tools.aspect.get_mut(&id) {
+                            *ratio = f64::from(p.width) / f64::from(p.height);
+                        }
                         state.browser_set_viewport(
                             &id,
                             Viewport::Preset {
@@ -226,7 +380,8 @@ pub(crate) fn device_toolbar(
                 .build(kit)
                 .key(key)
         };
-    let (rotate_id, close_id) = (id.clone(), id);
+    let (rotate_id, close_id, aspect_id) = (id.clone(), id.clone(), id);
+    let locked = state.browser.tools.aspect.contains_key(&aspect_id);
     row()
         .key("browser-device-toolbar")
         .role("toolbar")
@@ -265,6 +420,12 @@ pub(crate) fn device_toolbar(
                 )),
         )
         .child(el().grow(1.0))
+        .child(aspect_button(
+            locked,
+            tab.viewport != Viewport::Fill,
+            kit,
+            move |state, _| state.browser_toggle_aspect(&aspect_id),
+        ))
         .child(small_button(
             "browser-device-rotate".to_owned(),
             &icons::REFRESH,

@@ -5,12 +5,12 @@
 use std::collections::{HashMap, HashSet};
 
 use ochre_engine::preview::{
-    NavStatus, PreviewTab, VIEWPORT_RESIZE_RAIL, Viewport, emulated_color_scheme, next_zoom_level,
-    viewport_layout,
+    NavStatus, PreviewTab, ResizeDirection, VIEWPORT_RESIZE_RAIL, Viewport, emulated_color_scheme,
+    next_zoom_level, resize_freeform_viewport, resize_viewport_from_rail, viewport_layout,
 };
 use ochre_i18n::{jsx, t};
 use ochre_webview::Bounds;
-use rune::{PopupItem, PopupMenu, TextEdit, Tx};
+use rune::{Drag, Key, KeyEvent, Phase, PopupItem, PopupMenu, TextEdit, Tx};
 
 use crate::app::AppState;
 use crate::files::Tab;
@@ -24,9 +24,28 @@ pub(crate) struct Find {
     pub(crate) searched: bool,
 }
 
+impl RailDrag {
+    pub(crate) fn is_for(&self, tab: &str) -> bool {
+        self.tab == tab
+    }
+}
+
+/// A drag of one of the viewport's rails: where it began and what it was given.
+pub(crate) struct RailDrag {
+    tab: String,
+    start: (u32, u32),
+    /// The area the page may take, and the scale it was shrunk by, as the drag began.
+    available: (f32, f32),
+    scale: f32,
+}
+
 #[derive(Default)]
 pub(crate) struct BrowserTools {
     pub(crate) finds: HashMap<String, Find>,
+    /// Tabs whose viewport keeps this width-to-height ratio (T3's "Lock aspect ratio").
+    pub(crate) aspect: HashMap<String, f64>,
+    /// The viewport rail being dragged.
+    pub(crate) rail: Option<Box<RailDrag>>,
     /// Tabs whose page waits for an HTTP sign-in.
     pub(crate) auth: HashMap<String, Box<crate::browser_auth::AuthPrompt>>,
     /// Tabs whose device toolbar was opened on a responsive viewport.
@@ -456,7 +475,28 @@ impl AppState {
         let current = self.browser.tab(tab).and_then(|t| t.viewport.size());
         let width = parse(&self.browser.tools.width).or(current.map(|s| s.0));
         let height = parse(&self.browser.tools.height).or(current.map(|s| s.1));
-        if let (Some(w), Some(h)) = (width, height) {
+        if let (Some(mut w), Some(mut h)) = (width, height) {
+            // A locked ratio keeps the other side in step with the one that was typed.
+            if let (Some(ratio), Some((cw, ch))) = (self.browser.tools.aspect.get(tab), current) {
+                let ratio = Some(*ratio);
+                (w, h) = if w != cw {
+                    resize_freeform_viewport(
+                        (cw, ch),
+                        (f64::from(w) - f64::from(cw), 0.0),
+                        1.0,
+                        ResizeDirection::East,
+                        ratio,
+                    )
+                } else {
+                    resize_freeform_viewport(
+                        (cw, ch),
+                        (0.0, f64::from(h) - f64::from(ch)),
+                        1.0,
+                        ResizeDirection::South,
+                        ratio,
+                    )
+                };
+            }
             self.browser.tools.fields_for = None;
             self.browser_set_viewport(tab, Viewport::freeform(w, h));
         }
@@ -465,7 +505,137 @@ impl AppState {
     pub(crate) fn browser_rotate(&mut self, tab: &str) {
         if let Some(rotated) = self.browser.tab(tab).map(|t| t.viewport.rotated()) {
             self.browser.tools.fields_for = None;
+            // A locked ratio turns with the page.
+            if let Some(ratio) = self.browser.tools.aspect.get_mut(tab) {
+                *ratio = 1.0 / *ratio;
+            }
             self.browser_set_viewport(tab, rotated);
+        }
+    }
+
+    /// "Lock aspect ratio" / "Unlock aspect ratio": keeps the viewport's present ratio.
+    pub(crate) fn browser_toggle_aspect(&mut self, tab: &str) {
+        if self.browser.tools.aspect.remove(tab).is_some() {
+            return;
+        }
+        if let Some((w, h)) = self.browser.tab(tab).and_then(|t| t.viewport.size()) {
+            self.browser
+                .tools
+                .aspect
+                .insert(tab.to_owned(), f64::from(w) / f64::from(h));
+        }
+    }
+
+    /// A rail of the viewport was dragged (T3's `useBrowserViewportResize`).
+    pub(crate) fn viewport_rail_drag(
+        &mut self,
+        tab: &str,
+        direction: ResizeDirection,
+        drag: &Drag,
+    ) {
+        self.viewport_rail_gesture(tab, direction, drag.phase, drag.dx, drag.dy);
+    }
+
+    pub(crate) fn viewport_rail_gesture(
+        &mut self,
+        tab: &str,
+        direction: ResizeDirection,
+        phase: Phase,
+        dx: f32,
+        dy: f32,
+    ) {
+        match phase {
+            Phase::Down => {
+                let Some((tab_state, area)) = self
+                    .browser
+                    .tab(tab)
+                    .cloned()
+                    .zip(self.browser.tools.areas.get(tab).map(|(a, _)| *a))
+                else {
+                    return;
+                };
+                let Some(start) = tab_state.viewport.size() else {
+                    return;
+                };
+                let (_, device) = page_bounds(area, &tab_state.viewport, tab_state.zoom);
+                self.browser.tools.rail = Some(Box::new(RailDrag {
+                    tab: tab.to_owned(),
+                    start,
+                    available: (
+                        (area[2] - VIEWPORT_RESIZE_RAIL * 2.0).max(1.0),
+                        (area[3] - VIEWPORT_RESIZE_RAIL).max(1.0),
+                    ),
+                    scale: device.map_or(1.0, |d| d.2),
+                }));
+            }
+            Phase::Move => {
+                let Some(rail) = self.browser.tools.rail.as_ref().filter(|r| r.tab == tab) else {
+                    return;
+                };
+                let zoom = self.browser.tab(tab).map_or(1.0, |t| t.zoom);
+                let next = resize_viewport_from_rail(
+                    rail.start,
+                    (f64::from(dx), f64::from(dy)),
+                    (f64::from(rail.available.0), f64::from(rail.available.1)),
+                    zoom * f64::from(rail.scale),
+                    direction,
+                    self.browser.tools.aspect.get(tab).copied(),
+                );
+                self.browser_resize_to(tab, next);
+            }
+            Phase::Up => self.browser.tools.rail = None,
+        }
+    }
+
+    /// Arrow keys on a focused rail: 10 CSS pixels, 50 with Shift.
+    pub(crate) fn viewport_rail_key(
+        &mut self,
+        tab: &str,
+        direction: ResizeDirection,
+        event: &KeyEvent,
+    ) -> bool {
+        let Some(current) = self.browser.tab(tab).cloned() else {
+            return false;
+        };
+        let Some(base) = current.viewport.size() else {
+            return false;
+        };
+        let (horizontal, vertical) = (
+            matches!(
+                direction,
+                ResizeDirection::East
+                    | ResizeDirection::West
+                    | ResizeDirection::SouthEast
+                    | ResizeDirection::SouthWest
+            ),
+            matches!(
+                direction,
+                ResizeDirection::South | ResizeDirection::SouthEast | ResizeDirection::SouthWest
+            ),
+        );
+        let step = if event.mods.shift { 50.0 } else { 10.0 } * current.zoom;
+        let delta = match event.key {
+            Key::Left if horizontal => (-step, 0.0),
+            Key::Right if horizontal => (step, 0.0),
+            Key::Up if vertical => (0.0, -step),
+            Key::Down if vertical => (0.0, step),
+            _ => return false,
+        };
+        let next = resize_freeform_viewport(
+            base,
+            delta,
+            current.zoom,
+            direction,
+            self.browser.tools.aspect.get(tab).copied(),
+        );
+        self.browser_resize_to(tab, next);
+        true
+    }
+
+    fn browser_resize_to(&mut self, tab: &str, size: (u32, u32)) {
+        if self.browser.tab(tab).and_then(|t| t.viewport.size()) != Some(size) {
+            self.browser.tools.fields_for = None;
+            self.browser_set_viewport(tab, Viewport::freeform(size.0, size.1));
         }
     }
 }

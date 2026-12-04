@@ -986,6 +986,223 @@ pub fn device_viewport_layout(
     layout
 }
 
+/// The rail a viewport is dragged from (T3's `BrowserViewportResizeDirection`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeDirection {
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+    NorthWest,
+}
+
+impl ResizeDirection {
+    fn east(self) -> bool {
+        matches!(self, Self::East | Self::NorthEast | Self::SouthEast)
+    }
+    fn west(self) -> bool {
+        matches!(self, Self::West | Self::NorthWest | Self::SouthWest)
+    }
+    fn north(self) -> bool {
+        matches!(self, Self::North | Self::NorthEast | Self::NorthWest)
+    }
+    fn south(self) -> bool {
+        matches!(self, Self::South | Self::SouthEast | Self::SouthWest)
+    }
+}
+
+/// JavaScript's `Math.round`: halves go up.
+fn js_round(v: f64) -> f64 {
+    (v + 0.5).floor()
+}
+
+fn clamp_dimension(v: f64) -> u32 {
+    v.clamp(
+        f64::from(VIEWPORT_MIN_DIMENSION),
+        f64::from(VIEWPORT_MAX_DIMENSION),
+    ) as u32
+}
+
+/// T3's `resizeAtAspectRatio`: the size nearest `desired` along the primary axis that keeps the
+/// ratio inside the limits.
+fn resize_at_aspect_ratio(desired: f64, aspect: f64, width_first: bool) -> (u32, u32) {
+    let (min, max_dim, max_area) = (
+        f64::from(VIEWPORT_MIN_DIMENSION),
+        f64::from(VIEWPORT_MAX_DIMENSION),
+        f64::from(VIEWPORT_MAX_AREA),
+    );
+    if width_first {
+        let minimum = min.max(min * aspect).ceil();
+        let maximum = max_dim
+            .min(max_dim * aspect)
+            .min((max_area * aspect).sqrt())
+            .floor();
+        let mut width = maximum.min(minimum.max(js_round(desired)));
+        let mut height = js_round(width / aspect);
+        while width * height > max_area && width > minimum {
+            width -= 1.0;
+            height = js_round(width / aspect);
+        }
+        return (width as u32, height as u32);
+    }
+    let minimum = min.max(min / aspect).ceil();
+    let maximum = max_dim
+        .min(max_dim / aspect)
+        .min((max_area / aspect).sqrt())
+        .floor();
+    let mut height = maximum.min(minimum.max(js_round(desired)));
+    let mut width = js_round(height * aspect);
+    while width * height > max_area && height > minimum {
+        height -= 1.0;
+        width = js_round(height * aspect);
+    }
+    (width as u32, height as u32)
+}
+
+/// T3's `resizeFreeformViewport`: a CSS size moved by `delta` screen pixels at `zoom`, from
+/// `direction`'s rail, within the limits and (when given) at a fixed width-to-height ratio.
+pub fn resize_freeform_viewport(
+    start: (u32, u32),
+    delta: (f64, f64),
+    zoom: f64,
+    direction: ResizeDirection,
+    aspect: Option<f64>,
+) -> (u32, u32) {
+    let zoom = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+    let horizontal = if direction.east() {
+        delta.0
+    } else if direction.west() {
+        -delta.0
+    } else {
+        0.0
+    };
+    let vertical = if direction.south() {
+        delta.1
+    } else if direction.north() {
+        -delta.1
+    } else {
+        0.0
+    };
+    let (start_w, start_h) = (f64::from(start.0), f64::from(start.1));
+    let desired_w = start_w + horizontal / zoom;
+    let desired_h = start_h + vertical / zoom;
+    if let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0) {
+        let controls_w =
+            horizontal != 0.0 || matches!(direction, ResizeDirection::East | ResizeDirection::West);
+        let controls_h =
+            vertical != 0.0 || matches!(direction, ResizeDirection::North | ResizeDirection::South);
+        let width_first = if controls_w && !controls_h {
+            true
+        } else if controls_h && !controls_w {
+            false
+        } else {
+            (desired_w - start_w).abs() / start_w >= (desired_h - start_h).abs() / start_h
+        };
+        return resize_at_aspect_ratio(
+            if width_first { desired_w } else { desired_h },
+            aspect,
+            width_first,
+        );
+    }
+    let (mut width, mut height) = (
+        clamp_dimension(js_round(desired_w)),
+        clamp_dimension(js_round(desired_h)),
+    );
+    if u64::from(width) * u64::from(height) <= u64::from(VIEWPORT_MAX_AREA) {
+        return (width, height);
+    }
+    if horizontal.abs() >= vertical.abs() {
+        width = (VIEWPORT_MAX_AREA / height).max(VIEWPORT_MIN_DIMENSION);
+    } else {
+        height = (VIEWPORT_MAX_AREA / width).max(VIEWPORT_MIN_DIMENSION);
+    }
+    (width, height)
+}
+
+/// A page narrower than its area is centered, so its edge moves twice as far as the pointer
+/// until it reaches the area's edge (T3's `resizeFromEndRail`).
+fn resize_from_end_rail(start: f64, pointer: f64, available: f64) -> f64 {
+    let start_edge = if start < available {
+        (available + start) / 2.0
+    } else {
+        start
+    };
+    let target = start_edge + pointer;
+    if target <= available {
+        target * 2.0 - available
+    } else {
+        target
+    }
+}
+
+fn resize_from_start_rail(start: f64, pointer: f64, available: f64) -> f64 {
+    if start > available {
+        let to_fit = start - available;
+        return if pointer <= to_fit {
+            start - pointer
+        } else {
+            available - (pointer - to_fit) * 2.0
+        };
+    }
+    let target = (available - start) / 2.0 + pointer;
+    if target >= 0.0 {
+        available - target * 2.0
+    } else {
+        available - target
+    }
+}
+
+/// T3's `resizeBrowserViewportFromRail`: the CSS size a rail drag of `pointer` screen pixels
+/// from `start` gives, in an `available` area (screen pixels) at `zoom` (the page zoom times the
+/// scale the page was shrunk by).
+pub fn resize_viewport_from_rail(
+    start: (u32, u32),
+    pointer: (f64, f64),
+    available: (f64, f64),
+    zoom: f64,
+    direction: ResizeDirection,
+    aspect: Option<f64>,
+) -> (u32, u32) {
+    let zoom = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+    let (start_w, start_h) = (f64::from(start.0) * zoom, f64::from(start.1) * zoom);
+    let desired_w = if direction.east() {
+        resize_from_end_rail(start_w, pointer.0, available.0)
+    } else if direction.west() {
+        resize_from_start_rail(start_w, pointer.0, available.0)
+    } else {
+        start_w
+    };
+    let desired_h = if direction.south() {
+        resize_from_end_rail(start_h, pointer.1, available.1)
+    } else if direction.north() {
+        resize_from_start_rail(start_h, pointer.1, available.1)
+    } else {
+        start_h
+    };
+    let (dw, dh) = (desired_w - start_w, desired_h - start_h);
+    resize_freeform_viewport(
+        start,
+        (
+            if direction.west() { -dw } else { dw },
+            if direction.north() { -dh } else { dh },
+        ),
+        zoom,
+        direction,
+        aspect,
+    )
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tabs
 
@@ -1273,6 +1490,51 @@ impl PreviewRegistry {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rails_resize_the_viewport_as_t3_does() {
+        use super::ResizeDirection::{East, South, SouthEast};
+        let rail = |start, pointer, available, zoom, direction| {
+            super::resize_viewport_from_rail(start, pointer, available, zoom, direction, None)
+        };
+        assert_eq!(
+            rail(
+                (1120, 818),
+                (-100.0, -50.0),
+                (1120.0, 818.0),
+                1.0,
+                SouthEast
+            ),
+            (920, 718)
+        );
+        assert_eq!(
+            rail((800, 600), (300.0, 0.0), (1200.0, 800.0), 1.0, East),
+            (1300, 600)
+        );
+        assert_eq!(
+            rail((560, 409), (-100.0, 0.0), (1120.0, 818.0), 2.0, East),
+            (460, 409)
+        );
+        // Centered pages move their edge twice as fast as the pointer.
+        assert_eq!(
+            rail((400, 300), (50.0, 0.0), (800.0, 600.0), 1.0, East),
+            (500, 300)
+        );
+        // Limits: at least 240, at most 3840 and 3840 x 2160 in area.
+        assert_eq!(
+            rail((300, 300), (-500.0, 0.0), (800.0, 600.0), 1.0, East).0,
+            240
+        );
+        let big = rail((3000, 2000), (900.0, 0.0), (800.0, 600.0), 1.0, East);
+        assert!(u64::from(big.0) * u64::from(big.1) <= 3840 * 2160);
+        // A locked ratio follows the dragged axis.
+        let locked = |start, delta, direction| {
+            super::resize_freeform_viewport(start, delta, 1.0, direction, Some(0.5))
+        };
+        assert_eq!(locked((400, 800), (100.0, 0.0), East), (500, 1000));
+        assert_eq!(locked((400, 800), (0.0, 100.0), South), (450, 900));
+        assert_eq!(locked((400, 800), (0.0, 0.0), SouthEast), (400, 800));
+    }
+
     use super::*;
 
     fn resolve(raw: &str) -> String {

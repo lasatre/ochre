@@ -777,6 +777,7 @@ impl AppState {
         self.browser.pages.remove(tab);
         self.browser.rects.remove(tab);
         self.browser.tools.auth.remove(tab);
+        self.browser.tools.aspect.remove(tab);
         self.browser_refresh_tabs();
     }
 
@@ -1863,6 +1864,41 @@ pub(crate) mod tests {
         state.browser_auth_asked(&id, 10, "http://a.test:8080", "");
         state.browser_auth_dropped(&id);
         assert!(state.browser.tools.auth.is_empty());
+    }
+
+    #[test]
+    fn viewport_rails_resize_the_page_and_a_locked_ratio_holds() {
+        use ochre_engine::preview::{ResizeDirection, Viewport};
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        state.browser_set_viewport(&id, Viewport::freeform(400, 800));
+        state
+            .browser
+            .tools
+            .areas
+            .insert(id.clone(), ([0.0, 0.0, 1000.0, 1000.0], 1.0));
+        let size = |state: &AppState| state.browser.tab(&id).and_then(|t| t.viewport.size());
+        state.viewport_rail_gesture(&id, ResizeDirection::East, rune::Phase::Down, 0.0, 0.0);
+        // The page is centered, so its edge moves twice as far as the pointer.
+        state.viewport_rail_gesture(&id, ResizeDirection::East, rune::Phase::Move, 50.0, 0.0);
+        assert_eq!(size(&state), Some((500, 800)));
+        state.viewport_rail_gesture(&id, ResizeDirection::East, rune::Phase::Up, 50.0, 0.0);
+        assert!(state.browser.tools.rail.is_none());
+        // Locking keeps the present ratio, and a typed width brings its height.
+        state.browser_toggle_aspect(&id);
+        assert!(state.browser.tools.aspect.contains_key(&id));
+        state.browser.tools.width.replace_text("250");
+        state.commit_device_fields(&id);
+        assert_eq!(size(&state), Some((250, 400)));
+        // Rotating turns the ratio with the page.
+        state.browser_rotate(&id);
+        assert_eq!(size(&state), Some((400, 250)));
+        let ratio = state.browser.tools.aspect[&id];
+        assert!((ratio - 1.6).abs() < 1e-9);
+        state.browser_toggle_aspect(&id);
+        assert!(state.browser.tools.aspect.is_empty());
     }
 
     #[test]
