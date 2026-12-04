@@ -536,6 +536,10 @@ pub(crate) struct ToastItem {
     pub(crate) actions: Vec<(String, crate::fanout::ToastAction)>,
     /// When it leaves on its own; error toasts stay until closed.
     pub(crate) until: Option<f64>,
+    /// T3's `type: "loading"`: a spinner instead of an icon, closed by whoever opened it.
+    pub(crate) loading: bool,
+    /// An action that copies text: its label and the text.
+    pub(crate) copy: Option<(String, String)>,
 }
 
 // ---- Behavior ------------------------------------------------------------------------------
@@ -558,6 +562,8 @@ impl AppState {
             cta,
             actions: Vec::new(),
             until,
+            loading: false,
+            copy: None,
         });
     }
 
@@ -574,6 +580,29 @@ impl AppState {
             toast.actions = actions;
         }
         self.toast_seq
+    }
+
+    /// Opens a toast and returns its id; the caller closes it with `close_toast`.
+    pub(crate) fn toast_edit(&mut self, edit: impl FnOnce(&mut ToastItem)) -> u64 {
+        self.toast_seq += 1;
+        let mut item = ToastItem {
+            id: self.toast_seq,
+            title: String::new(),
+            description: None,
+            error: false,
+            cta: Cta::None,
+            actions: Vec::new(),
+            until: None,
+            loading: false,
+            copy: None,
+        };
+        edit(&mut item);
+        self.toasts.push(item);
+        self.toast_seq
+    }
+
+    pub(crate) fn close_toast(&mut self, id: u64) {
+        self.toasts.retain(|t| t.id != id);
     }
 
     fn git_folder(&self) -> Option<PathBuf> {
@@ -2508,7 +2537,9 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         let id = t.id;
         let mut toast = rune_kit::Toast::new(format!("toast-{id}"), t.title.clone())
             .on_close(move |state: &mut AppState| state.toasts.retain(|x| x.id != id));
-        toast = if t.error {
+        toast = if t.loading {
+            toast.lead(Spinner::new().size(16.0).color(kit.c.icon_muted).build(kit))
+        } else if t.error {
             toast.lead(glyph(&icons::ALERT, 16.0, kit.c.danger.fg))
         } else {
             toast.lead(glyph(&icons::INFO, 16.0, kit.c.icon_muted))
@@ -2539,6 +2570,27 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 label,
                 index == 0,
                 move |state: &mut AppState, tx: &mut Tx| state.run_toast_action(&action, id, tx),
+            );
+        }
+        if let Some((label, text)) = t.copy.clone() {
+            toast = toast.action(
+                kit,
+                &label,
+                true,
+                move |state: &mut AppState, tx: &mut Tx| {
+                    state.toasts.retain(|x| x.id != id);
+                    let command = text.clone();
+                    tx.copy_then(text.clone(), move |state: &mut AppState, result, _| {
+                        if result.is_err() {
+                            state.toast(
+                                format!("Could not copy. Type {command} instead."),
+                                None,
+                                true,
+                                Cta::None,
+                            );
+                        }
+                    });
+                },
             );
         }
         region = region.child(toast.build(kit));

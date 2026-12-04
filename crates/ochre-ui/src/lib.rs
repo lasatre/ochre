@@ -54,6 +54,7 @@ mod terminals;
 mod theme;
 mod theme_editor;
 mod tools_ui;
+mod triage_ui;
 mod usage;
 mod usage_page;
 mod view;

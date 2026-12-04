@@ -33,6 +33,8 @@ pub(crate) enum PaletteAction {
     NewThread,
     /// T3's "New thread without a project" (`chat.newWithoutProject`).
     NewScratchThread,
+    /// T3's "Triage an issue".
+    Triage,
     SearchContents,
     ToggleTerminal,
     ToggleDiff,
@@ -182,6 +184,17 @@ fn actions(state: &AppState) -> Vec<Row> {
             )
             .keywords("new thread no project without project none chat")
             .bound(state, "chat.newWithoutProject"),
+        );
+    }
+    if state.scratch.available {
+        list.push(
+            row_of(
+                "Triage an issue",
+                Glyph::Icon(&icons::BUG),
+                Target::Action(PaletteAction::Triage),
+            )
+            .detail("An agent investigates an Ochre problem and helps file an issue")
+            .keywords("triage bug issue report broken debug help support"),
         );
     }
     list.push(
@@ -1413,6 +1426,44 @@ mod tests {
         assert!(!state.is_git_folder());
         state.set_draft_worktree(true);
         assert!(!state.draft_worktree);
+    }
+
+    #[test]
+    fn triage_is_offered_where_no_project_threads_work() {
+        let mut state = state_with_threads();
+        assert!(!titles(&state).contains(&"Triage an issue".to_owned()));
+        with_scratch(&mut state);
+        let row = rows(&state)
+            .into_iter()
+            .find(|r| r.title == "Triage an issue")
+            .expect("triage row");
+        assert_eq!(row.target, Target::Action(PaletteAction::Triage));
+        assert_eq!(
+            row.detail.as_deref(),
+            Some("An agent investigates an Ochre problem and helps file an issue")
+        );
+    }
+
+    #[test]
+    fn the_triage_hero_shows_only_for_a_no_project_draft_with_the_playbook_linked() {
+        let mut state = state_with_threads();
+        with_scratch(&mut state);
+        let link = ochre_engine::triage::composer_file_link(
+            "C:\\Users\\t\\.ochre\\triage\\triage-playbook.md",
+        );
+        let prompt = format!("Read {link} and follow it. ");
+        state.draft_project = Some(ProjectId::from("s"));
+        assert!(!state.in_triage_draft(), "an empty draft keeps its hero");
+        crate::commands::restore(&mut state.cs_mut().edit, &prompt);
+        assert!(state.in_triage_draft());
+        assert_eq!(state.cs().edit.pills().count(), 1, "the link is a chip");
+        assert_eq!(crate::commands::serialize(&state.cs().edit), prompt);
+        // Deleting the link brings the ordinary hero back; other projects never get this one.
+        state.cs_mut().edit.replace_text("something else");
+        assert!(!state.in_triage_draft());
+        crate::commands::restore(&mut state.cs_mut().edit, &prompt);
+        state.draft_project = Some(ProjectId::from("p1"));
+        assert!(!state.in_triage_draft());
     }
 
     #[test]

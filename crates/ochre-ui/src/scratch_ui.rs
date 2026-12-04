@@ -183,7 +183,7 @@ impl AppState {
     }
 }
 
-fn heading(weight: f32) -> TextStyle {
+pub(crate) fn heading(weight: f32) -> TextStyle {
     TextStyle::new(30.0, weight).lh(36.0)
 }
 
@@ -217,6 +217,9 @@ fn selector(kit: &Kit, label: &str, style: TextStyle) -> El {
 /// The body of a new thread before its first message: T3's `DraftHeroHeadline`.
 pub(crate) fn draft_hero(state: &AppState, kit: &Kit, project: Option<&Project>) -> El {
     let scratch_draft = project.is_some_and(|p| state.is_scratch(&p.id));
+    if scratch_draft && state.in_triage_draft() {
+        return crate::triage_ui::draft_hero(state, kit);
+    }
     let plain = |label: &'static str| text(label).font(heading(400.0)).color(kit.c.text_base);
     let headline = match project {
         Some(_) if scratch_draft => plain("What should we work on?"),

@@ -118,6 +118,12 @@ pub(crate) enum Incoming {
     Resync,
     /// "No project" is ready for a draft, or why not.
     ScratchStarted(Result<ProjectId, String>),
+    /// Triage's session files are written and "No project" is ready, or why not.
+    TriagePrepared(Result<(ProjectId, String), String>),
+    /// Triage has taken a moment: time for its toast.
+    TriageSlow,
+    /// The hero's "Copied" runs out.
+    TriageCopiedDone,
     /// "Turn into project" finished (the thread's title).
     ProjectTurned {
         title: String,
@@ -460,6 +466,7 @@ pub(crate) struct AppState {
     pub(crate) remove_project_confirm: Option<ProjectId>,
     /// Threads without a project: whether this home allows them, and their project.
     pub(crate) scratch: crate::scratch_ui::Scratch,
+    pub(crate) triage: crate::triage_ui::Triage,
     pub(crate) server_editor: Option<crate::tools_ui::ServerEditor>,
     /// Settings → Providers: the Add provider dialog, and each added ACP agent's text fields.
     pub(crate) acp_add: Option<crate::acp_ui::AcpAdd>,
@@ -692,6 +699,7 @@ impl AppState {
             favicon_picker: None,
             remove_project_confirm: None,
             scratch: Default::default(),
+            triage: Default::default(),
             server_editor: None,
             acp_add: None,
             acp_edits,
@@ -1005,6 +1013,19 @@ impl AppState {
                 Incoming::SetupTerminal { id, state } => {
                     changed = true;
                     self.welcome_terminal_opened(&id, state);
+                }
+                Incoming::TriagePrepared(result) => {
+                    changed = true;
+                    self.triage_prepared(result, tx);
+                    refresh = true;
+                }
+                Incoming::TriageSlow => {
+                    changed = true;
+                    self.triage_slow();
+                }
+                Incoming::TriageCopiedDone => {
+                    changed = true;
+                    self.triage_copied_done();
                 }
                 Incoming::ScratchStarted(result) => {
                     changed = true;
@@ -3666,6 +3687,7 @@ impl AppState {
             PaletteAction::NewScratchThread => {
                 self.start_scratch_thread();
             }
+            PaletteAction::Triage => self.start_triage(),
             PaletteAction::ToggleTerminal => self.toggle_terminal(tx),
             PaletteAction::ToggleDiff => self.toggle_diff_panel(tx),
             PaletteAction::SearchContents => {

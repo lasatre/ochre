@@ -425,11 +425,14 @@ pub(crate) fn chips(text: &str) -> (String, Vec<(std::ops::Range<usize>, String,
         at = end;
     }
     let mut at = 0;
-    while let Some(found) = text[at..].find("](./") {
+    while let Some(found) = text[at..].find("](") {
         let mid = at + found;
+        at = mid + 2;
+        if !is_file_destination(&text[mid + 2..]) {
+            continue;
+        }
         let close_at = text[mid..].find(')').map(|n| mid + n);
         let open_at = text[..mid].rfind('[');
-        at = mid + 4;
         let (Some(open_at), Some(close_at)) = (open_at, close_at) else {
             continue;
         };
@@ -450,6 +453,15 @@ pub(crate) fn chips(text: &str) -> (String, Vec<(std::ops::Range<usize>, String,
     }
     chips.sort_by_key(|(r, _, _)| r.start);
     (body, chips)
+}
+
+/// A file link's destination: relative to the workspace (`./`), or absolute as triage's playbook
+/// link is (`/...`, or a drive path `C:...`, percent-encoded).
+fn is_file_destination(rest: &str) -> bool {
+    let b = rest.as_bytes();
+    rest.starts_with("./")
+        || rest.starts_with('/')
+        || (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] != b')')
 }
 
 /// A chip's icon: a terminal for terminal context, else the linked file's.
@@ -575,6 +587,24 @@ mod tests {
             "look at [main.rs](./src/main.rs) please"
         );
         assert!(super::chip_icon("[main.rs](./src/main.rs)").is_some());
+    }
+
+    #[test]
+    fn absolute_links_are_chips_and_send_as_written() {
+        for link in [
+            "[triage-playbook.md](C:%5CUsers%5Ct%5Ctriage-playbook.md)",
+            "[triage-playbook.md](/home/t/triage-playbook.md)",
+        ] {
+            let sent = format!("Read {link} and follow it. ");
+            let mut edit = rune::TextEdit::default();
+            super::restore(&mut edit, &sent);
+            assert_eq!(edit.text, "Read triage-playbook.md and follow it. ");
+            assert_eq!(super::serialize(&edit), sent);
+            assert!(super::chip_icon(link).is_some());
+        }
+        // Web links and attachments stay text.
+        let (_, chips) = super::chips("[a](https://x.dev) [b](d:) ![c](attachment:x.png)");
+        assert!(chips.is_empty());
     }
 
     #[test]
