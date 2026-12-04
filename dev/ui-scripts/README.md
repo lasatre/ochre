@@ -40,6 +40,9 @@ with a captured shortcut (`editor`). Imports persist in the home, so reseed betw
 `todo.md` and the Diff (`tabs`). `quick-open.json` types `ma` in Ctrl+P (`search`) and opens it
 (`opened`). `mentions.json` types `@ma` in the composer (`menu`) and picks it (`inserted`). They
 need a project with `main.rs` and `todo.md`, as the 2.2 seeding has.
+`browser.json` opens a Browser tab on `THREAD_KEY` (`recent`), types `localhost:3000/app` and presses Enter (`after`).
+The headless stand-in for the web view answers a load as `OCHRE_FAKE_WEBVIEW=ok|refused|download` says; in a real
+window (debug builds) `OCHRE_DEBUG_OPEN_BROWSER=<url>` opens that address in a tab once a thread shows.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;

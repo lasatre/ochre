@@ -34,6 +34,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .fill(kit.c.bg_base)
+        // A press in Ochre's own window takes the keyboard back from a web view.
+        .on_any_press(|state: &mut AppState, _button, _press, _tx| state.browser_focus_parent())
         .on_paste(|state: &mut AppState, source, tx| {
             if state.terminal_open
                 && tx
@@ -115,6 +117,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::git_actions::overlay(state, &kit, &mut overlays);
     crate::attachments::lightbox(state, &kit, &mut overlays);
     crate::palette::overlay(state, &kit, &mut overlays);
+    // A web view is a native window above this surface: it steps aside for anything open here.
+    state.browser_sync_visibility(!overlays.is_empty());
     rune_kit::root(root, overlays)
 }
 
@@ -194,6 +198,7 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
             .color(kit.c.text_base)
             .pb(8.0),
     );
+    let browser = surface(&icons::GLOBE, "browser", t!("Browser"), 'B');
     let terminal = surface(&icons::TERMINAL, "terminal", t!("Terminal"), 'T');
     let files = surface(&icons::FOLDER, "files", t!("Files"), 'F');
     let diff = surface(&icons::DIFF, "diff", t!("Diff"), 'D');
@@ -217,6 +222,9 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
     };
     if has_thread {
         list = list
+            .child(browser.on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                state.open_browser_tab(None, tx);
+            }))
             .child(
                 terminal.on_press_tx(|state: &mut AppState, tx: &mut Tx| state.toggle_terminal(tx)),
             )
@@ -226,7 +234,12 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
             )
             .child(side);
     } else {
-        list = list.child(terminal).child(files).child(diff).child(side);
+        list = list
+            .child(browser)
+            .child(terminal)
+            .child(files)
+            .child(diff)
+            .child(side);
     }
     col()
         .key("surface-launcher")
@@ -241,6 +254,10 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
                 return false;
             }
             match &event.key {
+                Key::Text(c) if c.eq_ignore_ascii_case("b") => {
+                    state.open_browser_tab(None, tx);
+                    true
+                }
                 Key::Text(c) if c.eq_ignore_ascii_case("t") => {
                     state.toggle_terminal(tx);
                     true

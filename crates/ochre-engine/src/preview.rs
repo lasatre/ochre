@@ -1,0 +1,1037 @@
+//! T3's preview browser without the browser itself: the address bar's rules
+//! (`packages/shared/src/preview.ts`), the per-project "Recently used" history
+//! (`browserHistoryStore.ts`) and the per-thread tab registry (`preview/Manager.ts`). The UI
+//! owns the web views; this is what agents and the CLI can read and drive.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ochre_core::ThreadId;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+// ---------------------------------------------------------------------------------------------
+// Address bar
+
+/// Why an address could not be opened (T3's `PreviewUrlNormalizationError.reason`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UrlError {
+    Empty,
+    Parse,
+    UnsupportedProtocol(String),
+}
+
+impl std::fmt::Display for UrlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UrlError::Empty => write!(f, "Invalid preview URL (empty)."),
+            UrlError::Parse => write!(f, "Invalid preview URL (parse)."),
+            UrlError::UnsupportedProtocol(p) => {
+                write!(f, "Invalid preview URL (unsupported-protocol: {p}).")
+            }
+        }
+    }
+}
+
+impl std::error::Error for UrlError {}
+
+const KNOWN_NON_WEB_SCHEMES: [&str; 14] = [
+    "about:",
+    "blob:",
+    "chrome:",
+    "data:",
+    "file:",
+    "ftp:",
+    "javascript:",
+    "mailto:",
+    "sms:",
+    "ssh:",
+    "tel:",
+    "view-source:",
+    "ws:",
+    "wss:",
+];
+
+/// T3's `normalizeHostname`: lower case, no brackets, no trailing dots.
+pub fn normalize_hostname(host: &str) -> String {
+    host.to_lowercase()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
+/// `127.x.x.x`, `localhost` and `::1` (T3's `isLocalLoopbackHost`).
+pub fn is_local_loopback_host(host: &str) -> bool {
+    let normalized = normalize_hostname(host);
+    if normalized == "localhost" || normalized == "::1" {
+        return true;
+    }
+    let parts: Vec<&str> = normalized.split('.').collect();
+    parts.len() == 4
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.chars().all(|c| c.is_ascii_digit())
+                && p.parse::<u32>().is_ok_and(|n| n <= 255)
+        })
+        && parts[0] == "127"
+}
+
+/// The scheme of `raw` with its colon, lower case: `mailto:` for `mailto:a@b`.
+fn url_protocol(raw: &str) -> Option<String> {
+    let mut chars = raw.char_indices();
+    let (_, first) = chars.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    for (i, c) in chars {
+        if c == ':' {
+            return Some(raw[..=i].to_lowercase());
+        }
+        if !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')) {
+            return None;
+        }
+    }
+    None
+}
+
+fn has_scheme_with_authority(raw: &str) -> bool {
+    url_protocol(raw).is_some_and(|p| raw[p.len()..].starts_with("//"))
+}
+
+/// `localhost`, `127.0.0.1`, `0.0.0.0` or `[::1]` at the start, then `:`, `/` or the end.
+fn loopback_prefix(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    ["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "[::]"]
+        .iter()
+        .any(|p| {
+            lower
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+        })
+}
+
+/// `host:123` at the start, then `/`, `?`, `#` or the end.
+fn bare_host_port(raw: &str) -> bool {
+    let Some((host, rest)) = raw.split_once(':') else {
+        return false;
+    };
+    if host.is_empty() || host.contains(['/', '?', '#', '@']) {
+        return false;
+    }
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0
+        && rest[digits..]
+            .chars()
+            .next()
+            .is_none_or(|c| matches!(c, '/' | '?' | '#'))
+}
+
+/// `localhost`, a dotted-quad or a bracketed IPv6 address.
+fn address_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return !inner.is_empty()
+            && inner
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'));
+    }
+    let parts: Vec<&str> = host.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| (1..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `a.b`, `a.b.c.`: labels with a dot between them.
+fn dotted_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let labels: Vec<&str> = host.split('.').collect();
+    labels.len() >= 2 && labels.iter().all(|l| !l.is_empty())
+}
+
+/// T3's `normalizePreviewUrl`: an http(s) address from what was typed. A bare host is https, a
+/// loopback one http; anything with another scheme is refused.
+pub fn normalize_preview_url(raw: &str) -> Result<String, UrlError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(UrlError::Empty);
+    }
+    if let Some(protocol) = url_protocol(trimmed)
+        && KNOWN_NON_WEB_SCHEMES.contains(&protocol.as_str())
+    {
+        return Err(UrlError::UnsupportedProtocol(protocol));
+    }
+    let use_http = loopback_prefix(trimmed);
+    let explicit = has_scheme_with_authority(trimmed);
+    let candidate = if explicit {
+        trimmed.to_owned()
+    } else {
+        format!("{}://{trimmed}", if use_http { "http" } else { "https" })
+    };
+    let parsed = Url::parse(&candidate).map_err(|_| UrlError::Parse)?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(UrlError::UnsupportedProtocol(format!(
+            "{}:",
+            parsed.scheme()
+        )));
+    }
+    // RFC 6761 keeps every *.localhost name on loopback, and Chromium resolves them there.
+    let host = parsed.host_str().unwrap_or_default();
+    let loopback = is_local_loopback_host(host) || normalize_hostname(host).ends_with(".localhost");
+    if !explicit && !use_http && loopback {
+        return Url::parse(&format!("http://{trimmed}"))
+            .map(|u| u.to_string())
+            .map_err(|_| UrlError::Parse);
+    }
+    Ok(parsed.to_string())
+}
+
+/// Address bar search URL templates; `%s` is replaced with the encoded query.
+pub const SEARCH_ENGINES: [(&str, &str); 6] = [
+    ("duckduckgo", "https://duckduckgo.com/?q=%s"),
+    ("google", "https://www.google.com/search?q=%s"),
+    ("bing", "https://www.bing.com/search?q=%s"),
+    ("brave", "https://search.brave.com/search?q=%s"),
+    ("kagi", "https://kagi.com/search?q=%s"),
+    ("ecosia", "https://www.ecosia.org/search?q=%s"),
+];
+
+/// T3's default engine.
+pub const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q=%s";
+
+/// JavaScript's `encodeURIComponent`.
+fn encode_uri_component(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+        {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn fill_search_template(template: &str, query: &str) -> String {
+    template.replace("%s", &encode_uri_component(query))
+}
+
+/// T3's `isValidSearchUrlTemplate`: an http(s) URL with `%s` where the query goes, and not in
+/// the host or the credentials.
+pub fn is_valid_search_url_template(template: &str) -> bool {
+    if !template.contains("%s") {
+        return false;
+    }
+    let authority = |url: &Url| {
+        format!(
+            "{}:{}@{}",
+            url.username(),
+            url.password().unwrap_or_default(),
+            url.host_str().unwrap_or_default()
+        )
+    };
+    let (Ok(a), Ok(b)) = (
+        Url::parse(&fill_search_template(template, "a")),
+        Url::parse(&fill_search_template(template, "b")),
+    ) else {
+        return false;
+    };
+    matches!(a.scheme(), "http" | "https") && authority(&a) == authority(&b) && a.port() == b.port()
+}
+
+/// T3's `resolveSearchUrlTemplate`: the chosen engine's template; an unusable custom one falls
+/// back to DuckDuckGo so a query typed in the address bar always searches.
+pub fn resolve_search_url_template(engine: &str, custom: &str) -> String {
+    if engine != "custom" {
+        return SEARCH_ENGINES
+            .iter()
+            .find(|(name, _)| *name == engine)
+            .map_or(DEFAULT_SEARCH_URL, |(_, template)| template)
+            .to_owned();
+    }
+    let custom = custom.trim();
+    if is_valid_search_url_template(custom) {
+        custom.to_owned()
+    } else {
+        DEFAULT_SEARCH_URL.to_owned()
+    }
+}
+
+/// T3's `resolveAddressBarInput`: what the address bar's text opens: an address, a bare host, or
+/// a search.
+pub fn resolve_address_bar_input(raw: &str, search_template: &str) -> Result<String, UrlError> {
+    let trimmed = raw.trim();
+    if has_scheme_with_authority(trimmed) || trimmed.is_empty() {
+        return normalize_preview_url(trimmed);
+    }
+    if !trimmed.contains(char::is_whitespace) {
+        // An explicit scheme is refused before it can be misread as host and credentials.
+        if let Some(protocol) = url_protocol(trimmed)
+            && (KNOWN_NON_WEB_SCHEMES.contains(&protocol.as_str()) || !bare_host_port(trimmed))
+        {
+            if protocol != "http:" && protocol != "https:" {
+                return Err(UrlError::UnsupportedProtocol(protocol));
+            }
+            return normalize_preview_url(trimmed);
+        }
+        let authority = trimmed.split(['/', '?', '#']).next().unwrap_or_default();
+        let without_user = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, rest)| rest);
+        let host = match without_user.rsplit_once(':') {
+            Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+                host
+            }
+            _ => without_user,
+        };
+        let has_port = host.len() < without_user.len();
+        if (has_port || address_host(host) || dotted_host(host))
+            && let Ok(url) = normalize_preview_url(trimmed)
+        {
+            return Ok(url);
+        }
+    }
+    Ok(fill_search_template(search_template, trimmed))
+}
+
+/// `host:port` of an address, as JavaScript's `URL.host`.
+pub fn url_host(url: &str) -> Option<String> {
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+/// How a recent page is named when it has no title: host, path, query and fragment, without the
+/// scheme and without a lone `/` path.
+pub fn history_label(url: &str) -> String {
+    let Ok(parsed) = Url::parse(url) else {
+        return url.to_owned();
+    };
+    let path = if parsed.path() == "/" {
+        ""
+    } else {
+        parsed.path()
+    };
+    let query = parsed.query().map(|q| format!("?{q}")).unwrap_or_default();
+    let fragment = parsed
+        .fragment()
+        .map(|f| format!("#{f}"))
+        .unwrap_or_default();
+    format!(
+        "{}{path}{query}{fragment}",
+        url_host(url).unwrap_or_default()
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// History
+
+pub const HISTORY_MAX_ENTRIES_PER_PROJECT: usize = 50;
+pub const HISTORY_MAX_PROJECTS: usize = 20;
+const HISTORY_MAX_URL_LENGTH: usize = 2048;
+const HISTORY_MAX_TITLE_LENGTH: usize = 512;
+/// What "Recently used" shows.
+pub const RECENT_URL_LIMIT: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub url: String,
+    /// Milliseconds since the epoch.
+    pub last_visited_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// T3's `normalizeHistoryUrl`: the address without credentials, or none when it is not a
+/// preview address or is too long.
+pub fn normalize_history_url(raw: &str) -> Option<String> {
+    let mut parsed = Url::parse(&normalize_preview_url(raw).ok()?).ok()?;
+    parsed.set_username("").ok()?;
+    parsed.set_password(None).ok()?;
+    let href = parsed.to_string();
+    (href.len() <= HISTORY_MAX_URL_LENGTH).then_some(href)
+}
+
+/// Visits to any loopback address of this machine count as one page.
+fn visit_key(normalized: &str) -> String {
+    let Ok(mut parsed) = Url::parse(normalized) else {
+        return normalized.to_owned();
+    };
+    let host = normalize_hostname(parsed.host_str().unwrap_or_default());
+    if is_local_loopback_host(&host) || host == "0.0.0.0" {
+        parsed.set_host(Some("localhost")).unwrap_or_default();
+    }
+    parsed.to_string()
+}
+
+fn title_key(normalized: &str) -> String {
+    let key = visit_key(normalized);
+    let Ok(mut parsed) = Url::parse(&key) else {
+        return key;
+    };
+    let path = parsed.path().to_owned();
+    if path != "/" && path.ends_with('/') {
+        parsed.set_path(&path[..path.len() - 1]);
+    }
+    parsed.to_string()
+}
+
+fn is_stable_local(normalized: &str) -> bool {
+    Url::parse(normalized)
+        .ok()
+        .and_then(|u| u.host_str().map(normalize_hostname))
+        .is_some_and(|host| is_local_loopback_host(&host) || host == "0.0.0.0")
+}
+
+/// T3's `upsertHistoryEntry`: the visit moves to the front (or into its place by time with
+/// `insert_ordered`), the page keeps its stable local address and title.
+pub fn upsert_history_entry(
+    entries: &[HistoryEntry],
+    url: &str,
+    at: i64,
+    insert_ordered: bool,
+) -> Vec<HistoryEntry> {
+    let key = visit_key(url);
+    let existing = entries.iter().find(|e| visit_key(&e.url) == key);
+    let rest: Vec<HistoryEntry> = entries
+        .iter()
+        .filter(|e| visit_key(&e.url) != key)
+        .cloned()
+        .collect();
+    let visited_at = match existing {
+        Some(e) if insert_ordered && e.last_visited_at > at => e.last_visited_at,
+        _ => at,
+    };
+    let stored_url = match existing {
+        Some(e) if is_stable_local(&e.url) || !is_stable_local(url) => e.url.clone(),
+        _ => url.to_owned(),
+    };
+    let entry = HistoryEntry {
+        url: stored_url,
+        last_visited_at: visited_at,
+        title: existing.and_then(|e| e.title.clone()),
+    };
+    let mut next = rest;
+    if insert_ordered {
+        let index = next
+            .iter()
+            .position(|e| e.last_visited_at < entry.last_visited_at);
+        match index {
+            Some(i) => next.insert(i, entry),
+            None => next.push(entry),
+        }
+    } else {
+        next.insert(0, entry);
+    }
+    next.truncate(HISTORY_MAX_ENTRIES_PER_PROJECT);
+    next
+}
+
+/// T3's browser history: the pages a project's previews visited, newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserHistory {
+    by_project: BTreeMap<String, Vec<HistoryEntry>>,
+}
+
+impl BrowserHistory {
+    pub fn load(path: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let mut history: Self = serde_json::from_str(&text).unwrap_or_default();
+        history.sanitize();
+        history
+    }
+
+    pub fn save(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap_or_default();
+        }
+        let Ok(text) = serde_json::to_string(self) else {
+            return;
+        };
+        let temp = path.with_extension("json.tmp");
+        if std::fs::write(&temp, text).is_ok() {
+            std::fs::rename(&temp, path).unwrap_or_default();
+        }
+    }
+
+    /// T3's `migratePersistedBrowserHistoryState`: drops what is not a valid address, sorts
+    /// newest first, dedupes and caps.
+    fn sanitize(&mut self) {
+        for entries in self.by_project.values_mut() {
+            let mut seen = std::collections::HashSet::new();
+            let mut valid: Vec<HistoryEntry> = entries
+                .drain(..)
+                .filter_map(|e| {
+                    let url = normalize_history_url(&e.url)?;
+                    Some(HistoryEntry {
+                        url,
+                        last_visited_at: e.last_visited_at,
+                        title: e
+                            .title
+                            .filter(|t| !t.is_empty())
+                            .map(|t| t.chars().take(HISTORY_MAX_TITLE_LENGTH).collect()),
+                    })
+                })
+                .collect();
+            valid.sort_by_key(|e| std::cmp::Reverse(e.last_visited_at));
+            valid.retain(|e| seen.insert(visit_key(&e.url)));
+            valid.truncate(HISTORY_MAX_ENTRIES_PER_PROJECT);
+            *entries = valid;
+        }
+        self.by_project.retain(|_, entries| !entries.is_empty());
+        self.evict_excess_projects();
+    }
+
+    fn evict_excess_projects(&mut self) {
+        if self.by_project.len() <= HISTORY_MAX_PROJECTS {
+            return;
+        }
+        let mut keys: Vec<(String, i64)> = self
+            .by_project
+            .iter()
+            .map(|(k, v)| (k.clone(), v.first().map_or(0, |e| e.last_visited_at)))
+            .collect();
+        keys.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+        for (key, _) in keys.into_iter().skip(HISTORY_MAX_PROJECTS) {
+            self.by_project.remove(&key);
+        }
+    }
+
+    pub fn entries(&self, project: &str) -> &[HistoryEntry] {
+        self.by_project.get(project).map_or(&[], Vec::as_slice)
+    }
+
+    /// Records a visit; returns whether anything changed.
+    pub fn record_visit(&mut self, project: &str, url: &str, at: i64) -> bool {
+        let Some(normalized) = normalize_history_url(url) else {
+            return false;
+        };
+        let entries = self.by_project.entry(project.to_owned()).or_default();
+        let ordered = entries.first().is_some_and(|e| e.last_visited_at > at);
+        *entries = upsert_history_entry(entries, &normalized, at, ordered);
+        self.evict_excess_projects();
+        true
+    }
+
+    /// T3's `setTitleForUrl`; with `only_if_untitled` it only fills a missing title.
+    pub fn set_title(
+        &mut self,
+        project: &str,
+        url: &str,
+        title: &str,
+        only_if_untitled: bool,
+    ) -> bool {
+        let Some(normalized) = normalize_history_url(url) else {
+            return false;
+        };
+        let trimmed: String = title
+            .trim()
+            .chars()
+            .take(HISTORY_MAX_TITLE_LENGTH)
+            .collect();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let key = title_key(&normalized);
+        let Some(entry) = self
+            .by_project
+            .get_mut(project)
+            .and_then(|entries| entries.iter_mut().find(|e| title_key(&e.url) == key))
+        else {
+            return false;
+        };
+        if entry.title.as_deref() == Some(trimmed.as_str())
+            || (only_if_untitled && entry.title.is_some())
+        {
+            return false;
+        }
+        entry.title = Some(trimmed);
+        true
+    }
+
+    pub fn remove_url(&mut self, project: &str, url: &str) -> bool {
+        let Some(normalized) = normalize_history_url(url) else {
+            return false;
+        };
+        let Some(entries) = self.by_project.get_mut(project) else {
+            return false;
+        };
+        let before = entries.len();
+        entries.retain(|e| e.url != normalized);
+        let changed = entries.len() != before;
+        if entries.is_empty() {
+            self.by_project.remove(project);
+        }
+        changed
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tabs
+
+/// T3's `PreviewNavStatus`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "tag")]
+pub enum NavStatus {
+    Idle,
+    Loading {
+        url: String,
+        title: String,
+    },
+    Success {
+        url: String,
+        title: String,
+    },
+    /// The page could not be shown: an error name from the browser, or a download instead.
+    LoadFailed {
+        url: String,
+        title: String,
+        description: String,
+        download: Option<Download>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Download {
+    pub file_name: String,
+    /// Where the browser saved it, when it did.
+    pub saved_to: Option<String>,
+}
+
+impl NavStatus {
+    /// The address the tab shows or is on its way to.
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            NavStatus::Idle => None,
+            NavStatus::Loading { url, .. }
+            | NavStatus::Success { url, .. }
+            | NavStatus::LoadFailed { url, .. } => Some(url),
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            NavStatus::Idle => "",
+            NavStatus::Loading { title, .. }
+            | NavStatus::Success { title, .. }
+            | NavStatus::LoadFailed { title, .. } => title,
+        }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self, NavStatus::Loading { .. })
+    }
+}
+
+/// One browser tab of a thread (T3's `PreviewSessionSnapshot`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PreviewTab {
+    pub tab_id: String,
+    pub thread_id: ThreadId,
+    pub nav: NavStatus,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub favicon: Option<String>,
+    pub updated_at: i64,
+}
+
+/// What a tab reports back after the page moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabReport {
+    pub nav: NavStatus,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+/// The tabs of every thread, in the order they were opened (T3's `PreviewManager`).
+#[derive(Default)]
+pub struct PreviewRegistry {
+    tabs: Mutex<Vec<PreviewTab>>,
+    sequence: AtomicU64,
+    revision: AtomicU64,
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn to_base36(mut n: u64) -> String {
+    if n == 0 {
+        return "0".to_owned();
+    }
+    let mut digits = Vec::new();
+    while n > 0 {
+        digits.push(char::from_digit((n % 36) as u32, 36).unwrap_or('0'));
+        n /= 36;
+    }
+    digits.iter().rev().collect()
+}
+
+impl PreviewRegistry {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PreviewTab>> {
+        self.tabs.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn bump(&self) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Moves whenever a tab opens, closes or changes.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
+    }
+
+    /// Opens a tab on `url` (already normalized) or on nothing.
+    pub fn open(&self, thread: &ThreadId, url: Option<&str>) -> PreviewTab {
+        let n = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let tab = PreviewTab {
+            tab_id: format!("tab_{}", to_base36(n)),
+            thread_id: thread.clone(),
+            nav: url.map_or(NavStatus::Idle, |url| NavStatus::Loading {
+                url: url.to_owned(),
+                title: String::new(),
+            }),
+            can_go_back: false,
+            can_go_forward: false,
+            favicon: None,
+            updated_at: now_ms(),
+        };
+        self.lock().push(tab.clone());
+        self.bump();
+        tab
+    }
+
+    pub fn get(&self, thread: &ThreadId, tab_id: &str) -> Option<PreviewTab> {
+        self.lock()
+            .iter()
+            .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
+            .cloned()
+    }
+
+    /// A thread's tabs, oldest first.
+    pub fn list(&self, thread: &ThreadId) -> Vec<PreviewTab> {
+        self.lock()
+            .iter()
+            .filter(|t| &t.thread_id == thread)
+            .cloned()
+            .collect()
+    }
+
+    /// Records where a tab is now; `false` when the tab is gone or nothing changed.
+    pub fn report(&self, thread: &ThreadId, tab_id: &str, report: TabReport) -> bool {
+        let changed = {
+            let mut tabs = self.lock();
+            let Some(tab) = tabs
+                .iter_mut()
+                .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
+            else {
+                return false;
+            };
+            let same = tab.nav == report.nav
+                && tab.can_go_back == report.can_go_back
+                && tab.can_go_forward == report.can_go_forward;
+            if !same {
+                tab.nav = report.nav;
+                tab.can_go_back = report.can_go_back;
+                tab.can_go_forward = report.can_go_forward;
+                tab.updated_at = now_ms();
+            }
+            !same
+        };
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
+    pub fn set_favicon(&self, thread: &ThreadId, tab_id: &str, favicon: &str) {
+        let changed = {
+            let mut tabs = self.lock();
+            tabs.iter_mut()
+                .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
+                .is_some_and(|tab| {
+                    let same = tab.favicon.as_deref() == Some(favicon);
+                    tab.favicon = Some(favicon.to_owned());
+                    !same
+                })
+        };
+        if changed {
+            self.bump();
+        }
+    }
+
+    /// Closes one tab, or every tab of the thread; returns the ids closed.
+    pub fn close(&self, thread: &ThreadId, tab_id: Option<&str>) -> Vec<String> {
+        let mut closed = Vec::new();
+        self.lock().retain(|t| {
+            let target = &t.thread_id == thread && tab_id.is_none_or(|id| id == t.tab_id);
+            if target {
+                closed.push(t.tab_id.clone());
+            }
+            !target
+        });
+        if !closed.is_empty() {
+            self.bump();
+        }
+        closed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(raw: &str) -> String {
+        resolve_address_bar_input(raw, DEFAULT_SEARCH_URL).unwrap_or_else(|e| format!("error: {e}"))
+    }
+
+    #[test]
+    fn a_bare_host_is_https_and_a_loopback_one_http() {
+        assert_eq!(
+            normalize_preview_url("example.com"),
+            Ok("https://example.com/".into())
+        );
+        assert_eq!(
+            normalize_preview_url("localhost:5173"),
+            Ok("http://localhost:5173/".into())
+        );
+        assert_eq!(
+            normalize_preview_url("127.0.0.1:3000/app"),
+            Ok("http://127.0.0.1:3000/app".into())
+        );
+        assert_eq!(
+            normalize_preview_url("[::1]:8080"),
+            Ok("http://[::1]:8080/".into())
+        );
+        assert_eq!(
+            normalize_preview_url("myapp.localhost:3000"),
+            Ok("http://myapp.localhost:3000/".into())
+        );
+        assert_eq!(
+            normalize_preview_url("https://localhost:8443/x"),
+            Ok("https://localhost:8443/x".into())
+        );
+    }
+
+    #[test]
+    fn other_schemes_and_empty_input_are_refused() {
+        assert_eq!(normalize_preview_url("  "), Err(UrlError::Empty));
+        assert_eq!(
+            normalize_preview_url("file:///etc/hosts"),
+            Err(UrlError::UnsupportedProtocol("file:".into()))
+        );
+        assert_eq!(
+            normalize_preview_url("javascript:alert(1)"),
+            Err(UrlError::UnsupportedProtocol("javascript:".into()))
+        );
+        assert_eq!(
+            normalize_preview_url("ftp://host/x"),
+            Err(UrlError::UnsupportedProtocol("ftp:".into()))
+        );
+    }
+
+    #[test]
+    fn the_address_bar_opens_hosts_and_searches_the_rest() {
+        assert_eq!(resolve("example.com/docs"), "https://example.com/docs");
+        assert_eq!(resolve("localhost:3000"), "http://localhost:3000/");
+        assert_eq!(resolve("192.168.1.5"), "https://192.168.1.5/");
+        assert_eq!(resolve("https://a.dev/x?y=1"), "https://a.dev/x?y=1");
+        assert_eq!(
+            resolve("how do I center a div"),
+            "https://duckduckgo.com/?q=how%20do%20I%20center%20a%20div"
+        );
+        assert_eq!(resolve("rust"), "https://duckduckgo.com/?q=rust");
+        assert_eq!(
+            resolve("C++ & more"),
+            "https://duckduckgo.com/?q=C%2B%2B%20%26%20more"
+        );
+        assert_eq!(
+            resolve("mailto:a@b.co"),
+            "error: Invalid preview URL (unsupported-protocol: mailto:)."
+        );
+        assert_eq!(
+            resolve("ftp://x.y"),
+            "error: Invalid preview URL (unsupported-protocol: ftp:)."
+        );
+    }
+
+    #[test]
+    fn search_engines_and_custom_templates() {
+        assert_eq!(
+            resolve_search_url_template("google", ""),
+            "https://www.google.com/search?q=%s"
+        );
+        assert_eq!(
+            resolve_search_url_template("custom", "https://s.example/?q=%s"),
+            "https://s.example/?q=%s"
+        );
+        assert_eq!(
+            resolve_search_url_template("custom", "https://%s.example/"),
+            DEFAULT_SEARCH_URL
+        );
+        assert_eq!(
+            resolve_search_url_template("custom", "no placeholder"),
+            DEFAULT_SEARCH_URL
+        );
+        assert_eq!(
+            resolve_address_bar_input("hello world", "https://s.example/?q=%s"),
+            Ok("https://s.example/?q=hello%20world".into())
+        );
+    }
+
+    #[test]
+    fn a_recent_page_is_named_by_its_host_and_path() {
+        assert_eq!(history_label("http://localhost:3000/"), "localhost:3000");
+        assert_eq!(
+            history_label("https://a.dev/docs/x?y=1#top"),
+            "a.dev/docs/x?y=1#top"
+        );
+        assert_eq!(history_label("https://a.dev/?q=1"), "a.dev?q=1");
+        assert_eq!(
+            url_host("http://127.0.0.1:8080/x").as_deref(),
+            Some("127.0.0.1:8080")
+        );
+    }
+
+    #[test]
+    fn history_dedupes_loopback_visits_and_keeps_the_stable_address() {
+        let mut history = BrowserHistory::default();
+        assert!(history.record_visit("p", "http://127.0.0.1:3000/", 10));
+        assert!(history.record_visit("p", "http://localhost:3000/", 20));
+        let entries = history.entries("p");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].last_visited_at, 20);
+        assert!(history.record_visit("p", "https://example.com/a", 30));
+        assert_eq!(history.entries("p")[0].url, "https://example.com/a");
+        assert_eq!(history.entries("p").len(), 2);
+        // Credentials never reach history.
+        history.record_visit("p", "https://user:pw@example.org/", 40);
+        assert_eq!(history.entries("p")[0].url, "https://example.org/");
+        // Not a preview address.
+        assert!(!history.record_visit("p", "file:///x", 50));
+    }
+
+    #[test]
+    fn history_is_capped_per_project_and_in_projects() {
+        let mut history = BrowserHistory::default();
+        for i in 0..(HISTORY_MAX_ENTRIES_PER_PROJECT + 5) {
+            history.record_visit("p", &format!("https://example.com/{i}"), i as i64);
+        }
+        assert_eq!(history.entries("p").len(), HISTORY_MAX_ENTRIES_PER_PROJECT);
+        assert_eq!(
+            history.entries("p")[0].url,
+            format!(
+                "https://example.com/{}",
+                HISTORY_MAX_ENTRIES_PER_PROJECT + 4
+            )
+        );
+        for i in 0..(HISTORY_MAX_PROJECTS + 3) {
+            history.record_visit(&format!("proj-{i}"), "https://a.dev/", 1_000 + i as i64);
+        }
+        assert!(history.by_project.len() <= HISTORY_MAX_PROJECTS);
+        assert!(
+            history
+                .by_project
+                .contains_key(&format!("proj-{}", HISTORY_MAX_PROJECTS + 2))
+        );
+    }
+
+    #[test]
+    fn an_older_visit_slots_in_by_time() {
+        let mut history = BrowserHistory::default();
+        history.record_visit("p", "https://a.dev/", 100);
+        history.record_visit("p", "https://b.dev/", 300);
+        history.record_visit("p", "https://c.dev/", 200);
+        let urls: Vec<&str> = history
+            .entries("p")
+            .iter()
+            .map(|e| e.url.as_str())
+            .collect();
+        assert_eq!(urls, ["https://b.dev/", "https://c.dev/", "https://a.dev/"]);
+    }
+
+    #[test]
+    fn titles_fill_and_remove_works() {
+        let mut history = BrowserHistory::default();
+        history.record_visit("p", "http://localhost:3000/app/", 1);
+        assert!(history.set_title("p", "http://127.0.0.1:3000/app", " My app ", false));
+        assert_eq!(history.entries("p")[0].title.as_deref(), Some("My app"));
+        assert!(!history.set_title("p", "http://localhost:3000/app/", "Other", true));
+        assert!(history.set_title("p", "http://localhost:3000/app/", "Other", false));
+        assert!(!history.set_title("p", "http://localhost:3000/app/", "  ", false));
+        assert!(history.remove_url("p", "http://localhost:3000/app/"));
+        assert!(history.entries("p").is_empty());
+        assert!(!history.remove_url("p", "http://localhost:3000/app/"));
+    }
+
+    #[test]
+    fn history_survives_a_round_trip_and_drops_junk() {
+        let dir = std::env::temp_dir().join(format!("ochre-hist-{}", std::process::id()));
+        let path = dir.join("history.json");
+        let mut history = BrowserHistory::default();
+        history.record_visit("p", "https://a.dev/", 5);
+        history.save(&path);
+        assert_eq!(BrowserHistory::load(&path), history);
+        std::fs::write(
+            &path,
+            r#"{"byProject":{"p":[{"url":"file:///x","lastVisitedAt":1},{"url":"https://ok.dev/","lastVisitedAt":2}]}}"#,
+        )
+        .unwrap_or_default();
+        let loaded = BrowserHistory::load(&path);
+        assert_eq!(loaded.entries("p").len(), 1);
+        assert_eq!(loaded.entries("p")[0].url, "https://ok.dev/");
+        std::fs::remove_dir_all(&dir).unwrap_or_default();
+    }
+
+    #[test]
+    fn tabs_belong_to_their_thread() {
+        let registry = PreviewRegistry::default();
+        let (a, b) = (ThreadId::from("a"), ThreadId::from("b"));
+        let t1 = registry.open(&a, Some("http://localhost:3000/"));
+        let t2 = registry.open(&a, None);
+        let t3 = registry.open(&b, None);
+        assert_eq!(t1.tab_id, "tab_1");
+        assert_eq!(t2.nav, NavStatus::Idle);
+        assert!(t1.nav.is_loading());
+        assert_eq!(registry.list(&a).len(), 2);
+        assert_eq!(registry.list(&b).len(), 1);
+        let before = registry.revision();
+        let report = TabReport {
+            nav: NavStatus::Success {
+                url: "http://localhost:3000/".into(),
+                title: "App".into(),
+            },
+            can_go_back: true,
+            can_go_forward: false,
+        };
+        assert!(registry.report(&a, &t1.tab_id, report.clone()));
+        assert!(!registry.report(&a, &t1.tab_id, report.clone()));
+        assert!(!registry.report(&b, &t1.tab_id, report));
+        assert!(registry.revision() > before);
+        assert_eq!(
+            registry.close(&a, Some(&t1.tab_id)),
+            vec![t1.tab_id.clone()]
+        );
+        assert_eq!(registry.list(&a).len(), 1);
+        assert_eq!(registry.close(&a, None), vec![t2.tab_id.clone()]);
+        assert_eq!(registry.list(&b)[0].tab_id, t3.tab_id);
+        assert!(registry.close(&a, None).is_empty());
+    }
+}

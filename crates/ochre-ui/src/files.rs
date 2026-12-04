@@ -23,6 +23,8 @@ pub(crate) enum Tab {
     File(String),
     /// A side chat of the open thread (T3's `thread` surface).
     Side(ochre_core::ThreadId),
+    /// A browser tab of the open thread (T3's `preview` surface), by the registry's id.
+    Browser(String),
 }
 
 impl Tab {
@@ -32,6 +34,7 @@ impl Tab {
             Tab::Files => "files".into(),
             Tab::File(path) => format!("file:{path}"),
             Tab::Side(id) => format!("side:{id}"),
+            Tab::Browser(id) => format!("browser:{id}"),
         }
     }
 
@@ -41,6 +44,7 @@ impl Tab {
             Tab::Files => t!("Files"),
             Tab::File(path) => path.rsplit('/').next().unwrap_or(path).to_owned(),
             Tab::Side(_) => crate::side_chat_ui::DEFAULT_TITLE.text(),
+            Tab::Browser(_) => t!("Browser"),
         }
     }
 }
@@ -372,6 +376,7 @@ impl AppState {
             Tab::Side(id) => {
                 self.close_side_tab(id.clone());
             }
+            Tab::Browser(id) => self.close_browser_tab(id),
         }
         if self.files.active >= index && self.files.active > 0 {
             self.files.active -= 1;
@@ -394,6 +399,7 @@ impl AppState {
 
     pub(crate) fn close_right_panel(&mut self) {
         self.release_side_tabs();
+        self.close_browser_tabs();
         self.files = Files::default();
         self.diff_panel = None;
         self.surfaces_open = false;
@@ -599,6 +605,7 @@ impl AppState {
                         continue;
                     }
                 }
+                Tab::Browser(id) => self.reopen_browser_tab(&id, tx),
             }
             break;
         }
@@ -695,12 +702,16 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             title = crate::side_chat_ui::tab_title(state, side);
             dot = crate::side_chat_ui::tab_dot(state, side, kit);
         }
+        if let Tab::Browser(browser) = tab {
+            title = crate::browser_view::tab_title(state.browser.tab(browser));
+        }
         let said = dot.as_ref().map(|(_, said)| said.clone());
         let tab_icon: &'static rune::Icon = match tab {
             Tab::Diff => &icons::DIFF,
             Tab::Files => &icons::FOLDER,
             Tab::File(path) => rune_kit::file_icon(path),
             Tab::Side(_) => &icons::MESSAGES_SQUARE,
+            Tab::Browser(_) => &icons::GLOBE,
         };
         let hover_id = id.clone();
         strip = strip.child(
@@ -829,6 +840,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::Files) => files_surface(state, kit),
         Some(Tab::File(path)) => file_surface(state, path, kit),
         Some(Tab::Side(id)) => crate::side_chat_ui::pane(state, id, kit),
+        Some(Tab::Browser(id)) => crate::browser_view::surface(state, id, kit),
         None => el(),
     };
     col()
@@ -864,6 +876,17 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         )
         .open(state.files.add_menu)
         .on_close(|state: &mut AppState| state.files.add_menu = false)
+        .item(
+            MenuItem::new(t!("Browser"))
+                .key("add-surface-browser")
+                .icon(&icons::GLOBE)
+                .shortcut("B")
+                .disabled(!has_thread)
+                .on_select_tx(|state: &mut AppState, tx: &mut Tx| {
+                    state.files.add_menu = false;
+                    state.open_browser_tab(None, tx);
+                }),
+        )
         .item(
             MenuItem::new(t!("Terminal"))
                 .key("add-surface-terminal")

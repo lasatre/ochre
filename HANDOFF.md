@@ -559,3 +559,21 @@ English besides names, ids and provider-reported text.
   AppUserModelID is only on the Start-menu shortcut; a prerelease suffix is dropped from the MSI
   version (MSI versions are numeric); the release workflow has not run (it needs the
   `lasatre/ochre` repository); the winget manifest needs a real release URL and SHA256.
+
+## Phase 6 step 2: the Browser tab (2026-12-04)
+`crates/ochre-webview` is the only code that touches `wry` (WebView2 child windows, safe API, a fake
+for tests). Engine: `preview.rs` (T3's address-bar rules, per-project history in
+`<home>/browser/history.json`, the per-thread tab registry behind `Ochre::preview_*` so step 3's agent
+tools can use it); the browser profile is `<home>/browser/default` with remote debugging on port 0
+(`ochre_webview::debugging_port` reads the port file for CDP). UI: `browser_ui.rs` (views, events,
+airspace), `browser_view.rs` (toolbar, empty state, unreachable and download pages).
+Choices: pages stay alive per tab, six at most (least recently shown closed, reloaded from the registry
+on return, back history lost); a page hides whenever any rune overlay or toast is open, the panel is
+hidden or another tab shows (no rect test: overlays have no readable rect); the loading bar is stepped
+(a third asked, two thirds titled), the stop cross replaces T3's spinning arrow; page failures are read
+from Chromium's error page text; `previewFocus` is "browser tab showing and no other field focused";
+pages hand over the keys of `FORWARDED_COMMANDS` (page script posts them, the key rules resolve them).
+Not ported: favicons are recorded but not drawn; the `browserLinkTarget`/search-engine settings, zoom,
+find, annotate, capture, float and the More menu (2b and later); terminal links (Ochre has none);
+configured `previewUrl` servers in the empty state; incognito/profiles; the tab strip has no
+per-surface duplicate; Download reveals the saved file's folder rather than re-downloading.

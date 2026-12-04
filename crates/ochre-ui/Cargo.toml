@@ -11,6 +11,7 @@ ochre-core.workspace = true
 ochre-engine.workspace = true
 ochre-git.workspace = true
 ochre-i18n.workspace = true
+ochre-webview.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
 serde.workspace = true

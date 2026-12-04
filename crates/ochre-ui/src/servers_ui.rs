@@ -133,10 +133,13 @@ impl AppState {
         changed
     }
 
-    /// Opens a server. Until the preview pane exists, every open goes to the system browser, as
-    /// T3's Ctrl-click and middle click do.
-    fn open_server(&mut self, server: &DiscoveredLocalServer, _external: bool, tx: &mut Tx) {
-        // Phase 6 hook: without `_external`, open `server.url` in the preview pane instead.
+    /// Opens a server in the Browser tab; Ctrl-click and middle click open the system browser,
+    /// as T3's do.
+    fn open_server(&mut self, server: &DiscoveredLocalServer, external: bool, tx: &mut Tx) {
+        if !external {
+            self.open_in_browser_tab(&server.url, tx);
+            return;
+        }
         if let Err(error) = tx.open_url(&server.url) {
             self.toast(
                 t!("Unable to open in browser"),
@@ -214,7 +217,10 @@ fn server_row(server: &DiscoveredLocalServer, stopping: Option<(u32, u16)>, kit:
         .key(format!("server-{}", key_of(server)))
         .role("button")
         .label(format!("{title} {detail}"))
-        .help(t!("Open in your browser"))
+        .help(t!(
+            "Open in the browser panel. {externalClickLabel} for your browser.",
+            externalClickLabel = "Ctrl-click"
+        ))
         .focusable(true)
         .hover_group()
         .w_full()

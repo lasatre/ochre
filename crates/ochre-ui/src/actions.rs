@@ -279,20 +279,14 @@ impl AppState {
         let terminal_id = self.add_terminal_for_action();
         self.terminal_open = true;
         self.focus_active_terminal(tx);
-        // T3's preview: Ochre has no in-app browser, so the page opens in the default one.
+        // T3's preview: the script's page opens in the Browser tab.
         if let Some(url) = self.thread_project().and_then(|p| {
             p.scripts
                 .iter()
                 .find(|s| s.id == script_id && s.auto_open_preview)
                 .and_then(|s| s.preview_url.clone())
-        }) && let Err(e) = tx.open_url(&url)
-        {
-            self.toast(
-                t!("Could not open preview"),
-                Some(e.to_string()),
-                true,
-                ochre_engine::source_control::Cta::None,
-            );
+        }) {
+            self.open_in_browser_tab(&url, tx);
         }
         let (ochre, script) = (self.ochre.clone(), script_id.to_owned());
         self.spawn_message(async move {

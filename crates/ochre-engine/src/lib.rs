@@ -14,6 +14,7 @@ mod notify;
 mod ochre;
 pub mod paths;
 pub mod port_scanner;
+pub mod preview;
 pub mod process;
 pub mod process_monitor;
 pub mod project_file;

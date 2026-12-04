@@ -120,6 +120,8 @@ impl AppState {
                 self.cs().edit.text.trim().is_empty() && self.cs().pending.is_empty(),
             ),
             ("usagePageOpen", usage),
+            ("previewOpen", self.preview_open_context()),
+            ("previewFocus", self.preview_focus_context(&focused)),
             ("isDesktop", true),
         ]
         .into_iter()
@@ -215,6 +217,9 @@ impl AppState {
             }
             "view.reopenClosed" => self.reopen_closed_tab(tx),
             "diff.toggle" => self.toggle_diff_panel(tx),
+            "preview.toggle" => return self.toggle_browser(tx),
+            "preview.refresh" => return self.refresh_browser(),
+            "preview.focusUrl" => return self.focus_browser_url(tx),
             "commandPalette.toggle" => self.toggle_palette(tx),
             "filePicker.toggle" => {
                 if self.palette_open

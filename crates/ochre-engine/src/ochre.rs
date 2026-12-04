@@ -432,6 +432,10 @@ struct Inner {
     host_resources: crate::host_resources::HostResources,
     /// T3's `PortDiscovery`: the dev servers threads started, polled while someone retains it.
     port_scanner: crate::port_scanner::PortScanner,
+    /// T3's `PreviewManager`: the browser tabs of every thread.
+    preview: crate::preview::PreviewRegistry,
+    /// T3's browser history ("Recently used"), loaded on first use.
+    browser_history: Mutex<Option<crate::preview::BrowserHistory>>,
 }
 
 /// The variant name of a derived `Debug` value, without formatting its fields: the writer
@@ -528,6 +532,8 @@ impl Ochre {
                     let terminals = terminals_for_ports;
                     move || terminals.roots()
                 }),
+                preview: Default::default(),
+                browser_history: Mutex::new(None),
             }),
         };
         for cmd in recover {
@@ -685,6 +691,104 @@ impl Ochre {
         port: u16,
     ) -> Result<(), crate::port_scanner::StopError> {
         self.inner.port_scanner.stop_server(pid, port)
+    }
+
+    /// The browser's own profile folder, never the user's Edge profile.
+    pub fn browser_data_dir(&self) -> PathBuf {
+        self.inner.config.home.join("browser").join("default")
+    }
+
+    /// T3's preview tabs (`PreviewManager`).
+    pub fn preview_tabs(&self, thread_id: &ThreadId) -> Vec<crate::preview::PreviewTab> {
+        self.inner.preview.list(thread_id)
+    }
+
+    /// Moves whenever a thread's tab opens, closes or changes, so a window can follow.
+    pub fn preview_revision(&self) -> u64 {
+        self.inner.preview.revision()
+    }
+
+    /// Opens a browser tab in the thread, on what the address bar would open for `input` (or on
+    /// nothing). The window shows it; agents and the CLI read it from [`Ochre::preview_tabs`].
+    pub fn preview_open(
+        &self,
+        thread_id: &ThreadId,
+        input: Option<&str>,
+    ) -> Result<crate::preview::PreviewTab, crate::preview::UrlError> {
+        let url = input
+            .map(|raw| {
+                crate::preview::resolve_address_bar_input(raw, crate::preview::DEFAULT_SEARCH_URL)
+            })
+            .transpose()?;
+        Ok(self.inner.preview.open(thread_id, url.as_deref()))
+    }
+
+    /// Records where a tab is now (the window reports it as the page moves).
+    pub fn preview_report(
+        &self,
+        thread_id: &ThreadId,
+        tab_id: &str,
+        report: crate::preview::TabReport,
+    ) -> bool {
+        self.inner.preview.report(thread_id, tab_id, report)
+    }
+
+    pub fn preview_set_favicon(&self, thread_id: &ThreadId, tab_id: &str, favicon: &str) {
+        self.inner.preview.set_favicon(thread_id, tab_id, favicon);
+    }
+
+    /// Closes one tab, or all of the thread's; returns the ids closed.
+    pub fn preview_close(&self, thread_id: &ThreadId, tab_id: Option<&str>) -> Vec<String> {
+        self.inner.preview.close(thread_id, tab_id)
+    }
+
+    fn with_browser_history<R>(
+        &self,
+        f: impl FnOnce(&mut crate::preview::BrowserHistory) -> R,
+    ) -> R {
+        let path = self.inner.config.home.join("browser").join("history.json");
+        let mut guard = self
+            .inner
+            .browser_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let history = guard.get_or_insert_with(|| crate::preview::BrowserHistory::load(&path));
+        f(history)
+    }
+
+    fn change_browser_history(&self, f: impl FnOnce(&mut crate::preview::BrowserHistory) -> bool) {
+        let path = self.inner.config.home.join("browser").join("history.json");
+        self.with_browser_history(|history| {
+            if f(history) {
+                history.save(&path);
+            }
+        });
+    }
+
+    /// T3's "Recently used": the pages a project's previews visited, newest first.
+    pub fn browser_history(&self, project_id: &ProjectId) -> Vec<crate::preview::HistoryEntry> {
+        self.with_browser_history(|h| h.entries(project_id.as_str()).to_vec())
+    }
+
+    pub fn browser_record_visit(&self, project_id: &ProjectId, url: &str) {
+        let at = chrono::Utc::now().timestamp_millis();
+        self.change_browser_history(|h| h.record_visit(project_id.as_str(), url, at));
+    }
+
+    pub fn browser_record_title(
+        &self,
+        project_id: &ProjectId,
+        url: &str,
+        title: &str,
+        only_if_untitled: bool,
+    ) {
+        self.change_browser_history(|h| {
+            h.set_title(project_id.as_str(), url, title, only_if_untitled)
+        });
+    }
+
+    pub fn browser_remove_history_url(&self, project_id: &ProjectId, url: &str) {
+        self.change_browser_history(|h| h.remove_url(project_id.as_str(), url));
     }
 
     /// The process monitor, for the latest reading, its history and readings on request.
@@ -2971,6 +3075,7 @@ impl Ochre {
         if !existed || self.read(|s| s.threads.contains_key(thread_id)) {
             return Ok(false);
         }
+        self.inner.preview.close(thread_id, None);
         if let Some(d) = deleted
             && self
                 .settings()

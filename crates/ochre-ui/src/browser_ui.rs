@@ -1,0 +1,1257 @@
+//! T3's Browser tab of the right panel (the `preview` surface): one web page per tab, the tabs
+//! of every thread in the engine's registry (`Ochre::preview_tabs`), the web views here.
+//!
+//! A web view is a native child window above the rune surface, so it can only sit where the
+//! tab's placeholder was laid out, and it hides whenever the panel is hidden, another tab is
+//! active, or a rune overlay is open ([`airspace_visible`]).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use ochre_core::ThreadId;
+use ochre_engine::port_scanner::{DiscoveredLocalServer, PortScannerGuard};
+use ochre_engine::preview::{
+    DEFAULT_SEARCH_URL, Download, HistoryEntry, NavStatus, PreviewTab, TabReport,
+    resolve_address_bar_input,
+};
+use ochre_i18n::t;
+use ochre_webview::{Bounds, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
+use rune::{TextEdit, Tx};
+
+use crate::app::{AppState, Incoming};
+use crate::files::Tab;
+
+/// Web views kept alive at once; the least recently shown beyond it are closed. A closed one is
+/// made again, loading its last address, when its tab is shown (back and forward history is
+/// lost).
+const MAX_LIVE_PAGES: usize = 6;
+
+/// The commands whose keys a focused page hands to Ochre instead of handling itself: the
+/// preview's own and the window-level ones a page would otherwise swallow.
+const FORWARDED_COMMANDS: [&str; 10] = [
+    "preview.toggle",
+    "preview.refresh",
+    "preview.focusUrl",
+    "commandPalette.toggle",
+    "sidebar.toggle",
+    "rightPanel.toggle",
+    "terminal.toggle",
+    "diff.toggle",
+    "chat.new",
+    "filePicker.toggle",
+];
+
+thread_local! {
+    static WINDOW: RefCell<Option<rune::WindowHandle>> = const { RefCell::new(None) };
+}
+
+/// Remembers the app window so web views can be made inside it later (UI thread only).
+pub(crate) fn register_window(window: &rune::WindowHandle) {
+    WINDOW.with(|slot| *slot.borrow_mut() = Some(window.clone()));
+}
+
+/// `OCHRE_FAKE_WEBVIEW=ok|refused|download`: how the headless stand-in answers a load, so the
+/// tab's states can be snapped without a browser.
+#[cfg(any(test, debug_assertions))]
+fn fake_responder() -> Option<ochre_webview::fake::Responder> {
+    let mode = std::env::var("OCHRE_FAKE_WEBVIEW").ok()?;
+    Some(Rc::new(move |url: &str| {
+        let url = url.to_owned();
+        let mut events = vec![ViewEvent::Navigating(url.clone())];
+        match mode.as_str() {
+            "refused" => events.push(ViewEvent::Failed {
+                url,
+                description: "ERR_CONNECTION_REFUSED".to_owned(),
+            }),
+            "download" => events.push(ViewEvent::Download {
+                url,
+                file_name: "report.pdf".to_owned(),
+                saved_to: r"C:\Users\someone\Downloads\report.pdf".to_owned(),
+            }),
+            _ => {
+                events.push(ViewEvent::Title("Fake page".to_owned()));
+                events.push(ViewEvent::Loaded(url));
+            }
+        }
+        events
+    }))
+}
+
+/// What decides whether a tab's page is on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Airspace {
+    /// The tab's placeholder was laid out this frame: the panel is open, the tab is active and
+    /// it is the thread's.
+    pub placeholder_shown: bool,
+    /// The placeholder has told the page where it is.
+    pub has_bounds: bool,
+    /// A rune overlay (menu, popover, dialog, palette, toast) is open; the page would cover it.
+    pub overlay_open: bool,
+}
+
+pub(crate) fn airspace_visible(a: Airspace) -> bool {
+    a.placeholder_shown && a.has_bounds && !a.overlay_open
+}
+
+/// One live web view.
+pub(crate) struct Page {
+    view: Box<dyn View>,
+    thread: ThreadId,
+    visible: Cell<bool>,
+    /// Give the page keyboard focus once it is on screen (T3 focuses it after navigating).
+    focus_pending: Cell<bool>,
+    /// The address last asked for, which a reload of a failed page asks for again.
+    asked: String,
+    /// How far a load has come: 1 asked, 2 titled; the toolbar's stepped bar.
+    pub(crate) stage: u8,
+    last_shown: Cell<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Browser {
+    factory: Option<Box<dyn ViewFactory>>,
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) fake: Option<Rc<ochre_webview::fake::FakeFactory>>,
+    factory_failed: bool,
+    pub(crate) pages: HashMap<String, Page>,
+    /// Where each tab's placeholder last was, and the display scale then.
+    rects: HashMap<String, (Bounds, f32)>,
+    stamp: Cell<u64>,
+    /// The open thread's tabs, as the registry has them.
+    pub(crate) tabs: Vec<PreviewTab>,
+    seen_revision: u64,
+    pub(crate) address: TextEdit,
+    address_for: Option<(String, String)>,
+    pub(crate) address_focused: bool,
+    /// The tab whose placeholder the last frame laid out.
+    shown: RefCell<Option<String>>,
+    /// Closed tabs' addresses, for "Reopen closed tab".
+    closed_urls: HashMap<String, String>,
+    /// "Recently used" of the open thread's project.
+    pub(crate) recent: Vec<HistoryEntry>,
+    guard: Option<PortScannerGuard>,
+    servers_seq: u64,
+    pub(crate) servers: Vec<DiscoveredLocalServer>,
+    next_check: f64,
+    /// Unreachable page: details shown.
+    pub(crate) details: bool,
+    /// `OCHRE_DEBUG_OPEN_BROWSER`: an address to open in the first tab once a thread shows
+    /// (debug builds only; real-window checks have no input to type it with).
+    pub(crate) debug_open: Option<String>,
+}
+
+impl Browser {
+    pub(crate) fn tab(&self, id: &str) -> Option<&PreviewTab> {
+        self.tabs.iter().find(|t| t.tab_id == id)
+    }
+
+    /// Whether a thread's tab has a live page.
+    #[cfg(test)]
+    pub(crate) fn has_page(&self, id: &str) -> bool {
+        self.pages.contains_key(id)
+    }
+
+    /// Marks this tab's placeholder as laid out in this frame.
+    pub(crate) fn mark_shown(&self, id: &str) {
+        *self.shown.borrow_mut() = Some(id.to_owned());
+    }
+
+    /// The page's stage in a load, for the toolbar's bar.
+    pub(crate) fn stage_of(&self, id: &str) -> u8 {
+        self.pages.get(id).map_or(1, |p| p.stage)
+    }
+}
+
+/// `mod+shift+j` as the page script writes it: `mod`, `alt`, `shift`, then the key.
+fn combo_of(shortcut: &ochre_engine::keybindings::Shortcut) -> Option<String> {
+    if shortcut.meta {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if shortcut.r#mod || shortcut.ctrl {
+        parts.push("mod".to_owned());
+    }
+    if shortcut.alt {
+        parts.push("alt".to_owned());
+    }
+    if shortcut.shift {
+        parts.push("shift".to_owned());
+    }
+    parts.push(shortcut.key.clone());
+    Some(parts.join("+"))
+}
+
+/// The key, and (ctrl, alt, shift), a forwarded combo stands for.
+fn parse_combo(combo: &str) -> Option<(String, bool, bool, bool)> {
+    let mut parts: Vec<&str> = combo.split('+').collect();
+    let mut key = parts.pop()?.to_owned();
+    // A `+` key is the last of two empty parts: `mod++`.
+    if key.is_empty() && parts.last().is_some_and(|p| p.is_empty()) {
+        parts.pop();
+        key = "+".to_owned();
+    }
+    let has = |name: &str| parts.contains(&name);
+    Some((key, has("mod"), has("alt"), has("shift")))
+}
+
+/// The command the key rules bind to a combo a page handed over, under `context`.
+fn combo_command(
+    rules: &[ochre_engine::keybindings::Resolved],
+    combo: &str,
+    context: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let (key, ctrl, alt, shift) = parse_combo(combo)?;
+    ochre_engine::keybindings::resolve(rules, &key, (ctrl, false, alt, shift), context)
+        .map(|r| r.rule.command.clone())
+}
+
+impl AppState {
+    fn browser_thread(&self) -> Option<ThreadId> {
+        self.selected.clone()
+    }
+
+    fn project_id(&self) -> Option<ochre_core::ProjectId> {
+        self.thread
+            .as_ref()
+            .map(|t| t.summary.thread.project_id.clone())
+    }
+
+    /// T3's `previewOpen`: a browser tab is in the panel.
+    pub(crate) fn preview_open_context(&self) -> bool {
+        self.right_panel_open() && self.files.tabs.iter().any(|t| matches!(t, Tab::Browser(_)))
+    }
+
+    /// T3's `previewFocus`: a browser tab is showing and no other field has the keyboard.
+    pub(crate) fn preview_focus_context(&self, focused: &str) -> bool {
+        matches!(self.active_tab(), Some(Tab::Browser(_)))
+            && self.right_panel_open()
+            && (focused.is_empty()
+                || focused == "browser-address-input"
+                || !(focused.ends_with("composer")
+                    || focused.ends_with("input")
+                    || focused.ends_with("search")
+                    || focused.ends_with("terminal-input")))
+    }
+
+    // --- views -------------------------------------------------------------------------------
+
+    fn browser_factory(&mut self) -> Option<&dyn ViewFactory> {
+        if self.browser.factory.is_none() && !self.browser.factory_failed {
+            self.browser.factory = self.make_factory();
+            self.browser.factory_failed = self.browser.factory.is_none();
+        }
+        self.browser.factory.as_deref()
+    }
+
+    fn make_factory(&mut self) -> Option<Box<dyn ViewFactory>> {
+        #[cfg(windows)]
+        if WINDOW.with(|w| w.borrow().is_some()) {
+            let parent: ochre_webview::wry_view::ParentWindow = Rc::new(|mut lend| {
+                WINDOW.with(|slot| {
+                    if let Some(window) = slot.borrow().as_ref() {
+                        let _ = window.with_raw_handle(&mut lend);
+                    }
+                });
+            });
+            return Some(Box::new(ochre_webview::wry_view::WryFactory::new(
+                parent,
+                self.ochre.browser_data_dir(),
+            )));
+        }
+        // Headless runs have no window: a stand-in that remembers what it is asked.
+        #[cfg(any(test, debug_assertions))]
+        {
+            let fake = Rc::new(ochre_webview::fake::FakeFactory::default());
+            *fake.responder.borrow_mut() = fake_responder();
+            self.browser.fake = Some(fake.clone());
+            return Some(Box::new(fake));
+        }
+        #[allow(unreachable_code)]
+        None
+    }
+
+    fn page_sink(&self, tab: &str) -> (EventSink, Arc<dyn Fn() + Send + Sync>) {
+        let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let id = tab.to_owned();
+        let sink: EventSink = {
+            let (sender, wake, id) = (sender.clone(), wake.clone(), id.clone());
+            Rc::new(move |event| {
+                if sender
+                    .send(Incoming::BrowserEvent(id.clone(), event))
+                    .is_ok()
+                {
+                    wake();
+                }
+            })
+        };
+        let pending: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if sender.send(Incoming::BrowserPending(id.clone())).is_ok() {
+                wake();
+            }
+        });
+        (sink, pending)
+    }
+
+    /// The combos the page hands over: the keys of [`FORWARDED_COMMANDS`] in force.
+    fn forwarded_combos(&self) -> Vec<String> {
+        let kb = self.ochre.keybindings();
+        let mut combos: Vec<String> = kb
+            .rules
+            .iter()
+            .filter(|r| FORWARDED_COMMANDS.contains(&r.rule.command.as_str()))
+            .filter(|r| r.rule.when.as_deref() != Some("false"))
+            .filter_map(|r| combo_of(&r.shortcut))
+            .collect();
+        combos.sort();
+        combos.dedup();
+        combos
+    }
+
+    /// Makes the tab's page (loading `url`), or points the existing one at it. Returns whether
+    /// there is a page afterwards; says why on a toast when there is not.
+    fn ensure_page(&mut self, tab: &str, thread: &ThreadId, url: Option<&str>) -> bool {
+        if let Some(page) = self.browser.pages.get_mut(tab) {
+            if let Some(url) = url {
+                url.clone_into(&mut page.asked);
+                page.view.load_url(url);
+            }
+            return true;
+        }
+        let (sink, wake) = self.page_sink(tab);
+        let spec = ViewSpec {
+            url: url.map(str::to_owned),
+            forward_keys: self.forwarded_combos(),
+            wake: Some(wake),
+        };
+        let created = match self.browser_factory() {
+            Some(factory) => factory.create(spec, sink),
+            None => Err(t!("The browser is not available in this build.")),
+        };
+        match created {
+            Ok(view) => {
+                if let Some((bounds, scale)) = self.browser.rects.get(tab) {
+                    view.set_bounds(*bounds, *scale);
+                }
+                self.browser.pages.insert(
+                    tab.to_owned(),
+                    Page {
+                        view,
+                        thread: thread.clone(),
+                        visible: Cell::new(false),
+                        focus_pending: Cell::new(false),
+                        asked: url.unwrap_or_default().to_owned(),
+                        stage: 1,
+                        last_shown: Cell::new(self.browser.stamp.get()),
+                    },
+                );
+                self.evict_pages(tab);
+                true
+            }
+            Err(error) => {
+                self.toast(
+                    t!("Unable to open browser"),
+                    Some(error),
+                    true,
+                    ochre_engine::source_control::Cta::None,
+                );
+                false
+            }
+        }
+    }
+
+    /// Closes the least recently shown pages beyond the limit; never `keep`.
+    fn evict_pages(&mut self, keep: &str) {
+        while self.browser.pages.len() > MAX_LIVE_PAGES {
+            let oldest = self
+                .browser
+                .pages
+                .iter()
+                .filter(|(id, _)| id.as_str() != keep)
+                .min_by_key(|(_, p)| p.last_shown.get())
+                .map(|(id, _)| id.clone());
+            match oldest {
+                Some(id) => {
+                    self.browser.pages.remove(&id);
+                }
+                None => break,
+            }
+        }
+    }
+
+    // --- tabs --------------------------------------------------------------------------------
+
+    /// Opens a Browser tab in the open thread: on what the address bar would open for `input`, or
+    /// empty with the address bar focused. Returns the tab's id.
+    pub(crate) fn open_browser_tab(&mut self, input: Option<&str>, tx: &mut Tx) -> Option<String> {
+        let (id, focus_address) = self.open_tab_core(input)?;
+        if focus_address {
+            self.focus_address(tx);
+        }
+        Some(id)
+    }
+
+    /// [`Self::open_browser_tab`] without the focus; also says whether the address bar wants it.
+    fn open_tab_core(&mut self, input: Option<&str>) -> Option<(String, bool)> {
+        let thread = self.browser_thread()?;
+        let tab = match self.ochre.preview_open(&thread, input) {
+            Ok(tab) => tab,
+            Err(error) => {
+                self.address_toast(&error);
+                return None;
+            }
+        };
+        let id = tab.tab_id.clone();
+        self.show_tab(Tab::Browser(id.clone()));
+        self.browser_refresh_tabs();
+        let empty = match tab.nav.url().map(str::to_owned) {
+            Some(url) => {
+                self.ensure_page(&id, &thread, Some(&url));
+                self.record_visit(&url);
+                if let Some(page) = self.browser.pages.get(&id) {
+                    page.focus_pending.set(true);
+                }
+                false
+            }
+            None => true,
+        };
+        Some((id, empty))
+    }
+
+    /// T3's "Could not open this address".
+    fn address_toast(&mut self, error: &ochre_engine::preview::UrlError) {
+        let _ = error;
+        self.toast(
+            t!("Could not open this address"),
+            Some(t!("Enter an http or https URL.")),
+            true,
+            ochre_engine::source_control::Cta::None,
+        );
+    }
+
+    /// Opens an address in a new Browser tab (a server of the Servers section, a link).
+    pub(crate) fn open_in_browser_tab(&mut self, url: &str, tx: &mut Tx) {
+        self.open_browser_tab(Some(url), tx);
+    }
+
+    /// Navigates a tab to what was typed in the address bar.
+    pub(crate) fn browser_submit(&mut self, tab: &str, input: &str, _tx: &mut Tx) {
+        match resolve_address_bar_input(input, DEFAULT_SEARCH_URL) {
+            Ok(url) => self.browser_load(tab, &url),
+            Err(error) => self.address_toast(&error),
+        }
+    }
+
+    /// Navigates a tab to an address (already normalized).
+    pub(crate) fn browser_load(&mut self, tab: &str, url: &str) {
+        let Some(thread) = self.browser_thread() else {
+            return;
+        };
+        let Some(current) = self.browser.tab(tab).cloned() else {
+            return;
+        };
+        self.ochre.preview_report(
+            &thread,
+            tab,
+            TabReport {
+                nav: NavStatus::Loading {
+                    url: url.to_owned(),
+                    title: String::new(),
+                },
+                can_go_back: current.can_go_back,
+                can_go_forward: current.can_go_forward,
+            },
+        );
+        if self.ensure_page(tab, &thread, Some(url)) {
+            self.record_visit(url);
+            if let Some(page) = self.browser.pages.get_mut(tab) {
+                page.stage = 1;
+                page.focus_pending.set(true);
+            }
+        }
+        self.browser_refresh_tabs();
+    }
+
+    pub(crate) fn browser_back(&mut self, tab: &str) {
+        if let Some(page) = self.browser.pages.get(tab) {
+            page.view.go_back();
+        }
+    }
+
+    pub(crate) fn browser_forward(&mut self, tab: &str) {
+        if let Some(page) = self.browser.pages.get(tab) {
+            page.view.go_forward();
+        }
+    }
+
+    /// Refresh; a failed page is asked for again.
+    pub(crate) fn browser_reload(&mut self, tab: &str) {
+        let Some(current) = self.browser.tab(tab).cloned() else {
+            return;
+        };
+        if let NavStatus::LoadFailed { url, .. } = &current.nav {
+            let url = url.clone();
+            if !url.is_empty() {
+                self.browser_load(tab, &url);
+            }
+            return;
+        }
+        if let Some(page) = self.browser.pages.get(tab) {
+            page.view.reload();
+        } else if let Some(url) = current.nav.url().map(str::to_owned) {
+            self.browser_load(tab, &url);
+        }
+    }
+
+    pub(crate) fn browser_stop(&mut self, tab: &str) {
+        let Some(thread) = self.browser_thread() else {
+            return;
+        };
+        let (Some(current), Some(page)) = (
+            self.browser.tab(tab).cloned(),
+            self.browser.pages.get_mut(tab),
+        ) else {
+            return;
+        };
+        page.view.stop();
+        page.stage = 1;
+        if let NavStatus::Loading { url, title } = &current.nav {
+            let shown = page
+                .view
+                .url()
+                .filter(|u| !u.starts_with("about:"))
+                .unwrap_or_else(|| url.clone());
+            let report = TabReport {
+                nav: NavStatus::Success {
+                    url: shown,
+                    title: title.clone(),
+                },
+                can_go_back: page.view.can_go_back(),
+                can_go_forward: page.view.can_go_forward(),
+            };
+            self.ochre.preview_report(&thread, tab, report);
+            self.browser_refresh_tabs();
+        }
+    }
+
+    /// Closes a tab: its page, and the registry's.
+    pub(crate) fn close_browser_tab(&mut self, tab: &str) {
+        if let Some(thread) = self
+            .browser
+            .pages
+            .get(tab)
+            .map(|p| p.thread.clone())
+            .or_else(|| self.browser_thread())
+        {
+            if let Some(url) = self
+                .ochre
+                .preview_tabs(&thread)
+                .iter()
+                .find(|t| t.tab_id == tab)
+                .and_then(|t| t.nav.url().map(str::to_owned))
+            {
+                self.browser.closed_urls.insert(tab.to_owned(), url);
+            }
+            self.ochre.preview_close(&thread, Some(tab));
+        }
+        self.browser.pages.remove(tab);
+        self.browser.rects.remove(tab);
+        self.browser_refresh_tabs();
+    }
+
+    /// Closes every browser tab of the open thread (the whole panel closing).
+    pub(crate) fn close_browser_tabs(&mut self) {
+        let ids: Vec<String> = self
+            .files
+            .tabs
+            .iter()
+            .filter_map(|t| match t {
+                Tab::Browser(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for id in ids {
+            self.close_browser_tab(&id);
+        }
+    }
+
+    /// "Reopen closed tab" for a browser tab: a new tab on the address it had.
+    pub(crate) fn reopen_browser_tab(&mut self, old: &str, tx: &mut Tx) {
+        let url = self.browser.closed_urls.remove(old);
+        self.open_browser_tab(url.as_deref(), tx);
+    }
+
+    /// Brings the open thread's browser tabs back into the panel.
+    pub(crate) fn restore_browser_tabs(&mut self) {
+        if let Some(thread) = self.browser_thread() {
+            for tab in self.ochre.preview_tabs(&thread) {
+                let id = Tab::Browser(tab.tab_id);
+                if !self.files.tabs.contains(&id) {
+                    self.files.tabs.push(id);
+                }
+            }
+        }
+        self.browser.seen_revision = u64::MAX;
+        self.browser_refresh_tabs();
+    }
+
+    /// Reads the open thread's tabs again when the registry moved; drops pages of tabs that no
+    /// longer exist. Returns whether the registry changed.
+    pub(crate) fn browser_refresh_tabs(&mut self) -> bool {
+        let revision = self.ochre.preview_revision();
+        if revision == self.browser.seen_revision {
+            return false;
+        }
+        self.browser.seen_revision = revision;
+        self.browser.tabs = self
+            .browser_thread()
+            .map(|t| self.ochre.preview_tabs(&t))
+            .unwrap_or_default();
+        let ochre = self.ochre.clone();
+        self.browser.pages.retain(|id, page| {
+            ochre
+                .preview_tabs(&page.thread)
+                .iter()
+                .any(|t| t.tab_id == *id)
+        });
+        // A tab someone else opened (an agent, the CLI) shows up in the panel.
+        for tab in self.browser.tabs.clone() {
+            let id = Tab::Browser(tab.tab_id);
+            if !self.files.tabs.contains(&id) {
+                self.show_tab(id);
+            }
+        }
+        let live: Vec<String> = self.browser.tabs.iter().map(|t| t.tab_id.clone()).collect();
+        let before = self.files.tabs.len();
+        self.files
+            .tabs
+            .retain(|t| !matches!(t, Tab::Browser(id) if !live.contains(id)));
+        if self.files.tabs.len() != before {
+            self.files.active = self
+                .files
+                .active
+                .min(self.files.tabs.len().saturating_sub(1));
+        }
+        self.sync_address();
+        self.reload_recent();
+        true
+    }
+
+    /// The address bar shows the page's address unless it is being edited.
+    fn sync_address(&mut self) {
+        let Some(Tab::Browser(id)) = self.active_tab().cloned() else {
+            return;
+        };
+        let url = self
+            .browser
+            .tab(&id)
+            .and_then(|t| t.nav.url())
+            .unwrap_or_default()
+            .to_owned();
+        let key = Some((id, url.clone()));
+        if self.browser.address_for != key && !self.browser.address_focused {
+            self.browser.address.replace_text(&url);
+            self.browser.address_for = key;
+        }
+    }
+
+    pub(crate) fn reload_recent(&mut self) {
+        self.browser.recent = self
+            .project_id()
+            .map(|p| self.ochre.browser_history(&p))
+            .unwrap_or_default();
+    }
+
+    pub(crate) fn browser_remove_recent(&mut self, url: &str) {
+        if let Some(project) = self.project_id() {
+            self.ochre.browser_remove_history_url(&project, url);
+            self.reload_recent();
+        }
+    }
+
+    fn record_visit(&mut self, url: &str) {
+        if let Some(project) = self.project_id() {
+            self.ochre.browser_record_visit(&project, url);
+            self.reload_recent();
+        }
+    }
+
+    // --- address bar -------------------------------------------------------------------------
+
+    pub(crate) fn browser_address_focus(&mut self, focused: bool) {
+        self.browser.address_focused = focused;
+        if !focused {
+            self.browser.address_for = None;
+            self.sync_address();
+        }
+    }
+
+    pub(crate) fn browser_submit_address(&mut self, tx: &mut Tx) {
+        let Some(Tab::Browser(id)) = self.active_tab().cloned() else {
+            return;
+        };
+        let input = self.browser.address.text.trim().to_owned();
+        if input.is_empty() {
+            return;
+        }
+        self.browser.address_focused = false;
+        self.browser_submit(&id, &input, tx);
+        self.browser.address_for = None;
+        self.sync_address();
+    }
+
+    /// Escape in the address bar: back to the page's address.
+    pub(crate) fn browser_revert_address(&mut self) {
+        self.browser.address_for = None;
+        self.browser.address_focused = false;
+        self.sync_address();
+        if let Some(page) = self.active_page() {
+            page.focus_pending.set(true);
+        }
+    }
+
+    fn active_page(&self) -> Option<&Page> {
+        match self.active_tab() {
+            Some(Tab::Browser(id)) => self.browser.pages.get(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn focus_address(&mut self, tx: &mut Tx) {
+        if let Some(page) = self.active_page() {
+            page.view.focus_parent();
+        }
+        tx.focus("browser-address-input", false);
+        tx.select_all_text("browser-address-input");
+    }
+
+    // --- commands ----------------------------------------------------------------------------
+
+    /// `preview.toggle`: shows the Browser tab, or hides the panel when it already shows one.
+    pub(crate) fn toggle_browser(&mut self, tx: &mut Tx) -> bool {
+        if self.browser_thread().is_none() {
+            return false;
+        }
+        if self.right_panel_open() && matches!(self.active_tab(), Some(Tab::Browser(_))) {
+            self.hide_right_panel();
+            return true;
+        }
+        let existing = self.files.tabs.iter().find_map(|t| match t {
+            Tab::Browser(id) => Some(id.clone()),
+            _ => None,
+        });
+        match existing {
+            Some(id) => self.show_tab(Tab::Browser(id)),
+            None => {
+                self.open_browser_tab(None, tx);
+            }
+        }
+        true
+    }
+
+    /// `preview.refresh`.
+    pub(crate) fn refresh_browser(&mut self) -> bool {
+        let Some(Tab::Browser(id)) = self.active_tab().cloned() else {
+            return false;
+        };
+        self.browser_reload(&id);
+        true
+    }
+
+    /// `preview.focusUrl`.
+    pub(crate) fn focus_browser_url(&mut self, tx: &mut Tx) -> bool {
+        if !matches!(self.active_tab(), Some(Tab::Browser(_))) || !self.right_panel_open() {
+            return false;
+        }
+        self.focus_address(tx);
+        true
+    }
+
+    // --- what the pages say ------------------------------------------------------------------
+
+    /// What a page reported.
+    pub(crate) fn browser_event(&mut self, tab: &str, event: ViewEvent, tx: &mut Tx) {
+        if let Some(combo) = self.apply_event(tab, event) {
+            self.forwarded_key(&combo, tx);
+        }
+    }
+
+    /// Takes in what a page reported; returns a shortcut it handed over, for the caller to run.
+    fn apply_event(&mut self, tab: &str, event: ViewEvent) -> Option<String> {
+        let thread = self.browser.pages.get(tab).map(|p| p.thread.clone())?;
+        let current = self
+            .ochre
+            .preview_tabs(&thread)
+            .into_iter()
+            .find(|t| t.tab_id == tab)?;
+        let (can_back, can_forward) = self.browser.pages.get(tab).map_or((false, false), |p| {
+            (p.view.can_go_back(), p.view.can_go_forward())
+        });
+        let title = current.nav.title().to_owned();
+        let mut stage = None;
+        let nav = match event {
+            ViewEvent::Navigating(url) => {
+                stage = Some(1);
+                Some(NavStatus::Loading { url, title })
+            }
+            ViewEvent::Loaded(url) => {
+                if url.starts_with("chrome-error:") {
+                    return None;
+                }
+                let url = self
+                    .browser
+                    .pages
+                    .get(tab)
+                    .and_then(|p| p.view.url())
+                    .filter(|u| !u.starts_with("about:"))
+                    .unwrap_or(url);
+                if url.starts_with("about:") {
+                    return None;
+                }
+                Some(NavStatus::Success { url, title })
+            }
+            ViewEvent::Title(new_title) => match &current.nav {
+                NavStatus::Loading { url, .. } => {
+                    stage = Some(2);
+                    Some(NavStatus::Loading {
+                        url: url.clone(),
+                        title: new_title,
+                    })
+                }
+                NavStatus::Success { url, .. } => Some(NavStatus::Success {
+                    url: url.clone(),
+                    title: new_title,
+                }),
+                _ => None,
+            },
+            ViewEvent::UrlChanged => match (
+                &current.nav,
+                self.browser.pages.get(tab).and_then(|p| p.view.url()),
+            ) {
+                (NavStatus::Success { title, .. }, Some(url)) if !url.starts_with("about:") => {
+                    Some(NavStatus::Success {
+                        url,
+                        title: title.clone(),
+                    })
+                }
+                _ => None,
+            },
+            ViewEvent::Favicon(href) => {
+                self.ochre.preview_set_favicon(&thread, tab, &href);
+                None
+            }
+            ViewEvent::NewWindow(url) => {
+                if let Ok(url) = ochre_engine::preview::normalize_preview_url(&url) {
+                    self.browser_load(tab, &url);
+                }
+                None
+            }
+            ViewEvent::Failed { url, description } => {
+                stage = Some(1);
+                Some(NavStatus::LoadFailed {
+                    url,
+                    title: String::new(),
+                    description,
+                    download: None,
+                })
+            }
+            ViewEvent::Download {
+                url,
+                file_name,
+                saved_to,
+            } => Some(NavStatus::LoadFailed {
+                url,
+                title: String::new(),
+                description: String::new(),
+                download: Some(Download {
+                    file_name,
+                    saved_to: Some(saved_to),
+                }),
+            }),
+            ViewEvent::Key(combo) => return Some(combo),
+        };
+        if let Some(stage) = stage
+            && let Some(page) = self.browser.pages.get_mut(tab)
+        {
+            page.stage = stage;
+        }
+        let nav = nav?;
+        // A settled page is a visit with a title for "Recently used".
+        if let (NavStatus::Success { url, title }, Some(project)) = (&nav, self.project_id()) {
+            if matches!(
+                current.nav,
+                NavStatus::Loading { .. } | NavStatus::LoadFailed { .. }
+            ) {
+                self.ochre.browser_record_visit(&project, url);
+            }
+            if !title.is_empty() {
+                self.ochre.browser_record_title(&project, url, title, false);
+            }
+            self.reload_recent();
+        }
+        self.ochre.preview_report(
+            &thread,
+            tab,
+            TabReport {
+                nav,
+                can_go_back: can_back,
+                can_go_forward: can_forward,
+            },
+        );
+        self.browser_refresh_tabs();
+        None
+    }
+
+    /// A page handed over a shortcut: the key rules say what it runs.
+    fn forwarded_key(&mut self, combo: &str, tx: &mut Tx) {
+        let kb = self.ochre.keybindings();
+        let context = self.key_context(tx);
+        let Some(command) = combo_command(&kb.rules, combo, &|name: &str| {
+            name == "previewFocus" || context(name)
+        }) else {
+            return;
+        };
+        // The keyboard is in the page; commands that move on to Ochre's own fields need it back.
+        if command != "preview.refresh"
+            && let Some(page) = self.active_page()
+        {
+            page.view.focus_parent();
+        }
+        self.run_command(&command, tx);
+    }
+
+    /// Delivers what a page collected off its callbacks' thread.
+    pub(crate) fn browser_pending(&mut self, tab: &str) {
+        if let Some(page) = self.browser.pages.get(tab) {
+            page.view.deliver_pending();
+        }
+    }
+
+    /// Any press inside Ochre's own window takes the keyboard back from the page.
+    pub(crate) fn browser_focus_parent(&self) {
+        for page in self.browser.pages.values().filter(|p| p.visible.get()) {
+            page.view.focus_parent();
+        }
+    }
+
+    // --- placement ---------------------------------------------------------------------------
+
+    /// The tab's placeholder was laid out at `rect` (window points).
+    pub(crate) fn browser_layout(&mut self, tab: &str, rect: [f32; 4], scale: f32) {
+        let bounds = Bounds {
+            x: rect[0],
+            y: rect[1],
+            width: rect[2],
+            height: rect[3],
+        };
+        if self.browser.rects.get(tab) == Some(&(bounds, scale)) {
+            return;
+        }
+        self.browser.rects.insert(tab.to_owned(), (bounds, scale));
+        if let Some(page) = self.browser.pages.get(tab) {
+            page.view.set_bounds(bounds, scale);
+        }
+    }
+
+    /// Shows the page of the tab whose placeholder is on screen and hides the rest; called at
+    /// the end of every view with whether an overlay is open.
+    pub(crate) fn browser_sync_visibility(&self, overlay_open: bool) {
+        let shown = self.browser.shown.borrow_mut().take();
+        let stamp = self.browser.stamp.get() + 1;
+        for (id, page) in &self.browser.pages {
+            let placeholder_shown = shown.as_deref() == Some(id.as_str());
+            let want = airspace_visible(Airspace {
+                placeholder_shown,
+                has_bounds: self.browser.rects.contains_key(id),
+                overlay_open,
+            });
+            if placeholder_shown {
+                page.last_shown.set(stamp);
+            }
+            if want != page.visible.get() {
+                page.view.set_visible(want);
+                page.visible.set(want);
+            }
+            if want && page.focus_pending.replace(false) {
+                page.view.focus();
+            }
+        }
+        if shown.is_some() {
+            self.browser.stamp.set(stamp);
+        }
+    }
+
+    // --- tick --------------------------------------------------------------------------------
+
+    /// Keeps the registry's view current, makes the shown tab's page when it has none, and polls
+    /// the scanner while the empty state shows. Returns whether the window must redraw.
+    pub(crate) fn browser_tick(&mut self, tx: &mut Tx) -> bool {
+        let mut changed = self.browser_refresh_tabs();
+        #[cfg(debug_assertions)]
+        if self.browser.debug_open.is_some() && self.browser_thread().is_some() {
+            let url = self.browser.debug_open.take();
+            self.open_browser_tab(url.as_deref(), tx);
+            changed = true;
+        }
+        let active = match self.active_tab() {
+            Some(Tab::Browser(id)) if self.right_panel_open() => Some(id.clone()),
+            _ => None,
+        };
+        let empty_shown = active
+            .as_deref()
+            .and_then(|id| self.browser.tab(id))
+            .is_some_and(|t| matches!(t.nav, NavStatus::Idle))
+            && !self.settings_open;
+        if let (Some(id), Some(thread)) = (&active, self.browser_thread())
+            && !self.browser.pages.contains_key(id)
+            && let Some(tab) = self.browser.tab(id).cloned()
+            && !matches!(tab.nav, NavStatus::Idle | NavStatus::LoadFailed { .. })
+            && let Some(url) = tab.nav.url().map(str::to_owned)
+            && self.ensure_page(id, &thread, Some(&url))
+        {
+            changed = true;
+        }
+        if !empty_shown {
+            if self.browser.guard.take().is_some() {
+                self.browser.servers.clear();
+                changed = true;
+            }
+            return changed;
+        }
+        if self.browser.guard.is_none() {
+            self.browser.guard = Some(self.ochre.retain_port_scanner());
+            self.browser.servers_seq = u64::MAX;
+        }
+        let (seq, latest) = self.ochre.polled_servers();
+        if seq != self.browser.servers_seq {
+            self.browser.servers_seq = seq;
+            let list: Vec<DiscoveredLocalServer> = latest.iter().cloned().collect();
+            if list != self.browser.servers {
+                self.browser.servers = list;
+                changed = true;
+            }
+        }
+        let clock = self.clock;
+        crate::app::wake_every(clock, &mut self.browser.next_check, 1.0, tx);
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ochre_engine::preview::NavStatus;
+
+    #[test]
+    fn a_page_is_on_screen_only_in_clear_airspace() {
+        let clear = Airspace {
+            placeholder_shown: true,
+            has_bounds: true,
+            overlay_open: false,
+        };
+        assert!(airspace_visible(clear));
+        // The panel is hidden, or another tab is active, or the thread changed.
+        assert!(!airspace_visible(Airspace {
+            placeholder_shown: false,
+            ..clear
+        }));
+        // A popover, menu, dialog, palette or toast would sit behind it.
+        assert!(!airspace_visible(Airspace {
+            overlay_open: true,
+            ..clear
+        }));
+        // Before the placeholder has been measured.
+        assert!(!airspace_visible(Airspace {
+            has_bounds: false,
+            ..clear
+        }));
+    }
+
+    #[test]
+    fn combos_round_trip_through_the_key_rules() {
+        let shortcut = ochre_engine::keybindings::parse_shortcut("mod+shift+j").expect("parses");
+        assert_eq!(combo_of(&shortcut).as_deref(), Some("mod+shift+j"));
+        assert_eq!(
+            parse_combo("mod+shift+j"),
+            Some(("j".to_owned(), true, false, true))
+        );
+        assert_eq!(
+            parse_combo("mod+l"),
+            Some(("l".to_owned(), true, false, false))
+        );
+        assert_eq!(
+            parse_combo("mod++"),
+            Some(("+".to_owned(), true, false, false))
+        );
+        let plus = ochre_engine::keybindings::parse_shortcut("mod++").expect("parses");
+        assert_eq!(combo_of(&plus).as_deref(), Some("mod++"));
+    }
+
+    fn state() -> AppState {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let home =
+            std::env::temp_dir().join(format!("ochre-browser-test-{}-{n}", std::process::id()));
+        let ochre = rt
+            .block_on(ochre_engine::Ochre::open(ochre_engine::Config {
+                home,
+                claude_binary: None,
+                opencode_binary: None,
+                gh_binary: None,
+                mcp_port: 0,
+            }))
+            .expect("ochre");
+        let rt: &'static tokio::runtime::Runtime = Box::leak(Box::new(rt));
+        let mut state = AppState::new(ochre, rt.handle().clone());
+        state.selected = Some(ThreadId::from("thread-a"));
+        state
+    }
+
+    fn fake(state: &AppState) -> Rc<ochre_webview::fake::FakeFactory> {
+        state.browser.fake.clone().expect("fake factory")
+    }
+
+    #[test]
+    fn opening_a_tab_makes_a_page_and_closing_it_drops_it() {
+        let mut state = state();
+        let (id, focus) = state.open_tab_core(Some("localhost:3000")).expect("opens");
+        assert!(!focus);
+        assert_eq!(state.files.tabs, vec![Tab::Browser(id.clone())]);
+        assert!(state.browser.has_page(&id));
+        let view = fake(&state).view(0).expect("view");
+        assert_eq!(view.calls(), vec!["load http://localhost:3000/"]);
+        // An empty tab wants the address bar and has no page.
+        let (empty, focus) = state.open_tab_core(None).expect("opens");
+        assert!(focus && !state.browser.has_page(&empty));
+        state.close_browser_tab(&id);
+        assert!(!state.browser.has_page(&id));
+        assert!(view.calls().contains(&"closed".to_owned()));
+        assert_eq!(state.browser.tabs.len(), 1);
+    }
+
+    #[test]
+    fn a_pages_events_move_the_toolbar() {
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        let nav = |s: &AppState| s.browser.tab(&id).expect("tab").clone();
+        assert!(nav(&state).nav.is_loading());
+        let view = fake(&state).view(0).expect("view");
+        view.can_back.set(true);
+        state.apply_event(&id, ViewEvent::Title("Example".into()));
+        assert_eq!(nav(&state).nav.title(), "Example");
+        state.apply_event(&id, ViewEvent::Loaded("https://example.com/".into()));
+        let tab = nav(&state);
+        assert!(matches!(tab.nav, NavStatus::Success { .. }));
+        assert!(tab.can_go_back && !tab.can_go_forward);
+        // The error page of the browser is not a page.
+        state.apply_event(
+            &id,
+            ViewEvent::Loaded("chrome-error://chromewebdata/".into()),
+        );
+        assert!(matches!(nav(&state).nav, NavStatus::Success { .. }));
+        state.apply_event(
+            &id,
+            ViewEvent::Failed {
+                url: "https://example.com/".into(),
+                description: "ERR_CONNECTION_REFUSED".into(),
+            },
+        );
+        assert!(matches!(
+            &nav(&state).nav,
+            NavStatus::LoadFailed { description, download: None, .. } if description == "ERR_CONNECTION_REFUSED"
+        ));
+        // Reload asks for the failed address again.
+        state.browser_reload(&id);
+        assert!(
+            view.calls()
+                .iter()
+                .any(|c| c == "load https://example.com/")
+        );
+        assert!(nav(&state).nav.is_loading());
+        state.apply_event(
+            &id,
+            ViewEvent::Download {
+                url: "https://example.com/r.pdf".into(),
+                file_name: "r.pdf".into(),
+                saved_to: "C:\\d\\r.pdf".into(),
+            },
+        );
+        assert!(matches!(
+            &nav(&state).nav,
+            NavStatus::LoadFailed { download: Some(d), .. } if d.file_name == "r.pdf"
+        ));
+        // A shortcut the page hands over comes back for the caller to run.
+        assert_eq!(
+            state
+                .apply_event(&id, ViewEvent::Key("mod+l".into()))
+                .as_deref(),
+            Some("mod+l")
+        );
+    }
+
+    #[test]
+    fn a_page_shows_only_in_clear_airspace_of_its_own_tab() {
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        let view = fake(&state).view(0).expect("view");
+        state.browser_layout(&id, [10.0, 20.0, 300.0, 200.0], 1.5);
+        assert_eq!(view.bounds.get().width, 300.0);
+        state.browser.mark_shown(&id);
+        state.browser_sync_visibility(false);
+        assert!(view.visible.get());
+        // A dialog opens: the page steps aside.
+        state.browser.mark_shown(&id);
+        state.browser_sync_visibility(true);
+        assert!(!view.visible.get());
+        // Another tab is active, so no placeholder is shown.
+        state.browser_sync_visibility(false);
+        assert!(!view.visible.get());
+        state.browser.mark_shown(&id);
+        state.browser_sync_visibility(false);
+        assert!(view.visible.get());
+    }
+
+    #[test]
+    fn the_preview_keys_run_the_preview_commands() {
+        let state = state();
+        let kb = state.ochre.keybindings();
+        let focused = |name: &str| name == "previewFocus";
+        let command = |combo| combo_command(&kb.rules, combo, &focused);
+        assert_eq!(command("mod+shift+j").as_deref(), Some("preview.toggle"));
+        assert_eq!(command("mod+r").as_deref(), Some("preview.refresh"));
+        assert_eq!(command("mod+l").as_deref(), Some("preview.focusUrl"));
+        // Refresh and focus-URL belong to the preview only while it has the keyboard.
+        assert_eq!(combo_command(&kb.rules, "mod+r", &|_| false), None);
+        let combos = state.forwarded_combos();
+        for wanted in ["mod+l", "mod+r", "mod+shift+j"] {
+            assert!(combos.iter().any(|c| c == wanted), "{wanted} in {combos:?}");
+        }
+    }
+
+    #[test]
+    fn at_most_six_pages_stay_alive() {
+        let mut state = state();
+        let ids: Vec<String> = (0..8)
+            .map(|i| {
+                state
+                    .open_tab_core(Some(&format!("localhost:{}", 3000 + i)))
+                    .expect("opens")
+                    .0
+            })
+            .collect();
+        assert_eq!(state.browser.pages.len(), MAX_LIVE_PAGES);
+        // The newest stay; the registry still has every tab to bring one back from.
+        assert!(state.browser.has_page(&ids[7]));
+        assert_eq!(state.browser.tabs.len(), 8);
+    }
+}

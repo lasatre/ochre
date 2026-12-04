@@ -8,6 +8,8 @@ mod appearance_ui;
 mod attachments;
 mod auth_ui;
 mod branches;
+mod browser_ui;
+mod browser_view;
 mod clock;
 mod commands;
 mod composer;
@@ -95,6 +97,7 @@ pub fn run(ochre: Ochre, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
         ..AppSpec::new("Ochre", (1280.0, 800.0), overridden_init, view::view)
     };
     rune::App::new(spec)
+        .on_window(browser_ui::register_window)
         .init(move || {
             let mut state = AppState::new(ochre, rt);
             state.first_run_gate();

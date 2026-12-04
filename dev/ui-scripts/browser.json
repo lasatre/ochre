@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":1.0,"type":"tap","key":"toggle-right-panel"},{"t":1.6,"type":"tap","key":"surface-browser"},{"t":3.0,"type":"mark","name":"recent"},{"t":3.2,"type":"type","text":"localhost:3000/app","every":0.03},{"t":4.5,"type":"key","name":"Enter"},{"t":6.0,"type":"mark","name":"after"}]}

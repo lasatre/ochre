@@ -84,6 +84,10 @@ pub(crate) enum Incoming {
     ProcessRead,
     /// Stopping a thread's dev server finished.
     ServerStopped(Result<(), ochre_engine::port_scanner::StopError>),
+    /// A web view of a Browser tab reported something.
+    BrowserEvent(String, ochre_webview::ViewEvent),
+    /// A web view has results waiting for the UI thread.
+    BrowserPending(String),
     /// A signal to a process finished.
     ProcessSignaled {
         start_time_ms: u64,
@@ -502,6 +506,8 @@ pub(crate) struct AppState {
     pub(crate) machine_load: Box<crate::machine_load::MachineLoad>,
     /// The thread details card's Servers block.
     pub(crate) servers: Box<crate::servers_ui::Servers>,
+    /// The right panel's Browser tabs: web views, address bar, empty state.
+    pub(crate) browser: Box<crate::browser_ui::Browser>,
     /// The sidebar's machine-pressure notice.
     pub(crate) pressure_notice: Box<crate::pressure_notice::PressureNotice>,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
@@ -738,6 +744,15 @@ impl AppState {
             diagnostics: Default::default(),
             machine_load: Default::default(),
             servers: Default::default(),
+            browser: {
+                #[allow(unused_mut)]
+                let mut browser = crate::browser_ui::Browser::default();
+                #[cfg(debug_assertions)]
+                {
+                    browser.debug_open = std::env::var("OCHRE_DEBUG_OPEN_BROWSER").ok();
+                }
+                Box::new(browser)
+            },
             pressure_notice: Default::default(),
             diagram_code: Default::default(),
             system_dark: Default::default(),
@@ -830,6 +845,7 @@ impl AppState {
         changed |= self.process_monitor_tick(clock, tx);
         changed |= self.machine_load_tick(tx);
         changed |= self.servers_tick(tx);
+        changed |= self.browser_tick(tx);
         changed |= self.pressure_notice_tick(tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
@@ -988,6 +1004,11 @@ impl AppState {
                     self.server_stopped(result);
                     changed = true;
                 }
+                Incoming::BrowserEvent(tab, event) => {
+                    self.browser_event(&tab, event, tx);
+                    changed = true;
+                }
+                Incoming::BrowserPending(tab) => self.browser_pending(&tab),
                 Incoming::TraceIdCopyDone(cell) => {
                     self.trace_id_copy_done(cell);
                     changed = true;
@@ -1579,6 +1600,7 @@ impl AppState {
         self.files = crate::files::Files::default();
         self.sync_workspace();
         self.restore_side_tabs();
+        self.restore_browser_tabs();
         self.terminal_panes = crate::terminals::Panes::default();
         self.terminal_close_confirm = None;
         self.error = None;
@@ -1650,6 +1672,7 @@ impl AppState {
             thread: None,
             id: None,
         });
+        self.restore_browser_tabs();
         self.terminal_panes = crate::terminals::Panes::default();
         self.error = None;
         self.rollback_confirm = None;
