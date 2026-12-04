@@ -103,6 +103,8 @@ pub(crate) enum Incoming {
     },
     /// An agent's browser tool asks the window for something.
     AgentBrowser(Box<crate::browser_agent::BrowserJob>),
+    /// The HTML capture drive asks the window for something.
+    HtmlCapture(Box<crate::html_capture::CaptureJob>),
     /// A signal to a process finished.
     ProcessSignaled {
         start_time_ms: u64,
@@ -822,6 +824,7 @@ impl AppState {
     pub(crate) fn setup(&mut self, wake: Waker) {
         self.wake = wake.clone();
         self.register_agent_browser(wake.clone());
+        self.register_html_host(wake.clone());
         let mut updates = self.ochre.subscribe();
         let sender = self.sender.clone();
         let _subscription = self.rt.spawn(async move {
@@ -1038,6 +1041,7 @@ impl AppState {
                     self.agent_browser_job(*job);
                     changed = true;
                 }
+                Incoming::HtmlCapture(job) => self.html_capture_job(*job),
                 Incoming::FaviconReady { origin, path } => {
                     self.favicon_ready(origin, path);
                     changed = true;

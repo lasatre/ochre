@@ -212,6 +212,8 @@ pub(crate) struct Browser {
     /// Unreachable page: details shown.
     pub(crate) details: bool,
     pub(crate) tools: crate::browser_tools::BrowserTools,
+    /// The hidden view that renders agents' HTML pages.
+    pub(crate) html: crate::html_capture::HtmlWindow,
     /// `OCHRE_DEBUG_OPEN_BROWSER`: an address (or `blank`) to open in the first tab once a thread
     /// shows (debug builds only; real-window checks have no input to type it with).
     pub(crate) debug_open: Option<String>,
@@ -511,6 +513,7 @@ impl AppState {
             incognito: profile.incognito,
             forward_keys: self.forwarded_combos(),
             wake: Some(wake),
+            sandbox: None,
         };
         let created = match self.browser_factory() {
             Some(factory) => factory.create(spec, sink),
@@ -1125,7 +1128,7 @@ impl AppState {
                     saved_to: Some(saved_to),
                 }),
             }),
-            ViewEvent::AuthRequired { .. } => return None,
+            ViewEvent::AuthRequired { .. } | ViewEvent::Page(_) => return None,
             ViewEvent::Key(combo) => return Some(combo),
             ViewEvent::FindResult { active, matches } => {
                 self.browser_find_result(tab, active, matches);

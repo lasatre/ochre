@@ -16,6 +16,8 @@ pub struct FakeState {
     /// The profile folder and privacy the view was made with.
     pub data_dir: Option<std::path::PathBuf>,
     pub incognito: bool,
+    /// The sandbox the view was made under, if any.
+    pub sandbox: Option<crate::Sandbox>,
     sink: EventSink,
     responder: Option<Responder>,
     cdp: Option<CdpScript>,
@@ -204,6 +206,7 @@ impl ViewFactory for Rc<FakeFactory> {
             can_forward: Cell::new(false),
             data_dir: spec.data_dir.clone(),
             incognito: spec.incognito,
+            sandbox: spec.sandbox.clone(),
             sink,
             responder: self.responder.borrow().clone(),
             cdp: self.cdp.borrow().clone(),

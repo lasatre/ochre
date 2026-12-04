@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use raw_window_handle::RawWindowHandle;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
-    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows,
+    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
 use crate::auth::Auth;
@@ -295,6 +296,15 @@ fn device_params((width, height, scale): (u32, u32, f32)) -> serde_json::Value {
     })
 }
 
+/// The browser switches of a sandboxed view: WebView2's own defaults, then every request through
+/// the loopback proxy (loopback included), and no WebRTC UDP, which no proxy carries.
+fn sandbox_args(sandbox: &crate::Sandbox) -> String {
+    format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --proxy-server=socks5://127.0.0.1:{} --proxy-bypass-list=<-loopback> --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        sandbox.proxy_port
+    )
+}
+
 /// A script call with its arguments as JSON.
 fn script_call(name: &str, args: &[serde_json::Value]) -> String {
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
@@ -309,7 +319,15 @@ impl ViewFactory for WryFactory {
 
         let on_navigate = {
             let (sink, asked) = (sink.clone(), asked.clone());
+            let origin = spec.sandbox.as_ref().map(|s| s.origin.clone());
             move |url: String| {
+                // A sandboxed view stays on `about:blank` and its own made-up address.
+                if let Some(origin) = &origin
+                    && url != "about:blank"
+                    && !url.starts_with(&format!("{origin}/"))
+                {
+                    return false;
+                }
                 if !url.starts_with("chrome-error:") {
                     *asked.borrow_mut() = url.clone();
                     sink(ViewEvent::Navigating(url));
@@ -344,11 +362,14 @@ impl ViewFactory for WryFactory {
                 }
             }
         };
+        let sandboxed = spec.sandbox.is_some();
         let on_ipc = {
             let sink = sink.clone();
             move |request: wry::http::Request<String>| {
                 let body = request.body().as_str();
-                if body == "nav" {
+                if sandboxed {
+                    sink(ViewEvent::Page(body.to_owned()));
+                } else if body == "nav" {
                     sink(ViewEvent::UrlChanged);
                 } else if let Some(href) = body.strip_prefix("favicon:") {
                     sink(ViewEvent::Favicon(href.to_owned()));
@@ -376,9 +397,8 @@ impl ViewFactory for WryFactory {
         (self.parent)(&mut |handle| {
             let mut builder = WebViewBuilder::new_with_web_context(context)
                 .with_visible(false)
-                .with_initialization_script_for_main_only(page_script(&spec.forward_keys), true)
-                .with_devtools(true)
-                .with_incognito(spec.incognito)
+                .with_devtools(spec.sandbox.is_none())
+                .with_incognito(spec.incognito || spec.sandbox.is_some())
                 .with_navigation_handler(on_navigate.clone())
                 .with_on_page_load_handler(on_load.clone())
                 .with_ipc_handler(on_ipc.clone())
@@ -396,6 +416,9 @@ impl ViewFactory for WryFactory {
                 .with_download_started_handler({
                     let sink = sink.clone();
                     move |url, path| {
+                        if sandboxed {
+                            return false;
+                        }
                         let file_name = path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
@@ -409,6 +432,13 @@ impl ViewFactory for WryFactory {
                         true
                     }
                 });
+            builder = match &spec.sandbox {
+                Some(sandbox) => builder.with_additional_browser_args(sandbox_args(sandbox)),
+                None => builder.with_initialization_script_for_main_only(
+                    page_script(&spec.forward_keys),
+                    true,
+                ),
+            };
             if let Some(url) = &spec.url {
                 builder = builder.with_url(url.clone());
             }
@@ -447,6 +477,16 @@ impl ViewFactory for WryFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sandboxed_view_reaches_the_network_only_through_the_proxy() {
+        let args = sandbox_args(&crate::Sandbox {
+            proxy_port: 4242,
+            origin: "http://page.localhost".into(),
+        });
+        assert!(args.contains("--proxy-server=socks5://127.0.0.1:4242"));
+        assert!(args.contains("--proxy-bypass-list=<-loopback>"));
+    }
 
     #[test]
     fn the_page_script_reports_a_persons_input_only() {

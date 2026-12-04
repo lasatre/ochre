@@ -77,6 +77,9 @@ pub enum ViewEvent {
     Key(String),
     /// The page took (`true`) or lost the keyboard.
     Focus(bool),
+    /// A sandboxed view's page posted this text (`window.ipc.postMessage`); the host reads it as
+    /// untrusted input.
+    Page(String),
     /// A person used the page (a press, a key, the wheel); input a script sent does not count.
     Input,
     /// The page asked for an HTTP sign-in (Basic or Digest): the site that asks and what it says
@@ -101,6 +104,19 @@ pub type CdpReply = Box<dyn FnOnce(Result<serde_json::Value, String>)>;
 /// Handles one protocol event: its parameters and the session it came from (none for the page).
 pub type CdpEventHandler = Rc<dyn Fn(serde_json::Value, Option<String>)>;
 
+/// What a view runs under when it renders pages an agent wrote: no access to Ochre (no page
+/// script of ours, no developer tools, no new windows, no downloads), a private session, only
+/// the loopback proxy as its network, and no navigation off the page's own address. The page's
+/// own IPC posts arrive as [`ViewEvent::Page`] for the host to check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sandbox {
+    /// The SOCKS5 proxy on the loopback every request goes through, which refuses private
+    /// addresses.
+    pub proxy_port: u16,
+    /// The only origin (`http://host`) the view's top document may be at, besides `about:blank`.
+    pub origin: String,
+}
+
 /// What a new view starts with.
 #[derive(Clone, Default)]
 pub struct ViewSpec {
@@ -122,6 +138,8 @@ pub struct ViewSpec {
     pub forward_keys: Vec<String>,
     /// Called from any thread when the view has something for `deliver_pending` to hand over.
     pub wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Runs the view sandboxed (see [`Sandbox`]).
+    pub sandbox: Option<Sandbox>,
 }
 
 /// One embedded browser page. Every method is a request; results come back as events.

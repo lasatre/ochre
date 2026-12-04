@@ -39,6 +39,7 @@ mod find;
 mod folders;
 mod fuzzy;
 mod git_actions;
+mod html_capture;
 mod icons;
 mod keybindings_ui;
 mod keys;
