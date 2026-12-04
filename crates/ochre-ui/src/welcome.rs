@@ -160,10 +160,9 @@ fn headline(state: AgentState) -> String {
     }
 }
 
-/// "Setting up {computer}." with the computer's name in the base color.
-fn setting_up(kit: &Kit, computer: &str) -> El {
-    let line = t!("Setting up {computer}.", computer = computer);
-    rich_with(line, computer, |span| span.color(kit.c.text_base))
+/// One sentence: a language words "this computer" in the case the verb needs.
+fn setting_up(kit: &Kit) -> El {
+    text(t!("Setting up this computer."))
         .font(kit.ty.ui)
         .color(kit.c.text_muted)
 }
@@ -552,7 +551,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     let groups = group(state.welcome_agents());
     let ready = groups.ready_count > 0;
     let heading = TextStyle::new(24.0, 600.0).lh(32.0);
-    let subtitle = row().pt(6.0).child(setting_up(kit, &t!("this computer")));
+    let subtitle = row().pt(6.0).child(setting_up(kit));
     let importing = state.welcome_importing();
     let (selected, new_projects) = state.welcome_counts();
     let start = |key: &'static str, label: String, variant: ButtonVariant| {
