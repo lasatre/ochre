@@ -532,6 +532,8 @@ pub(crate) struct ToastItem {
     pub(crate) description: Option<String>,
     pub(crate) error: bool,
     pub(crate) cta: Cta,
+    /// Buttons that act on the app itself (the multiple-model send's recovery actions).
+    pub(crate) actions: Vec<(String, crate::fanout::ToastAction)>,
     /// When it leaves on its own; error toasts stay until closed.
     pub(crate) until: Option<f64>,
 }
@@ -554,8 +556,24 @@ impl AppState {
             description,
             error,
             cta,
+            actions: Vec::new(),
             until,
         });
+    }
+
+    /// A toast with app actions. It returns the toast's id.
+    pub(crate) fn toast_with(
+        &mut self,
+        title: impl Into<String>,
+        description: Option<String>,
+        error: bool,
+        actions: Vec<(String, crate::fanout::ToastAction)>,
+    ) -> u64 {
+        self.toast(title, description, error, Cta::None);
+        if let Some(toast) = self.toasts.last_mut() {
+            toast.actions = actions;
+        }
+        self.toast_seq
     }
 
     fn git_folder(&self) -> Option<PathBuf> {
@@ -2512,6 +2530,15 @@ fn toasts(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     state.toasts.retain(|x| x.id != id);
                     state.run_cta(&cta, tx);
                 },
+            );
+        }
+        for (index, (label, action)) in t.actions.iter().enumerate() {
+            let action = action.clone();
+            toast = toast.action(
+                kit,
+                label,
+                index == 0,
+                move |state: &mut AppState, tx: &mut Tx| state.run_toast_action(&action, id, tx),
             );
         }
         region = region.child(toast.build(kit));

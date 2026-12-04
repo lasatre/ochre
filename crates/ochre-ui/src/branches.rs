@@ -200,7 +200,7 @@ impl AppState {
 
     /// A draft in "New worktree" mode picks the worktree's base instead of checking out.
     pub(crate) fn selecting_worktree_base(&self) -> bool {
-        self.thread.is_none() && self.draft_worktree
+        self.thread.is_none() && (self.draft_worktree || self.multi_models().is_some())
     }
 
     /// The draft's base: the one picked, else T3's default base.
@@ -252,7 +252,12 @@ impl AppState {
                 project_id: p.clone(),
                 thread_id: None,
                 branch: None,
-                draft_worktree: self.draft_worktree_path.clone(),
+                // Each model of a multiple-model send gets a new worktree, whatever the draft chose.
+                draft_worktree: if self.multi_models().is_some() {
+                    None
+                } else {
+                    self.draft_worktree_path.clone()
+                },
             }),
             _ => None,
         }
@@ -491,7 +496,7 @@ impl AppState {
 
     /// T3's "Previous worktree": the draft works in that worktree.
     pub(crate) fn use_previous_worktree(&mut self) {
-        if self.thread.is_some() || !self.is_git_folder() {
+        if self.thread.is_some() || !self.is_git_folder() || self.multi_models().is_some() {
             return;
         }
         if let Some((path, _)) = self.previous_worktree() {
@@ -548,6 +553,18 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
     state.draft_project.as_ref()?;
     let mut strip = row().w_full().px(8.0).gap(4.0).center_y();
     if state.is_git_folder() {
+        if state.multi_models().is_some() {
+            strip = strip.child(
+                strip_control(
+                    kit,
+                    "workspace-locked",
+                    "New worktree".to_owned(),
+                    &icons::FOLDER_GIT_2,
+                )
+                .label("Workspace")
+                .help(crate::fanout::LOCKED_WORKSPACE),
+            );
+        }
         let (label, icon) = if state.draft_worktree {
             ("New worktree", &icons::FOLDER_GIT_2)
         } else if state.draft_worktree_path.is_some() {
@@ -555,8 +572,9 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
         } else {
             ("Current checkout", &icons::CHECKOUT)
         };
+        let multi = state.multi_models().is_some();
         strip = strip
-            .child(
+            .children((!multi).then(|| {
                 strip_control(kit, "workspace-trigger", label.to_owned(), icon)
                     .label("Workspace")
                     .help(format!("{label} \u{b7} Ctrl+Shift+X"))
@@ -568,8 +586,8 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
                     .on_press(|state: &mut AppState| {
                         state.workspace_menu_open = !state.workspace_menu_open;
                         state.branch_picker = None;
-                    }),
-            )
+                    })
+            }))
             .child(el().grow(1.0));
         let branch = state.branch_label();
         strip = strip.child(

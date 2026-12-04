@@ -280,7 +280,10 @@ impl AppState {
                 }
             }
             "composer.workspace" => {
-                if self.draft_project.is_none() || self.thread.is_some() {
+                if self.draft_project.is_none()
+                    || self.thread.is_some()
+                    || self.multi_models().is_some()
+                {
                     return false;
                 }
                 self.workspace_menu_open = !self.workspace_menu_open;

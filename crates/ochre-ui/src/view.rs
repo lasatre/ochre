@@ -74,6 +74,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     crate::process_monitor_ui::kill_dialog(state, &kit, &mut overlays);
     delete_dialog(state, &kit, &mut overlays);
     crate::side_chat_ui::delete_dialog(state, &kit, &mut overlays);
+    crate::fanout::retry_dialog(state, &kit, &mut overlays);
     delete_worktree_dialog(state, &kit, &mut overlays);
     crate::projects::icon_picker_dialog(state, &kit, &mut overlays);
     crate::projects::favicon_picker_dialog(state, &kit, &mut overlays);

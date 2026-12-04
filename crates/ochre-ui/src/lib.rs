@@ -17,6 +17,7 @@ mod details_layout;
 mod diagnostics_ui;
 mod diff_sources;
 mod diff_view;
+mod fanout;
 mod file_comments;
 mod files;
 mod find;

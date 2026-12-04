@@ -128,6 +128,8 @@ pub(crate) enum Incoming {
         result: Result<ThreadId, String>,
         prompt: String,
     },
+    /// One model of a multiple-model send finished launching.
+    FanoutLanded(Box<crate::fanout::Landed>),
     RollbackFinished {
         turn_id: TurnId,
         result: Result<(), String>,
@@ -296,6 +298,7 @@ pub(crate) struct AppState {
     pub(crate) surfaces_open: bool,
     /// The next launched thread stays in the background (T3's composer.sendBackground).
     pub(crate) launch_in_background: bool,
+    pub(crate) fanout: Box<crate::fanout::Fanout>,
     /// The right panel's tabs: Diff, Files and open files (T3's right panel).
     pub(crate) files: crate::files::Files,
     /// The side chats open as tabs of the right panel.
@@ -558,6 +561,7 @@ impl AppState {
             details_popover: false,
             surfaces_open: false,
             launch_in_background: false,
+            fanout: Box::default(),
             files: crate::files::Files::default(),
             side_chats: Box::default(),
             file_search: None,
@@ -1079,6 +1083,11 @@ impl AppState {
                         }
                     }
                 }
+                Incoming::FanoutLanded(landed) => {
+                    changed = true;
+                    refresh = true;
+                    self.landed(*landed);
+                }
                 Incoming::RollbackFinished { turn_id, result } => {
                     changed = true;
                     self.rollback_in_flight = None;
@@ -1492,6 +1501,7 @@ impl AppState {
         // Picking a thread navigates to it, as in T3, even from the settings page.
         self.settings_open = false;
         self.selected = Some(thread_id);
+        self.main_composer.multi = None;
         self.load_draft();
         self.draft_project = None;
         self.thread = self
@@ -1547,6 +1557,7 @@ impl AppState {
         self.settings_open = false;
         self.selected = None;
         self.thread = None;
+        self.main_composer.multi = None;
         self.draft_project = Some(project_id.clone());
         self.load_draft();
         self.draft_project = Some(project_id);
@@ -2349,6 +2360,9 @@ impl AppState {
             self.cs_mut().edit.replace_text("");
             self.composer_changed();
             self.open_composer_limits();
+            return;
+        }
+        if self.send_multi(&typed) {
             return;
         }
         let prompt = crate::attachments::message_with(&typed, &self.cs().pending);
@@ -3155,7 +3169,9 @@ impl AppState {
             self.draft_provider_instance = instance;
         }
         self.cs_mut().picker.tab = None;
+        self.cs_mut().multi = None;
         self.pick_model(Some(slug));
+        self.sync_refs(false);
     }
 
     /// A typed model id (providers without a catalog).
@@ -3170,6 +3186,7 @@ impl AppState {
             self.apply_thread_settings(None);
         }
         self.cs_mut().picker.tab = None;
+        self.cs_mut().multi = None;
     }
 
     /// The plan waiting on the open thread (plan mode, idle, proposed by the latest turn).

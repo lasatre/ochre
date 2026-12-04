@@ -4,7 +4,7 @@
 
 use ochre_core::{PermissionMode, ProviderKind};
 use ochre_engine::models::{ModelInfo, ModelOption};
-use rune::{Color, El, Icon, Key, col, el, row, text};
+use rune::{Color, El, Icon, Key, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, TextArea, TextInput, popover};
 
 use crate::app::AppState;
@@ -36,7 +36,7 @@ pub(crate) fn short_name(name: &str) -> &str {
     name.strip_prefix("Claude ").unwrap_or(name)
 }
 
-fn current_model(state: &AppState) -> Option<ModelInfo> {
+pub(crate) fn current_model(state: &AppState) -> Option<ModelInfo> {
     let list = state
         .ochre
         .models_for(state.picker_provider(), state.picker_instance().as_deref());
@@ -116,6 +116,9 @@ fn permission_description(mode: PermissionMode) -> &'static str {
 
 /// The composer trigger: provider mark, model, and the reasoning level in muted text.
 pub(crate) fn trigger(state: &AppState, kit: &Kit, pane: &Pane) -> El {
+    if let Some(picks) = state.multi_models() {
+        return multi_trigger(state, kit, pane, picks);
+    }
     let kind = state.picker_provider();
     let (icon, tint) = provider_icon(kind);
     let model = current_model(state);
@@ -173,6 +176,71 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         .child(rune::icon(icon, 15.0).color(tint))
         .child(text(name).font(kit.ty.ui_medium).color(kit.c.text_base))
         .children(effort)
+}
+
+/// The trigger of a multiple-model send: the providers' marks overlapped, then the names.
+fn multi_trigger(
+    state: &AppState,
+    kit: &Kit,
+    pane: &Pane,
+    picks: &[crate::fanout::ModelPick],
+) -> El {
+    let names: Vec<(String, String)> = picks.iter().map(|p| state.pick_names(p)).collect();
+    let short: Vec<String> = names.iter().map(|(short, _)| short.clone()).collect();
+    let full: Vec<String> = names.into_iter().map(|(_, full)| full).collect();
+    let mut marks = row().center_y();
+    for (index, pick) in picks.iter().take(3).enumerate() {
+        let (icon, tint) = provider_icon(pick.kind);
+        marks = marks.child(
+            el().ml(if index == 0 { 0.0 } else { -4.0 })
+                .size(18.0, 18.0)
+                .radius(9.0)
+                .center()
+                .fill(kit.c.layer_03)
+                .child(rune::icon(icon, 12.0).color(tint)),
+        );
+    }
+    if picks.len() > 3 {
+        marks = marks.child(
+            el().ml(-4.0)
+                .size(18.0, 18.0)
+                .radius(9.0)
+                .center()
+                .fill(kit.c.layer_03)
+                .child(
+                    text(format!("+{}", picks.len() - 3))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_base),
+                ),
+        );
+    }
+    row()
+        .key(state.ckey("model-picker-trigger"))
+        .role("button")
+        .label(crate::fanout::all_names(&full))
+        .help(crate::fanout::all_names(&full))
+        .focusable(true)
+        .h(28.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(if state.cs().picker.open {
+            kit.c.hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(kit.c.hover)
+        .on_press(act(pane, |state: &mut AppState| state.toggle_picker()))
+        .child(marks)
+        .child(
+            text(crate::fanout::trigger_label(&short))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base)
+                .truncate()
+                .shrink()
+                .min_w(0.0),
+        )
 }
 
 fn word_help(word: &str) -> String {
@@ -392,6 +460,9 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
                             state.close_picker();
                             return true;
                         }
+                        if matches!(event.key, Key::Enter) && event.mods.shift {
+                            state.toggle_first_match();
+                        }
                         matches!(event.key, Key::Enter)
                     }))
                     .build(kit)
@@ -432,6 +503,13 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
         let selected = (kind == state.picker_provider() && tab_instance == state.picker_instance())
             .then(|| current_model(state).map(|m| m.slug))
             .flatten();
+        let multi = state.multi_models();
+        let checked = |slug: &str| match multi {
+            Some(picks) => picks
+                .iter()
+                .any(|p| p.is(kind, tab_instance.as_deref(), slug)),
+            None => selected.as_deref() == Some(slug),
+        };
         let matches = |m: &&ModelInfo| query.is_empty() || m.name.to_lowercase().contains(&query);
         let current: Vec<&ModelInfo> = models
             .iter()
@@ -444,17 +522,11 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
             .filter(matches)
             .collect();
         for (index, m) in current.iter().enumerate() {
-            list = list.child(model_row(
-                kit,
-                kind,
-                m,
-                selected.as_deref(),
-                Some(index + 1),
-            ));
+            list = list.child(model_row(kit, kind, m, checked(&m.slug), Some(index + 1)));
         }
         if state.cs().picker.more || !query.is_empty() {
             for m in &older {
-                list = list.child(model_row(kit, kind, m, selected.as_deref(), None));
+                list = list.child(model_row(kit, kind, m, checked(&m.slug), None));
             }
         } else if !older.is_empty() {
             list = list.child(
@@ -503,11 +575,10 @@ fn model_row(
     kit: &Kit,
     kind: ProviderKind,
     m: &ModelInfo,
-    selected: Option<&str>,
+    is_selected: bool,
     number: Option<usize>,
 ) -> El {
     let (icon, tint) = provider_icon(kind);
-    let is_selected = selected == Some(m.slug.as_str());
     let slug = m.slug.clone();
     row()
         .key(format!("picker-model-{}", m.slug))
@@ -521,9 +592,12 @@ fn model_row(
         .center_y()
         .radius(kit.radius.md)
         .hover(kit.c.text_base.alpha(0.06))
-        .on_press(owned(move |state: &mut AppState| {
-            state.pick_catalog_model(kind, slug.clone())
-        }))
+        // Shift-click adds the model to a multiple-model send (T3's additive select).
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            let additive = tx.mods().shift;
+            let pane = state.open_picker_pane().unwrap_or_default();
+            state.as_pane(&pane, |state| state.pick_row(kind, slug.clone(), additive));
+        })
         .child(rune::icon(icon, 15.0).color(tint))
         .child(
             text(m.name.clone())
@@ -589,7 +663,8 @@ fn column_heading(kit: &Kit, label: String) -> El {
 /// The Reasoning column: the model's effort levels, the chosen one checked; then an ACP agent's
 /// other session options (T3's traits menu: a radio group per select, On / Off per toggle).
 fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
-    if state.picker_tab() != state.picker_provider()
+    if state.multi_models().is_some()
+        || state.picker_tab() != state.picker_provider()
         || state.picker_tab_instance() != state.picker_instance()
     {
         return None;
@@ -674,7 +749,12 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
 }
 
 fn footer(state: &AppState, kit: &Kit) -> El {
-    let model = current_model(state);
+    // The speed and Ultracode toggles belong to one model, not to a multiple-model send.
+    let model = if state.multi_models().is_some() {
+        None
+    } else {
+        current_model(state)
+    };
     let mut bar = row()
         .w_full()
         .px(10.0)

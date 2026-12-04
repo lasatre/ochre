@@ -401,3 +401,19 @@ treats any non-draft thread alike): it sends there, then starts a new thread in 
 disabled with the reason (draft: "Side chats start after the first message."). Hiding the right
 panel (toggle, its X) keeps its tabs (`Files::hidden`); "Close all" and closing a tab still delete
 unused side chats.
+
+Multi-model send (roadmap 4.7 part 4; `ochre-ui/src/fanout.rs`): Shift-click (or Shift+Enter on the
+first match) in a new thread's model picker selects several models (`ComposerState::multi`; the
+current model seeds the set, fewer than two collapse, a plain pick resets). Only in a main-pane
+draft in a Git project. The workspace shows a locked "New worktree" (tooltip "Each model starts in
+its own worktree.") and the branch picker picks the base. Sending clears the draft and starts
+one background thread + worktree per model via `Ochre::launch_thread_as` (a caller-chosen thread id,
+so a failed launch that already made its thread is an "uncertain" send: toast with Open thread /
+Allow retry, and sending the same thing again is refused until allowed). Failures keep their models
+selected and restore the prompt (in place, or behind a "Restore prompt" toast). Not ported: the
+server-outdated and worktree-layout-approval gates (Ochre has neither), "Draft changed while
+preparing" (no async preparation here), the Ultrathink prompt prefix (not offered), per-model
+traits in the picker (the Reasoning column and speed/Ultracode hide while several are selected;
+the first model keeps the options chosen before, others use defaults), and a selection that
+survives switching drafts (cleared on navigation; T3 keeps it per route). Shift+Enter toggles the
+first listed model since Ochre's list has no highlighted row.

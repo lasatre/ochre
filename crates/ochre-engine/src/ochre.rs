@@ -1250,6 +1250,18 @@ impl Ochre {
         args: LaunchThread,
         worktree: Option<NewWorktree>,
     ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
+        self.launch_thread_as(ThreadId::new(), args, worktree).await
+    }
+
+    /// [`Self::launch_thread_in`] under an id the caller chose, so it can tell afterwards
+    /// whether a failed launch got as far as creating the thread (T3's client-made thread ids
+    /// for a multiple-model send).
+    pub async fn launch_thread_as(
+        &self,
+        thread_id: ThreadId,
+        args: LaunchThread,
+        worktree: Option<NewWorktree>,
+    ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
         if !self.settings().provider(args.provider).enabled {
             return Err(CommandError::Invalid(format!(
                 "{} is turned off in Settings",
@@ -1257,7 +1269,6 @@ impl Ochre {
             ))
             .into());
         }
-        let thread_id = ThreadId::new();
         // No project: Scratch has no Git repository, so a new-worktree request becomes a launch
         // in the thread's own folder, which is then used like an existing worktree.
         let scratch = self.is_scratch_project_off_thread(&args.project_id).await;

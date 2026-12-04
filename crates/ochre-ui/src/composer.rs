@@ -50,6 +50,8 @@ pub(crate) struct ComposerState {
     /// The `@` menu: the query searched and what it found.
     pub(crate) mention_search: Option<(String, Vec<ochre_engine::workspace::Entry>)>,
     pub(crate) picker: Picker,
+    /// The models of a multiple-model send (T3's fan-out selection); `None` is a single model.
+    pub(crate) multi: Option<Vec<crate::fanout::ModelPick>>,
     /// `/usage-limits`'s panel: the provider, when it was read and its windows.
     pub(crate) limits: Option<(
         ochre_engine::usage::Provider,
