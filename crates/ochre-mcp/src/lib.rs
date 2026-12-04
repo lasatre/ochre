@@ -4,6 +4,7 @@
 
 pub mod client;
 pub mod events;
+pub mod html_tools;
 pub mod preview_tools;
 pub mod tools;
 pub mod webhooks;

@@ -280,11 +280,11 @@ fn invalid(message: impl Into<String>) -> ToolError {
 }
 
 /// T3 rejects top-level arguments the advertised schema does not list, naming them.
-fn advertised_only(name: &str, args: &Value) -> Result<(), ToolError> {
+pub(crate) fn advertised_only(name: &str, args: &Value) -> Result<(), ToolError> {
     let Some(map) = args.as_object() else {
         return Ok(());
     };
-    let def = definitions().into_iter().find(|d| d["name"] == name);
+    let def = crate::tools::schema_of(name);
     let accepted: Vec<String> = def
         .as_ref()
         .and_then(|d| d["inputSchema"]["properties"].as_object())

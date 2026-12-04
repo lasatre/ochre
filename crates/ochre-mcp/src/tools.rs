@@ -38,6 +38,7 @@ fn tool(
 pub fn definitions() -> Vec<Value> {
     let mut defs = core_definitions();
     defs.extend(crate::preview_tools::definitions());
+    defs.extend(crate::html_tools::definitions());
     defs
 }
 
@@ -789,11 +790,13 @@ fn mode_name(mode: PermissionMode) -> String {
 pub const HIDDEN_FROM_SUBAGENTS: [&str; 2] = ["watch_pull_request", "unwatch_pull_request"];
 
 /// Tools only an agent inside a thread sees (T3's `hiddenFromOutsideClients`).
-pub const THREAD_ONLY: [&str; 4] = [
+pub const THREAD_ONLY: [&str; 6] = [
     "delegate_task",
     "task_status",
     "task_cancel",
     "request_secret",
+    "html_preview",
+    "html_render",
 ];
 
 // Tools whose `project_id` means "this thread's project" when a thread agent leaves it out.
@@ -821,7 +824,7 @@ const ENVIRONMENT_WRITES: [&str; 11] = [
     "agent_sessions_import",
 ];
 
-fn schema_of(name: &str) -> Option<Value> {
+pub(crate) fn schema_of(name: &str) -> Option<Value> {
     static DEFS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     DEFS.get_or_init(definitions)
         .iter()
@@ -854,6 +857,19 @@ pub async fn call_as(
             ));
         }
         return crate::preview_tools::call(ochre, name, args, me).await;
+    }
+    if crate::html_tools::NAMES.contains(&name) {
+        let live = ochre.read(|s| {
+            s.threads
+                .get(me)
+                .is_some_and(|t| !t.archived && s.open_turn(me).is_some())
+        });
+        if crate::html_tools::writes(name) && !live {
+            return Err(ToolError(
+                "The calling provider no longer owns an active thread run.".into(),
+            ));
+        }
+        return crate::html_tools::call(ochre, name, args, me).await;
     }
     let Some(def) = schema_of(name) else {
         return Err(ToolError(format!("unknown tool {name}")));
@@ -1433,6 +1449,11 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
     if crate::preview_tools::NAMES.contains(&name) {
         return Err(ToolError(
             "Browser preview tools are for an agent inside a thread.".into(),
+        ));
+    }
+    if crate::html_tools::NAMES.contains(&name) {
+        return Err(ToolError(
+            "HTML visual reply tools are for an agent inside a thread.".into(),
         ));
     }
     Ok(match name {

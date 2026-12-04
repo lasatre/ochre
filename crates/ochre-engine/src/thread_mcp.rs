@@ -22,7 +22,7 @@ pub fn instructions(native_subagents: bool) -> String {
     } else {
         "- Use `delegate_task` for subagents, including when the child uses your provider and model. Set `isolation:\"worktree\"` for a separate checkout."
     };
-    format!("{HEAD}\n{subagents}\n{DELEGATES}\n{REST}\n\n{PULL_REQUEST_LINKING}")
+    format!("{HEAD}\n{subagents}\n{DELEGATES}\n{REST}\n\n{VISUALS}\n\n{PULL_REQUEST_LINKING}")
 }
 
 const HEAD: &str = "## Ochre
@@ -41,6 +41,12 @@ const REST: &str = "- A login, token, PIN, pairing code or sudo password only th
 - Given a thread id, `thread_read` it before you answer about it. Asked to settle a thread, this one too: `thread_shelve`.
 - Adding or changing an MCP server for Ochre's agents: `mcp_server_update`, never settings.json.
 - Ochre tools may load late. Try the name once before you call it absent.";
+
+/// T3's "Visuals and preview" section of its orchestration instructions.
+const VISUALS: &str = "### Visuals and preview
+
+- Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to `html_preview`, then `html_render`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a `.png` file and its path, never `html_render`.
+- Never use `preview_*` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asks for it or uses it.";
 
 /// T3's `PULL_REQUEST_LINKING_INSTRUCTIONS`, without the PR toolkit and issue links Ochre lacks.
 const PULL_REQUEST_LINKING: &str = "<pull_request_linking>
@@ -129,5 +135,28 @@ impl Ochre {
     /// The thread a session token belongs to.
     pub fn thread_for_token(&self, token: &str) -> Option<ThreadId> {
         self.tokens().by_hash.get(&hash(token)).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agents_are_told_to_show_visuals_with_the_html_tools() {
+        for native in [true, false] {
+            let text = instructions(native);
+            assert!(text.contains("### Visuals and preview"));
+            assert!(text.contains(
+                "pass an HTML file path or inline HTML to `html_preview`, then `html_render`."
+            ));
+            assert!(text.contains("never `html_render`."));
+            assert!(
+                text.contains("Never use `preview_*` unasked to verify or show your own edit.")
+            );
+            // The sections stay apart.
+            assert!(text.contains("\n\n### Visuals and preview\n\n- Answer data"));
+            assert!(text.contains("uses it.\n\n<pull_request_linking>"));
+        }
     }
 }

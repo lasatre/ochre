@@ -648,6 +648,42 @@ and logs" (`browser_artifacts_after_days`, hourly sweep). Profiles are folders `
   items and Appearance a flat radio list (native menus have no inline buttons); Download reveals the saved folder
   rather than re-downloading; the tab strip has no per-surface duplicate; the work log's page icon only shows for
   origins whose favicon was fetched in this run; HTML visual replies and MCP Apps (Phase 6 "Needs the webview":
-  the webview now exists, they are not built); terminal links across wrapped lines (the grid has no wrap flag),
+  the webview now exists; HTML visual replies are in step 1 below, MCP Apps are not built); terminal links across wrapped lines (the grid has no wrap flag),
   T3's compiler-format refinements (`.NET :line N`, pdb frames, Maven `:[l,c]`), paths relative to a terminal's
   own cwd (the workspace folder is used), the 250 ms hover delay.
+
+## HTML visual replies, step 1 (Phase 6, 2026-12-04)
+`html_preview` and `html_render` (T3's `toolkits/html`) with the storage and the capture view. Step 2 (the timeline
+row, hiding the tool's work-log row, "Open full screen", timeline snapshots) is not built.
+
+**Where it lives.** `ochre-engine` `html_render/`: `bootstrap.rs` (T3's `injectHtmlRenderBootstrap`; the page script
+posts through `window.ipc` when it has no parent frame, ids are `ochre-theme` / `ochre-contain-scroll` /
+`ochre/notifications/*`), `theme.rs` (Ochre theme roles to T3's CSS variables, the guides), `page.rs` (file rules, caps,
+vh rejection, image inlining by bytes), `protocol.rs` (what the host reads from a page, for step 2), `capture.rs` (the
+CDP drive over a `PageLink`), `proxy.rs` (SOCKS5 that refuses private addresses), `facade.rs` (`Ochre::html_preview`,
+`html_render`, `set_html_host`), `mod.rs` (`Reference`, `frame_height`, `reference_from_tool_call`). `ochre-mcp`
+`html_tools.rs` (the two tools, hidden from outside callers via `THREAD_ONLY`). `ochre-ui` `html_capture.rs` (the
+window's host: one shared capture view). Agent text: `thread_mcp.rs` "Visuals and preview". Published pages are
+`<home>/attachments/<thread>-<uuid>-html.html`; the `Effect::DeleteCheckpoints` handler removes a deleted thread's.
+
+**Capture view.** One sandboxed WebView2 (`ochre_webview::Sandbox`): own InPrivate profile (`<home>/browser/capture`), no
+page script of ours, no devtools, new windows and downloads refused, top document pinned to `about:blank` and
+`http://ochre-page.localhost`, every request through the proxy (`--proxy-server`, loopback included, WebRTC UDP off), and
+a request interceptor (CDP `Fetch`) that serves the page from the made-up origin, answers a main-frame navigation away
+with 204 so the page stays, and fails other requests to that origin. Its IPC posts only arrive as `ViewEvent::Page`, which
+the capture ignores. It is kept "visible" at 1x1 and (-64,-64) because a hidden view never paints (a screenshot waits for
+ever); it closes 90 s after its last use. One capture at a time. Pages are measured sequentially at T3's nine widths in the
+same view (6 s for all; a failure publishes without heights), previews take 20 s.
+
+**Not ported (and why).**
+- T3 measures with Arial-metric fonts because its server is not the client; Ochre measures with the real default fonts
+  (Segoe UI), which is what the live view uses.
+- The viewer's theme is the theme set for that appearance in Settings (the contrast slider and the theme editor's draft
+  are ignored); an `appearance` override uses the other half of the same settings, where T3 falls back to its own palette.
+- `McpProviderSessions.recordHtmlRender` (recovering a render across a provider restart) is not built; the tool item's
+  output carries the reference.
+- The hard-link check on a page file (path is only for full-access threads); the proxy does not refuse this machine's own
+  public addresses; named character references in an image attribute decode only the common ASCII punctuation set.
+- A page whose subresources never finish, or that navigates while loading, waits for the 20 s timeout, as T3's does.
+- The host to page messages (`theme_message`, `deliver_script`) and the readers in `protocol.rs` are built and tested, not
+  yet used; CLI-started owners have no window, so previews there say so and renders publish without heights.
