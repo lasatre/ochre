@@ -27,6 +27,7 @@ pub mod scm_text;
 pub mod secrets;
 pub mod settings;
 pub mod store;
+pub mod terminal_links;
 pub mod terminals;
 pub mod textgen;
 pub mod themes;

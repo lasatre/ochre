@@ -1,0 +1,307 @@
+//! T3's "Open links in" (`browserLinkTarget`): where a link in the chat or a terminal opens.
+//! Chat links follow `useOpenLink` (`apps/web/src/browser/useOpenLink.ts`); terminal links
+//! follow `terminal-links.ts` and `openTerminalLinkInPreview.ts`.
+//!
+//! With the setting on "app", an http(s) link opens in a Browser tab of the open thread; a
+//! click with Ctrl (⌘ on macOS) opens it in the system browser either way, and so does
+//! anything else (no thread, no browser, another scheme).
+
+use ochre_engine::terminal_links::{self, LinkKind, LinkMatch};
+use ochre_i18n::t;
+use rune::Tx;
+
+use crate::app::AppState;
+
+/// What the pointer is over in one terminal pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TerminalLink {
+    pub(crate) row: usize,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) text: String,
+    /// What opening it does (a path link's fallback reading when its full text is no file).
+    pub(crate) target: String,
+    pub(crate) kind: LinkKind,
+}
+
+fn home() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+}
+
+/// What activating a link opens: its URL, or its path (or the shorter reading of it) when that
+/// exists under `cwd`. `None` when there is nothing to open.
+fn link_target(
+    found: &LinkMatch,
+    cwd: &std::path::Path,
+    home: Option<&std::path::Path>,
+) -> Option<String> {
+    if found.kind == LinkKind::Url {
+        return Some(found.text.clone());
+    }
+    let readings = std::iter::once(&found.text).chain(found.fallback.iter().map(|(t, _)| t));
+    readings
+        .into_iter()
+        .find(|text| {
+            terminal_links::resolve_path_target(text, cwd, home)
+                .path
+                .exists()
+        })
+        .cloned()
+}
+
+/// T3's `isWebUrl`.
+pub(crate) fn is_web_url(url: &str) -> bool {
+    terminal_links::is_terminal_url(url.trim())
+}
+
+impl AppState {
+    /// Whether an http(s) link goes to the Browser tab: the setting says "app", a thread is
+    /// open and the browser can run.
+    pub(crate) fn link_goes_to_app(&mut self, url: &str, force_system: bool) -> bool {
+        !force_system
+            && is_web_url(url)
+            && self.settings.browser.link_target == "app"
+            && self.browser_thread().is_some()
+            && self.browser_factory().is_some()
+    }
+
+    /// A link in the chat or a terminal. `force_system` is the Ctrl or ⌘ click.
+    pub(crate) fn open_link(&mut self, url: &str, force_system: bool, tx: &mut Tx) {
+        if self.link_goes_to_app(url, force_system) {
+            self.open_in_browser_tab(url.trim(), tx);
+            return;
+        }
+        if let Err(error) = tx.open_url(url) {
+            self.toast(
+                t!("Unable to open link"),
+                Some(error.to_string()),
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
+    }
+
+    /// The text of one row of a pane's screen, a character for each column.
+    fn terminal_row_text(&self, terminal_id: &str, row: usize) -> Option<String> {
+        let screen = self.terminal_panes.screens.get(terminal_id)?;
+        let cells = &screen.rows_cells.get(row)?.cells;
+        Some(cells.iter().map(|c| c.ch).collect())
+    }
+
+    /// The link at a cell, when it is one: a URL, or a path that names something that exists.
+    pub(crate) fn terminal_link_at(
+        &self,
+        terminal_id: &str,
+        row: usize,
+        column: usize,
+    ) -> Option<TerminalLink> {
+        let line = self.terminal_row_text(terminal_id, row)?;
+        let found = terminal_links::link_at(&line, column)?;
+        let target = self.link_target_of(&found)?;
+        Some(TerminalLink {
+            row,
+            start: found.start,
+            end: found.end,
+            text: found.text,
+            target,
+            kind: found.kind,
+        })
+    }
+
+    fn link_target_of(&self, found: &LinkMatch) -> Option<String> {
+        if found.kind == LinkKind::Url {
+            return Some(found.text.clone());
+        }
+        link_target(found, &self.workspace_root()?, home().as_deref())
+    }
+
+    fn path_target(&self, text: &str) -> Option<terminal_links::PathTarget> {
+        let cwd = self.workspace_root()?;
+        Some(terminal_links::resolve_path_target(
+            text,
+            &cwd,
+            home().as_deref(),
+        ))
+    }
+
+    /// The pointer moved over a pane's grid (`x`, `y` in its own points).
+    pub(crate) fn terminal_hover(&mut self, terminal_id: &str, x: f32, y: f32, cell: (f32, f32)) {
+        let Some(screen) = self.terminal_panes.screens.get(terminal_id) else {
+            return;
+        };
+        let column = (x / cell.0).floor().max(0.0) as usize;
+        let row = (y / cell.1).floor().max(0.0) as usize;
+        let inside = row < screen.rows_cells.len() && column < screen.cols;
+        let now = (row, column);
+        if self.terminal_panes.hover_cell.get(terminal_id) == Some(&now) {
+            return;
+        }
+        self.terminal_panes
+            .hover_cell
+            .insert(terminal_id.to_owned(), now);
+        let link = inside
+            .then(|| self.terminal_link_at(terminal_id, row, column))
+            .flatten();
+        match link {
+            Some(link) => {
+                self.terminal_panes
+                    .hover
+                    .insert(terminal_id.to_owned(), link);
+            }
+            None => {
+                self.terminal_panes.hover.remove(terminal_id);
+            }
+        }
+    }
+
+    pub(crate) fn terminal_hover_leave(&mut self, terminal_id: &str) {
+        self.terminal_panes.hover_cell.remove(terminal_id);
+        self.terminal_panes.hover.remove(terminal_id);
+    }
+
+    /// A click on a link: a URL goes through [`Self::open_link`]; a path opens in the Files
+    /// tab when it is a file of the workspace and in the system's own program otherwise.
+    pub(crate) fn terminal_link_activate(
+        &mut self,
+        link: &TerminalLink,
+        force_system: bool,
+        tx: &mut Tx,
+    ) {
+        if link.kind == LinkKind::Url {
+            self.open_link(&link.target, force_system, tx);
+            return;
+        }
+        let Some(target) = self.path_target(&link.target) else {
+            return;
+        };
+        let root = self.workspace_root();
+        let inside = root
+            .as_ref()
+            .and_then(|root| target.path.strip_prefix(root).ok())
+            .filter(|_| target.path.is_file())
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"));
+        if let (Some(rel), false) = (inside, force_system) {
+            self.open_file(&rel, target.line);
+            return;
+        }
+        let url = format!(
+            "file:///{}",
+            target.path.display().to_string().replace('\\', "/")
+        );
+        if let Err(error) = tx.open_url(&url) {
+            self.toast(
+                t!("Unable to open path"),
+                Some(error.to_string()),
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen_with(lines: &[&str]) -> ochre_engine::terminal::Screen {
+        let cols = 60;
+        ochre_engine::terminal::Screen {
+            cols,
+            rows: lines.len(),
+            rows_cells: lines
+                .iter()
+                .map(|line| ochre_engine::terminal::ScreenRow {
+                    cells: (0..cols)
+                        .map(|c| ochre_engine::terminal::ScreenCell {
+                            ch: line.chars().nth(c).unwrap_or(' '),
+                            ..Default::default()
+                        })
+                        .collect(),
+                })
+                .collect(),
+            cursor: ochre_engine::terminal::CursorInfo {
+                row: 0,
+                col: 0,
+                shape: ochre_engine::terminal::CursorShape::Block,
+                visible: false,
+            },
+            display_offset: 0,
+        }
+    }
+
+    #[test]
+    fn links_open_in_the_browser_tab_only_when_the_setting_says_app() {
+        let mut state = crate::browser_ui::tests::state();
+        assert!(!state.link_goes_to_app("https://example.com/", false));
+        state.settings.browser.link_target = "app".to_owned();
+        assert!(state.link_goes_to_app("https://example.com/", false));
+        // Ctrl or the command key sends it to the system browser either way.
+        assert!(!state.link_goes_to_app("https://example.com/", true));
+        // Only web addresses are taken.
+        assert!(!state.link_goes_to_app("mailto:a@b.c", false));
+        assert!(!state.link_goes_to_app("file:///a/b", false));
+        // With no thread open there is no Browser tab to show it in.
+        state.selected = None;
+        assert!(!state.link_goes_to_app("https://example.com/", false));
+    }
+
+    #[test]
+    fn a_terminal_url_is_a_link_under_the_pointer_and_prose_is_not() {
+        let mut state = crate::browser_ui::tests::state();
+        state.terminal_panes.screens.insert(
+            "t1".into(),
+            screen_with(&["ready on http://localhost:3000/app, ok", "nothing here"]),
+        );
+        let cell = (8.0, 16.0);
+        state.terminal_hover("t1", 15.0 * cell.0, 0.5 * cell.1, cell);
+        let hover = state.terminal_panes.hover.get("t1").expect("a link");
+        assert_eq!(hover.text, "http://localhost:3000/app");
+        assert_eq!((hover.row, hover.start, hover.end), (0, 9, 34));
+        // Off the link, on another row, and out of the pane it is gone.
+        state.terminal_hover("t1", 2.0 * cell.0, 0.5 * cell.1, cell);
+        assert!(!state.terminal_panes.hover.contains_key("t1"));
+        state.terminal_hover("t1", 15.0 * cell.0, 1.5 * cell.1, cell);
+        assert!(!state.terminal_panes.hover.contains_key("t1"));
+        state.terminal_hover("t1", 15.0 * cell.0, 0.5 * cell.1, cell);
+        assert!(state.terminal_panes.hover.contains_key("t1"));
+        state.terminal_hover_leave("t1");
+        assert!(!state.terminal_panes.hover.contains_key("t1"));
+    }
+
+    #[test]
+    fn a_path_is_a_link_only_when_it_exists() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::create_dir_all(dir.path().join("src")).expect("mkdir");
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").expect("write");
+        let target = |text: &str| {
+            let found = &terminal_links::extract_links(text)[0];
+            link_target(found, dir.path(), None)
+        };
+        assert_eq!(
+            target("at src/main.rs:3:7"),
+            Some("src/main.rs:3:7".to_owned())
+        );
+        assert_eq!(target("at ./src/main.rs"), Some("./src/main.rs".to_owned()));
+        // The shorter reading is the one that exists: grep's `file:line:text`.
+        assert_eq!(
+            target("./src/main.rs:1:fn main()"),
+            Some("./src/main.rs:1".to_owned())
+        );
+        assert_eq!(target("at src/gone.rs:3"), None);
+        assert_eq!(
+            target("see https://a.dev/x"),
+            Some("https://a.dev/x".to_owned())
+        );
+    }
+
+    #[test]
+    fn web_urls_are_http_and_https_only() {
+        assert!(is_web_url("https://example.com"));
+        assert!(is_web_url(" HTTP://example.com "));
+        assert!(!is_web_url("file:///a/b"));
+        assert!(!is_web_url("mailto:a@b.c"));
+        assert!(!is_web_url("src/a.rs"));
+    }
+}

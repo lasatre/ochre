@@ -209,7 +209,14 @@ pub(crate) fn with_diagrams(
         .filter_map(|k| k.strip_prefix(&format!("{scope}#"))?.parse().ok())
         .collect();
     let scope = scope.to_owned();
-    let markdown = markdown.wrap_code(state.settings.appearance.typography.word_wrap);
+    // T3's `useOpenLink`: a link opens where "Open links in" says; Ctrl or ⌘ forces the system
+    // browser.
+    let markdown = markdown
+        .wrap_code(state.settings.appearance.typography.word_wrap)
+        .on_link_tx(|state: &mut AppState, url: &str, tx: &mut rune::Tx| {
+            let mods = tx.mods();
+            state.open_link(url, mods.cmd || mods.ctrl, tx);
+        });
     markdown.diagram_frame(move |diagram, frame| {
         let key = format!("{scope}#{}", frame.index);
         let code = shown_code.contains(&frame.index);

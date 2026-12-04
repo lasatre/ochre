@@ -229,6 +229,11 @@ pub(crate) struct Panes {
     pub(crate) selections: HashMap<String, Selection>,
     /// Where the current drag started, until it moves.
     pub(crate) drag_anchor: Option<(i32, usize)>,
+    /// The cell the pointer is over in each pane, and the link there.
+    pub(crate) hover_cell: HashMap<String, (usize, usize)>,
+    pub(crate) hover: HashMap<String, crate::links_ui::TerminalLink>,
+    /// The link a press began on, opened when the button comes up on it with no drag.
+    pub(crate) press_link: Option<crate::links_ui::TerminalLink>,
 }
 
 pub(crate) fn input_key(terminal_id: &str) -> String {
@@ -615,6 +620,7 @@ impl AppState {
             rune::Phase::Down => {
                 self.terminal_panes.selections.remove(terminal_id);
                 self.terminal_panes.drag_anchor = Some(point);
+                self.terminal_panes.press_link = self.terminal_link_at(terminal_id, row, col);
                 if self.active_terminal_id().as_deref() != Some(terminal_id) {
                     self.activate_terminal(terminal_id, tx);
                 }
@@ -623,6 +629,7 @@ impl AppState {
                 if let Some(anchor) = self.terminal_panes.drag_anchor
                     && anchor != point
                 {
+                    self.terminal_panes.press_link = None;
                     self.terminal_panes.selections.insert(
                         terminal_id.to_owned(),
                         Selection {
@@ -632,7 +639,17 @@ impl AppState {
                     );
                 }
             }
-            rune::Phase::Up => self.terminal_panes.drag_anchor = None,
+            rune::Phase::Up => {
+                self.terminal_panes.drag_anchor = None;
+                // T3 opens a link when the button comes up on the one it went down on.
+                if let Some(link) = self.terminal_panes.press_link.take()
+                    && !drag.cancelled()
+                    && self.terminal_link_at(terminal_id, row, col).as_ref() == Some(&link)
+                {
+                    let mods = tx.mods();
+                    self.terminal_link_activate(&link, mods.cmd || mods.ctrl, tx);
+                }
+            }
         }
     }
 

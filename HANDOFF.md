@@ -699,3 +699,46 @@ person recordings have no size cap; the cursor and badge colours do not follow t
 disabled state for "Copied!" (it reads "Copied!" for two seconds); the recording indicator for a tab started
 by an agent only refreshes when the tab registry moves (it does on start and stop); T3's "Storage" page row for
 rotated logs (Ochre has none).
+
+## Phase 6 step 6: profiles, separate window, project access, links (2026-12-04)
+Commits: 4e90ad2 (ADR-021 amended: unsafe in `ochre-webview` and `ochre-video` only), fb6d0c5 (profiles),
+c0ec302 (separate window), 2fb9aa0 (project access), and 58f4c4f (links, with this note).
+
+**Browser profiles.** `ochre-engine/src/browser_profile.rs` is T3's `browserProfile.ts` (built-in Default and
+Incognito, 24 profiles, 48-char names, ids and names from `preview_open`), `BrowserSettings.profiles` and
+`default_profile_id`. One WebView2 environment per profile folder `<home>/browser/profiles/<id>` (`WryFactory`
+keeps one `WebContext` per folder; the old `<home>/browser/default` is moved there at start); Incognito is
+WebView2's InPrivate mode and its folder is deleted at start. Settings > Browser > Browser profiles (`browser_profiles.rs`:
+Add profile > Blank profile, rename, Set as default, Clear cookies and cache, Remove profile and data with
+a confirmation); the tab's profile is a badge in the toolbar (when it is not the default) and "Profile: {name}"
+in the More menu; the add menu's Browser entry has a profile list; Incognito visits stay out of Recently used;
+"Reopen closed tab" keeps the profile. `preview_open` takes `profileId` (id or name, T3's schema and unknown-profile
+error), `preview_status` lists `profiles`, `defaultProfileId` and each tab's `profileId`. Clear cookies and cache
+runs in a live page of the profile or, when none is open, in a hidden page made for it. Checked in a real
+window through the agent tools (`scratchpad/pr-prof.json`): a cookie set in Default is not in Work, both persist
+across closing the tab, an Incognito cookie is gone after its tab closes.
+Not ported: "Import from" (cookies from other browsers) and passkeys (T3's desktop-only heavy features); T3's
+open tabs of a removed profile stay open, Ochre closes them (a folder in use cannot be deleted); the empty-panel
+launcher list has no profile chevron (the add menu does); Incognito tabs share one private session until the
+last of them closes.
+
+**Separate preview window** (`browser_popout.rs`). The More menu's Open/Close separate preview window moves the
+tab's live web view (`View::move_to`, wry `reparent`) into a second rune window (`rune::open_window`, always on
+top) that fills it; the panel shows a note and "Close separate preview window". T3 mirrors screencast frames into
+a window you cannot use; Ochre's stays interactive and keeps painting. Closing the window or the tab, or quitting,
+puts the page back. Debug builds: `OCHRE_DEBUG_BROWSER_POPOUT=<seconds>`. Not ported: the window title does not
+follow the page's later titles; no "skip taskbar".
+
+**Per-project agent browser access.** Settings > Browser follows the "Applying settings for" picker; the Agent
+browser access row is a `scoped_row` (Overridden for this project / Inherited from all projects, reset). The other
+rows are inert in project scope (device settings), as T3.
+
+**Links.** `links_ui.rs`: `open_link` is T3's `useOpenLink`: with "Open links in" on Ochre, an http(s) link in the
+chat (every Markdown view) opens in a Browser tab of the open thread; Ctrl or the command key forces the system
+browser; anything else goes to the system. Terminals: `ochre-engine/src/terminal_links.rs` finds T3's URLs and file
+paths (with `:line:col`, the shorter reading when the whole text is no file, quoted paths); hovering one underlines
+it with a hand cursor, a click opens it: a URL as a chat link, a path in the Files tab when it is a file of the
+workspace (at its line), else in the system's program. A path is a link only when it exists. Not ported: links
+across wrapped lines (the screen has no wrap flag), T3's compiler-format refinements (`.NET :line N`, pdb frames,
+Maven `:[l,c]`), paths relative to the terminal's own cwd (the workspace folder is used), the 250 ms hover delay.
+

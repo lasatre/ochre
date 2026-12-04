@@ -505,6 +505,7 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
     let cell_w = rune::text::measure("M", &[], mono, None).0.max(1.0);
     let cell_h = mono.line_px().max(1.0);
     let selection = state.terminal_panes.selections.get(terminal_id).copied();
+    let hover = state.terminal_panes.hover.get(terminal_id);
     let rows = screen
         .rows_cells
         .iter()
@@ -512,10 +513,21 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
         .map(|(index, row)| {
             let line = index as i32 - screen.display_offset as i32;
             let selected = selection.and_then(|s| s.columns(line, screen.cols));
-            Rc::new(terminal_row(row, selected, kit))
+            // T3 underlines the link under the pointer.
+            match hover.filter(|h| h.row == index) {
+                Some(h) => {
+                    let mut underlined = row.clone();
+                    for cell in underlined.cells.iter_mut().take(h.end).skip(h.start) {
+                        cell.underline = true;
+                    }
+                    Rc::new(terminal_row(&underlined, selected, kit))
+                }
+                None => Rc::new(terminal_row(row, selected, kit)),
+            }
         })
         .collect::<Vec<_>>();
     let (drag_id, menu_id) = (terminal_id.to_owned(), terminal_id.to_owned());
+    let (move_id, leave_id) = (terminal_id.to_owned(), terminal_id.to_owned());
     let (key_id, wheel_id, layout_id) = (
         terminal_id.to_owned(),
         terminal_id.to_owned(),
@@ -540,6 +552,14 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
     .on_secondary_press(move |state: &mut AppState, press, tx: &mut Tx| {
         state.terminal_menu(&menu_id, press, tx)
     })
+    .on_pointer_move_local(move |state: &mut AppState, at, _tx: &mut Tx| {
+        state.terminal_hover(&move_id, at.x, at.y, (cell_w, cell_h));
+    })
+    .on_hover_change(move |state: &mut AppState, inside, _tx: &mut Tx| {
+        if !inside {
+            state.terminal_hover_leave(&leave_id);
+        }
+    })
     .on_wheel(move |state: &mut AppState, event, tx| {
         let handled = state.scroll_pane(&wheel_id, event.dy);
         if event.dy == 0.0 {
@@ -547,6 +567,9 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
         }
         handled
     });
+    if hover.is_some() {
+        grid = grid.cursor(rune::Cursor::Pointer);
+    }
     if screen.cursor.visible {
         grid = grid.grid_caret(
             screen.cursor.col.min(u16::MAX as usize) as u16,
