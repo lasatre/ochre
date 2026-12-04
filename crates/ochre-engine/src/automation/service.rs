@@ -1,0 +1,1622 @@
+//! The browser tools' operations: which tab a call means, who may act on it, and what each
+//! operation does (T3's `PreviewAutomationBroker.ts` and `ServerBrowser.ts` `runOperation`).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ochre_core::ThreadId;
+use serde_json::{Value, json};
+
+use super::errors::{AutomationError, ControlReason};
+use super::page::{Button, DEFAULT_TIMEOUT_MS, Run, Selector};
+use super::tab::TabAuto;
+use super::{Owner, PageLink, PreviewHost};
+use crate::preview::{
+    NavStatus, PreviewRegistry, PreviewTab, Viewport, normalize_preview_url, viewport_preset,
+};
+
+/// T3's per-agent and overall tab limits.
+pub const AGENT_TAB_LIMIT: usize = 8;
+pub const TAB_LIMIT: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Status,
+    Open,
+    Navigate,
+    Snapshot,
+    Click,
+    Type,
+    Press,
+    Scroll,
+    Evaluate,
+    WaitFor,
+    Resize,
+    SetColorScheme,
+    Dialog,
+    Close,
+    Upload,
+    Hover,
+    Select,
+    Drag,
+}
+
+impl Op {
+    /// T3's operation name, as its error messages say it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Op::Status => "status",
+            Op::Open => "open",
+            Op::Navigate => "navigate",
+            Op::Snapshot => "snapshot",
+            Op::Click => "click",
+            Op::Type => "type",
+            Op::Press => "press",
+            Op::Scroll => "scroll",
+            Op::Evaluate => "evaluate",
+            Op::WaitFor => "waitFor",
+            Op::Resize => "resize",
+            Op::SetColorScheme => "setColorScheme",
+            Op::Dialog => "dialog",
+            Op::Close => "close",
+            Op::Upload => "upload",
+            Op::Hover => "hover",
+            Op::Select => "select",
+            Op::Drag => "drag",
+        }
+    }
+
+    /// Reads stay available while a person or another agent has the tab.
+    fn is_read(self) -> bool {
+        matches!(self, Op::Status | Op::Snapshot | Op::WaitFor)
+    }
+
+    /// Whether the call records an entry on the tab's timeline.
+    fn records(self) -> bool {
+        matches!(
+            self,
+            Op::Navigate
+                | Op::Click
+                | Op::Type
+                | Op::Press
+                | Op::Scroll
+                | Op::Upload
+                | Op::Hover
+                | Op::Select
+                | Op::Drag
+        )
+    }
+}
+
+pub struct Request {
+    pub thread: ThreadId,
+    pub op: Op,
+    pub input: Value,
+    /// A tab the caller named; none means its current one.
+    pub tab_id: Option<String>,
+    pub timeout_ms: Option<u64>,
+    /// Background metadata reads must not change the agent's current tab.
+    pub update_current: bool,
+}
+
+impl Request {
+    pub fn new(thread: ThreadId, op: Op, input: Value) -> Self {
+        Self {
+            thread,
+            op,
+            input,
+            tab_id: None,
+            timeout_ms: None,
+            update_current: true,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct PreviewAutomation {
+    host: Mutex<Option<Arc<dyn PreviewHost>>>,
+    tabs: Mutex<HashMap<(ThreadId, String), Arc<TabAuto>>>,
+    current: Mutex<HashMap<ThreadId, String>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn s(input: &Value, key: &str) -> Option<String> {
+    input[key].as_str().map(str::to_owned)
+}
+
+fn selector_of(input: &Value) -> Selector {
+    Selector {
+        locator: s(input, "locator"),
+        selector: s(input, "selector"),
+    }
+}
+
+fn setting_json(viewport: &Viewport) -> Value {
+    match viewport {
+        Viewport::Fill => json!({"_tag": "fill"}),
+        Viewport::Freeform { width, height } => {
+            json!({"_tag": "freeform", "width": width, "height": height})
+        }
+        Viewport::Preset { id, width, height } => {
+            json!({"_tag": "preset", "width": width, "height": height, "presetId": id})
+        }
+    }
+}
+
+fn nav_json(nav: &NavStatus) -> Value {
+    match nav {
+        NavStatus::Idle => json!({"_tag": "Idle"}),
+        NavStatus::Loading { url, title } => json!({"_tag": "Loading", "url": url, "title": title}),
+        NavStatus::Success { url, title } => json!({"_tag": "Success", "url": url, "title": title}),
+        NavStatus::LoadFailed {
+            url,
+            title,
+            description,
+            download,
+        } => {
+            let mut v = json!({"_tag": "LoadFailed", "url": url, "title": title, "code": net_error_code(description), "description": description});
+            if let Some(d) = download {
+                v["download"] = json!({"id": d.file_name, "fileName": d.file_name});
+            }
+            v
+        }
+    }
+}
+
+/// T3's table of net error names to Chromium's codes.
+fn net_error_code(name: &str) -> i64 {
+    match name {
+        "ERR_FAILED" => -2,
+        "ERR_TIMED_OUT" => -7,
+        "ERR_CONNECTION_CLOSED" => -100,
+        "ERR_CONNECTION_RESET" => -101,
+        "ERR_CONNECTION_REFUSED" => -102,
+        "ERR_NAME_NOT_RESOLVED" => -105,
+        "ERR_INTERNET_DISCONNECTED" => -106,
+        "ERR_ADDRESS_UNREACHABLE" => -109,
+        "ERR_CERT_AUTHORITY_INVALID" => -202,
+        "ERR_EMPTY_RESPONSE" => -324,
+        _ => -2,
+    }
+}
+
+fn iso(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+
+/// What a navigation resolves to: `url`, or a dev server's port on this machine.
+pub fn resolve_navigation_url(input: &Value) -> Result<String, AutomationError> {
+    let normalize = |raw: &str| {
+        normalize_preview_url(raw)
+            .map_err(|e| AutomationError::execution("navigate", e.to_string()))
+    };
+    if let Some(url) = input["url"].as_str() {
+        return normalize(url);
+    }
+    let target = &input["target"];
+    if target["kind"] == "url" {
+        return normalize(target["url"].as_str().unwrap_or_default());
+    }
+    let port = target["port"].as_u64().unwrap_or(0);
+    let path = target["path"].as_str().unwrap_or_default();
+    let protocol = target["protocol"].as_str().unwrap_or("http");
+    let slash = if path.starts_with('/') || path.is_empty() {
+        ""
+    } else {
+        "/"
+    };
+    Ok(format!("{protocol}://localhost:{port}{slash}{path}"))
+}
+
+impl PreviewAutomation {
+    pub fn set_host(&self, host: Option<Arc<dyn PreviewHost>>) {
+        *lock(&self.host) = host;
+    }
+
+    fn host(&self) -> Option<Arc<dyn PreviewHost>> {
+        lock(&self.host).clone()
+    }
+
+    /// The page's human input, reported by the window.
+    pub fn human_input(&self, thread: &ThreadId, tab: &str) {
+        if let Some(tab) = lock(&self.tabs).get(&(thread.clone(), tab.to_owned())) {
+            tab.control.human_input();
+        }
+    }
+
+    fn forget(&self, thread: &ThreadId, tab_id: &str) {
+        if let Some(tab) = lock(&self.tabs).remove(&(thread.clone(), tab_id.to_owned())) {
+            tab.control.close();
+        }
+        let mut current = lock(&self.current);
+        if current.get(thread).is_some_and(|c| c == tab_id) {
+            current.remove(thread);
+        }
+    }
+
+    /// The thread's tab by id, tracked here (a tab the user opened is unclaimed).
+    fn tab_of(&self, reg: &PreviewRegistry, thread: &ThreadId, id: &str) -> Option<Arc<TabAuto>> {
+        let mut tabs = lock(&self.tabs);
+        // Tabs closed behind our back are not tracked any more.
+        let live = reg.list(thread);
+        tabs.retain(|(t, tab), auto| {
+            if t == thread && !live.iter().any(|l| &l.tab_id == tab) {
+                auto.control.close();
+                return false;
+            }
+            true
+        });
+        reg.get(thread, id)?;
+        Some(
+            tabs.entry((thread.clone(), id.to_owned()))
+                .or_insert_with(|| TabAuto::new(thread.clone(), id.to_owned(), None))
+                .clone(),
+        )
+    }
+
+    fn owned_by(&self, thread: &ThreadId) -> Vec<Arc<TabAuto>> {
+        lock(&self.tabs)
+            .values()
+            .filter(|t| &t.thread == thread && t.control.owned_by(thread))
+            .cloned()
+            .collect()
+    }
+
+    /// T3's `latestThreadTab`: the current tab, else the newest the agent owns, else the
+    /// thread's newest.
+    fn latest_tab(&self, reg: &PreviewRegistry, thread: &ThreadId) -> Option<Arc<TabAuto>> {
+        let current = lock(&self.current).get(thread).cloned();
+        if let Some(tab) = current.and_then(|id| self.tab_of(reg, thread, &id)) {
+            return Some(tab);
+        }
+        let tabs = reg.list(thread);
+        let owned = tabs.iter().rev().find(|t| {
+            lock(&self.tabs)
+                .get(&(thread.clone(), t.tab_id.clone()))
+                .is_some_and(|a| a.control.owned_by(thread))
+        });
+        let pick = owned.or(tabs.last())?;
+        self.tab_of(reg, thread, &pick.tab_id)
+    }
+
+    fn require_tab(
+        &self,
+        reg: &PreviewRegistry,
+        req: &Request,
+    ) -> Result<Arc<TabAuto>, AutomationError> {
+        let op = req.op.name();
+        if req.tab_id.is_none() && self.owned_by(&req.thread).len() > 1 {
+            return Err(AutomationError::control(ControlReason::TabRequired));
+        }
+        let tab = match &req.tab_id {
+            Some(id) => self.tab_of(reg, &req.thread, id),
+            None => self.latest_tab(reg, &req.thread),
+        };
+        let tab = tab.ok_or_else(|| AutomationError::tab_not_found(op, req.tab_id.as_deref()))?;
+        if !req.op.is_read() && !tab.control.agent_may_act(&req.thread) {
+            return Err(AutomationError::control(ControlReason::AgentMismatch));
+        }
+        Ok(tab)
+    }
+
+    /// The page's protocol link, connecting (and turning on the domains events need) once.
+    async fn attach(
+        &self,
+        host: &Arc<dyn PreviewHost>,
+        tab: &Arc<TabAuto>,
+    ) -> Result<Arc<dyn PageLink>, AutomationError> {
+        if let Some(link) = tab.link() {
+            return Ok(link);
+        }
+        let link = host
+            .attach(&tab.thread, &tab.tab_id)
+            .await
+            .map_err(|e| AutomationError::execution("attach", e))?;
+        {
+            let mut slot = tab.link.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = slot.as_ref() {
+                return Ok(existing.clone());
+            }
+            *slot = Some(link.clone());
+        }
+        tab.pump(link.events());
+        for domain in [
+            "Page.enable",
+            "Runtime.enable",
+            "Network.enable",
+            "Log.enable",
+        ] {
+            let _ =
+                tokio::time::timeout(Duration::from_secs(3), link.send(domain, json!({}))).await;
+        }
+        tab.data().attached = true;
+        Ok(link)
+    }
+
+    pub async fn run(&self, reg: &PreviewRegistry, req: Request) -> Result<Value, AutomationError> {
+        let op = req.op;
+        let host = self
+            .host()
+            .ok_or_else(|| AutomationError::no_host(op.name()))?;
+        let timeout_ms = req.timeout_ms.unwrap_or(if op == Op::Open {
+            30_000
+        } else {
+            DEFAULT_TIMEOUT_MS
+        });
+        let update = req.update_current;
+        let thread = req.thread.clone();
+        let explicit = req.tab_id.clone();
+        let work = self.dispatch(reg, &host, req, timeout_ms);
+        let result =
+            match tokio::time::timeout(Duration::from_millis(timeout_ms + 1000), work).await {
+                Ok(result) => result,
+                Err(_) => Err(AutomationError::timeout(op.name(), timeout_ms, &[], None)),
+            }?;
+        if update {
+            if op == Op::Close {
+                if let Some(id) = explicit {
+                    let mut current = lock(&self.current);
+                    if current.get(&thread) == Some(&id) {
+                        current.remove(&thread);
+                    }
+                }
+            } else if let Some(id) = result["tabId"].as_str().map(str::to_owned).or(explicit) {
+                lock(&self.current).insert(thread, id);
+            }
+        }
+        Ok(result)
+    }
+
+    async fn dispatch(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        req: Request,
+        timeout_ms: u64,
+    ) -> Result<Value, AutomationError> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let me = req.thread.clone();
+        match req.op {
+            Op::Status => {
+                let tab = match &req.tab_id {
+                    Some(id) => self.tab_of(reg, &me, id),
+                    None => self.latest_tab(reg, &me),
+                };
+                return Ok(self.status(reg, host, tab, &me).await);
+            }
+            Op::Open => return self.open(reg, host, req, deadline, timeout_ms).await,
+            _ => {}
+        }
+        let tab = self.require_tab(reg, &req)?;
+        let op = req.op;
+        match op {
+            Op::Close => {
+                if tab.control.agent_id.is_none() {
+                    return Err(AutomationError::control(ControlReason::UnclaimedTab));
+                }
+                if tab.control.owner() == Owner::Human {
+                    return Err(AutomationError::control(ControlReason::HumanControl));
+                }
+                host.close_tab(&me, &tab.tab_id).await;
+                self.forget(&me, &tab.tab_id);
+                return Ok(json!({}));
+            }
+            Op::Dialog => return self.dialog(reg, host, &tab, &req).await,
+            Op::Resize => {
+                return self
+                    .resize(reg, host, &tab, &req, deadline, timeout_ms)
+                    .await;
+            }
+            Op::SetColorScheme => {
+                admit_acting(&tab, &me)?;
+                let scheme = s(&req.input, "colorScheme").unwrap_or_else(|| "system".into());
+                host.set_appearance(&me, &tab.tab_id, &scheme).await;
+                return Ok(json!({"tabId": tab.tab_id, "colorScheme": scheme}));
+            }
+            _ => {}
+        }
+        // Everything else works the page.
+        let link = self.attach(host, &tab).await?;
+        let run = Run {
+            tab: tab.clone(),
+            link,
+            op: op.name(),
+            deadline,
+            timeout_ms,
+        };
+        if op.is_read() && tab.control.admit(&me).is_err() {
+            // Observing needs no control and queues behind nothing.
+            if tab.data().dialog.is_some() {
+                return Err(AutomationError::control(ControlReason::DialogPending));
+            }
+            return self.execute(reg, host, &tab, &run, &req).await;
+        }
+        let generation = tab.control.admit(&me)?;
+        let _queue = tokio::time::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            tab.queue.lock(),
+        )
+        .await
+        .map_err(|_| AutomationError::timeout(op.name(), timeout_ms, &[], None))?;
+        tab.control.still(generation)?;
+        if tab.data().dialog.is_some() {
+            return Err(AutomationError::control(ControlReason::DialogPending));
+        }
+        let _action = (!op.is_read()).then(|| tab.control.begin_action());
+        let result = self.execute(reg, host, &tab, &run, &req).await;
+        if generation != tab.control.generation() {
+            tab.invalidate_refs();
+        }
+        result
+    }
+
+    async fn execute(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        tab: &Arc<TabAuto>,
+        run: &Run,
+        req: &Request,
+    ) -> Result<Value, AutomationError> {
+        let input = &req.input;
+        let op = req.op;
+        let record = op.records().then(|| tab.record_start(op.name()));
+        let result = self.execute_inner(reg, host, tab, run, req, input).await;
+        if let Some(id) = record {
+            tab.record_end(
+                &id,
+                result.as_ref().map(|_| ()).map_err(|e| e.message.as_str()),
+            );
+        }
+        result
+    }
+
+    async fn execute_inner(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        tab: &Arc<TabAuto>,
+        run: &Run,
+        req: &Request,
+        input: &Value,
+    ) -> Result<Value, AutomationError> {
+        let sel = selector_of(input);
+        let x = input["x"].as_f64();
+        let y = input["y"].as_f64();
+        match req.op {
+            Op::Navigate => {
+                let url = resolve_navigation_url(input)?;
+                let readiness = s(input, "readiness").unwrap_or_else(|| "load".into());
+                self.navigate(reg, host, tab, run, &url, &readiness).await?;
+                Ok(self.status(reg, host, Some(tab.clone()), &req.thread).await)
+            }
+            Op::Snapshot => {
+                let pixels = input["pixelsRequired"].as_bool().unwrap_or(true);
+                let full = input["fullScreenshot"].as_bool().unwrap_or(false);
+                let mut snapshot = run.snapshot(pixels, full).await?;
+                if let Some(PreviewTab {
+                    nav:
+                        NavStatus::LoadFailed {
+                            url, description, ..
+                        },
+                    ..
+                }) = reg.get(&req.thread, &tab.tab_id)
+                {
+                    snapshot["loadError"] = json!({"url": url, "code": net_error_code(&description), "description": description});
+                    snapshot["url"] = json!(url);
+                }
+                Ok(snapshot)
+            }
+            Op::Click => {
+                let button = match s(input, "button").as_deref() {
+                    Some("right") => Button::Right,
+                    Some("middle") => Button::Middle,
+                    _ => Button::Left,
+                };
+                let count = input["clickCount"].as_u64().unwrap_or(1).clamp(1, 3) as u32;
+                run.click(&sel, x, y, button, count).await?;
+                Ok(json!({}))
+            }
+            Op::Hover => {
+                run.hover(&sel, x, y).await?;
+                Ok(json!({}))
+            }
+            Op::Drag => {
+                let source = Selector {
+                    locator: s(input, "source"),
+                    selector: None,
+                };
+                let target = Selector {
+                    locator: s(input, "target"),
+                    selector: None,
+                };
+                run.drag(&source, &target).await?;
+                Ok(json!({}))
+            }
+            Op::Type => {
+                let text = s(input, "text").unwrap_or_default();
+                run.type_text(&sel, &text, input["clear"].as_bool().unwrap_or(false))
+                    .await?;
+                Ok(json!({}))
+            }
+            Op::Press => {
+                let mods: Vec<String> = input["modifiers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m.as_str().map(str::to_owned))
+                    .collect();
+                run.press(&s(input, "key").unwrap_or_default(), &mods)
+                    .await?;
+                Ok(json!({}))
+            }
+            Op::Scroll => {
+                run.scroll(
+                    &sel,
+                    input["deltaX"].as_f64().unwrap_or(0.0),
+                    input["deltaY"].as_f64().unwrap_or(0.0),
+                )
+                .await?;
+                Ok(json!({}))
+            }
+            Op::Select => {
+                let values: Vec<String> = input["values"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                let selected = run.select(&sel, &values).await?;
+                Ok(json!({"selected": selected}))
+            }
+            Op::Upload => {
+                let paths: Vec<String> = input["paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                run.upload(&paths, &sel).await?;
+                Ok(json!({}))
+            }
+            Op::Evaluate => {
+                let expression = s(input, "expression").unwrap_or_default();
+                run.evaluate(&expression, input["awaitPromise"].as_bool().unwrap_or(true))
+                    .await
+            }
+            Op::WaitFor => {
+                run.wait_for(&sel, input["text"].as_str(), input["urlIncludes"].as_str())
+                    .await?;
+                Ok(json!({}))
+            }
+            Op::Status | Op::Open | Op::Resize | Op::SetColorScheme | Op::Dialog | Op::Close => {
+                Err(AutomationError::execution(
+                    req.op.name(),
+                    "not a page operation",
+                ))
+            }
+        }
+    }
+
+    // --- status -------------------------------------------------------------------------------
+
+    async fn status(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        tab: Option<Arc<TabAuto>>,
+        me: &ThreadId,
+    ) -> Value {
+        let Some(tab) = tab else {
+            return json!({
+                "available": true, "visible": false, "tabId": null, "url": null,
+                "title": null, "loading": false,
+            });
+        };
+        let Some(entry) = reg.get(&tab.thread, &tab.tab_id) else {
+            return json!({"available": true, "visible": false, "tabId": null, "url": null, "title": null, "loading": false});
+        };
+        // An agent's own tab is connected, so its dialogs and the page size are known.
+        if tab.control.owned_by(me) && tab.link().is_none() {
+            let _ = self.attach(host, &tab).await;
+        }
+        let load_failed = match &entry.nav {
+            NavStatus::LoadFailed {
+                url,
+                description,
+                download: None,
+                ..
+            } => Some(
+                json!({"url": url, "code": net_error_code(description), "description": description}),
+            ),
+            _ => None,
+        };
+        let url = entry
+            .nav
+            .url()
+            .map(crate::automation::snapshot::without_data_payload);
+        let title = Some(entry.nav.title().to_owned()).filter(|t| !t.is_empty() && url.is_some());
+        let dialog = tab.data().dialog.clone();
+        let chooser = tab.data().chooser.clone();
+        let viewport = if dialog.is_none() && tab.link().is_some() {
+            let run = Run {
+                tab: tab.clone(),
+                link: tab.link().unwrap_or_else(|| unreachable_link()),
+                op: "status",
+                deadline: Instant::now() + Duration::from_millis(250),
+                timeout_ms: 250,
+            };
+            run.viewport().await.ok()
+        } else {
+            None
+        };
+        let mut out = json!({
+            "available": true,
+            "visible": host.is_shown(&tab.tab_id),
+            "tabId": tab.tab_id,
+            "url": url,
+            "title": title,
+            "loading": entry.nav.is_loading(),
+            "control": {
+                "owner": tab.control.owner().name(),
+                "ownedByCaller": tab.control.owned_by(me),
+                "generation": tab.control.generation(),
+            },
+            "dialog": dialog.map(|d| json!({"type": d.kind, "message": cut(&d.message, 4000), "defaultValue": cut(&d.default_value, 4000)})),
+            "fileChooser": chooser.map(|c| json!({"multiple": c.multiple, "accept": ""})),
+            "viewportSetting": setting_json(&entry.viewport),
+        });
+        if let Some(e) = load_failed {
+            out["loadError"] = e;
+            out["url"] = out["loadError"]["url"].clone();
+        }
+        if let Some((w, h)) = viewport {
+            out["viewport"] = json!({"width": w, "height": h});
+        }
+        let thread_tabs: Vec<Value> = reg
+            .list(&tab.thread)
+            .iter()
+            .map(|t| {
+                let auto = lock(&self.tabs)
+                    .get(&(t.thread_id.clone(), t.tab_id.clone()))
+                    .cloned();
+                let owner = auto
+                    .as_ref()
+                    .map_or(Owner::Unclaimed, |a| a.control.owner());
+                json!({
+                    "tabId": t.tab_id,
+                    "url": t.nav.url(),
+                    "owner": owner.name(),
+                    "ownedByCaller": auto.as_ref().is_some_and(|a| a.control.owned_by(me)),
+                    "visible": host.is_shown(&t.tab_id),
+                })
+            })
+            .collect();
+        out["tabs"] = Value::Array(thread_tabs);
+        if let NavStatus::LoadFailed {
+            url,
+            download: Some(d),
+            ..
+        } = &entry.nav
+        {
+            let path = d.saved_to.clone().unwrap_or_default();
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            out["downloads"] = json!([{
+                "fileName": d.file_name, "path": path, "sizeBytes": size, "url": url,
+                "completedAt": iso(entry.updated_at),
+            }]);
+        } else {
+            out["downloads"] = json!([]);
+        }
+        out
+    }
+
+    // --- open and navigate -------------------------------------------------------------------
+
+    async fn open(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        req: Request,
+        deadline: Instant,
+        timeout_ms: u64,
+    ) -> Result<Value, AutomationError> {
+        let me = req.thread.clone();
+        let input = &req.input;
+        let url = match s(input, "url") {
+            Some(raw) => Some(
+                normalize_preview_url(&raw)
+                    .map_err(|e| AutomationError::execution("open", e.to_string()))?,
+            ),
+            None => None,
+        };
+        let reuse = input["reuseExistingTab"].as_bool().unwrap_or(true);
+        if reuse && req.tab_id.is_none() && self.owned_by(&me).len() > 1 {
+            return Err(AutomationError::control(ControlReason::TabRequired));
+        }
+        let found = if reuse {
+            match &req.tab_id {
+                Some(id) => Some(
+                    self.tab_of(reg, &me, id)
+                        .ok_or_else(|| AutomationError::tab_not_found("open", Some(id)))?,
+                ),
+                None => self
+                    .latest_tab(reg, &me)
+                    .filter(|t| t.control.owned_by(&me)),
+            }
+        } else {
+            None
+        };
+        let show = input["open"].as_bool().or(input["show"].as_bool());
+        let existing = found.filter(|t| req.tab_id.is_some() || t.control.owned_by(&me));
+        if let Some(tab) = &existing
+            && tab.data().dialog.is_some()
+        {
+            return Err(AutomationError::control(ControlReason::DialogPending));
+        }
+        let tab = match existing {
+            Some(tab) => {
+                let generation = tab.control.admit(&me)?;
+                let link = self.attach(host, &tab).await?;
+                if let Some(url) = &url {
+                    let run = Run {
+                        tab: tab.clone(),
+                        link,
+                        op: "open",
+                        deadline,
+                        timeout_ms,
+                    };
+                    let _queue = tab.queue.lock().await;
+                    tab.control.still(generation)?;
+                    self.navigate(reg, host, &tab, &run, url, "load").await?;
+                }
+                if show != Some(false) {
+                    host.reveal(&me, &tab.tab_id).await;
+                }
+                tab
+            }
+            None => {
+                let mine = self.owned_by(&me).len();
+                let total = lock(&self.tabs).len();
+                if mine >= AGENT_TAB_LIMIT || total >= TAB_LIMIT {
+                    return Err(AutomationError::control(ControlReason::TabLimit));
+                }
+                let id = host
+                    .open_tab(&me, url.as_deref(), show != Some(false))
+                    .await
+                    .map_err(|e| AutomationError::execution("open", e))?;
+                let tab = TabAuto::new(me.clone(), id.clone(), Some(me.clone()));
+                lock(&self.tabs).insert((me.clone(), id.clone()), tab.clone());
+                let link = self.attach(host, &tab).await?;
+                if let Some(url) = &url {
+                    let run = Run {
+                        tab: tab.clone(),
+                        link,
+                        op: "open",
+                        deadline,
+                        timeout_ms,
+                    };
+                    let load = deadline.min(Instant::now() + Duration::from_secs(15));
+                    wait_for_load(&tab, "load", 0, load).await;
+                    if let Err(error) = navigation_failure(reg, &me, &tab.tab_id, url).await {
+                        // A failed open returns no tabId; a leftover tab would block later reuse.
+                        host.close_tab(&me, &tab.tab_id).await;
+                        self.forget(&me, &tab.tab_id);
+                        let _ = run;
+                        return Err(error);
+                    }
+                }
+                tab
+            }
+        };
+        Ok(self.status(reg, host, Some(tab), &me).await)
+    }
+
+    async fn navigate(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        tab: &Arc<TabAuto>,
+        run: &Run,
+        url: &str,
+        readiness: &str,
+    ) -> Result<(), AutomationError> {
+        // A script that never yields would hold a same-site navigation uncommitted.
+        let busy = tokio::time::timeout(
+            Duration::from_millis(1000),
+            run.link
+                .send("Runtime.evaluate", json!({"expression": "0"})),
+        )
+        .await
+        .is_err();
+        if busy && !tab.data().dialog.is_some() {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(300),
+                run.link.send("Runtime.terminateExecution", json!({})),
+            )
+            .await;
+        }
+        let before = {
+            let d = tab.data();
+            (d.navigations, d.loads, d.dom_loads)
+        };
+        host.navigate(&tab.thread, &tab.tab_id, url)
+            .await
+            .map_err(|e| AutomationError::execution("navigate", e))?;
+        if readiness == "none" {
+            return Ok(());
+        }
+        let kind = if readiness == "domContentLoaded" {
+            "dom"
+        } else {
+            "load"
+        };
+        let mark = if kind == "dom" { before.2 } else { before.1 };
+        wait_for_load(tab, kind, mark, run.deadline).await;
+        navigation_failure(reg, &tab.thread, &tab.tab_id, url).await
+    }
+
+    async fn dialog(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        tab: &Arc<TabAuto>,
+        req: &Request,
+    ) -> Result<Value, AutomationError> {
+        if tab.control.owner() == Owner::Human {
+            return Err(AutomationError::control(ControlReason::HumanControl));
+        }
+        let link = tab
+            .link()
+            .ok_or_else(|| AutomationError::execution("dialog", "No dialog is pending."))?;
+        let dialog = tab.data().dialog.clone();
+        let Some(dialog) = dialog else {
+            return Err(AutomationError::execution(
+                "dialog",
+                "No dialog is pending.",
+            ));
+        };
+        let accept = req.input["accept"].as_bool().unwrap_or(false);
+        let mut params = json!({"accept": accept});
+        if let Some(text) = req.input["promptText"].as_str() {
+            params["promptText"] = json!(text);
+        } else if accept && dialog.kind == "prompt" {
+            params["promptText"] = json!(dialog.default_value);
+        }
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            link.send("Page.handleJavaScriptDialog", params),
+        )
+        .await
+        .map_err(|_| AutomationError::timeout("dialog", 5000, &[], None))?
+        .map_err(|e| AutomationError::execution("dialog", e))?;
+        tab.data().dialog = None;
+        tab.invalidate_refs();
+        // Let the page settle: the click that opened the dialog finishes now.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(self.status(reg, host, Some(tab.clone()), &req.thread).await)
+    }
+
+    async fn resize(
+        &self,
+        reg: &PreviewRegistry,
+        host: &Arc<dyn PreviewHost>,
+        tab: &Arc<TabAuto>,
+        req: &Request,
+        deadline: Instant,
+        timeout_ms: u64,
+    ) -> Result<Value, AutomationError> {
+        admit_acting(tab, &req.thread)?;
+        let setting = resolve_viewport(&req.input)?;
+        host.set_viewport(&req.thread, &tab.tab_id, setting.clone())
+            .await;
+        let _ = reg;
+        let mut out = json!({"tabId": tab.tab_id, "setting": setting_json(&setting)});
+        if let Some(link) = tab.link() {
+            // The page draws the new size a moment after the request.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let run = Run {
+                tab: tab.clone(),
+                link,
+                op: "resize",
+                deadline,
+                timeout_ms,
+            };
+            if let Ok((w, h)) = run.viewport().await {
+                out["viewport"] = json!({"width": w, "height": h});
+            }
+        }
+        Ok(out)
+    }
+
+    // --- list ---------------------------------------------------------------------------------
+
+    /// The thread's tabs as T3's `PreviewListResult`.
+    pub fn list(&self, reg: &PreviewRegistry, thread: &ThreadId) -> Vec<Value> {
+        reg.list(thread)
+            .iter()
+            .map(|t| {
+                let owner = lock(&self.tabs)
+                    .get(&(thread.clone(), t.tab_id.clone()))
+                    .and_then(|a| a.control.agent_id.clone());
+                let mut v = json!({
+                    "threadId": t.thread_id,
+                    "tabId": t.tab_id,
+                    "navStatus": nav_json(&t.nav),
+                    "canGoBack": t.can_go_back,
+                    "canGoForward": t.can_go_forward,
+                    "viewport": setting_json(&t.viewport),
+                    "colorScheme": t.appearance,
+                    "zoomFactor": t.zoom,
+                    "updatedAt": iso(t.updated_at),
+                });
+                if let Some(owner) = owner {
+                    v["automationOwner"] = json!(owner);
+                }
+                v
+            })
+            .collect()
+    }
+}
+
+fn cut(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+fn unreachable_link() -> Arc<dyn PageLink> {
+    struct Gone;
+    impl PageLink for Gone {
+        fn send(&self, _: &str, _: Value) -> super::BoxFut<'_, Result<Value, String>> {
+            Box::pin(async { Err("The page is gone.".to_owned()) })
+        }
+        fn events(&self) -> tokio::sync::broadcast::Receiver<super::CdpEvent> {
+            tokio::sync::broadcast::channel(1).1
+        }
+    }
+    Arc::new(Gone)
+}
+
+fn admit_acting(tab: &Arc<TabAuto>, me: &ThreadId) -> Result<(), AutomationError> {
+    tab.control.admit(me).map(|_| ())?;
+    if tab.data().dialog.is_some() {
+        return Err(AutomationError::control(ControlReason::DialogPending));
+    }
+    Ok(())
+}
+
+/// T3's `resolvePreviewViewport` and the checks of its input schema.
+pub fn resolve_viewport(input: &Value) -> Result<Viewport, AutomationError> {
+    let mode = input["mode"].as_str().unwrap_or("fill");
+    let width = input["width"].as_u64();
+    let height = input["height"].as_u64();
+    let preset = input["preset"].as_str();
+    if width.is_some() != height.is_some() {
+        return Err(AutomationError::invalid_request(
+            "Custom dimensions require both width and height.",
+        ));
+    }
+    match mode {
+        "fill" => {
+            if preset.is_some() || width.is_some() || input["orientation"].is_string() {
+                return Err(AutomationError::invalid_request(
+                    "Fill mode does not accept a preset, dimensions, or orientation.",
+                ));
+            }
+            Ok(Viewport::Fill)
+        }
+        "freeform" => {
+            let (Some(w), Some(h)) = (width, height) else {
+                return Err(AutomationError::invalid_request(
+                    "Freeform mode requires width and height and does not accept a preset or orientation.",
+                ));
+            };
+            if preset.is_some() || input["orientation"].is_string() {
+                return Err(AutomationError::invalid_request(
+                    "Freeform mode requires width and height and does not accept a preset or orientation.",
+                ));
+            }
+            check_size(w, h)?;
+            Ok(Viewport::Freeform {
+                width: w as u32,
+                height: h as u32,
+            })
+        }
+        _ => {
+            let Some(id) = preset else {
+                return Err(AutomationError::invalid_request(
+                    "Preset mode requires a preset and does not accept custom dimensions.",
+                ));
+            };
+            if width.is_some() {
+                return Err(AutomationError::invalid_request(
+                    "Preset mode requires a preset and does not accept custom dimensions.",
+                ));
+            }
+            let p = viewport_preset(id).ok_or_else(|| {
+                AutomationError::invalid_request(format!("Unknown preview viewport preset: {id}"))
+            })?;
+            let native_portrait = p.height >= p.width;
+            let landscape = input["orientation"] == "landscape";
+            let portrait = input["orientation"] == "portrait";
+            let swap = (landscape && native_portrait) || (portrait && !native_portrait);
+            let (w, h) = if swap {
+                (p.height, p.width)
+            } else {
+                (p.width, p.height)
+            };
+            Ok(Viewport::Preset {
+                id: p.id.to_owned(),
+                width: w,
+                height: h,
+            })
+        }
+    }
+}
+
+fn check_size(w: u64, h: u64) -> Result<(), AutomationError> {
+    use crate::preview::{VIEWPORT_MAX_AREA, VIEWPORT_MAX_DIMENSION, VIEWPORT_MIN_DIMENSION};
+    let range = u64::from(VIEWPORT_MIN_DIMENSION)..=u64::from(VIEWPORT_MAX_DIMENSION);
+    if !range.contains(&w) || !range.contains(&h) {
+        return Err(AutomationError::invalid_request(format!(
+            "Viewport sides must be between {VIEWPORT_MIN_DIMENSION} and {VIEWPORT_MAX_DIMENSION} pixels."
+        )));
+    }
+    if w * h > u64::from(VIEWPORT_MAX_AREA) {
+        return Err(AutomationError::invalid_request(format!(
+            "Custom viewport area must not exceed {VIEWPORT_MAX_AREA} pixels."
+        )));
+    }
+    Ok(())
+}
+
+/// Waits until the main frame has navigated and then loaded since `mark` (or `deadline`).
+async fn wait_for_load(tab: &Arc<TabAuto>, kind: &str, mark: u64, deadline: Instant) {
+    loop {
+        let done = {
+            let d = tab.data();
+            (if kind == "dom" { d.dom_loads } else { d.loads }) > mark
+        };
+        if done || Instant::now() >= deadline {
+            return;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let _ = tokio::time::timeout(
+            Duration::from_millis(50).min(left),
+            tab.load_notify.notified(),
+        )
+        .await;
+    }
+}
+
+/// A load that ended in the browser's error page, or in a download, is a failure.
+async fn navigation_failure(
+    reg: &PreviewRegistry,
+    thread: &ThreadId,
+    tab: &str,
+    url: &str,
+) -> Result<(), AutomationError> {
+    // The window reads the error page a moment after the load.
+    for _ in 0..8 {
+        match reg.get(thread, tab).map(|t| t.nav) {
+            Some(NavStatus::Loading { .. }) => tokio::time::sleep(Duration::from_millis(50)).await,
+            _ => break,
+        }
+    }
+    match reg.get(thread, tab).map(|t| t.nav) {
+        Some(NavStatus::LoadFailed {
+            download: Some(_), ..
+        }) => Err(AutomationError::execution(
+            "navigate",
+            format!(
+                "{url} is a file this browser cannot show, so it was downloaded instead. preview_status lists it under downloads."
+            ),
+        )),
+        Some(NavStatus::LoadFailed {
+            url: failed,
+            description,
+            ..
+        }) => {
+            let shown = crate::automation::snapshot::without_data_payload(&failed);
+            let description = if description.is_empty() {
+                "ERR_FAILED".to_owned()
+            } else {
+                description
+            };
+            Err(AutomationError::execution(
+                "navigate",
+                format!("Navigation to {shown} failed: {description}"),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::automation::testing::{FakeHost, FakeLink};
+    use base64::Engine;
+
+    fn png_1000x700() -> String {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&1000u32.to_be_bytes());
+        png.extend_from_slice(&700u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        base64::engine::general_purpose::STANDARD.encode(png)
+    }
+
+    /// A small login page, as `Accessibility.getFullAXTree` reports it.
+    fn ax_nodes() -> Value {
+        let node = |id: &str, role: &str, name: &str, backend: Option<i64>, children: &[&str]| {
+            let mut n = json!({"nodeId": id, "ignored": false, "role": {"value": role}, "name": {"value": name}, "childIds": children});
+            if let Some(b) = backend {
+                n["backendDOMNodeId"] = json!(b);
+            }
+            n
+        };
+        json!({"nodes": [
+            node("1", "RootWebArea", "Login", Some(1), &["2", "3", "4"]),
+            node("2", "heading", "Sign in", Some(2), &["5"]),
+            node("3", "button", "Submit", Some(3), &["6"]),
+            node("4", "textbox", "Email", Some(4), &[]),
+            node("5", "StaticText", "Sign in", None, &[]),
+            node("6", "StaticText", "Submit", None, &[]),
+        ]})
+    }
+
+    fn script(method: &str, params: &Value) -> Result<Value, String> {
+        Ok(match method {
+            "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "main"}}}),
+            "Page.createIsolatedWorld" => json!({"executionContextId": 7}),
+            "Page.getLayoutMetrics" => json!({"cssVisualViewport": {"zoom": 1.0}}),
+            "Page.captureScreenshot" => json!({"data": png_1000x700()}),
+            "Accessibility.getFullAXTree" => ax_nodes(),
+            "DOMSnapshot.captureSnapshot" => json!({
+                "strings": ["pointer"],
+                "documents": [{"scrollOffsetX": 0.0, "scrollOffsetY": 0.0,
+                    "nodes": {"backendNodeId": [1, 2, 3, 4], "attributes": [[], [], [], []]},
+                    "layout": {"nodeIndex": [2], "bounds": [[20.0, 100.0, 90.0, 30.0]], "styles": [[0]]}}]}),
+            "DOM.resolveNode" => {
+                json!({"object": {"objectId": format!("obj-{}", params["backendNodeId"])}})
+            }
+            "DOM.scrollIntoViewIfNeeded"
+            | "Input.dispatchMouseEvent"
+            | "Input.dispatchKeyEvent"
+            | "Page.enable"
+            | "Runtime.enable"
+            | "Network.enable"
+            | "Log.enable"
+            | "Accessibility.enable"
+            | "Page.handleJavaScriptDialog" => json!({}),
+            "Runtime.callFunctionOn" => {
+                let f = params["functionDeclaration"].as_str().unwrap_or_default();
+                if f.contains("intercepts pointer events") {
+                    json!({"result": {"value": {"x": 55.0, "y": 115.0}}})
+                } else {
+                    json!({"result": {"value": true}})
+                }
+            }
+            "Runtime.evaluate" => {
+                let e = params["expression"].as_str().unwrap_or_default();
+                if e.contains("devicePixelRatio") {
+                    json!({"result": {"value": {"ratio": 1.0, "width": 1000.0, "height": 700.0}}})
+                } else if e.contains("document.readyState") {
+                    json!({"result": {"value": {"url": "https://app.test/login", "title": "Login", "loading": false, "visibleText": "Sign in\nSubmit"}}})
+                } else if e.contains("-webkit-text-security") {
+                    json!({"result": {"value": []}})
+                } else if e.contains("__ochre_agent_cursor") {
+                    json!({"result": {}})
+                } else {
+                    json!({"result": {"value": 42}})
+                }
+            }
+            other => return Err(format!("unscripted {other}")),
+        })
+    }
+
+    struct Rig {
+        reg: Arc<PreviewRegistry>,
+        link: Arc<FakeLink>,
+        host: Arc<FakeHost>,
+        auto: PreviewAutomation,
+        me: ThreadId,
+    }
+
+    fn rig() -> Rig {
+        let reg = Arc::new(PreviewRegistry::default());
+        let link = FakeLink::new(script);
+        let host = FakeHost::new(reg.clone(), link.clone());
+        let auto = PreviewAutomation::default();
+        auto.set_host(Some(host.clone()));
+        Rig {
+            reg,
+            link,
+            host,
+            auto,
+            me: ThreadId::from("thr_me"),
+        }
+    }
+
+    impl Rig {
+        async fn run(
+            &self,
+            thread: &ThreadId,
+            op: Op,
+            input: Value,
+            tab: Option<&str>,
+        ) -> Result<Value, AutomationError> {
+            let mut req = Request::new(thread.clone(), op, input);
+            req.tab_id = tab.map(str::to_owned);
+            req.timeout_ms = Some(2000);
+            self.auto.run(&self.reg, req).await
+        }
+
+        async fn open(&self) -> String {
+            let status = self
+                .run(
+                    &self.me,
+                    Op::Open,
+                    json!({"url": "https://app.test/login", "reuseExistingTab": false}),
+                    None,
+                )
+                .await
+                .expect("open");
+            status["tabId"].as_str().expect("tab id").to_owned()
+        }
+    }
+
+    fn ref_of(tree: &str, role: &str) -> String {
+        tree.lines()
+            .find(|l| l.contains(role))
+            .and_then(|l| l.split("[ref=").nth(1))
+            .and_then(|r| r.split(']').next())
+            .expect("a ref")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_reads_as_t3s_with_refs_namespaced_by_generation() {
+        let rig = rig();
+        let tab = rig.open().await;
+        let snap = rig
+            .run(&rig.me, Op::Snapshot, json!({}), Some(&tab))
+            .await
+            .expect("snapshot");
+        let tree = snap["accessibilityTree"].as_str().expect("tree");
+        let generation = rig
+            .auto
+            .tab_of(&rig.reg, &rig.me, &tab)
+            .expect("tab")
+            .data()
+            .ref_generation
+            .clone();
+        let expected = format!(
+            "- heading \"Sign in\" [ref=ochre-{g}-e1]\n- button \"Submit\" [ref=ochre-{g}-e2] [cursor=pointer] [box=20,100,90,30]\n- textbox \"Email\" [ref=ochre-{g}-e3]\n",
+            g = generation
+        );
+        assert_eq!(tree, expected);
+        assert_eq!(snap["url"], "https://app.test/login");
+        assert_eq!(snap["visibleText"], "Sign in\nSubmit");
+        assert_eq!(snap["screenshot"]["mimeType"], "image/png");
+        assert_eq!(snap["screenshot"]["width"], 1000);
+    }
+
+    #[tokio::test]
+    async fn refs_die_on_a_new_snapshot_and_on_navigation() {
+        let rig = rig();
+        let tab = rig.open().await;
+        let first = rig
+            .run(&rig.me, Op::Snapshot, json!({}), Some(&tab))
+            .await
+            .expect("snapshot");
+        let button = ref_of(first["accessibilityTree"].as_str().expect("tree"), "button");
+        let click = |r: &str| json!({"action": "click", "locator": format!("aria-ref={r}")});
+        rig.run(&rig.me, Op::Click, click(&button), Some(&tab))
+            .await
+            .expect("click by ref");
+        let presses = rig.link.params_of("Input.dispatchMouseEvent");
+        assert!(
+            presses
+                .iter()
+                .any(|p| p["type"] == "mousePressed" && p["x"] == 55.0 && p["y"] == 115.0)
+        );
+        // A new snapshot replaces every ref.
+        rig.run(&rig.me, Op::Snapshot, json!({}), Some(&tab))
+            .await
+            .expect("second snapshot");
+        let stale = rig
+            .run(&rig.me, Op::Click, click(&button), Some(&tab))
+            .await
+            .expect_err("stale");
+        assert!(
+            stale.message.starts_with("This element ref is stale."),
+            "{}",
+            stale.message
+        );
+        assert_eq!(stale.detail, Some(json!({"staleRef": true})));
+        // Navigation does too.
+        let again = rig
+            .run(&rig.me, Op::Snapshot, json!({}), Some(&tab))
+            .await
+            .expect("third snapshot");
+        let fresh = ref_of(again["accessibilityTree"].as_str().expect("tree"), "button");
+        rig.link
+            .raise("Page.frameNavigated", json!({"frame": {"id": "main"}}));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let gone = rig
+            .run(&rig.me, Op::Click, click(&fresh), Some(&tab))
+            .await
+            .expect_err("stale after navigation");
+        assert_eq!(gone.tag, "PreviewAutomationInvalidSelectorError");
+    }
+
+    #[tokio::test]
+    async fn a_tab_belongs_to_the_thread_that_opened_it() {
+        let rig = rig();
+        let tab = rig.open().await;
+        let other = ThreadId::from("thr_other");
+        // Tabs are a thread's own: another thread's agent does not see this one.
+        let foreign = rig
+            .run(&other, Op::Snapshot, json!({}), Some(&tab))
+            .await
+            .expect_err("not found");
+        assert_eq!(foreign.tag, "PreviewAutomationTabNotFoundError");
+        // A person's input in the page takes control from the owner.
+        rig.auto.human_input(&rig.me, &tab);
+        let blocked = rig
+            .run(&rig.me, Op::Click, json!({"x": 1.0, "y": 2.0}), Some(&tab))
+            .await
+            .expect_err("human");
+        assert_eq!(
+            blocked.message,
+            "A human controls this browser tab. Wait until they release control."
+        );
+        let status = rig
+            .run(&rig.me, Op::Status, json!({}), Some(&tab))
+            .await
+            .expect("status");
+        assert_eq!(status["control"]["owner"], "human");
+        assert_eq!(status["control"]["ownedByCaller"], true);
+        // Reads still work.
+        assert!(
+            rig.run(&rig.me, Op::Snapshot, json!({}), Some(&tab))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn tabs_are_limited_per_agent_and_reused_by_default() {
+        let rig = rig();
+        let first = rig.open().await;
+        // Without reuseExistingTab=false, open reuses the current tab.
+        let reused = rig
+            .run(
+                &rig.me,
+                Op::Open,
+                json!({"url": "https://app.test/next"}),
+                None,
+            )
+            .await
+            .expect("reuse");
+        assert_eq!(reused["tabId"], first);
+        assert!(
+            rig.host
+                .log()
+                .iter()
+                .any(|l| l.starts_with("navigate https://app.test/next"))
+        );
+        for _ in 1..AGENT_TAB_LIMIT {
+            rig.open().await;
+        }
+        let over = rig
+            .run(&rig.me, Op::Open, json!({"reuseExistingTab": false}), None)
+            .await
+            .expect_err("limit");
+        assert_eq!(
+            over.message,
+            "Too many browser tabs are open. Close one with preview_close, or reuse a tabId from preview_status tabs."
+        );
+        let ambiguous = rig
+            .run(&rig.me, Op::Snapshot, json!({}), None)
+            .await
+            .expect_err("tab required");
+        assert!(
+            ambiguous
+                .message
+                .starts_with("Multiple browser tabs belong to this session.")
+        );
+        // Closing one frees a slot.
+        rig.run(&rig.me, Op::Close, json!({}), Some(&first))
+            .await
+            .expect("close");
+        assert!(
+            rig.run(&rig.me, Op::Open, json!({"reuseExistingTab": false}), None)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dialog_blocks_actions_until_it_is_answered() {
+        let rig = rig();
+        let tab = rig.open().await;
+        rig.run(&rig.me, Op::Status, json!({}), Some(&tab))
+            .await
+            .expect("status attaches");
+        rig.link.raise(
+            "Page.javascriptDialogOpening",
+            json!({"type": "confirm", "message": "Delete it?", "defaultPrompt": ""}),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let status = rig
+            .run(&rig.me, Op::Status, json!({}), Some(&tab))
+            .await
+            .expect("status");
+        assert_eq!(
+            status["dialog"],
+            json!({"type": "confirm", "message": "Delete it?", "defaultValue": ""})
+        );
+        let blocked = rig
+            .run(&rig.me, Op::Click, json!({"x": 1.0, "y": 1.0}), Some(&tab))
+            .await
+            .expect_err("dialog pending");
+        assert_eq!(
+            blocked.message,
+            "A browser dialog is pending. Read preview_status and resolve it with preview_dialog."
+        );
+        let answered = rig
+            .run(&rig.me, Op::Dialog, json!({"accept": true}), Some(&tab))
+            .await
+            .expect("dialog");
+        assert_eq!(answered["dialog"], Value::Null);
+        assert_eq!(
+            rig.link.params_of("Page.handleJavaScriptDialog"),
+            vec![json!({"accept": true})]
+        );
+        assert!(
+            rig.run(&rig.me, Op::Click, json!({"x": 1.0, "y": 1.0}), Some(&tab))
+                .await
+                .is_ok()
+        );
+        let none = rig
+            .run(&rig.me, Op::Dialog, json!({"accept": true}), Some(&tab))
+            .await
+            .expect_err("none pending");
+        assert_eq!(
+            none.message,
+            "Preview automation dialog failed: No dialog is pending."
+        );
+    }
+
+    #[tokio::test]
+    async fn navigation_waits_for_load_and_reports_a_failed_page() {
+        let rig = rig();
+        let tab = rig.open().await;
+        let ok = rig
+            .run(
+                &rig.me,
+                Op::Navigate,
+                json!({"target": {"kind": "environment-port", "port": 5173, "path": "docs"}}),
+                Some(&tab),
+            )
+            .await
+            .expect("navigate");
+        assert!(
+            rig.host
+                .log()
+                .iter()
+                .any(|l| l == "navigate http://localhost:5173/docs")
+        );
+        assert_eq!(ok["tabId"], json!(tab));
+        // A load that ends in the error page fails the call with the error name.
+        *rig.host.fail_with.lock().expect("lock") = Some("ERR_CONNECTION_REFUSED".into());
+        let failed = rig
+            .run(
+                &rig.me,
+                Op::Navigate,
+                json!({"url": "http://localhost:9/"}),
+                Some(&tab),
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            failed.message,
+            "Preview automation navigate failed: Navigation to http://localhost:9/ failed: ERR_CONNECTION_REFUSED"
+        );
+    }
+
+    #[tokio::test]
+    async fn resize_and_appearance_go_through_the_window() {
+        let rig = rig();
+        let tab = rig.open().await;
+        let sized = rig
+            .run(
+                &rig.me,
+                Op::Resize,
+                json!({"mode": "preset", "preset": "iphone-se", "orientation": "landscape"}),
+                Some(&tab),
+            )
+            .await
+            .expect("resize");
+        assert_eq!(
+            sized["setting"],
+            json!({"_tag": "preset", "width": 667, "height": 375, "presetId": "iphone-se"})
+        );
+        let dark = rig
+            .run(
+                &rig.me,
+                Op::SetColorScheme,
+                json!({"colorScheme": "dark"}),
+                Some(&tab),
+            )
+            .await
+            .expect("scheme");
+        assert_eq!(dark, json!({"tabId": tab, "colorScheme": "dark"}));
+        assert_eq!(
+            rig.reg.get(&rig.me, &tab).map(|t| t.appearance),
+            Some("dark".to_owned())
+        );
+        let bad = resolve_viewport(&json!({"mode": "freeform", "width": 3840, "height": 3840}))
+            .expect_err("area");
+        assert!(bad.message.contains("area must not exceed"));
+        assert!(resolve_viewport(&json!({"mode": "fill", "preset": "pixel-7"})).is_err());
+    }
+
+    #[tokio::test]
+    async fn without_a_window_the_tools_say_so() {
+        let reg = PreviewRegistry::default();
+        let auto = PreviewAutomation::default();
+        let error = auto
+            .run(
+                &reg,
+                Request::new(ThreadId::from("thr_me"), Op::Status, json!({})),
+            )
+            .await
+            .expect_err("no host");
+        assert!(
+            error
+                .message
+                .starts_with("No preview automation host is available for status.")
+        );
+    }
+
+    #[tokio::test]
+    async fn evaluate_returns_the_value() {
+        let rig = rig();
+        let tab = rig.open().await;
+        let value = rig
+            .run(
+                &rig.me,
+                Op::Evaluate,
+                json!({"expression": "6 * 7"}),
+                Some(&tab),
+            )
+            .await
+            .expect("evaluate");
+        assert_eq!(value, json!(42));
+    }
+
+    #[test]
+    fn a_dev_server_target_is_a_localhost_address() {
+        assert_eq!(
+            resolve_navigation_url(&json!({"url": "example.com"}))
+                .ok()
+                .as_deref(),
+            Some("https://example.com/")
+        );
+        assert_eq!(
+            resolve_navigation_url(&json!({"target": {"kind": "environment-port", "port": 3000}}))
+                .ok()
+                .as_deref(),
+            Some("http://localhost:3000")
+        );
+    }
+}

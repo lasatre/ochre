@@ -434,6 +434,8 @@ struct Inner {
     port_scanner: crate::port_scanner::PortScanner,
     /// T3's `PreviewManager`: the browser tabs of every thread.
     preview: crate::preview::PreviewRegistry,
+    /// T3's agent browser tools over those tabs.
+    automation: crate::automation::PreviewAutomation,
     /// T3's browser history ("Recently used"), loaded on first use.
     browser_history: Mutex<Option<crate::preview::BrowserHistory>>,
 }
@@ -533,6 +535,7 @@ impl Ochre {
                     move || terminals.roots()
                 }),
                 preview: Default::default(),
+                automation: Default::default(),
                 browser_history: Mutex::new(None),
             }),
         };
@@ -750,6 +753,58 @@ impl Ochre {
 
     pub fn preview_set_favicon(&self, thread_id: &ThreadId, tab_id: &str, favicon: &str) {
         self.inner.preview.set_favicon(thread_id, tab_id, favicon);
+    }
+
+    /// The window that shows the tabs registers itself, so the agent's browser tools can drive
+    /// them; none while no window runs.
+    pub fn set_preview_host(&self, host: Option<Arc<dyn crate::automation::PreviewHost>>) {
+        self.inner.automation.set_host(host);
+    }
+
+    /// A person's input reached the page: they take control from the agent for a moment.
+    pub fn preview_human_input(&self, thread_id: &ThreadId, tab_id: &str) {
+        self.inner.automation.human_input(thread_id, tab_id);
+    }
+
+    /// T3's "Agent browser access" for a thread: the Browser setting, or its project's override.
+    pub fn agent_browser_access(&self, thread_id: &ThreadId) -> bool {
+        let settings = self.settings();
+        let project = self.read(|s| s.threads.get(thread_id).map(|t| t.project_id.clone()));
+        project
+            .and_then(|p| {
+                settings
+                    .project_overrides
+                    .get(p.as_str())
+                    .and_then(|o| o.agent_browser_access)
+            })
+            .unwrap_or(settings.browser.agent_access)
+    }
+
+    /// One browser tool call by an agent (the Browser setting gates it).
+    pub async fn preview_automation(
+        &self,
+        request: crate::automation::Request,
+    ) -> Result<serde_json::Value, crate::automation::AutomationError> {
+        if !self.agent_browser_access(&request.thread) {
+            return Err(crate::automation::AutomationError::unavailable());
+        }
+        self.inner
+            .automation
+            .run(&self.inner.preview, request)
+            .await
+    }
+
+    /// The thread's tabs as the list tool reports them, with the registry's revision.
+    pub fn preview_automation_list(&self, thread_id: &ThreadId) -> (Vec<serde_json::Value>, u64) {
+        (
+            self.inner.automation.list(&self.inner.preview, thread_id),
+            self.inner.preview.revision(),
+        )
+    }
+
+    /// Where saved screenshots go (T3's `browserArtifactsDir`).
+    pub fn browser_artifacts_dir(&self) -> PathBuf {
+        self.inner.config.home.join("browser").join("artifacts")
     }
 
     /// Closes one tab, or all of the thread's; returns the ids closed.

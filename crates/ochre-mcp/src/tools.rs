@@ -36,6 +36,12 @@ fn tool(
 }
 
 pub fn definitions() -> Vec<Value> {
+    let mut defs = core_definitions();
+    defs.extend(crate::preview_tools::definitions());
+    defs
+}
+
+fn core_definitions() -> Vec<Value> {
     let thread = json!({ "type": "string", "description": "Thread id" });
     vec![
         tool(
@@ -835,6 +841,20 @@ pub async fn call_as(
     let Caller::Thread(me) = caller else {
         return call(ochre, name, args).await;
     };
+    if crate::preview_tools::NAMES.contains(&name) {
+        // T3's `readsAsCaller` / `actsAsCaller`: acting needs the thread's own turn running.
+        let live = ochre.read(|s| {
+            s.threads
+                .get(me)
+                .is_some_and(|t| !t.archived && s.open_turn(me).is_some())
+        });
+        if crate::preview_tools::writes(name) && !live {
+            return Err(ToolError(
+                "The calling provider no longer owns an active thread run.".into(),
+            ));
+        }
+        return crate::preview_tools::call(ochre, name, args, me).await;
+    }
     let Some(def) = schema_of(name) else {
         return Err(ToolError(format!("unknown tool {name}")));
     };
@@ -1410,6 +1430,11 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
 }
 
 pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, ToolError> {
+    if crate::preview_tools::NAMES.contains(&name) {
+        return Err(ToolError(
+            "Browser preview tools are for an agent inside a thread.".into(),
+        ));
+    }
     Ok(match name {
         "project_list" => json!({ "projects": ochre.list_projects() }),
         "trace_diagnostics" => serde_json::to_value(ochre.trace_diagnostics().await)?,

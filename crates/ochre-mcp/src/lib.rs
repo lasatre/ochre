@@ -4,6 +4,7 @@
 
 pub mod client;
 pub mod events;
+pub mod preview_tools;
 pub mod tools;
 pub mod webhooks;
 
@@ -84,7 +85,10 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
         "tools/list" => {
             let mut defs = tools::definitions();
             if caller == &tools::Caller::Outside {
-                defs.retain(|d| !tools::THREAD_ONLY.iter().any(|n| d["name"] == *n));
+                defs.retain(|d| {
+                    !tools::THREAD_ONLY.iter().any(|n| d["name"] == *n)
+                        && !preview_tools::NAMES.iter().any(|n| d["name"] == *n)
+                });
             }
             if let tools::Caller::Thread(me) = caller
                 && ochre.read(|s| {
@@ -117,11 +121,14 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
                 .instrument(span.clone())
                 .await;
             Ok(match called {
-                Ok(v) => json!({
-                    "content": [{ "type": "text", "text": v.to_string() }],
-                    "structuredContent": v,
-                    "isError": false,
-                }),
+                Ok(mut v) => {
+                    // A tool that builds its own content blocks (a snapshot's image) says so.
+                    let content = v
+                        .as_object_mut()
+                        .and_then(|m| m.remove("_content"))
+                        .unwrap_or_else(|| json!([{ "type": "text", "text": v.to_string() }]));
+                    json!({ "content": content, "structuredContent": v, "isError": false })
+                }
                 Err(e) => {
                     span.record("error", e.0.as_str());
                     json!({ "content": [{ "type": "text", "text": e.0 }], "isError": true })
@@ -404,6 +411,112 @@ mod tests {
         .await
         .expect("open");
         (home, ochre)
+    }
+
+    #[tokio::test]
+    async fn browser_tools_are_gated_by_the_browser_setting_and_the_project_override() {
+        let (_home, ochre) = throwaway().await;
+        let folder = tempfile::tempdir().expect("temp dir");
+        let project = ochre
+            .create_project("", folder.path().to_str().expect("utf8"))
+            .await
+            .expect("project");
+        let (thread, _) = ochre
+            .launch_thread(ochre_engine::LaunchThread {
+                project_id: project.clone(),
+                title: "Browser".into(),
+                provider: ochre_core::ProviderKind::ClaudeCode,
+                provider_instance: None,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: ochre_core::PermissionMode::Supervised,
+                prompt: None,
+                delegated_from: None,
+            })
+            .await
+            .expect("thread");
+        let caller = super::tools::Caller::Thread(thread.clone());
+        let ask = |name: &'static str| {
+            let (ochre, caller) = (ochre.clone(), caller.clone());
+            async move {
+                super::tools::call_as(&ochre, name, &serde_json::json!({}), &caller)
+                    .await
+                    .expect_err("an error")
+                    .0
+            }
+        };
+        // On by default; with no window running, the host is what is missing.
+        assert!(
+            ask("preview_status")
+                .await
+                .starts_with("No preview automation host is available for status.")
+        );
+        // The Browser setting turns it off for every thread.
+        let mut settings = ochre.settings();
+        settings.browser.agent_access = false;
+        ochre.update_settings(settings.clone()).expect("settings");
+        let off = ask("preview_status").await;
+        assert_eq!(
+            off,
+            "Browser preview tools are off for this thread. Do not retry them. To check a page, use a headless browser from the shell, such as Playwright, or curl. The user can turn on \"Agent browser access\" in Settings."
+        );
+        assert_eq!(ask("preview_list").await, off);
+        // A project's own switch wins over the setting.
+        settings
+            .project_overrides
+            .entry(project.to_string())
+            .or_default()
+            .agent_browser_access = Some(true);
+        ochre.update_settings(settings.clone()).expect("settings");
+        assert!(
+            ask("preview_status")
+                .await
+                .starts_with("No preview automation host")
+        );
+        settings.browser.agent_access = true;
+        settings
+            .project_overrides
+            .entry(project.to_string())
+            .or_default()
+            .agent_browser_access = Some(false);
+        ochre.update_settings(settings).expect("settings");
+        assert_eq!(ask("preview_status").await, off);
+    }
+
+    #[tokio::test]
+    async fn browser_tools_belong_to_threads_only() {
+        let (_home, ochre) = throwaway().await;
+        let outside = super::handle(
+            &ochre,
+            &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        )
+        .await
+        .expect("answer");
+        let names = |v: &serde_json::Value| -> Vec<String> {
+            v["result"]["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["name"].as_str().map(str::to_owned))
+                .collect()
+        };
+        assert!(!names(&outside).iter().any(|n| n.starts_with("preview_")));
+        let refused = super::tools::call(&ochre, "preview_status", &serde_json::json!({}))
+            .await
+            .expect_err("outside");
+        assert_eq!(
+            refused.0,
+            "Browser preview tools are for an agent inside a thread."
+        );
+        let defs = super::tools::definitions();
+        assert_eq!(
+            defs.iter()
+                .filter(|d| d["name"]
+                    .as_str()
+                    .is_some_and(|n| n.starts_with("preview_")))
+                .count(),
+            12
+        );
     }
 
     #[tokio::test]

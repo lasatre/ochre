@@ -1,6 +1,7 @@
 //! Ochre's engine: durable store, effect worker, provider adapters and the [`Ochre`] facade
 //! that the UI, MCP server and CLI all call (ADR-007).
 
+pub mod automation;
 pub mod checkpoints;
 pub mod doctor;
 pub mod favicon;
