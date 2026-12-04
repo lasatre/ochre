@@ -2,6 +2,7 @@
 //! that the UI, MCP server and CLI all call (ADR-007).
 
 pub mod automation;
+pub mod browser_profile;
 pub mod checkpoints;
 pub mod doctor;
 pub mod favicon;

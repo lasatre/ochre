@@ -146,6 +146,11 @@ pub struct BrowserSettings {
     /// T3's `browserRecordingShowKeyPresses` and `browserRecordingShowMousePresses`.
     pub recording_show_key_presses: bool,
     pub recording_show_mouse_presses: bool,
+    /// T3's `browserProfiles`: the profiles of the user's own (the built-in "Default" and
+    /// "Incognito" are not listed).
+    pub profiles: Vec<crate::browser_profile::BrowserProfile>,
+    /// T3's `browserDefaultProfileId`: where new tabs open.
+    pub default_profile_id: String,
 }
 
 impl Default for BrowserSettings {
@@ -162,6 +167,8 @@ impl Default for BrowserSettings {
             recording_frame_rate: 30,
             recording_show_key_presses: false,
             recording_show_mouse_presses: false,
+            profiles: Vec::new(),
+            default_profile_id: crate::browser_profile::DEFAULT_ID.to_owned(),
         }
     }
 }
@@ -170,6 +177,16 @@ impl BrowserSettings {
     /// The address bar's search template for the engine chosen.
     pub fn search_template(&self) -> String {
         crate::preview::resolve_search_url_template(&self.search_engine, &self.custom_search_url)
+    }
+
+    /// Every profile, the built-ins first.
+    pub fn all_profiles(&self) -> Vec<crate::browser_profile::BrowserProfile> {
+        crate::browser_profile::resolve(&self.profiles)
+    }
+
+    /// The profile new tabs open in.
+    pub fn default_profile(&self) -> String {
+        crate::browser_profile::default_id(&self.all_profiles(), &self.default_profile_id)
     }
 }
 
@@ -720,6 +737,9 @@ impl Settings {
         }
         if let Some(v) = o.start_from_origin {
             s.new_worktrees_start_from_origin = v;
+        }
+        if let Some(v) = o.agent_browser_access {
+            s.browser.agent_access = v;
         }
         s.worktree_cleanup = self.cleanup_for(project_id);
         s

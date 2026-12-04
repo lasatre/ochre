@@ -100,9 +100,15 @@ impl PreviewHost for FakeHost {
         thread: &ThreadId,
         url: Option<&str>,
         show: bool,
+        profile: &str,
     ) -> BoxFut<'_, Result<String, String>> {
-        let tab = self.registry.open(thread, url);
-        self.note(format!("open {} show={show}", url.unwrap_or("-")));
+        let tab = self
+            .registry
+            .open_with(thread, url, 1.0, "system", Viewport::Fill, profile);
+        self.note(format!(
+            "open {} show={show} profile={profile}",
+            url.unwrap_or("-")
+        ));
         if show {
             self.shown
                 .lock()

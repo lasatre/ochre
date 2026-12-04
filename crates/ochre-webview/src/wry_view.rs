@@ -1,6 +1,7 @@
 //! The WebView2 factory: `wry` child webviews in the app window, one shared user data folder.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -93,15 +94,17 @@ const PROBE: &str =
 
 pub struct WryFactory {
     parent: ParentWindow,
-    context: RefCell<WebContext>,
+    /// One context, so one WebView2 environment, per profile folder.
+    contexts: RefCell<HashMap<PathBuf, WebContext>>,
 }
 
 impl WryFactory {
-    /// `data_dir` is the browser's own profile folder, never the user's Edge profile.
-    pub fn new(parent: ParentWindow, data_dir: PathBuf) -> Self {
+    /// Views get their own profile folders from their [`ViewSpec`], never the user's Edge
+    /// profile.
+    pub fn new(parent: ParentWindow) -> Self {
         Self {
             parent,
-            context: RefCell::new(WebContext::new(Some(data_dir))),
+            contexts: RefCell::new(HashMap::new()),
         }
     }
 }
@@ -348,10 +351,13 @@ impl ViewFactory for WryFactory {
             }
         };
 
-        let mut context = self.context.borrow_mut();
+        let mut contexts = self.contexts.borrow_mut();
+        let context = contexts
+            .entry(spec.data_dir.clone().unwrap_or_default())
+            .or_insert_with(|| WebContext::new(spec.data_dir.clone()));
         let mut built = None;
         (self.parent)(&mut |handle| {
-            let mut builder = WebViewBuilder::new_with_web_context(&mut context)
+            let mut builder = WebViewBuilder::new_with_web_context(context)
                 .with_visible(false)
                 .with_initialization_script_for_main_only(page_script(&spec.forward_keys), true)
                 .with_devtools(true)

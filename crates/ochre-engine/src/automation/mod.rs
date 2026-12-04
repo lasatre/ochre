@@ -16,7 +16,7 @@ mod tab;
 pub use control::{Control, HUMAN_WINDOW, Owner};
 pub use errors::{AutomationError, ControlReason};
 pub use service::{
-    Op, PREVIEW_RECORDING_STOP_TIMEOUT_MS, PreviewAutomation, Request, resolve_viewport,
+    Op, PREVIEW_RECORDING_STOP_TIMEOUT_MS, PreviewAutomation, Profiles, Request, resolve_viewport,
 };
 
 use std::future::Future;
@@ -46,13 +46,14 @@ pub trait PageLink: Send + Sync {
 
 /// The window that shows the tabs.
 pub trait PreviewHost: Send + Sync {
-    /// Opens a tab in the thread on `url` (already normalized) and says whether to show it;
-    /// returns the new tab's id.
+    /// Opens a tab in the thread on `url` (already normalized) in the browser profile `profile`
+    /// and says whether to show it; returns the new tab's id.
     fn open_tab(
         &self,
         thread: &ThreadId,
         url: Option<&str>,
         show: bool,
+        profile: &str,
     ) -> BoxFut<'_, Result<String, String>>;
     /// Makes sure the tab has a live page and connects to it.
     fn attach(&self, thread: &ThreadId, tab: &str)

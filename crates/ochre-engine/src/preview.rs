@@ -1056,6 +1056,8 @@ pub struct PreviewTab {
     /// `system`, `light` or `dark`.
     pub appearance: String,
     pub viewport: Viewport,
+    /// The browser profile whose cookies and logins the tab uses (T3's `profileId`).
+    pub profile_id: String,
     pub updated_at: i64,
 }
 
@@ -1113,7 +1115,14 @@ impl PreviewRegistry {
 
     /// Opens a tab on `url` (already normalized) or on nothing.
     pub fn open(&self, thread: &ThreadId, url: Option<&str>) -> PreviewTab {
-        self.open_with(thread, url, 1.0, "system", Viewport::Fill)
+        self.open_with(
+            thread,
+            url,
+            1.0,
+            "system",
+            Viewport::Fill,
+            crate::browser_profile::DEFAULT_ID,
+        )
     }
 
     /// [`Self::open`] with the zoom, appearance and size a new tab starts with.
@@ -1124,6 +1133,7 @@ impl PreviewRegistry {
         zoom: f64,
         appearance: &str,
         viewport: Viewport,
+        profile_id: &str,
     ) -> PreviewTab {
         let n = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let tab = PreviewTab {
@@ -1139,6 +1149,7 @@ impl PreviewRegistry {
             zoom,
             appearance: appearance.to_owned(),
             viewport,
+            profile_id: profile_id.to_owned(),
             updated_at: now_ms(),
         };
         self.lock().push(tab.clone());
@@ -1151,6 +1162,15 @@ impl PreviewRegistry {
             .iter()
             .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
             .cloned()
+    }
+
+    /// Every thread's tabs that use a browser profile.
+    pub fn in_profile(&self, profile_id: &str) -> Vec<PreviewTab> {
+        self.lock()
+            .iter()
+            .filter(|t| t.profile_id == profile_id)
+            .cloned()
+            .collect()
     }
 
     /// A thread's tabs, oldest first.
@@ -1428,8 +1448,16 @@ mod tests {
     fn a_tab_keeps_its_zoom_appearance_and_size() {
         let registry = PreviewRegistry::default();
         let thread = ThreadId::from("a");
-        let tab = registry.open_with(&thread, None, 1.25, "dark", Viewport::freeform(375, 667));
+        let tab = registry.open_with(
+            &thread,
+            None,
+            1.25,
+            "dark",
+            Viewport::freeform(375, 667),
+            "work",
+        );
         assert_eq!((tab.zoom, tab.appearance.as_str()), (1.25, "dark"));
+        assert_eq!(tab.profile_id, "work");
         assert!(registry.adjust(&thread, &tab.tab_id, |t| t.zoom = 1.5));
         assert!(!registry.adjust(&thread, &tab.tab_id, |t| t.zoom = 1.5));
         assert_eq!(

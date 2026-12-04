@@ -80,6 +80,8 @@ pub(crate) enum Incoming {
     },
     /// A copied trace id's check mark timed out.
     TraceIdCopyDone(String),
+    /// A removed browser profile's folder could not be deleted (the profile's name).
+    ProfileDataKept(String),
     /// The Diagnostics page's reading of the process tree finished.
     ProcessRead,
     /// Stopping a thread's dev server finished.
@@ -813,6 +815,7 @@ impl AppState {
         state.load_draft();
         state.restore_side_tabs();
         state.sync_diffs();
+        state.sync_profile_names();
         state
     }
 
@@ -1037,6 +1040,10 @@ impl AppState {
                 }
                 Incoming::FaviconReady { origin, path } => {
                     self.favicon_ready(origin, path);
+                    changed = true;
+                }
+                Incoming::ProfileDataKept(name) => {
+                    self.profile_data_kept(&name);
                     changed = true;
                 }
                 Incoming::TraceIdCopyDone(cell) => {
@@ -3006,6 +3013,7 @@ impl AppState {
         self.refresh_antigravity();
         self.seed_font_edits();
         self.refresh_endpoint();
+        self.sync_profile_names();
         self.check_providers(false);
     }
 
@@ -3145,6 +3153,9 @@ impl AppState {
         if after.new_worktrees_start_from_origin != before.new_worktrees_start_from_origin {
             o.start_from_origin = Some(after.new_worktrees_start_from_origin);
         }
+        if after.browser.agent_access != before.browser.agent_access {
+            o.agent_browser_access = Some(after.browser.agent_access);
+        }
         if o.is_empty() {
             self.settings.project_overrides.remove(p.as_str());
         }
@@ -3172,6 +3183,7 @@ impl AppState {
                 Scoped::SettleAfterDays => o.auto_settle_after_days = None,
                 Scoped::SettleKeepPrs => o.auto_settle_keep_prs = None,
                 Scoped::StartFromOrigin => o.start_from_origin = None,
+                Scoped::AgentBrowserAccess => o.agent_browser_access = None,
             }
             if o.is_empty() {
                 self.settings.project_overrides.remove(p.as_str());

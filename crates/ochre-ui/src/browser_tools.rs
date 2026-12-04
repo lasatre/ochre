@@ -42,6 +42,8 @@ pub(crate) struct BrowserTools {
     pub(crate) select_open: Option<&'static str>,
     /// The custom search engine's template field.
     pub(crate) custom_url: TextEdit,
+    /// Settings > Browser profiles.
+    pub(crate) profiles: Box<crate::browser_profiles::ProfilesUi>,
     /// Which tab the width and height fields show.
     pub(crate) fields_for: Option<(String, Viewport)>,
     /// The Annotate tool's running annotation, and how many have started.
@@ -273,10 +275,7 @@ impl AppState {
             .item(
                 PopupItem::new(
                     "profile",
-                    t!(
-                        "Profile: {name}",
-                        name = t!("Default", context = "default browser profile badge")
-                    ),
+                    t!("Profile: {name}", name = self.tab_profile(&current).name),
                 )
                 .enabled(false),
             )

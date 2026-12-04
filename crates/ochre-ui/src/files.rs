@@ -10,7 +10,9 @@ use std::rc::Rc;
 use ochre_engine::workspace::{EntryKind, ReadFile};
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::Markdown;
-use rune_kit::{FileNode, FileTree, Kit, Menu, MenuItem, TextInput, Tree, TreeItem, TreeModel};
+use rune_kit::{
+    FileNode, FileTree, Kit, Menu, MenuEntry, MenuItem, TextInput, Tree, TreeItem, TreeModel,
+};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -116,6 +118,8 @@ pub(crate) struct Files {
     pub(crate) tree: Option<TreeModel<FileNode<Ignored>>>,
     pub(crate) tree_query: TextEdit,
     pub(crate) add_menu: bool,
+    /// The Browser entry's profile list is open.
+    pub(crate) add_menu_profiles: bool,
     pub(crate) hover: Option<String>,
     pub(crate) copied: Option<String>,
     /// T3's "Show file explorer": the tree beside an open file.
@@ -869,6 +873,41 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body))
 }
 
+/// T3's "Browser" entry: a click opens the default profile, and with more than one profile
+/// (Incognito counts) a list of them opens beside it.
+fn browser_item(state: &AppState, has_thread: bool) -> MenuItem {
+    let item = MenuItem::new(t!("Browser"))
+        .key("add-surface-browser")
+        .icon(&icons::GLOBE)
+        .shortcut("B")
+        .disabled(!has_thread)
+        .on_select_tx(|state: &mut AppState, tx: &mut Tx| {
+            state.files.add_menu = false;
+            state.open_browser_tab(None, tx);
+        });
+    let profiles = state.browser_profiles();
+    if profiles.len() < 2 {
+        return item;
+    }
+    let entries = profiles
+        .into_iter()
+        .map(|profile| {
+            let id = profile.id.clone();
+            MenuEntry::item(
+                MenuItem::new(profile.name)
+                    .key(format!("add-surface-browser-{}", profile.id))
+                    .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.files.add_menu = false;
+                        state.files.add_menu_profiles = false;
+                        state.open_browser_tab_in(None, Some(&id), tx);
+                    }),
+            )
+        })
+        .collect();
+    item.submenu(entries, state.files.add_menu_profiles)
+        .on_submenu(|state: &mut AppState, open| state.files.add_menu_profiles = open)
+}
+
 /// T3's "Add panel surface" menu, with Ochre's surfaces.
 fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let has_thread = state.thread.is_some();
@@ -889,17 +928,7 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         )
         .open(state.files.add_menu)
         .on_close(|state: &mut AppState| state.files.add_menu = false)
-        .item(
-            MenuItem::new(t!("Browser"))
-                .key("add-surface-browser")
-                .icon(&icons::GLOBE)
-                .shortcut("B")
-                .disabled(!has_thread)
-                .on_select_tx(|state: &mut AppState, tx: &mut Tx| {
-                    state.files.add_menu = false;
-                    state.open_browser_tab(None, tx);
-                }),
-        )
+        .item(browser_item(state, has_thread))
         .item(
             MenuItem::new(t!("Terminal"))
                 .key("add-surface-terminal")

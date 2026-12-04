@@ -98,6 +98,9 @@ pub struct ViewSpec {
     pub zoom: f64,
     pub color_scheme: String,
     pub device: Option<(u32, u32, f32)>,
+    /// The folder this view's cookies and logins live in (a browser profile). Views with the
+    /// same folder share them; none uses the platform's default.
+    pub data_dir: Option<std::path::PathBuf>,
     /// A private session that keeps nothing.
     pub incognito: bool,
     /// Shortcuts (`mod+l`) the view forwards as [`ViewEvent::Key`] instead of letting the page

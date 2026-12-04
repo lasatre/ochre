@@ -223,6 +223,11 @@ impl AutomationError {
         )
     }
 
+    /// `preview_open` named a profile that does not exist.
+    pub fn unknown_profile(message: String) -> Self {
+        Self::new("PreviewAutomationUnknownProfileError", message)
+    }
+
     /// An argument the schema allows but the operation cannot use.
     pub fn invalid_request(message: impl Into<String>) -> Self {
         Self::new("invalid_request", message)

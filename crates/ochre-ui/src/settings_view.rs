@@ -290,17 +290,19 @@ pub(crate) enum Scoped {
     SettleAfterDays,
     SettleKeepPrs,
     StartFromOrigin,
+    AgentBrowserAccess,
 }
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
 /// this device only.
-const SCOPED_PAGES: [&str; 6] = [
+const SCOPED_PAGES: [&str; 7] = [
     "General",
     "Threads",
     "Projects",
     "Source control",
     "Worktrees",
     "Tools",
+    "Browser",
 ];
 
 thread_local! {
@@ -336,12 +338,13 @@ fn overridden(state: &AppState, project: &str, key: Scoped) -> bool {
         Scoped::SettleAfterDays => o.auto_settle_after_days.is_some(),
         Scoped::SettleKeepPrs => o.auto_settle_keep_prs.is_some(),
         Scoped::StartFromOrigin => o.start_from_origin.is_some(),
+        Scoped::AgentBrowserAccess => o.agent_browser_access.is_some(),
     }
 }
 
 /// A row a project can override: in project scope it says whether it does and offers T3's
 /// reset; with every project in scope it counts the projects that override it.
-fn scoped_row(
+pub(crate) fn scoped_row(
     state: &AppState,
     kit: &Kit,
     key: Scoped,
@@ -427,7 +430,7 @@ pub(crate) fn settings_row(kit: &Kit, title: &str, description: Option<&str>, co
 }
 
 /// A settings row that stays usable in project scope (a project's own rules).
-fn plain_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
+pub(crate) fn plain_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
     row()
         .w_full()
         .px(16.0)

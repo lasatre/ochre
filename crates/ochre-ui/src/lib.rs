@@ -14,6 +14,7 @@ mod browser_agent;
 mod browser_annotate;
 mod browser_capture;
 mod browser_float;
+mod browser_profiles;
 mod browser_settings;
 mod browser_tools;
 mod browser_tools_view;

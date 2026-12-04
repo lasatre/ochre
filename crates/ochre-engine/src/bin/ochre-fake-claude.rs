@@ -10,7 +10,7 @@
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
 //! - `hang`: waits until it receives an interrupt.
 //! - `mcp-script:<file>`: runs the tool calls of a JSON list (`{name, arguments}` or
-//!   `{sleep_ms}`) on the `ochre` MCP server and writes every answer to `<file>.out.json`. An
+//!   `{sleep_ms}`; an argument `"@tab"` is the last tabId an answer carried) on the `ochre` MCP server and writes every answer to `<file>.out.json`. An
 //!   argument written `aria-ref=@text` becomes the ref of the line of the last
 //!   `preview_snapshot` tree that contains `text`.
 //! - `--version` and `auth status --json` answer for provider checks (`OCHRE_FAKE_CLAUDE_AUTH=out`
@@ -344,6 +344,7 @@ fn run_script(file: &str) -> usize {
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
     let mut tree = String::new();
+    let mut last_tab = String::new();
     let mut out = Vec::new();
     for step in &steps {
         if let Some(ms) = step["sleep_ms"].as_u64() {
@@ -354,6 +355,9 @@ fn run_script(file: &str) -> usize {
         let mut arguments = step["arguments"].clone();
         if let Some(map) = arguments.as_object_mut() {
             for value in map.values_mut() {
+                if value.as_str() == Some("@tab") {
+                    *value = json!(last_tab);
+                }
                 if let Some(text) = value.as_str().and_then(|v| v.strip_prefix("aria-ref=@")) {
                     let found = tree
                         .lines()
@@ -372,6 +376,11 @@ fn run_script(file: &str) -> usize {
             && let Some(t) = result["structuredContent"]["accessibilityTree"].as_str()
         {
             tree = t.to_owned();
+        }
+        if let Ok(result) = &answer
+            && let Some(tab) = result["structuredContent"]["tabId"].as_str()
+        {
+            tab.clone_into(&mut last_tab);
         }
         out.push(json!({
             "name": name,

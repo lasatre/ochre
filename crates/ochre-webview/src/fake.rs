@@ -13,6 +13,9 @@ pub struct FakeState {
     pub url: RefCell<Option<String>>,
     pub can_back: Cell<bool>,
     pub can_forward: Cell<bool>,
+    /// The profile folder and privacy the view was made with.
+    pub data_dir: Option<std::path::PathBuf>,
+    pub incognito: bool,
     sink: EventSink,
     responder: Option<Responder>,
     cdp: Option<CdpScript>,
@@ -190,6 +193,8 @@ impl ViewFactory for Rc<FakeFactory> {
             url: RefCell::new(spec.url.clone()),
             can_back: Cell::new(false),
             can_forward: Cell::new(false),
+            data_dir: spec.data_dir.clone(),
+            incognito: spec.incognito,
             sink,
             responder: self.responder.borrow().clone(),
             cdp: self.cdp.borrow().clone(),

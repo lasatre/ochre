@@ -111,7 +111,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         def(
             "preview_status",
-            "Report tab state: owner, dialog, URL, title, loading and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: thread tabs. Read any tab; act on yours or unclaimed tabs without human control.",
+            "Report tab state: owner, dialog, URL, title, loading and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: thread tabs; `profiles`: logins. Read any tab; act on yours or unclaimed tabs without human control.",
             json!({ "tabId": tab_id() }),
             &[],
             annotations("Get preview status", true, false, true),
@@ -125,6 +125,7 @@ pub fn definitions() -> Vec<Value> {
                 "open": { "type": "boolean", "description": "Show the preview to the user. Default true. False for background only." },
                 "show": { "type": "boolean", "description": "Old alias for `open`." },
                 "reuseExistingTab": { "type": "boolean", "description": "Reuse `tabId`, or your current tab. Default true. False makes a new tab." },
+                "profileId": { "type": "string", "minLength": 1, "maxLength": 64, "description": "Profile id or name from preview_status, for a new tab. Default: the user's. A tab keeps its profile." },
                 "target": environment_port(),
             }),
             &[],
@@ -731,15 +732,16 @@ mod tests {
 
     /// T3's text from `toolkits/preview/tools.ts` and `previewControls/tools.ts`. The only
     /// changes Ochre makes are named in the replacements: `t3_preview_close` is `preview_close`,
-    /// features Ochre has no counterpart for (profiles, the server-runtime split, `html_render`)
+    /// features Ochre has no counterpart for (the server-runtime split, `html_render`)
     /// are dropped.
     #[test]
     fn descriptions_are_t3s_with_ochres_names() {
         let t3 = |text: &str| text.to_owned();
         assert_eq!(
             description("preview_status"),
-            t3("Report tab state: owner, dialog, URL, title, loading and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: thread tabs; `profiles`: logins. Read any tab; act on yours or unclaimed tabs without human control.")
-                .replace(" `tabs`: thread tabs; `profiles`: logins.", " `tabs`: thread tabs.")
+            t3(
+                "Report tab state: owner, dialog, URL, title, loading and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: thread tabs; `profiles`: logins. Read any tab; act on yours or unclaimed tabs without human control."
+            )
         );
         assert_eq!(
             description("preview_open"),

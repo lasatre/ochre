@@ -1,5 +1,5 @@
 //! T3's Settings page for the browser (`IntegrationsSettings.tsx`, `BrowserSettingsPanel`):
-//! "Agent access", "Browsing" and "Recordings"; browser profiles are not ported.
+//! "Agent access", "Browsing" (with the browser profiles) and "Recordings".
 
 use ochre_engine::preview::{
     SEARCH_ENGINES, VIEWPORT_PRESETS, Viewport, ZOOM_LEVELS, is_valid_search_url_template,
@@ -10,7 +10,7 @@ use rune::{El, col};
 use rune_kit::{Kit, Select, SelectAppearance, TextInput};
 
 use crate::app::AppState;
-use crate::settings_view::{section, settings_row};
+use crate::settings_view::{Scoped, scoped_row, section, settings_row};
 
 const LINK_TARGETS: [&str; 2] = ["system", "app"];
 
@@ -107,18 +107,26 @@ impl AppState {
 pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let b = &state.settings.browser;
 
-    let access = settings_row(
+    let project = state.settings_project.is_some();
+    let scoped = state.scoped();
+    let access = scoped_row(
+        state,
         kit,
+        Scoped::AgentBrowserAccess,
         &t!("Agent browser access"),
-        Some(&t!(
-            "Allow agents to use the shared browser. Projects can override it."
-        )),
-        rune_kit::Switch::new(b.agent_access)
+        Some(&if project {
+            t!(
+                "Allow agents in this project to use the shared browser. Applies when the agent session next starts."
+            )
+        } else {
+            t!("Allow agents to use the shared browser. Projects can override it.")
+        }),
+        rune_kit::Switch::new(scoped.browser.agent_access)
             .web()
             .label(t!("Agent browser access"))
             .hide_label()
             .on_toggle(|state: &mut AppState| {
-                state.change_browser_settings(|b| b.agent_access = !b.agent_access);
+                state.edit_scoped(|s| s.browser.agent_access = !s.browser.agent_access);
             })
             .build(kit),
     );
@@ -175,6 +183,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         |state, id| state.change_browser_settings(|b| b.search_engine = id.to_owned()),
     );
     let mut rows = vec![
+        crate::browser_profiles::profiles_row(state, kit),
         links,
         floating,
         settings_row(
@@ -325,6 +334,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .build(kit),
     );
 
+    crate::browser_profiles::remove_dialog(state, kit, overlays);
     col()
         .w_full()
         .gap(24.0)

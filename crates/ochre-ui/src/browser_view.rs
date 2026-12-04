@@ -188,6 +188,7 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
         },
     )
     .group_opacity(0.0, 1.0);
+    let profile = profile_badge(state, tab, kit);
     let annotate = annotate_button(state, tab, kit);
     let capture = crate::browser_capture::camera_button(state, tab, kit);
     let float_id = tab.tab_id.clone();
@@ -262,6 +263,7 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
                 .center_y()
                 .hover_group()
                 .child(nav)
+                .children(profile)
                 .child(address)
                 .child(open_external)
                 .child(annotate)
@@ -270,6 +272,23 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
                 .child(more),
         )
         .child(bar)
+}
+
+/// T3's `leadingActions`: the tab's profile, named when it is not the one tabs open in.
+fn profile_badge(state: &AppState, tab: &PreviewTab, kit: &Kit) -> Option<El> {
+    let default = state.settings.browser.default_profile();
+    if tab.profile_id == default {
+        return None;
+    }
+    let name = state.tab_profile(tab).name;
+    Some(
+        rune_kit::Badge::new(name.clone())
+            .standard()
+            .build(kit)
+            .key("browser-profile-badge")
+            .help(name)
+            .max_w(112.0),
+    )
 }
 
 /// T3's Annotate button (`PreviewChromeRow.tsx`, `onPickElement`): secondary while a pick runs,

@@ -12,6 +12,7 @@ use super::errors::{AutomationError, ControlReason};
 use super::page::{Button, DEFAULT_TIMEOUT_MS, Run, Selector};
 use super::tab::TabAuto;
 use super::{Owner, PageLink, PreviewHost};
+use crate::browser_profile::{self, BrowserProfile};
 use crate::preview::{
     NavStatus, PreviewRegistry, PreviewTab, Viewport, normalize_preview_url, viewport_preset,
 };
@@ -129,6 +130,23 @@ pub struct PreviewAutomation {
     tabs: Mutex<HashMap<(ThreadId, String), Arc<TabAuto>>>,
     current: Mutex<HashMap<ThreadId, String>>,
     recordings: Recordings,
+    profiles: Mutex<Profiles>,
+}
+
+/// The browser profiles an agent can open a tab in, and the one a tab opens in unless it
+/// says (the facade fills them in before every call).
+pub struct Profiles {
+    pub all: Vec<BrowserProfile>,
+    pub default_id: String,
+}
+
+impl Default for Profiles {
+    fn default() -> Self {
+        Self {
+            all: browser_profile::resolve(&[]),
+            default_id: browser_profile::DEFAULT_ID.to_owned(),
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -770,13 +788,13 @@ impl PreviewAutomation {
         me: &ThreadId,
     ) -> Value {
         let Some(tab) = tab else {
-            return json!({
+            return self.with_profiles(json!({
                 "available": true, "visible": false, "tabId": null, "url": null,
                 "title": null, "loading": false,
-            });
+            }));
         };
         let Some(entry) = reg.get(&tab.thread, &tab.tab_id) else {
-            return json!({"available": true, "visible": false, "tabId": null, "url": null, "title": null, "loading": false});
+            return self.with_profiles(json!({"available": true, "visible": false, "tabId": null, "url": null, "title": null, "loading": false}));
         };
         // An agent's own tab is connected, so its dialogs and the page size are known.
         if tab.control.owned_by(me) && tab.link().is_none() {
@@ -851,10 +869,12 @@ impl PreviewAutomation {
                     "owner": owner.name(),
                     "ownedByCaller": auto.as_ref().is_some_and(|a| a.control.owned_by(me)),
                     "visible": host.is_shown(&t.tab_id),
+                    "profileId": t.profile_id,
                 })
             })
             .collect();
         out["tabs"] = Value::Array(thread_tabs);
+        out = self.with_profiles(out);
         if let NavStatus::LoadFailed {
             url,
             download: Some(d),
@@ -943,8 +963,9 @@ impl PreviewAutomation {
                 if mine >= AGENT_TAB_LIMIT || total >= TAB_LIMIT {
                     return Err(AutomationError::control(ControlReason::TabLimit));
                 }
+                let profile = self.profile_for_open(input)?;
                 let id = host
-                    .open_tab(&me, url.as_deref(), show != Some(false))
+                    .open_tab(&me, url.as_deref(), show != Some(false), &profile)
                     .await
                     .map_err(|e| AutomationError::execution("open", e))?;
                 let tab = TabAuto::new(me.clone(), id.clone(), Some(me.clone()));
@@ -972,6 +993,46 @@ impl PreviewAutomation {
             }
         };
         Ok(self.status(reg, host, Some(tab), &me).await)
+    }
+
+    /// The profile a new tab opens in: the one `profileId` names (an id or a name), else the
+    /// default. An existing tab keeps its own profile.
+    fn profile_for_open(&self, input: &Value) -> Result<String, AutomationError> {
+        let profiles = lock(&self.profiles);
+        match s(input, "profileId") {
+            Some(requested) => browser_profile::resolve_requested(&profiles.all, &requested)
+                .map_err(AutomationError::unknown_profile),
+            None => Ok(profiles.default_id.clone()),
+        }
+    }
+
+    /// T3's `profiles` and `defaultProfileId` of a status.
+    fn profile_status(&self) -> (Value, String) {
+        let profiles = lock(&self.profiles);
+        let list = profiles
+            .all
+            .iter()
+            .map(|p| {
+                let mut v = json!({"id": p.id, "name": p.name});
+                if p.incognito() {
+                    v["incognito"] = json!(true);
+                }
+                v
+            })
+            .collect();
+        (Value::Array(list), profiles.default_id.clone())
+    }
+
+    fn with_profiles(&self, mut status: Value) -> Value {
+        let (profiles, default_id) = self.profile_status();
+        status["profiles"] = profiles;
+        status["defaultProfileId"] = json!(default_id);
+        status
+    }
+
+    /// Tells the tools which profiles exist.
+    pub fn set_profiles(&self, profiles: Profiles) {
+        *lock(&self.profiles) = profiles;
     }
 
     async fn navigate(
@@ -1443,6 +1504,71 @@ mod tests {
             .and_then(|r| r.split(']').next())
             .expect("a ref")
             .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_new_tab_opens_in_the_profile_the_agent_names_and_status_lists_them() {
+        let rig = rig();
+        let work = BrowserProfile {
+            id: "profile-w".into(),
+            name: "Work".into(),
+            kind: browser_profile::ProfileKind::Persistent,
+        };
+        rig.auto.set_profiles(Profiles {
+            all: browser_profile::resolve(&[work]),
+            default_id: "profile-w".into(),
+        });
+        let open = |input: Value| rig.run(&rig.me, Op::Open, input, None);
+        let by_default = open(json!({"url": "https://app.test/a", "reuseExistingTab": false}))
+            .await
+            .expect("default");
+        let by_name = open(json!({"url": "https://app.test/b", "reuseExistingTab": false, "profileId": "incognito"}))
+            .await
+            .expect("by id");
+        let tab_profile = |status: &Value, tab: &Value| {
+            status["tabs"]
+                .as_array()
+                .and_then(|tabs| tabs.iter().find(|t| &t["tabId"] == tab))
+                .map(|t| t["profileId"].clone())
+        };
+        assert_eq!(
+            tab_profile(&by_name, &by_default["tabId"]),
+            Some(json!("profile-w"))
+        );
+        assert_eq!(
+            tab_profile(&by_name, &by_name["tabId"]),
+            Some(json!("incognito"))
+        );
+        assert_eq!(by_name["defaultProfileId"], "profile-w");
+        assert_eq!(
+            by_name["profiles"],
+            json!([
+                {"id": "default", "name": "Default"},
+                {"id": "incognito", "name": "Incognito", "incognito": true},
+                {"id": "profile-w", "name": "Work"},
+            ])
+        );
+        let by_work_name = open(json!({"reuseExistingTab": false, "profileId": "work"}))
+            .await
+            .expect("by name");
+        let id = by_work_name["tabId"].clone();
+        assert_eq!(tab_profile(&by_work_name, &id), Some(json!("profile-w")));
+        let unknown = open(json!({"reuseExistingTab": false, "profileId": "Nope"}))
+            .await
+            .expect_err("unknown");
+        assert_eq!(unknown.tag, "PreviewAutomationUnknownProfileError");
+        assert!(
+            unknown.message.starts_with(
+                "No browser profile is named \"Nope\". Use one of: Default (id default)"
+            )
+        );
+        // A status with no tab still lists them.
+        let none = rig
+            .run(&ThreadId::from("thr_other"), Op::Status, json!({}), None)
+            .await
+            .expect("status");
+        assert_eq!(none["tabId"], Value::Null);
+        assert_eq!(none["profiles"].as_array().map(Vec::len), Some(3));
     }
 
     #[tokio::test]

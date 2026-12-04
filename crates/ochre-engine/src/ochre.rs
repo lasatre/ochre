@@ -696,14 +696,38 @@ impl Ochre {
         self.inner.port_scanner.stop_server(pid, port)
     }
 
-    /// The browser's own profile folder, never the user's Edge profile.
-    pub fn browser_data_dir(&self) -> PathBuf {
-        self.inner.config.home.join("browser").join("default")
+    /// The folder of the browser's own data, never the user's Edge profile.
+    pub fn browser_dir(&self) -> PathBuf {
+        self.inner.config.home.join("browser")
+    }
+
+    /// Where one browser profile keeps its cookies and logins.
+    pub fn browser_profile_dir(&self, profile_id: &str) -> PathBuf {
+        crate::browser_profile::data_dir(&self.browser_dir(), profile_id)
+    }
+
+    /// Before the first page opens: moves the folder from before profiles to the default
+    /// profile's place and clears what a closed Incognito left in its folder.
+    pub fn browser_prepare(&self) {
+        let browser = self.browser_dir();
+        crate::browser_profile::migrate_legacy(&browser);
+        std::fs::remove_dir_all(self.browser_profile_dir(crate::browser_profile::INCOGNITO_ID))
+            .unwrap_or_default();
+    }
+
+    /// T3's browser profiles: the built-ins, then the user's.
+    pub fn browser_profiles(&self) -> Vec<crate::browser_profile::BrowserProfile> {
+        self.settings().browser.all_profiles()
     }
 
     /// T3's preview tabs (`PreviewManager`).
     pub fn preview_tabs(&self, thread_id: &ThreadId) -> Vec<crate::preview::PreviewTab> {
         self.inner.preview.list(thread_id)
+    }
+
+    /// The tabs of every thread that use a browser profile.
+    pub fn preview_tabs_in_profile(&self, profile_id: &str) -> Vec<crate::preview::PreviewTab> {
+        self.inner.preview.in_profile(profile_id)
     }
 
     /// Moves whenever a thread's tab opens, closes or changes, so a window can follow.
@@ -712,22 +736,38 @@ impl Ochre {
     }
 
     /// Opens a browser tab in the thread, on what the address bar would open for `input` (or on
-    /// nothing). The window shows it; agents and the CLI read it from [`Ochre::preview_tabs`].
+    /// nothing), in the default profile. The window shows it; agents and the CLI read it from
+    /// [`Ochre::preview_tabs`].
     pub fn preview_open(
         &self,
         thread_id: &ThreadId,
         input: Option<&str>,
     ) -> Result<crate::preview::PreviewTab, crate::preview::UrlError> {
+        self.preview_open_in(thread_id, input, None)
+    }
+
+    /// [`Self::preview_open`] in a profile (an id; an unknown one opens the default profile).
+    pub fn preview_open_in(
+        &self,
+        thread_id: &ThreadId,
+        input: Option<&str>,
+        profile_id: Option<&str>,
+    ) -> Result<crate::preview::PreviewTab, crate::preview::UrlError> {
         let browser = self.settings().browser;
         let url = input
             .map(|raw| crate::preview::resolve_address_bar_input(raw, &browser.search_template()))
             .transpose()?;
+        let profiles = browser.all_profiles();
+        let profile = profile_id
+            .and_then(|id| crate::browser_profile::find(&profiles, id))
+            .map_or_else(|| browser.default_profile(), |p| p.id.clone());
         Ok(self.inner.preview.open_with(
             thread_id,
             url.as_deref(),
             browser.default_zoom,
             &browser.default_appearance,
             browser.default_viewport,
+            &profile,
         ))
     }
 
@@ -845,6 +885,13 @@ impl Ochre {
         if !self.agent_browser_access(&request.thread) {
             return Err(crate::automation::AutomationError::unavailable());
         }
+        let settings = self.settings().browser;
+        self.inner
+            .automation
+            .set_profiles(crate::automation::Profiles {
+                all: settings.all_profiles(),
+                default_id: settings.default_profile(),
+            });
         let mut request = request;
         if matches!(
             request.op,

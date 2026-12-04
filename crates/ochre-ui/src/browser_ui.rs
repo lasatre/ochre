@@ -189,6 +189,8 @@ pub(crate) struct Browser {
     window_size: Cell<[f32; 2]>,
     /// Closed tabs' addresses, for "Reopen closed tab".
     closed_urls: HashMap<String, String>,
+    /// The profile each closed tab ran in.
+    closed_profiles: HashMap<String, String>,
     /// "Recently used" of the open thread's project.
     pub(crate) recent: Vec<HistoryEntry>,
     guard: Option<PortScannerGuard>,
@@ -384,7 +386,7 @@ impl AppState {
 
     // --- views -------------------------------------------------------------------------------
 
-    fn browser_factory(&mut self) -> Option<&dyn ViewFactory> {
+    pub(crate) fn browser_factory(&mut self) -> Option<&dyn ViewFactory> {
         if self.browser.factory.is_none() && !self.browser.factory_failed {
             self.browser.factory = self.make_factory();
             self.browser.factory_failed = self.browser.factory.is_none();
@@ -402,10 +404,8 @@ impl AppState {
                     }
                 });
             });
-            return Some(Box::new(ochre_webview::wry_view::WryFactory::new(
-                parent,
-                self.ochre.browser_data_dir(),
-            )));
+            self.ochre.browser_prepare();
+            return Some(Box::new(ochre_webview::wry_view::WryFactory::new(parent)));
         }
         // Headless runs have no window: a stand-in that remembers what it is asked.
         #[cfg(any(test, debug_assertions))]
@@ -472,6 +472,11 @@ impl AppState {
             .preview_tabs(thread)
             .into_iter()
             .find(|t| t.tab_id == tab);
+        let profile = self.profile_view_spec(
+            registered.as_ref().map_or("", |t| t.profile_id.as_str()),
+            tab,
+            url,
+        );
         let spec = ViewSpec {
             tab_id: tab.to_owned(),
             url: url.map(str::to_owned),
@@ -481,7 +486,8 @@ impl AppState {
                 .map(|t| ochre_engine::preview::emulated_color_scheme(&t.appearance).to_owned())
                 .unwrap_or_default(),
             device: None,
-            incognito: false,
+            data_dir: profile.data_dir,
+            incognito: profile.incognito,
             forward_keys: self.forwarded_combos(),
             wake: Some(wake),
         };
@@ -551,7 +557,17 @@ impl AppState {
     /// Opens a Browser tab in the open thread: on what the address bar would open for `input`, or
     /// empty with the address bar focused. Returns the tab's id.
     pub(crate) fn open_browser_tab(&mut self, input: Option<&str>, tx: &mut Tx) -> Option<String> {
-        let (id, focus_address) = self.open_tab_core(input)?;
+        self.open_browser_tab_in(input, None, tx)
+    }
+
+    /// [`Self::open_browser_tab`] in a browser profile (none: the default one).
+    pub(crate) fn open_browser_tab_in(
+        &mut self,
+        input: Option<&str>,
+        profile: Option<&str>,
+        tx: &mut Tx,
+    ) -> Option<String> {
+        let (id, focus_address) = self.open_tab_core_in(input, profile)?;
         if focus_address {
             self.focus_address(tx);
         }
@@ -559,9 +575,18 @@ impl AppState {
     }
 
     /// [`Self::open_browser_tab`] without the focus; also says whether the address bar wants it.
+    #[cfg(test)]
     fn open_tab_core(&mut self, input: Option<&str>) -> Option<(String, bool)> {
+        self.open_tab_core_in(input, None)
+    }
+
+    fn open_tab_core_in(
+        &mut self,
+        input: Option<&str>,
+        profile: Option<&str>,
+    ) -> Option<(String, bool)> {
         let thread = self.browser_thread()?;
-        let tab = match self.ochre.preview_open(&thread, input) {
+        let tab = match self.ochre.preview_open_in(&thread, input, profile) {
             Ok(tab) => tab,
             Err(error) => {
                 self.address_toast(&error);
@@ -574,7 +599,7 @@ impl AppState {
         let empty = match tab.nav.url().map(str::to_owned) {
             Some(url) => {
                 self.ensure_page(&id, &thread, Some(&url));
-                self.record_visit(&url);
+                self.record_visit(&id, &url);
                 if let Some(page) = self.browser.pages.get(&id) {
                     page.focus_pending.set(true);
                 }
@@ -630,7 +655,7 @@ impl AppState {
             },
         );
         if self.ensure_page(tab, &thread, Some(url)) {
-            self.record_visit(url);
+            self.record_visit(tab, url);
             if let Some(page) = self.browser.pages.get_mut(tab) {
                 page.stage = 1;
                 page.focus_pending.set(true);
@@ -710,14 +735,20 @@ impl AppState {
             .map(|p| p.thread.clone())
             .or_else(|| self.browser_thread())
         {
-            if let Some(url) = self
+            let closing = self
                 .ochre
                 .preview_tabs(&thread)
-                .iter()
-                .find(|t| t.tab_id == tab)
-                .and_then(|t| t.nav.url().map(str::to_owned))
-            {
-                self.browser.closed_urls.insert(tab.to_owned(), url);
+                .into_iter()
+                .find(|t| t.tab_id == tab);
+            if let Some(closing) = closing {
+                if let Some(url) = closing.nav.url() {
+                    self.browser
+                        .closed_urls
+                        .insert(tab.to_owned(), url.to_owned());
+                }
+                self.browser
+                    .closed_profiles
+                    .insert(tab.to_owned(), closing.profile_id);
             }
             self.ochre.preview_close(&thread, Some(tab));
         }
@@ -745,7 +776,8 @@ impl AppState {
     /// "Reopen closed tab" for a browser tab: a new tab on the address it had.
     pub(crate) fn reopen_browser_tab(&mut self, old: &str, tx: &mut Tx) {
         let url = self.browser.closed_urls.remove(old);
-        self.open_browser_tab(url.as_deref(), tx);
+        let profile = self.browser.closed_profiles.remove(old);
+        self.open_browser_tab_in(url.as_deref(), profile.as_deref(), tx);
     }
 
     /// Brings the open thread's browser tabs back into the panel.
@@ -847,7 +879,10 @@ impl AppState {
         }
     }
 
-    fn record_visit(&mut self, url: &str) {
+    fn record_visit(&mut self, tab: &str, url: &str) {
+        if !self.tab_keeps_history(tab) {
+            return;
+        }
         if let Some(project) = self.project_id() {
             self.ochre.browser_record_visit(&project, url);
             self.reload_recent();
@@ -1080,7 +1115,10 @@ impl AppState {
         }
         let nav = nav?;
         // A settled page is a visit with a title for "Recently used".
-        if let (NavStatus::Success { url, title }, Some(project)) = (&nav, self.project_id()) {
+        let keeps_history = self.tab_keeps_history(tab);
+        if let (NavStatus::Success { url, title }, Some(project), true) =
+            (&nav, self.project_id(), keeps_history)
+        {
             if matches!(
                 current.nav,
                 NavStatus::Loading { .. } | NavStatus::LoadFailed { .. }
@@ -1347,7 +1385,7 @@ impl AppState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ochre_engine::preview::NavStatus;
 
@@ -1396,7 +1434,7 @@ mod tests {
         assert_eq!(combo_of(&plus).as_deref(), Some("mod++"));
     }
 
-    fn state() -> AppState {
+    pub(crate) fn state() -> AppState {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -1796,7 +1834,7 @@ mod tests {
         let mut state = state();
         let thread = ThreadId::from("thread-a");
         let id = state
-            .agent_open(&thread, Some("http://localhost:3000/"), true)
+            .agent_open(&thread, Some("http://localhost:3000/"), true, "default")
             .expect("opens");
         assert!(state.browser.has_page(&id));
         assert_eq!(
@@ -1811,7 +1849,7 @@ mod tests {
         assert!(!state.files.tabs.contains(&Tab::Browser(id.clone())));
         // A tab opened for the background floats nothing.
         let quiet = state
-            .agent_open(&thread, Some("http://localhost:3001/"), false)
+            .agent_open(&thread, Some("http://localhost:3001/"), false, "default")
             .expect("opens");
         assert_eq!(
             state.browser.tools.float.as_ref().map(|f| f.tab.clone()),
@@ -1830,7 +1868,7 @@ mod tests {
         }));
         let thread = ThreadId::from("thread-a");
         let id = state
-            .agent_open(&thread, Some("http://localhost:3000/"), false)
+            .agent_open(&thread, Some("http://localhost:3000/"), false, "default")
             .expect("opens");
         let link = state.agent_attach(&thread, &id).expect("attached");
         let mut events = link.events();
@@ -1882,7 +1920,7 @@ mod tests {
         *fake.cdp.borrow_mut() = Some(Rc::new(|_, _, _| Ok(serde_json::json!({}))));
         let thread = ThreadId::from("thread-a");
         let id = state
-            .agent_open(&thread, Some("http://localhost:3000/"), false)
+            .agent_open(&thread, Some("http://localhost:3000/"), false, "default")
             .expect("opens");
         state.agent_attach(&thread, &id).expect("attached");
         state.browser.pages.remove(&id);
@@ -1921,7 +1959,7 @@ mod tests {
         let mut state = state();
         let thread = ThreadId::from("thread-b");
         let id = state
-            .agent_open(&thread, Some("http://localhost:3000/"), false)
+            .agent_open(&thread, Some("http://localhost:3000/"), false, "default")
             .expect("opens");
         state
             .agent_navigate(&thread, &id, "http://localhost:3000/next")

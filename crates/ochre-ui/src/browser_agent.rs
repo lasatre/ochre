@@ -22,6 +22,7 @@ pub(crate) enum BrowserJob {
         thread: ThreadId,
         url: Option<String>,
         show: bool,
+        profile: String,
         reply: Reply<Result<String, String>>,
     },
     Attach {
@@ -148,13 +149,15 @@ impl PreviewHost for WindowHost {
         thread: &ThreadId,
         url: Option<&str>,
         show: bool,
+        profile: &str,
     ) -> BoxFut<'_, Result<String, String>> {
-        let (thread, url) = (thread.clone(), url.map(str::to_owned));
+        let (thread, url, profile) = (thread.clone(), url.map(str::to_owned), profile.to_owned());
         self.ask(
             move |reply| BrowserJob::Open {
                 thread,
                 url,
                 show,
+                profile,
                 reply,
             },
             Err(window_closed()),
@@ -286,9 +289,10 @@ impl AppState {
                 thread,
                 url,
                 show,
+                profile,
                 reply,
             } => {
-                let _ = reply.send(self.agent_open(&thread, url.as_deref(), show));
+                let _ = reply.send(self.agent_open(&thread, url.as_deref(), show, &profile));
             }
             BrowserJob::Attach { thread, tab, reply } => {
                 let _ = reply.send(self.agent_attach(&thread, &tab));
@@ -366,10 +370,11 @@ impl AppState {
         thread: &ThreadId,
         url: Option<&str>,
         show: bool,
+        profile: &str,
     ) -> Result<String, String> {
         let tab = self
             .ochre
-            .preview_open(thread, url)
+            .preview_open_in(thread, url, Some(profile))
             .map_err(|e| e.to_string())?;
         let id = tab.tab_id.clone();
         self.browser_refresh_tabs();
