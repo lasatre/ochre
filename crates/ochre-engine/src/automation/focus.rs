@@ -1,10 +1,12 @@
 //! T3's focus emulation: a page an agent drives behaves as focused (focus events fire, `:focus`
 //! matches, `document.hasFocus()` is true) while the agent uses it, and stays so between tool
-//! calls until its turn ends. Otherwise it follows the person's real focus, which sits in the
-//! composer, so an agent's `focus()` would do nothing visible.
+//! calls until its turn ends, and for as long as the page is being recorded (T3's screencast
+//! hold). Otherwise it follows the person's real focus, which sits in the composer, so an agent's
+//! `focus()` would do nothing visible; a hidden page paints nothing at all, so a recording of one
+//! would be two pictures.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -85,6 +87,8 @@ struct State {
     /// Bumped by every agent command, so an idle wait can tell whether the page was used.
     uses: AtomicU64,
     releasing: AtomicBool,
+    /// Screencasts running: the page stays focused while one does.
+    recordings: AtomicUsize,
 }
 
 /// A page link that keeps the page focus-emulated while the agent drives it.
@@ -103,6 +107,7 @@ impl FocusLink {
             emulated: AtomicBool::new(false),
             uses: AtomicU64::new(0),
             releasing: AtomicBool::new(false),
+            recordings: AtomicUsize::new(0),
         })))
     }
 }
@@ -137,7 +142,10 @@ fn release_when_idle(state: &Arc<State>) {
             tokio::time::sleep(wait).await;
             let Some(state) = weak.upgrade() else { return };
             // The agent pauses to think between steps; its page stays focused until the turn ends.
-            if uses != state.uses.load(Ordering::SeqCst) || state.activity.active(&state.thread) {
+            if uses != state.uses.load(Ordering::SeqCst)
+                || state.activity.active(&state.thread)
+                || state.recordings.load(Ordering::SeqCst) > 0
+            {
                 continue;
             }
             state.releasing.store(false, Ordering::SeqCst);
@@ -149,9 +157,28 @@ fn release_when_idle(state: &Arc<State>) {
 
 impl PageLink for FocusLink {
     fn send(&self, method: &str, params: Value) -> BoxFut<'_, Result<Value, String>> {
-        let used = is_agent_input(method);
+        let recording = method == "Page.startScreencast";
+        let used = recording || is_agent_input(method);
+        let ended = method == "Page.stopScreencast";
         let method = method.to_owned();
         Box::pin(async move {
+            if recording {
+                self.0.recordings.fetch_add(1, Ordering::SeqCst);
+            }
+            if ended {
+                let mut held = self.0.recordings.load(Ordering::SeqCst);
+                while held > 0 {
+                    match self.0.recordings.compare_exchange(
+                        held,
+                        held - 1,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    ) {
+                        Ok(_) => break,
+                        Err(now) => held = now,
+                    }
+                }
+            }
             if used {
                 self.0.uses.fetch_add(1, Ordering::SeqCst);
                 self.0.set(true).await;

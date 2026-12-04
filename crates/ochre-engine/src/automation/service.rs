@@ -1590,6 +1590,8 @@ mod tests {
             | "Log.enable"
             | "Accessibility.enable"
             | "Ochre.dismissAuth"
+            | "Page.startScreencast"
+            | "Page.stopScreencast"
             | "Page.handleJavaScriptDialog" => json!({}),
             "Runtime.callFunctionOn" => {
                 let f = params["functionDeclaration"].as_str().unwrap_or_default();
@@ -2128,6 +2130,28 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(focus_calls(&rig), vec![true]);
         rig.auto.agent_turn(&rig.me, "turn_1", false);
+        assert_eq!(focus_switched(&rig, 2).await, vec![true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_tab_stays_focused_until_the_recording_ends() {
+        let rig = rig();
+        rig.auto.activity.set_idle_ms(30);
+        let tab = rig.open().await;
+        let link = rig.auto.tab_of(&rig.reg, &rig.me, &tab).expect("tab");
+        rig.run(&rig.me, Op::Status, json!({}), Some(&tab))
+            .await
+            .expect("status attaches");
+        let link = link.link().expect("link");
+        link.send("Page.startScreencast", json!({}))
+            .await
+            .expect("start");
+        assert_eq!(focus_switched(&rig, 1).await, vec![true]);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(focus_calls(&rig), vec![true]);
+        link.send("Page.stopScreencast", json!({}))
+            .await
+            .expect("stop");
         assert_eq!(focus_switched(&rig, 2).await, vec![true, false]);
     }
 
