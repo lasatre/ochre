@@ -104,6 +104,33 @@ impl Thumbnails {
     }
 }
 
+impl Thumbnails {
+    /// Decodes a changed image again into the pixels already on screen, so it updates in place.
+    pub(crate) fn reload(&self, path: &Path) {
+        let known: Vec<(u32, Pixels)> = self
+            .0
+            .borrow()
+            .iter()
+            .filter(|((p, _), _)| p == path)
+            .map(|((_, edge), pixels)| (*edge, pixels.clone()))
+            .collect();
+        for (edge, target) in known {
+            let path = path.to_path_buf();
+            std::thread::spawn(move || {
+                if let Some(img) = decode(&path, edge) {
+                    let img = if img.width().max(img.height()) > edge {
+                        img.thumbnail(edge, edge)
+                    } else {
+                        img
+                    };
+                    let rgba = img.to_rgba8();
+                    target.set(rgba.width(), rgba.height(), rgba.into_raw());
+                }
+            });
+        }
+    }
+}
+
 fn tile_close(label: String, on_press: impl Fn(&mut AppState) + 'static) -> El {
     // T3's `media-close`: a dark round button in the tile's corner.
     el().role("button")

@@ -3,6 +3,7 @@
 //! It speaks the same stdio protocol the Claude adapter reads; each prompt picks a behavior:
 //!
 //! - `write:<file>`: asks to use Write (can_use_tool); on allow writes `<file>` in the cwd.
+//!   `write:<file>=<text>` writes `<text>` instead (a backslash and n is a new line).
 //! - `ask`: asks an AskUserQuestion with options Red / Blue, then replies with the answer;
 //!   `ask2` adds a second, multi-select question.
 //! - `fail`: ends the turn with an error result.
@@ -107,13 +108,16 @@ impl Fake {
 
     fn turn(&mut self, prompt: &str) {
         if let Some(file) = prompt.strip_prefix("write:") {
-            let file = file.trim();
-            let input = json!({ "file_path": file, "content": "written by the fake\n" });
+            let (file, content) = match file.split_once('=') {
+                Some((file, text)) => (file.trim(), text.replace("\\n", "\n")),
+                None => (file.trim(), "written by the fake\n".to_owned()),
+            };
+            let input = json!({ "file_path": file, "content": content });
             let answer = self.ask_host(
                 json!({ "subtype": "can_use_tool", "tool_name": "Write", "input": input }),
             );
             if answer.as_ref().is_some_and(|a| a["behavior"] == "allow") {
-                let _ = std::fs::write(file, "written by the fake\n");
+                let _ = std::fs::write(file, &content);
                 self.tool_round("Write", input, "File created", false);
                 self.text("wrote it");
             } else {

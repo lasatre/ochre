@@ -71,7 +71,7 @@ pub(crate) struct FileView {
 
 /// Files larger than this open read-only (T3 edits up to its 1 MB read limit; Ochre's editor
 /// lays the whole file out, so it stops sooner).
-const EDIT_MAX_BYTES: u64 = 256 * 1024;
+pub(crate) const EDIT_MAX_BYTES: u64 = 256 * 1024;
 /// T3's autosave debounce (`fileSaveSessions.ts`).
 const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -80,6 +80,18 @@ impl FileView {
     pub(crate) fn pending(&self) -> bool {
         self.editor.is_some() && self.plain != self.saved
     }
+}
+
+fn tree_ids(tree: &TreeModel<FileNode<Ignored>>) -> Vec<String> {
+    fn walk(tree: &TreeModel<FileNode<Ignored>>, parent: Option<&str>, out: &mut Vec<String>) {
+        for id in tree.children(parent) {
+            out.push(id.to_owned());
+            walk(tree, Some(id), out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, None, &mut out);
+    out
 }
 
 /// A tree row git ignores: shown dimmed; `folder` for a whole ignored folder.
@@ -106,6 +118,10 @@ pub(crate) struct Files {
     pub(crate) explorer: bool,
     /// The panel is hidden, its tabs kept (T3's panel toggle; only closing a tab closes it).
     pub(crate) hidden: bool,
+    /// The mutation id the window last acted on (see `workspace_sync`).
+    pub(crate) mutation: Option<crate::workspace_sync::Seen>,
+    /// A tree load is under way (T3's "Refreshing…").
+    pub(crate) refreshing: bool,
 }
 
 /// About one tab's width: how far a drag moves a tab one place.
@@ -488,15 +504,7 @@ impl AppState {
         if image {
             return;
         }
-        self.spawn_message(async move {
-            let read = path.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                ochre_engine::workspace::read_file(&root, &read).map_err(|e| e.to_string())
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
-            Incoming::FileRead { path, result }
-        });
+        self.spawn_read(root, path, false);
     }
 
     pub(crate) fn file_read(&mut self, path: String, result: Result<ReadFile, String>) {
@@ -603,10 +611,11 @@ impl AppState {
         }
     }
 
-    fn load_tree(&mut self) {
+    pub(crate) fn load_tree(&mut self) {
         let Some(root) = self.workspace() else {
             return;
         };
+        self.files.refreshing = true;
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             let files = tokio::task::spawn_blocking(move || {
@@ -641,7 +650,16 @@ impl AppState {
     }
 
     pub(crate) fn tree_loaded(&mut self, files: Vec<(String, Ignored)>) {
-        let tree = FileTree::new().build(files);
+        let mut tree = FileTree::new().build(files);
+        // A refreshed tree keeps the folders open that were open; folders new to it keep the
+        // default.
+        if let Some(old) = &self.files.tree {
+            let open = crate::workspace_sync::open_folders(old);
+            let known: Vec<String> = tree_ids(&tree);
+            for id in known.iter().filter(|id| old.contains(id)) {
+                tree.set_expanded(id, open.contains(id));
+            }
+        }
         self.files.tree = Some(tree);
         self.filter_tree();
     }
@@ -938,13 +956,21 @@ fn files_surface(state: &AppState, kit: &Kit) -> El {
     let header = subheader(kit)
         .px(8.0)
         .gap(4.0)
-        .child(action(
-            "files-refresh".into(),
-            &icons::REFRESH,
-            t!("Refresh files"),
-            kit,
-            |state, _| state.load_tree(),
-        ))
+        .child(
+            action(
+                "files-refresh".into(),
+                &icons::REFRESH,
+                t!("Refresh workspace files"),
+                kit,
+                |state, _| state.refresh_workspace(true),
+            )
+            // T3's tooltip says what it does, or that it is doing it; the label names the button.
+            .help(if state.files.refreshing {
+                t!("Refreshing…")
+            } else {
+                t!("Refresh files")
+            }),
+        )
         .child(
             TextInput::new(&state.files.tree_query)
                 .label(t!(

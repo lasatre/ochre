@@ -159,6 +159,11 @@ pub(crate) enum Incoming {
         path: String,
         result: Result<ochre_engine::workspace::ReadFile, String>,
     },
+    /// An open file read again after the workspace may have changed.
+    FileReloaded {
+        path: String,
+        result: Result<ochre_engine::workspace::ReadFile, String>,
+    },
     GitStatus {
         cwd: PathBuf,
         status: ochre_engine::source_control::VcsStatus,
@@ -1160,6 +1165,10 @@ impl AppState {
                         tx.scroll_into_view(format!("{path}:{line}"));
                     }
                 }
+                Incoming::FileReloaded { path, result } => {
+                    changed = true;
+                    self.file_reloaded(path, result);
+                }
                 Incoming::ContentFound { key, result } => {
                     changed = true;
                     self.content_found(key, result);
@@ -1224,6 +1233,7 @@ impl AppState {
                 }
                 Incoming::TreeLoaded { files } => {
                     changed = true;
+                    self.files.refreshing = false;
                     self.tree_loaded(files);
                 }
                 Incoming::ActionsSaved { result, close } => {
@@ -1275,6 +1285,7 @@ impl AppState {
             });
         }
         self.refresh_side_chats();
+        self.sync_workspace();
         self.sync_diffs();
         self.sync_refs(false);
     }
@@ -1546,6 +1557,7 @@ impl AppState {
             .and_then(|id| self.ochre.read_thread(id));
         self.diff_panel = None;
         self.files = crate::files::Files::default();
+        self.sync_workspace();
         self.restore_side_tabs();
         self.terminal_panes = crate::terminals::Panes::default();
         self.terminal_close_confirm = None;
@@ -1614,6 +1626,10 @@ impl AppState {
         self.sync_refs(false);
         self.diff_panel = None;
         self.files = crate::files::Files::default();
+        self.files.mutation = Some(crate::workspace_sync::Seen {
+            thread: None,
+            id: None,
+        });
         self.terminal_panes = crate::terminals::Panes::default();
         self.error = None;
         self.rollback_confirm = None;

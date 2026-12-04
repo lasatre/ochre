@@ -2301,7 +2301,8 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                         .on_press(move |state: &mut AppState| {
                             state.respond(allow_id.clone(), RequestDecision::Allow)
                         })
-                        .build(kit),
+                        .build(kit)
+                        .key("request-allow"),
                 ),
         )
         .child(

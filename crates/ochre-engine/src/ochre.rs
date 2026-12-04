@@ -1148,6 +1148,10 @@ impl Ochre {
                     // A subagent still open when its parent's turn ends ends with it (T3).
                     self.close_provider_subagents(&thread_id, &status).await;
                     let completed = status == TurnStatus::Completed;
+                    // T3 refreshes the search index when a run ends: the turn may have added files.
+                    if let Some(root) = self.read(|s| s.thread_cwd(&thread_id)) {
+                        self.inner.files.invalidate(std::path::Path::new(&root));
+                    }
                     let command = Command::FinishTurn { turn_id, status };
                     if let Err(e) = self.dispatch(command).await {
                         tracing::debug!(error = %e, "dropped turn finish");

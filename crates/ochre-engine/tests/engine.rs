@@ -1072,6 +1072,35 @@ async fn approving_a_write_changes_the_workspace_and_the_turn_diff_shows_it() {
 }
 
 #[tokio::test]
+async fn a_finished_turn_refreshes_the_file_index() {
+    let e = env().await;
+    // Build the index now: without a refresh, quick open and `@` would not see new files for 30 s.
+    let root = e.ochre.workspace_root(None, Some(&e.project)).unwrap();
+    let before = e.ochre.search_files(&root, "new.txt", None, 10);
+    assert!(before.entries.is_empty());
+    let (thread, _) = e.launch("write:new.txt=hello").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(e.repo.join("new.txt")).unwrap(),
+        "hello"
+    );
+    let after = e.ochre.search_files(&root, "new.txt", None, 10);
+    assert_eq!(
+        after
+            .entries
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["new.txt"]
+    );
+}
+
+#[tokio::test]
 async fn denying_a_write_leaves_the_workspace_alone() {
     let e = env().await;
     let (thread, _) = e.launch("write:nope.txt").await;

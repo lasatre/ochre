@@ -428,7 +428,9 @@ impl AppState {
                     thread.turns.iter().filter_map(turn_signature).collect();
                 signatures.sort();
                 let refresh = self.diff_panel.as_ref().map_or(0, |panel| panel.refresh);
-                Some(format!("{}#{refresh}", signatures.join("|")))
+                // T3 also reloads these when the agent may have changed the workspace.
+                let mutation = self.workspace_mutation().unwrap_or_default();
+                Some(format!("{}#{refresh}#{mutation}", signatures.join("|")))
             }
         }
     }
