@@ -12,6 +12,7 @@ use wry::{
     WebViewBuilderExtWindows,
 };
 
+use crate::cdp::Cdp;
 use crate::{Bounds, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
 
 /// Lends the parent window's native handle to the closure it is given.
@@ -19,6 +20,7 @@ pub type ParentWindow = Rc<dyn Fn(&mut dyn for<'a> FnMut(WindowHandle<'a>))>;
 
 /// The page's own scripts: report address changes, the icon and the shortcuts the UI owns.
 const PAGE_SCRIPT: &str = r#"(() => {
+  window.__ochreTab = __TAB__;
   if (window.__ochre) return;
   window.__ochre = true;
   const post = (m) => { try { window.ipc.postMessage(m); } catch (e) {} };
@@ -36,6 +38,31 @@ const PAGE_SCRIPT: &str = r#"(() => {
     const link = document.querySelector('link[rel~="icon" i]');
     post('favicon:' + (link ? link.href : location.origin + '/favicon.ico'));
   });
+  const find = { text: '', active: 0 };
+  const countMatches = (text) => {
+    const needle = text.toLowerCase();
+    let total = 0;
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(parent.tagName)) continue;
+      const hay = node.nodeValue.toLowerCase();
+      for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + needle.length)) total++;
+    }
+    return total;
+  };
+  window.__ochreFind = (text, forward, fresh) => {
+    if (fresh || text !== find.text) { getSelection().removeAllRanges(); find.text = text; find.active = 0; }
+    const total = countMatches(text);
+    if (total === 0) { post('find:0/0'); return; }
+    if (!window.find(text, false, !forward, true, false, false, false)) {
+      getSelection().removeAllRanges();
+      window.find(text, false, !forward, true, false, false, false);
+    }
+    find.active = forward ? (find.active % total) + 1 : ((find.active + total - 2) % total) + 1;
+    post('find:' + find.active + '/' + total);
+  };
+  window.__ochreStopFind = () => { find.text = ''; find.active = 0; getSelection().removeAllRanges(); };
   const forwarded = new Set(__KEYS__);
   addEventListener('keydown', (e) => {
     if (!(e.ctrlKey || e.metaKey || e.altKey)) return;
@@ -57,6 +84,7 @@ const PROBE: &str =
     "document.URL + '\\n' + (document.body ? document.body.innerText.slice(0, 2000) : '')";
 
 pub struct WryFactory {
+    data_dir: PathBuf,
     parent: ParentWindow,
     context: RefCell<WebContext>,
 }
@@ -66,7 +94,8 @@ impl WryFactory {
     pub fn new(parent: ParentWindow, data_dir: PathBuf) -> Self {
         Self {
             parent,
-            context: RefCell::new(WebContext::new(Some(data_dir))),
+            context: RefCell::new(WebContext::new(Some(data_dir.clone()))),
+            data_dir,
         }
     }
 }
@@ -74,6 +103,7 @@ impl WryFactory {
 /// The webview sits in a shared slot so its own handlers can ask it questions; they hold the
 /// slot weakly, so closing the view frees it.
 struct WryView {
+    cdp: Cdp,
     slot: Rc<RefCell<Option<WebView>>>,
     /// Page texts the load probe read, waiting for the UI thread to turn them into events.
     probes: Arc<Mutex<Vec<String>>>,
@@ -129,6 +159,51 @@ impl View for WryView {
             .as_ref()
             .is_some_and(|w| w.can_go_forward().unwrap_or(false))
     }
+    fn set_zoom(&self, factor: f64) {
+        self.with(|w| w.zoom(factor));
+    }
+    fn set_color_scheme(&self, scheme: &str) {
+        self.cdp
+            .call("Emulation.setEmulatedMedia", color_scheme_params(scheme));
+    }
+    fn set_device(&self, device: Option<(u32, u32, f32)>) {
+        match device {
+            Some(device) => self
+                .cdp
+                .call("Emulation.setDeviceMetricsOverride", device_params(device)),
+            None => self.cdp.call(
+                "Emulation.clearDeviceMetricsOverride",
+                serde_json::json!({}),
+            ),
+        }
+    }
+    fn hard_reload(&self) {
+        self.cdp
+            .call("Page.reload", serde_json::json!({"ignoreCache": true}));
+    }
+    fn open_devtools(&self) {
+        if let Some(webview) = self.slot.borrow().as_ref() {
+            webview.open_devtools();
+        }
+    }
+    fn clear_cookies(&self) {
+        self.cdp
+            .call("Network.clearBrowserCookies", serde_json::json!({}));
+    }
+    fn clear_cache(&self) {
+        self.cdp
+            .call("Network.clearBrowserCache", serde_json::json!({}));
+    }
+    fn find(&self, text: &str, forward: bool, new_session: bool) {
+        let call = script_call(
+            "__ochreFind",
+            &[text.into(), forward.into(), new_session.into()],
+        );
+        self.with(|w| w.evaluate_script(&call));
+    }
+    fn stop_find(&self) {
+        self.with(|w| w.evaluate_script(&script_call("__ochreStopFind", &[])));
+    }
     fn focus(&self) {
         self.with(|w| w.focus());
     }
@@ -158,9 +233,37 @@ fn rect(bounds: Bounds, scale: f32) -> Rect {
 }
 
 /// The script with its forwarded shortcuts filled in.
-fn page_script(keys: &[String]) -> String {
+fn page_script(keys: &[String], tab_id: &str) -> String {
     let list = serde_json::to_string(keys).unwrap_or_else(|_| "[]".to_owned());
-    PAGE_SCRIPT.replace("__KEYS__", &list)
+    let tab = serde_json::to_string(tab_id).unwrap_or_else(|_| "\"\"".to_owned());
+    PAGE_SCRIPT
+        .replace("__KEYS__", &list)
+        .replace("__TAB__", &tab)
+}
+
+fn color_scheme_params(scheme: &str) -> serde_json::Value {
+    let features = if scheme.is_empty() {
+        serde_json::json!([])
+    } else {
+        serde_json::json!([{"name": "prefers-color-scheme", "value": scheme}])
+    };
+    serde_json::json!({"features": features})
+}
+
+fn device_params((width, height, scale): (u32, u32, f32)) -> serde_json::Value {
+    serde_json::json!({
+        "width": width,
+        "height": height,
+        "deviceScaleFactor": 0,
+        "mobile": false,
+        "scale": scale,
+    })
+}
+
+/// A script call with its arguments as JSON.
+fn script_call(name: &str, args: &[serde_json::Value]) -> String {
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    format!("window.{name} && window.{name}({})", args.join(", "))
 }
 
 impl ViewFactory for WryFactory {
@@ -214,6 +317,12 @@ impl ViewFactory for WryFactory {
                     sink(ViewEvent::UrlChanged);
                 } else if let Some(href) = body.strip_prefix("favicon:") {
                     sink(ViewEvent::Favicon(href.to_owned()));
+                } else if let Some(found) = body.strip_prefix("find:") {
+                    let (active, matches) = found.split_once('/').unwrap_or(("0", "0"));
+                    sink(ViewEvent::FindResult {
+                        active: active.parse().unwrap_or(0),
+                        matches: matches.parse().unwrap_or(0),
+                    });
                 } else if let Some(on) = body.strip_prefix("focus:") {
                     sink(ViewEvent::Focus(on == "1"));
                 } else if let Some(combo) = body.strip_prefix("key:") {
@@ -228,7 +337,12 @@ impl ViewFactory for WryFactory {
             let mut builder = WebViewBuilder::new_with_web_context(&mut context)
                 .with_visible(false)
                 .with_additional_browser_args("--remote-debugging-port=0")
-                .with_initialization_script_for_main_only(page_script(&spec.forward_keys), true)
+                .with_initialization_script_for_main_only(
+                    page_script(&spec.forward_keys, &spec.tab_id),
+                    true,
+                )
+                .with_devtools(true)
+                .with_incognito(spec.incognito)
                 .with_navigation_handler(on_navigate.clone())
                 .with_on_page_load_handler(on_load.clone())
                 .with_ipc_handler(on_ipc.clone())
@@ -266,8 +380,20 @@ impl ViewFactory for WryFactory {
         });
         match built {
             Some(Ok(webview)) => {
+                webview.zoom(spec.zoom).unwrap_or_default();
                 *slot.borrow_mut() = Some(webview);
+                let cdp = Cdp::start(self.data_dir.clone(), spec.tab_id.clone());
+                if !spec.color_scheme.is_empty() {
+                    cdp.call(
+                        "Emulation.setEmulatedMedia",
+                        color_scheme_params(&spec.color_scheme),
+                    );
+                }
+                if let Some(device) = spec.device {
+                    cdp.call("Emulation.setDeviceMetricsOverride", device_params(device));
+                }
                 Ok(Box::new(WryView {
+                    cdp,
                     slot,
                     probes,
                     asked,

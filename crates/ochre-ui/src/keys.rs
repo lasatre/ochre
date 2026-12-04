@@ -220,6 +220,12 @@ impl AppState {
             "preview.toggle" => return self.toggle_browser(tx),
             "preview.refresh" => return self.refresh_browser(),
             "preview.focusUrl" => return self.focus_browser_url(tx),
+            "preview.zoomIn" => return self.zoom_browser(crate::browser_tools::ZoomChange::In),
+            "preview.zoomOut" => return self.zoom_browser(crate::browser_tools::ZoomChange::Out),
+            "preview.resetZoom" => {
+                return self.zoom_browser(crate::browser_tools::ZoomChange::Reset);
+            }
+            "preview.find" => return self.find_in_browser(tx),
             "commandPalette.toggle" => self.toggle_palette(tx),
             "filePicker.toggle" => {
                 if self.palette_open

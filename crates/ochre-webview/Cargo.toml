@@ -11,7 +11,8 @@ raw-window-handle = "0.6"
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-wry = "0.58.2"
+wry = { version = "0.58.2", features = ["devtools"] }
+tungstenite = "0.30"
 
 [lints]
 workspace = true

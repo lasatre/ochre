@@ -13,8 +13,7 @@ use std::sync::Arc;
 use ochre_core::ThreadId;
 use ochre_engine::port_scanner::{DiscoveredLocalServer, PortScannerGuard};
 use ochre_engine::preview::{
-    DEFAULT_SEARCH_URL, Download, HistoryEntry, NavStatus, PreviewTab, TabReport,
-    resolve_address_bar_input,
+    Download, HistoryEntry, NavStatus, PreviewTab, TabReport, resolve_address_bar_input,
 };
 use ochre_i18n::t;
 use ochre_webview::{Bounds, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
@@ -30,7 +29,11 @@ const MAX_LIVE_PAGES: usize = 6;
 
 /// The commands whose keys a focused page hands to Ochre instead of handling itself: the
 /// preview's own and the window-level ones a page would otherwise swallow.
-const FORWARDED_COMMANDS: [&str; 10] = [
+const FORWARDED_COMMANDS: [&str; 14] = [
+    "preview.zoomIn",
+    "preview.zoomOut",
+    "preview.resetZoom",
+    "preview.find",
     "preview.toggle",
     "preview.refresh",
     "preview.focusUrl",
@@ -187,12 +190,39 @@ pub(crate) struct Browser {
     next_check: f64,
     /// Unreachable page: details shown.
     pub(crate) details: bool,
+    pub(crate) tools: crate::browser_tools::BrowserTools,
     /// `OCHRE_DEBUG_OPEN_BROWSER`: an address to open in the first tab once a thread shows
     /// (debug builds only; real-window checks have no input to type it with).
     pub(crate) debug_open: Option<String>,
 }
 
+impl Page {
+    pub(crate) fn view(&self) -> &dyn View {
+        self.view.as_ref()
+    }
+
+    /// Gives the page the keyboard once it is on screen.
+    pub(crate) fn focus_page(&self) {
+        self.focus_pending.set(true);
+    }
+}
+
 impl Browser {
+    pub(crate) fn page_thread(&self, tab: &str) -> Option<ThreadId> {
+        self.pages.get(tab).map(|p| p.thread.clone())
+    }
+
+    /// Records where the page is and moves it there.
+    pub(crate) fn set_page_bounds(&mut self, tab: &str, bounds: Bounds, scale: f32) {
+        if self.rects.get(tab) == Some(&(bounds, scale)) {
+            return;
+        }
+        self.rects.insert(tab.to_owned(), (bounds, scale));
+        if let Some(page) = self.pages.get(tab) {
+            page.view.set_bounds(bounds, scale);
+        }
+    }
+
     pub(crate) fn tab(&self, id: &str) -> Option<&PreviewTab> {
         self.tabs.iter().find(|t| t.tab_id == id)
     }
@@ -420,8 +450,21 @@ impl AppState {
             return true;
         }
         let (sink, wake) = self.page_sink(tab);
+        let registered = self
+            .ochre
+            .preview_tabs(thread)
+            .into_iter()
+            .find(|t| t.tab_id == tab);
         let spec = ViewSpec {
+            tab_id: tab.to_owned(),
             url: url.map(str::to_owned),
+            zoom: registered.as_ref().map_or(1.0, |t| t.zoom),
+            color_scheme: registered
+                .as_ref()
+                .map(|t| ochre_engine::preview::emulated_color_scheme(&t.appearance).to_owned())
+                .unwrap_or_default(),
+            device: None,
+            incognito: false,
             forward_keys: self.forwarded_combos(),
             wake: Some(wake),
         };
@@ -434,6 +477,7 @@ impl AppState {
                 if let Some((bounds, scale)) = self.browser.rects.get(tab) {
                     view.set_bounds(*bounds, *scale);
                 }
+                self.browser.tools.forget_emulation(tab);
                 self.browser.pages.insert(
                     tab.to_owned(),
                     Page {
@@ -538,7 +582,7 @@ impl AppState {
 
     /// Navigates a tab to what was typed in the address bar.
     pub(crate) fn browser_submit(&mut self, tab: &str, input: &str, _tx: &mut Tx) {
-        match resolve_address_bar_input(input, DEFAULT_SEARCH_URL) {
+        match resolve_address_bar_input(input, &self.settings.browser.search_template()) {
             Ok(url) => self.browser_load(tab, &url),
             Err(error) => self.address_toast(&error),
         }
@@ -736,6 +780,9 @@ impl AppState {
         }
         self.sync_address();
         self.reload_recent();
+        for tab in self.browser.tabs.clone() {
+            self.relayout(&tab.tab_id);
+        }
         true
     }
 
@@ -971,6 +1018,10 @@ impl AppState {
                 }),
             }),
             ViewEvent::Key(combo) => return Some(combo),
+            ViewEvent::FindResult { active, matches } => {
+                self.browser_find_result(tab, active, matches);
+                return None;
+            }
             ViewEvent::Focus(on) => {
                 if let Some(page) = self.browser.pages.get(tab) {
                     page.focused.set(on);
@@ -1047,19 +1098,7 @@ impl AppState {
 
     /// The tab's placeholder was laid out at `rect` (window points).
     pub(crate) fn browser_layout(&mut self, tab: &str, rect: [f32; 4], scale: f32) {
-        let bounds = Bounds {
-            x: rect[0],
-            y: rect[1],
-            width: rect[2],
-            height: rect[3],
-        };
-        if self.browser.rects.get(tab) == Some(&(bounds, scale)) {
-            return;
-        }
-        self.browser.rects.insert(tab.to_owned(), (bounds, scale));
-        if let Some(page) = self.browser.pages.get(tab) {
-            page.view.set_bounds(bounds, scale);
-        }
+        self.browser_area(tab, rect, scale);
     }
 
     /// Shows the page of the tab whose placeholder is on screen and hides the rest; called at
@@ -1099,14 +1138,59 @@ impl AppState {
 
     // --- tick --------------------------------------------------------------------------------
 
+    /// `OCHRE_DEBUG_BROWSER_SETUP=zoom=1.5;device=iphone-se;appearance=dark`: sets up the tab
+    /// opened by `OCHRE_DEBUG_OPEN_BROWSER` (debug builds; real-window checks have no input).
+    #[cfg(debug_assertions)]
+    fn debug_setup_tab(&mut self, tab: &str) {
+        let Ok(setup) = std::env::var("OCHRE_DEBUG_BROWSER_SETUP") else {
+            return;
+        };
+        for part in setup.split(';') {
+            match part.split_once('=') {
+                Some(("zoom", v)) => {
+                    let (Some(thread), Ok(zoom)) = (self.browser_thread(), v.parse::<f64>()) else {
+                        continue;
+                    };
+                    self.ochre.preview_adjust(&thread, tab, |t| t.zoom = zoom);
+                    if let Some(page) = self.browser.pages.get(tab) {
+                        page.view().set_zoom(zoom);
+                    }
+                    self.browser_refresh_tabs();
+                }
+                Some(("device", id)) => {
+                    if let Some(p) = ochre_engine::preview::viewport_preset(id) {
+                        self.browser_set_viewport(
+                            tab,
+                            ochre_engine::preview::Viewport::Preset {
+                                id: p.id.to_owned(),
+                                width: p.width,
+                                height: p.height,
+                            },
+                        );
+                    }
+                }
+                Some(("appearance", v)) => self.browser_set_appearance(tab, v),
+                _ => {}
+            }
+        }
+    }
+
     /// Keeps the registry's view current, makes the shown tab's page when it has none, and polls
     /// the scanner while the empty state shows. Returns whether the window must redraw.
     pub(crate) fn browser_tick(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.browser_refresh_tabs();
+        if let Some(Tab::Browser(id)) = self.active_tab().cloned()
+            && let Some(tab) = self.browser.tab(&id).cloned()
+            && self.device_toolbar_shown(&tab)
+        {
+            self.sync_device_fields(&tab);
+        }
         #[cfg(debug_assertions)]
         if self.browser.debug_open.is_some() && self.browser_thread().is_some() {
             let url = self.browser.debug_open.take();
-            self.open_browser_tab(url.as_deref(), tx);
+            if let Some(id) = self.open_browser_tab(url.as_deref(), tx) {
+                self.debug_setup_tab(&id);
+            }
             changed = true;
         }
         let active = match self.active_tab() {
@@ -1436,6 +1520,11 @@ mod tests {
         assert_eq!(command("mod+shift+j").as_deref(), Some("preview.toggle"));
         assert_eq!(command("mod+r").as_deref(), Some("preview.refresh"));
         assert_eq!(command("mod+l").as_deref(), Some("preview.focusUrl"));
+        assert_eq!(command("mod+=").as_deref(), Some("preview.zoomIn"));
+        assert_eq!(command("mod++").as_deref(), Some("preview.zoomIn"));
+        assert_eq!(command("mod+-").as_deref(), Some("preview.zoomOut"));
+        assert_eq!(command("mod+0").as_deref(), Some("preview.resetZoom"));
+        assert_eq!(command("mod+f").as_deref(), Some("preview.find"));
         // Refresh and focus-URL belong to the preview only while it has the keyboard.
         assert_eq!(combo_command(&kb.rules, "mod+r", &|_| false), None);
         let combos = state.forwarded_combos();
@@ -1459,5 +1548,96 @@ mod tests {
         // The newest stay; the registry still has every tab to bring one back from.
         assert!(state.browser.has_page(&ids[7]));
         assert_eq!(state.browser.tabs.len(), 8);
+    }
+
+    #[test]
+    fn zoom_appearance_and_size_reach_the_page() {
+        use crate::browser_tools::ZoomChange;
+        use ochre_engine::preview::Viewport;
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        let view = fake(&state).view(0).expect("view");
+        let tab = |s: &AppState| s.browser.tab(&id).expect("tab").clone();
+        state.browser_zoom(&id, ZoomChange::In);
+        assert_eq!(tab(&state).zoom, 1.1);
+        assert!(view.calls().contains(&"zoom 1.1".to_owned()));
+        state.browser_zoom(&id, ZoomChange::Reset);
+        assert_eq!(tab(&state).zoom, 1.0);
+        state.browser_set_appearance(&id, "dark");
+        assert_eq!(tab(&state).appearance, "dark");
+        assert!(view.calls().contains(&"scheme dark".to_owned()));
+        state.browser_set_appearance(&id, "system");
+        assert!(view.calls().contains(&"scheme ".to_owned()));
+        // A device size: the page is told the CSS size and sits centered in its area.
+        state.browser_area(&id, [0.0, 100.0, 600.0, 800.0], 1.0);
+        assert_eq!(view.bounds.get().width, 600.0);
+        state.browser_set_viewport(&id, Viewport::freeform(375, 667));
+        assert!(
+            view.calls()
+                .contains(&"device Some((375, 667, 1.0))".to_owned())
+        );
+        assert_eq!(view.bounds.get().width, 375.0);
+        state.browser_rotate(&id);
+        assert!(
+            view.calls()
+                .contains(&"device Some((667, 375, 0.87))".to_owned())
+                || view
+                    .calls()
+                    .iter()
+                    .any(|c| c.starts_with("device Some((667, 375,"))
+        );
+        state.browser_set_viewport(&id, Viewport::Fill);
+        assert!(view.calls().contains(&"device None".to_owned()));
+        assert_eq!(view.bounds.get().width, 600.0);
+        // The toolbar shows for a device size, or when asked for.
+        assert!(!state.device_toolbar_shown(&tab(&state)));
+        state.browser_toggle_device_toolbar(&id);
+        assert!(state.device_toolbar_shown(&tab(&state)));
+        state.browser_toggle_device_toolbar(&id);
+        assert!(!state.device_toolbar_shown(&tab(&state)));
+    }
+
+    #[test]
+    fn find_runs_in_the_page_and_shows_its_count() {
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        let view = fake(&state).view(0).expect("view");
+        let mut edit = rune::TextEdit::default();
+        edit.replace_text("fake");
+        state.browser.tools.finds.insert(
+            id.clone(),
+            crate::browser_tools::Find {
+                edit,
+                active: 0,
+                matches: 0,
+                searched: false,
+            },
+        );
+        state.browser_find_run(&id, true, true);
+        assert!(
+            view.calls()
+                .contains(&"find fake forward=true new=true".to_owned())
+        );
+        state.apply_event(
+            &id,
+            ViewEvent::FindResult {
+                active: 2,
+                matches: 5,
+            },
+        );
+        let find = &state.browser.tools.finds[&id];
+        assert_eq!((find.active, find.matches, find.searched), (2, 5, true));
+        state.browser_find_run(&id, false, false);
+        assert!(
+            view.calls()
+                .contains(&"find fake forward=false new=false".to_owned())
+        );
+        state.browser_find_close(&id);
+        assert!(!state.browser.tools.finds.contains_key(&id));
+        assert!(view.calls().contains(&"stop find".to_owned()));
     }
 }

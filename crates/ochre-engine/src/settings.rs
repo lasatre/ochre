@@ -32,6 +32,8 @@ pub struct Settings {
     pub auto_titles: bool,
     /// How the desktop app looks (T3's Appearance settings).
     pub appearance: Appearance,
+    /// T3's Browser settings page.
+    pub browser: BrowserSettings,
     /// T3's "Tool calls in chat".
     pub tool_calls: ToolCalls,
     /// Which kinds of tool call "Hide successful" and "Hide all" hide; by default every kind
@@ -116,6 +118,50 @@ impl Default for UsagePagePrefs {
     }
 }
 
+/// T3's browser settings (`browser*` keys of its client settings, `enableAgentBrowserAccess`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserSettings {
+    /// Whether agents may use the shared browser (projects can override it).
+    pub agent_access: bool,
+    /// Float the preview when an agent opens it and when the right panel closes.
+    pub auto_show_floating_preview: bool,
+    /// Size of new tabs.
+    pub default_viewport: crate::preview::Viewport,
+    /// Zoom of new tabs; one of `preview::ZOOM_LEVELS`.
+    pub default_zoom: f64,
+    /// `system`, `light` or `dark`: the color scheme pages are told to prefer.
+    pub default_appearance: String,
+    /// Where links in the chat and terminal open: `system` or `app`.
+    pub link_target: String,
+    /// `duckduckgo`, `google`, `bing`, `brave`, `kagi`, `ecosia` or `custom`.
+    pub search_engine: String,
+    /// The template of the `custom` engine, kept when another engine is chosen.
+    pub custom_search_url: String,
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            agent_access: true,
+            auto_show_floating_preview: true,
+            default_viewport: crate::preview::Viewport::Fill,
+            default_zoom: 1.0,
+            default_appearance: "system".to_owned(),
+            link_target: "system".to_owned(),
+            search_engine: "duckduckgo".to_owned(),
+            custom_search_url: String::new(),
+        }
+    }
+}
+
+impl BrowserSettings {
+    /// The address bar's search template for the engine chosen.
+    pub fn search_template(&self) -> String {
+        crate::preview::resolve_search_url_template(&self.search_engine, &self.custom_search_url)
+    }
+}
+
 fn retention_default() -> Option<u32> {
     Some(92)
 }
@@ -153,6 +199,9 @@ pub struct ProjectOverrides {
     /// T3's `newWorktreesStartFromOrigin`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_from_origin: Option<bool>,
+    /// T3's `enableAgentBrowserAccess` for this project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_browser_access: Option<bool>,
     /// T3's per-name `mcpServers`: a server of the project's own, or a switch on an inherited
     /// one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -679,6 +728,7 @@ impl Default for Settings {
             antigravity: AntigravitySettings::default(),
             auto_titles: true,
             appearance: Appearance::default(),
+            browser: BrowserSettings::default(),
             tool_calls: ToolCalls::ShowAll,
             hidden_tools: HiddenTools::default(),
             follow_up: FollowUp::Steer,
@@ -751,4 +801,41 @@ pub(crate) fn save(home: &Path, settings: &Settings) -> std::io::Result<()> {
     let tmp = home.join("settings.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
     std::fs::rename(tmp, path(home))
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    #[test]
+    fn browser_settings_default_as_t3s_do_and_survive_a_round_trip() {
+        let settings = Settings::default();
+        let b = &settings.browser;
+        assert!(b.agent_access && b.auto_show_floating_preview);
+        assert_eq!(b.default_viewport, crate::preview::Viewport::Fill);
+        assert_eq!(
+            (b.default_zoom, b.default_appearance.as_str()),
+            (1.0, "system")
+        );
+        assert_eq!(
+            (b.link_target.as_str(), b.search_engine.as_str()),
+            ("system", "duckduckgo")
+        );
+        assert_eq!(b.search_template(), crate::preview::DEFAULT_SEARCH_URL);
+        let mut changed = settings.clone();
+        changed.browser.search_engine = "custom".into();
+        changed.browser.custom_search_url = "https://s.example/?q=%s".into();
+        changed.browser.default_viewport = crate::preview::Viewport::Preset {
+            id: "pixel-7".into(),
+            width: 412,
+            height: 915,
+        };
+        let text = serde_json::to_string(&changed).expect("json");
+        let back: Settings = serde_json::from_str(&text).expect("parses");
+        assert_eq!(back.browser, changed.browser);
+        assert_eq!(back.browser.search_template(), "https://s.example/?q=%s");
+        // A settings file from before the browser page has none of it.
+        let old: Settings = serde_json::from_str("{}").expect("parses");
+        assert_eq!(old.browser, BrowserSettings::default());
+    }
 }

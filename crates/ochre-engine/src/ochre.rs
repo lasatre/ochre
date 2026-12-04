@@ -715,12 +715,27 @@ impl Ochre {
         thread_id: &ThreadId,
         input: Option<&str>,
     ) -> Result<crate::preview::PreviewTab, crate::preview::UrlError> {
+        let browser = self.settings().browser;
         let url = input
-            .map(|raw| {
-                crate::preview::resolve_address_bar_input(raw, crate::preview::DEFAULT_SEARCH_URL)
-            })
+            .map(|raw| crate::preview::resolve_address_bar_input(raw, &browser.search_template()))
             .transpose()?;
-        Ok(self.inner.preview.open(thread_id, url.as_deref()))
+        Ok(self.inner.preview.open_with(
+            thread_id,
+            url.as_deref(),
+            browser.default_zoom,
+            &browser.default_appearance,
+            browser.default_viewport,
+        ))
+    }
+
+    /// Changes a tab's zoom, appearance or size.
+    pub fn preview_adjust(
+        &self,
+        thread_id: &ThreadId,
+        tab_id: &str,
+        change: impl FnOnce(&mut crate::preview::PreviewTab),
+    ) -> bool {
+        self.inner.preview.adjust(thread_id, tab_id, change)
     }
 
     /// Records where a tab is now (the window reports it as the page moves).

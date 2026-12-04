@@ -35,7 +35,7 @@ pub(crate) fn tab_title(tab: Option<&PreviewTab>) -> String {
 }
 
 /// The tab's body: toolbar over the page, the empty state, or the stand-in for a failed page.
-pub(crate) fn surface(state: &AppState, tab_id: &str, kit: &Kit) -> El {
+pub(crate) fn surface(state: &AppState, tab_id: &str, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let Some(tab) = state.browser.tab(tab_id) else {
         return el();
     };
@@ -56,6 +56,12 @@ pub(crate) fn surface(state: &AppState, tab_id: &str, kit: &Kit) -> El {
         .w_full()
         .h_full()
         .child(toolbar(state, tab, kit))
+        .children(crate::browser_tools_view::find_bar(state, tab_id, kit))
+        .children(
+            state
+                .device_toolbar_shown(tab)
+                .then(|| crate::browser_tools_view::device_toolbar(state, tab, kit, overlays)),
+        )
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body))
 }
 
@@ -182,6 +188,16 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
         },
     )
     .group_opacity(0.0, 1.0);
+    let menu_id = tab.tab_id.clone();
+    let more = icon_button(
+        "browser-menu",
+        &icons::ELLIPSIS,
+        t!("Preview menu"),
+        true,
+        kit,
+        move |state, tx| state.browser_menu(&menu_id, tx),
+    )
+    .help(jsx!("More", context = "more actions menu"));
     let address = TextInput::new(&state.browser.address)
         .label(t!("Search or enter URL"))
         .placeholder(t!("Search or enter URL"))
@@ -236,7 +252,8 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
                 .hover_group()
                 .child(nav)
                 .child(address)
-                .child(open_external),
+                .child(open_external)
+                .child(more),
         )
         .child(bar)
 }

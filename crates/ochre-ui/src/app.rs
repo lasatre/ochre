@@ -574,6 +574,7 @@ impl AppState {
             .map(|summary| summary.thread.id.clone());
         let thread = selected.as_ref().and_then(|id| ochre.read_thread(id));
         let settings = ochre.settings();
+        let custom_search_url = settings.browser.custom_search_url.clone();
         crate::theme::set_custom(&ochre.custom_themes());
         let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
         let permission_mode = settings.default_permission_mode;
@@ -747,6 +748,7 @@ impl AppState {
             browser: {
                 #[allow(unused_mut)]
                 let mut browser = crate::browser_ui::Browser::default();
+                browser.tools.custom_url.replace_text(&custom_search_url);
                 #[cfg(debug_assertions)]
                 {
                     browser.debug_open = std::env::var("OCHRE_DEBUG_OPEN_BROWSER").ok();

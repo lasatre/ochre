@@ -4,6 +4,8 @@
 //! WebView2 glue (`wry`) lives behind `cfg(windows)` in [`wry_view`]; everything here is safe
 //! code and everything runs on the UI thread, where WebView2 requires it.
 
+#[cfg(windows)]
+pub mod cdp;
 pub mod fake;
 #[cfg(windows)]
 pub mod wry_view;
@@ -68,6 +70,11 @@ pub enum ViewEvent {
     Key(String),
     /// The page took (`true`) or lost the keyboard.
     Focus(bool),
+    /// A find in the page: the match shown (1-based, 0 for none) of this many.
+    FindResult {
+        active: u32,
+        matches: u32,
+    },
 }
 
 pub type EventSink = Rc<dyn Fn(ViewEvent)>;
@@ -75,7 +82,16 @@ pub type EventSink = Rc<dyn Fn(ViewEvent)>;
 /// What a new view starts with.
 #[derive(Clone, Default)]
 pub struct ViewSpec {
+    /// Names the view to the debugging session.
+    pub tab_id: String,
     pub url: Option<String>,
+    /// Page zoom, color scheme (`light`, `dark`, none for the system's) and emulated size
+    /// (`width`, `height`, `scale`) to start with.
+    pub zoom: f64,
+    pub color_scheme: String,
+    pub device: Option<(u32, u32, f32)>,
+    /// A private session that keeps nothing.
+    pub incognito: bool,
     /// Shortcuts (`mod+l`) the view forwards as [`ViewEvent::Key`] instead of letting the page
     /// handle them.
     pub forward_keys: Vec<String>,
@@ -98,6 +114,19 @@ pub trait View {
     fn url(&self) -> Option<String>;
     fn can_go_back(&self) -> bool;
     fn can_go_forward(&self) -> bool;
+    /// Page zoom (1.0 is 100%).
+    fn set_zoom(&self, factor: f64);
+    /// Tells pages which color scheme to prefer (`light`, `dark`; empty follows the system).
+    fn set_color_scheme(&self, scheme: &str);
+    /// Emulates a device of this CSS size (`width`, `height`) shown at `scale`; none ends it.
+    fn set_device(&self, device: Option<(u32, u32, f32)>);
+    fn hard_reload(&self);
+    fn open_devtools(&self);
+    fn clear_cookies(&self);
+    fn clear_cache(&self);
+    /// Finds `text` in the page and shows a match; results arrive as `FindResult`.
+    fn find(&self, text: &str, forward: bool, new_session: bool);
+    fn stop_find(&self);
     /// Gives the page keyboard focus.
     fn focus(&self);
     /// Takes keyboard focus back to the window's own UI.

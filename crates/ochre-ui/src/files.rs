@@ -840,7 +840,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::Files) => files_surface(state, kit),
         Some(Tab::File(path)) => file_surface(state, path, kit),
         Some(Tab::Side(id)) => crate::side_chat_ui::pane(state, id, kit),
-        Some(Tab::Browser(id)) => crate::browser_view::surface(state, id, kit),
+        Some(Tab::Browser(id)) => crate::browser_view::surface(state, id, kit, overlays),
         None => el(),
     };
     col()

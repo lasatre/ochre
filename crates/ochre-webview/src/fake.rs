@@ -82,6 +82,34 @@ impl View for FakeView {
     fn can_go_forward(&self) -> bool {
         self.0.can_forward.get()
     }
+    fn set_zoom(&self, factor: f64) {
+        self.0.log(format!("zoom {factor}"));
+    }
+    fn set_color_scheme(&self, scheme: &str) {
+        self.0.log(format!("scheme {scheme}"));
+    }
+    fn set_device(&self, device: Option<(u32, u32, f32)>) {
+        self.0.log(format!("device {device:?}"));
+    }
+    fn hard_reload(&self) {
+        self.0.log("hard reload");
+    }
+    fn open_devtools(&self) {
+        self.0.log("devtools");
+    }
+    fn clear_cookies(&self) {
+        self.0.log("clear cookies");
+    }
+    fn clear_cache(&self) {
+        self.0.log("clear cache");
+    }
+    fn find(&self, text: &str, forward: bool, new_session: bool) {
+        self.0
+            .log(format!("find {text} forward={forward} new={new_session}"));
+    }
+    fn stop_find(&self) {
+        self.0.log("stop find");
+    }
     fn focus(&self) {
         self.0.log("focus");
     }

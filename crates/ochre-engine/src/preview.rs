@@ -584,6 +584,289 @@ impl BrowserHistory {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Zoom, appearance and viewport
+
+/// T3's `PREVIEW_ZOOM_LEVELS`.
+pub const ZOOM_LEVELS: [f64; 17] = [
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
+];
+
+/// The step of `ZOOM_LEVELS` nearest to `factor`.
+fn zoom_step(factor: f64) -> usize {
+    ZOOM_LEVELS
+        .iter()
+        .enumerate()
+        .min_by(|a, b| {
+            (a.1 - factor)
+                .abs()
+                .partial_cmp(&(b.1 - factor).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map_or(7, |(i, _)| i)
+}
+
+/// T3's `nextZoomLevel`.
+pub fn next_zoom_level(current: f64, zoom_in: bool) -> f64 {
+    let step = zoom_step(current);
+    let next = if zoom_in {
+        (step + 1).min(ZOOM_LEVELS.len() - 1)
+    } else {
+        step.saturating_sub(1)
+    };
+    ZOOM_LEVELS[next]
+}
+
+/// The `prefers-color-scheme` a preference asks pages for; none follows the system.
+pub fn emulated_color_scheme(appearance: &str) -> &'static str {
+    match appearance {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "",
+    }
+}
+
+pub const VIEWPORT_MIN_DIMENSION: u32 = 240;
+pub const VIEWPORT_MAX_DIMENSION: u32 = 3840;
+pub const VIEWPORT_MAX_AREA: u32 = 3840 * 2160;
+
+/// T3's `PreviewViewportSetting`: the tab fills the panel, or shows a CSS size of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Viewport {
+    #[default]
+    Fill,
+    Freeform {
+        width: u32,
+        height: u32,
+    },
+    Preset {
+        id: String,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl Viewport {
+    /// The CSS size, none for Fill.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        match self {
+            Viewport::Fill => None,
+            Viewport::Freeform { width, height } | Viewport::Preset { width, height, .. } => {
+                Some((*width, *height))
+            }
+        }
+    }
+
+    /// A size inside T3's limits (240 to 3840 a side, 3840 x 2160 in area), or the nearest one.
+    pub fn freeform(width: u32, height: u32) -> Self {
+        let clamp = |v: u32| v.clamp(VIEWPORT_MIN_DIMENSION, VIEWPORT_MAX_DIMENSION);
+        let (mut w, mut h) = (clamp(width), clamp(height));
+        if u64::from(w) * u64::from(h) > u64::from(VIEWPORT_MAX_AREA) {
+            let k = (f64::from(VIEWPORT_MAX_AREA) / (f64::from(w) * f64::from(h))).sqrt();
+            w = clamp((f64::from(w) * k).floor() as u32);
+            h = clamp((f64::from(h) * k).floor() as u32);
+        }
+        Viewport::Freeform {
+            width: w,
+            height: h,
+        }
+    }
+
+    /// The same size turned a quarter (T3's rotate).
+    pub fn rotated(&self) -> Self {
+        match self {
+            Viewport::Fill => Viewport::Fill,
+            Viewport::Freeform { width, height } => Viewport::freeform(*height, *width),
+            Viewport::Preset { width, height, .. } => Viewport::freeform(*height, *width),
+        }
+    }
+}
+
+/// One of T3's device sizes (`previewViewport.ts`, in Chrome DevTools' order).
+pub struct ViewportPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub const VIEWPORT_PRESETS: [ViewportPreset; 17] = [
+    ViewportPreset {
+        id: "iphone-se",
+        label: "iPhone SE",
+        width: 375,
+        height: 667,
+    },
+    ViewportPreset {
+        id: "iphone-xr",
+        label: "iPhone XR",
+        width: 414,
+        height: 896,
+    },
+    ViewportPreset {
+        id: "iphone-12-pro",
+        label: "iPhone 12 Pro",
+        width: 390,
+        height: 844,
+    },
+    ViewportPreset {
+        id: "iphone-14-pro-max",
+        label: "iPhone 14 Pro Max",
+        width: 430,
+        height: 932,
+    },
+    ViewportPreset {
+        id: "pixel-7",
+        label: "Pixel 7",
+        width: 412,
+        height: 915,
+    },
+    ViewportPreset {
+        id: "samsung-galaxy-s8-plus",
+        label: "Samsung Galaxy S8+",
+        width: 360,
+        height: 740,
+    },
+    ViewportPreset {
+        id: "samsung-galaxy-s20-ultra",
+        label: "Samsung Galaxy S20 Ultra",
+        width: 412,
+        height: 915,
+    },
+    ViewportPreset {
+        id: "ipad-mini",
+        label: "iPad Mini",
+        width: 768,
+        height: 1024,
+    },
+    ViewportPreset {
+        id: "ipad-air",
+        label: "iPad Air",
+        width: 820,
+        height: 1180,
+    },
+    ViewportPreset {
+        id: "ipad-pro",
+        label: "iPad Pro",
+        width: 1024,
+        height: 1366,
+    },
+    ViewportPreset {
+        id: "surface-pro-7",
+        label: "Surface Pro 7",
+        width: 912,
+        height: 1368,
+    },
+    ViewportPreset {
+        id: "surface-duo",
+        label: "Surface Duo",
+        width: 540,
+        height: 720,
+    },
+    ViewportPreset {
+        id: "galaxy-z-fold-5",
+        label: "Galaxy Z Fold 5",
+        width: 344,
+        height: 882,
+    },
+    ViewportPreset {
+        id: "asus-zenbook-fold",
+        label: "Asus Zenbook Fold",
+        width: 853,
+        height: 1280,
+    },
+    ViewportPreset {
+        id: "samsung-galaxy-a51-71",
+        label: "Samsung Galaxy A51/71",
+        width: 412,
+        height: 914,
+    },
+    ViewportPreset {
+        id: "nest-hub",
+        label: "Nest Hub",
+        width: 1024,
+        height: 600,
+    },
+    ViewportPreset {
+        id: "nest-hub-max",
+        label: "Nest Hub Max",
+        width: 1280,
+        height: 800,
+    },
+];
+
+pub fn viewport_preset(id: &str) -> Option<&'static ViewportPreset> {
+    VIEWPORT_PRESETS.iter().find(|p| p.id == id)
+}
+
+pub const DEVICE_TOOLBAR_HEIGHT: f32 = 38.0;
+pub const VIEWPORT_RESIZE_RAIL: f32 = 10.0;
+
+/// Where a tab's page sits in its area, and how it is scaled to fit (T3's
+/// `resolveBrowserViewportLayout` / `resolveBrowserDeviceViewportLayout`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewportLayout {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Below 1 when the CSS size, at the zoom, does not fit and the page is shrunk to it.
+    pub scale: f32,
+    pub fills: bool,
+}
+
+/// `container` is the area given to the viewport; the device toolbar and rails are not in it.
+pub fn viewport_layout(container: (f32, f32), viewport: &Viewport, zoom: f64) -> ViewportLayout {
+    let (cw, ch) = (container.0.round().max(1.0), container.1.round().max(1.0));
+    let Some((w, h)) = viewport.size() else {
+        return ViewportLayout {
+            x: 0.0,
+            y: 0.0,
+            width: cw,
+            height: ch,
+            scale: 1.0,
+            fills: true,
+        };
+    };
+    let zoom = if zoom.is_finite() && zoom > 0.0 {
+        zoom as f32
+    } else {
+        1.0
+    };
+    let (rw, rh) = (w as f32 * zoom, h as f32 * zoom);
+    let scale = (cw / rw).min(ch / rh).min(1.0);
+    let (vw, vh) = (rw * scale, rh * scale);
+    ViewportLayout {
+        x: ((cw - vw) / 2.0).round().max(0.0),
+        y: ((ch - vh) / 2.0).round().max(0.0),
+        width: vw,
+        height: vh,
+        scale,
+        fills: false,
+    }
+}
+
+/// The area a device viewport gets inside a panel with the device toolbar showing.
+pub fn device_viewport_area(container: (f32, f32)) -> (f32, f32) {
+    (
+        (container.0 - VIEWPORT_RESIZE_RAIL * 2.0).max(1.0),
+        (container.1 - DEVICE_TOOLBAR_HEIGHT - VIEWPORT_RESIZE_RAIL).max(1.0),
+    )
+}
+
+/// [`viewport_layout`] with the toolbar: offsets are in the whole panel.
+pub fn device_viewport_layout(
+    container: (f32, f32),
+    viewport: &Viewport,
+    zoom: f64,
+) -> ViewportLayout {
+    let mut layout = viewport_layout(device_viewport_area(container), viewport, zoom);
+    layout.x += VIEWPORT_RESIZE_RAIL;
+    layout.y += DEVICE_TOOLBAR_HEIGHT;
+    layout
+}
+
+// ---------------------------------------------------------------------------------------------
 // Tabs
 
 /// T3's `PreviewNavStatus`.
@@ -641,7 +924,7 @@ impl NavStatus {
 }
 
 /// One browser tab of a thread (T3's `PreviewSessionSnapshot`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PreviewTab {
     pub tab_id: String,
     pub thread_id: ThreadId,
@@ -649,6 +932,10 @@ pub struct PreviewTab {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub favicon: Option<String>,
+    pub zoom: f64,
+    /// `system`, `light` or `dark`.
+    pub appearance: String,
+    pub viewport: Viewport,
     pub updated_at: i64,
 }
 
@@ -700,6 +987,18 @@ impl PreviewRegistry {
 
     /// Opens a tab on `url` (already normalized) or on nothing.
     pub fn open(&self, thread: &ThreadId, url: Option<&str>) -> PreviewTab {
+        self.open_with(thread, url, 1.0, "system", Viewport::Fill)
+    }
+
+    /// [`Self::open`] with the zoom, appearance and size a new tab starts with.
+    pub fn open_with(
+        &self,
+        thread: &ThreadId,
+        url: Option<&str>,
+        zoom: f64,
+        appearance: &str,
+        viewport: Viewport,
+    ) -> PreviewTab {
         let n = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let tab = PreviewTab {
             tab_id: format!("tab_{}", to_base36(n)),
@@ -711,6 +1010,9 @@ impl PreviewRegistry {
             can_go_back: false,
             can_go_forward: false,
             favicon: None,
+            zoom,
+            appearance: appearance.to_owned(),
+            viewport,
             updated_at: now_ms(),
         };
         self.lock().push(tab.clone());
@@ -751,6 +1053,35 @@ impl PreviewRegistry {
                 tab.nav = report.nav;
                 tab.can_go_back = report.can_go_back;
                 tab.can_go_forward = report.can_go_forward;
+                tab.updated_at = now_ms();
+            }
+            !same
+        };
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
+    /// Changes a tab's zoom, appearance or size; `false` when the tab is gone or nothing changed.
+    pub fn adjust(
+        &self,
+        thread: &ThreadId,
+        tab_id: &str,
+        change: impl FnOnce(&mut PreviewTab),
+    ) -> bool {
+        let changed = {
+            let mut tabs = self.lock();
+            let Some(tab) = tabs
+                .iter_mut()
+                .find(|t| &t.thread_id == thread && t.tab_id == tab_id)
+            else {
+                return false;
+            };
+            let before = (tab.zoom, tab.appearance.clone(), tab.viewport.clone());
+            change(tab);
+            let same = before == (tab.zoom, tab.appearance.clone(), tab.viewport.clone());
+            if !same {
                 tab.updated_at = now_ms();
             }
             !same
@@ -893,6 +1224,91 @@ mod tests {
         assert_eq!(
             resolve_address_bar_input("hello world", "https://s.example/?q=%s"),
             Ok("https://s.example/?q=hello%20world".into())
+        );
+    }
+
+    #[test]
+    fn zoom_steps_through_t3s_levels() {
+        assert_eq!(next_zoom_level(1.0, true), 1.1);
+        assert_eq!(next_zoom_level(1.0, false), 0.9);
+        assert_eq!(next_zoom_level(5.0, true), 5.0);
+        assert_eq!(next_zoom_level(0.25, false), 0.25);
+        // Between levels it moves from the nearest.
+        assert_eq!(next_zoom_level(1.2, true), 1.5);
+        assert_eq!(next_zoom_level(1.2, false), 1.1);
+    }
+
+    #[test]
+    fn a_viewport_stays_inside_t3s_limits() {
+        assert_eq!(
+            Viewport::freeform(100, 99999),
+            Viewport::Freeform {
+                width: 240,
+                height: 3840
+            }
+        );
+        assert_eq!(Viewport::freeform(375, 667).size(), Some((375, 667)));
+        let big = Viewport::freeform(3840, 3840).size().expect("size");
+        assert!(big.0 * big.1 <= VIEWPORT_MAX_AREA);
+        assert_eq!(
+            Viewport::freeform(375, 667).rotated().size(),
+            Some((667, 375))
+        );
+        assert_eq!(Viewport::Fill.rotated(), Viewport::Fill);
+        assert_eq!(
+            viewport_preset("iphone-se").map(|p| (p.width, p.height)),
+            Some((375, 667))
+        );
+        assert_eq!(VIEWPORT_PRESETS.len(), 17);
+    }
+
+    #[test]
+    fn a_device_viewport_is_centered_and_shrunk_to_fit() {
+        let fill = viewport_layout((500.0, 400.0), &Viewport::Fill, 1.0);
+        assert!(fill.fills && fill.width == 500.0 && fill.scale == 1.0);
+        let phone = Viewport::freeform(375, 667);
+        // Fits: centered at its own size.
+        let fits = viewport_layout((800.0, 900.0), &phone, 1.0);
+        assert_eq!(
+            (fits.x, fits.y, fits.width, fits.height, fits.scale),
+            (213.0, 117.0, 375.0, 667.0, 1.0)
+        );
+        // Too tall: shrunk by the height.
+        let tight = viewport_layout((800.0, 400.0), &phone, 1.0);
+        assert!((tight.scale - 400.0 / 667.0).abs() < 1e-4);
+        assert!((tight.height - 400.0).abs() < 1.0);
+        // Zoom enlarges what has to fit.
+        assert!(viewport_layout((800.0, 900.0), &phone, 2.0).scale < 1.0);
+        // The toolbar and rails take their share.
+        let device = device_viewport_layout((800.0, 900.0), &phone, 1.0);
+        assert_eq!(
+            device.y,
+            DEVICE_TOOLBAR_HEIGHT + ((900.0 - 38.0 - 10.0 - 667.0) / 2.0_f32).round()
+        );
+        assert_eq!(
+            device.x,
+            VIEWPORT_RESIZE_RAIL + ((780.0 - 375.0) / 2.0_f32).round()
+        );
+    }
+
+    #[test]
+    fn appearance_asks_pages_for_a_scheme() {
+        assert_eq!(emulated_color_scheme("dark"), "dark");
+        assert_eq!(emulated_color_scheme("light"), "light");
+        assert_eq!(emulated_color_scheme("system"), "");
+    }
+
+    #[test]
+    fn a_tab_keeps_its_zoom_appearance_and_size() {
+        let registry = PreviewRegistry::default();
+        let thread = ThreadId::from("a");
+        let tab = registry.open_with(&thread, None, 1.25, "dark", Viewport::freeform(375, 667));
+        assert_eq!((tab.zoom, tab.appearance.as_str()), (1.25, "dark"));
+        assert!(registry.adjust(&thread, &tab.tab_id, |t| t.zoom = 1.5));
+        assert!(!registry.adjust(&thread, &tab.tab_id, |t| t.zoom = 1.5));
+        assert_eq!(
+            registry.get(&thread, &tab.tab_id).map(|t| t.zoom),
+            Some(1.5)
         );
     }
 
