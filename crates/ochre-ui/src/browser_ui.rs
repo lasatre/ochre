@@ -87,8 +87,52 @@ pub(crate) struct Airspace {
     pub placeholder_shown: bool,
     /// The placeholder has told the page where it is.
     pub has_bounds: bool,
-    /// A rune overlay (menu, popover, dialog, palette, toast) is open; the page would cover it.
+    /// A rune overlay (menu, popover, dialog, palette, toast) overlaps the page, so the page
+    /// would cover it.
     pub overlay_open: bool,
+}
+
+/// One overlay builder's output in this frame: how many roots it pushed, and whether it is a
+/// modal dialog (which covers the whole window, whatever its roots measure).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OverlayEntry {
+    pub id: String,
+    pub modal: bool,
+    pub count: usize,
+}
+
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// Whether the open overlays cover any of `page`'s rect. A modal does. An overlay root as large
+/// as the window is a dismiss layer or a scrim around something smaller, which counts through its
+/// own roots. A root not measured yet counts: showing the page first would cover it.
+pub(crate) fn overlays_block_page(
+    page: [f32; 4],
+    window: [f32; 2],
+    entries: &[OverlayEntry],
+    rect_of: &dyn Fn(&str, usize) -> Option<[f32; 4]>,
+) -> bool {
+    entries.iter().any(|entry| {
+        entry.modal
+            || (0..entry.count).any(|i| match rect_of(&entry.id, i) {
+                None => true,
+                Some(r) => {
+                    let whole = r[2] >= window[0] * 0.9 && r[3] >= window[1] * 0.9;
+                    !whole && overlaps(r, page)
+                }
+            })
+    })
+}
+
+/// T3's `previewFocus`: the page, or one of the preview's own controls, has the keyboard.
+pub(crate) fn preview_has_focus(
+    browser_tab_showing: bool,
+    page_focused: bool,
+    focused_key: &str,
+) -> bool {
+    browser_tab_showing && (page_focused || focused_key.starts_with("browser-"))
 }
 
 pub(crate) fn airspace_visible(a: Airspace) -> bool {
@@ -102,6 +146,8 @@ pub(crate) struct Page {
     visible: Cell<bool>,
     /// Give the page keyboard focus once it is on screen (T3 focuses it after navigating).
     focus_pending: Cell<bool>,
+    /// The page has the keyboard (its script saw the window focus).
+    focused: Cell<bool>,
     /// The address last asked for, which a reload of a failed page asks for again.
     asked: String,
     /// How far a load has come: 1 asked, 2 titled; the toolbar's stepped bar.
@@ -127,6 +173,10 @@ pub(crate) struct Browser {
     pub(crate) address_focused: bool,
     /// The tab whose placeholder the last frame laid out.
     shown: RefCell<Option<String>>,
+    /// The overlays built this frame, and where each root last laid out.
+    overlay_entries: RefCell<Vec<OverlayEntry>>,
+    overlay_rects: Rc<RefCell<HashMap<String, [f32; 4]>>>,
+    window_size: Cell<[f32; 2]>,
     /// Closed tabs' addresses, for "Reopen closed tab".
     closed_urls: HashMap<String, String>,
     /// "Recently used" of the open thread's project.
@@ -151,6 +201,58 @@ impl Browser {
     #[cfg(test)]
     pub(crate) fn has_page(&self, id: &str) -> bool {
         self.pages.contains_key(id)
+    }
+
+    /// A new frame starts building overlays.
+    pub(crate) fn begin_frame(&self, window: [f32; 2]) {
+        self.overlay_entries.borrow_mut().clear();
+        self.window_size.set(window);
+    }
+
+    /// Records the overlay roots `overlays[from..]` as one builder's output: a modal covers
+    /// everything; the rest report where they lay out, so a page only steps aside for those that
+    /// reach it.
+    pub(crate) fn track(&self, overlays: &mut [rune::El], from: usize, id: &str, modal: bool) {
+        let count = overlays.len().saturating_sub(from);
+        if count == 0 {
+            return;
+        }
+        if !modal {
+            for (i, root) in overlays[from..].iter_mut().enumerate() {
+                let (rects, key) = (self.overlay_rects.clone(), format!("{id}#{i}"));
+                let tracked = std::mem::replace(root, rune::el()).on_layout_tx(
+                    move |_: &mut AppState, rect, _tx: &mut Tx| {
+                        rects.borrow_mut().insert(key.clone(), rect);
+                    },
+                );
+                *root = tracked;
+            }
+        }
+        self.overlay_entries.borrow_mut().push(OverlayEntry {
+            id: id.to_owned(),
+            modal,
+            count,
+        });
+    }
+
+    /// Forgets the rects of overlays that are gone.
+    fn prune_overlay_rects(&self) {
+        let entries = self.overlay_entries.borrow();
+        self.overlay_rects.borrow_mut().retain(|key, _| {
+            entries
+                .iter()
+                .any(|e| key.rsplit_once('#').is_some_and(|(id, _)| id == e.id))
+        });
+    }
+
+    fn overlays_block(&self, page: [f32; 4]) -> bool {
+        let rects = self.overlay_rects.borrow();
+        overlays_block_page(
+            page,
+            self.window_size.get(),
+            &self.overlay_entries.borrow(),
+            &|id, i| rects.get(&format!("{id}#{i}")).copied(),
+        )
     }
 
     /// Marks this tab's placeholder as laid out in this frame.
@@ -225,14 +327,12 @@ impl AppState {
 
     /// T3's `previewFocus`: a browser tab is showing and no other field has the keyboard.
     pub(crate) fn preview_focus_context(&self, focused: &str) -> bool {
-        matches!(self.active_tab(), Some(Tab::Browser(_)))
-            && self.right_panel_open()
-            && (focused.is_empty()
-                || focused == "browser-address-input"
-                || !(focused.ends_with("composer")
-                    || focused.ends_with("input")
-                    || focused.ends_with("search")
-                    || focused.ends_with("terminal-input")))
+        let showing = matches!(self.active_tab(), Some(Tab::Browser(_))) && self.right_panel_open();
+        preview_has_focus(
+            showing,
+            self.active_page().is_some_and(|p| p.focused.get()),
+            focused,
+        )
     }
 
     // --- views -------------------------------------------------------------------------------
@@ -341,6 +441,7 @@ impl AppState {
                         thread: thread.clone(),
                         visible: Cell::new(false),
                         focus_pending: Cell::new(false),
+                        focused: Cell::new(false),
                         asked: url.unwrap_or_default().to_owned(),
                         stage: 1,
                         last_shown: Cell::new(self.browser.stamp.get()),
@@ -870,6 +971,12 @@ impl AppState {
                 }),
             }),
             ViewEvent::Key(combo) => return Some(combo),
+            ViewEvent::Focus(on) => {
+                if let Some(page) = self.browser.pages.get(tab) {
+                    page.focused.set(on);
+                }
+                return None;
+            }
         };
         if let Some(stage) = stage
             && let Some(page) = self.browser.pages.get_mut(tab)
@@ -932,6 +1039,7 @@ impl AppState {
     pub(crate) fn browser_focus_parent(&self) {
         for page in self.browser.pages.values().filter(|p| p.visible.get()) {
             page.view.focus_parent();
+            page.focused.set(false);
         }
     }
 
@@ -956,14 +1064,18 @@ impl AppState {
 
     /// Shows the page of the tab whose placeholder is on screen and hides the rest; called at
     /// the end of every view with whether an overlay is open.
-    pub(crate) fn browser_sync_visibility(&self, overlay_open: bool) {
+    pub(crate) fn browser_sync_visibility(&self) {
+        self.browser.prune_overlay_rects();
         let shown = self.browser.shown.borrow_mut().take();
         let stamp = self.browser.stamp.get() + 1;
         for (id, page) in &self.browser.pages {
             let placeholder_shown = shown.as_deref() == Some(id.as_str());
+            let bounds = self.browser.rects.get(id).map(|(b, _)| b);
+            let overlay_open =
+                bounds.is_some_and(|b| self.browser.overlays_block([b.x, b.y, b.width, b.height]));
             let want = airspace_visible(Airspace {
                 placeholder_shown,
-                has_bounds: self.browser.rects.contains_key(id),
+                has_bounds: bounds.is_some(),
                 overlay_open,
             });
             if placeholder_shown {
@@ -972,6 +1084,9 @@ impl AppState {
             if want != page.visible.get() {
                 page.view.set_visible(want);
                 page.visible.set(want);
+                if !want {
+                    page.focused.set(false);
+                }
             }
             if want && page.focus_pending.replace(false) {
                 page.view.focus();
@@ -1204,21 +1319,112 @@ mod tests {
             .open_tab_core(Some("https://example.com/"))
             .expect("opens");
         let view = fake(&state).view(0).expect("view");
-        state.browser_layout(&id, [10.0, 20.0, 300.0, 200.0], 1.5);
+        state.browser_layout(&id, [500.0, 60.0, 300.0, 200.0], 1.5);
         assert_eq!(view.bounds.get().width, 300.0);
-        state.browser.mark_shown(&id);
-        state.browser_sync_visibility(false);
+        let frame = |state: &AppState, modal: bool, rect: Option<[f32; 4]>| {
+            state.browser.begin_frame([1000.0, 800.0]);
+            state.browser.mark_shown(&id);
+            if let Some(rect) = rect {
+                let mut roots = vec![rune::el()];
+                state.browser.track(&mut roots, 0, "menu", modal);
+                state
+                    .browser
+                    .overlay_rects
+                    .borrow_mut()
+                    .insert("menu#0".into(), rect);
+            }
+            state.browser_sync_visibility();
+        };
+        frame(&state, false, None);
         assert!(view.visible.get());
-        // A dialog opens: the page steps aside.
-        state.browser.mark_shown(&id);
-        state.browser_sync_visibility(true);
+        // A menu over the sidebar does not reach the page.
+        frame(&state, false, Some([10.0, 100.0, 200.0, 150.0]));
+        assert!(view.visible.get());
+        // One that does, hides it.
+        frame(&state, false, Some([450.0, 100.0, 200.0, 150.0]));
+        assert!(!view.visible.get());
+        // A dialog always does.
+        frame(&state, true, Some([0.0, 0.0, 1.0, 1.0]));
         assert!(!view.visible.get());
         // Another tab is active, so no placeholder is shown.
-        state.browser_sync_visibility(false);
+        state.browser.begin_frame([1000.0, 800.0]);
+        state.browser_sync_visibility();
         assert!(!view.visible.get());
-        state.browser.mark_shown(&id);
-        state.browser_sync_visibility(false);
+        frame(&state, false, None);
         assert!(view.visible.get());
+    }
+
+    #[test]
+    fn overlays_hide_a_page_only_where_they_overlap_it() {
+        let page = [500.0, 60.0, 300.0, 200.0];
+        let entry = |id: &str, modal, count| OverlayEntry {
+            id: id.to_owned(),
+            modal,
+            count,
+        };
+        let blocks = |entries: &[OverlayEntry], rects: &[(&str, [f32; 4])]| {
+            overlays_block_page(page, [1000.0, 800.0], entries, &|id, i| {
+                let key = format!("{id}#{i}");
+                rects.iter().find(|(k, _)| *k == key).map(|(_, r)| *r)
+            })
+        };
+        assert!(!blocks(&[], &[]));
+        // A modal covers the window whatever it measures.
+        assert!(blocks(&[entry("dialog", true, 2)], &[]));
+        // A popover beside the page, one on it, one touching its edge only.
+        let menu = [entry("menu", false, 1)];
+        assert!(!blocks(&menu, &[("menu#0", [20.0, 20.0, 100.0, 100.0])]));
+        assert!(blocks(&menu, &[("menu#0", [700.0, 200.0, 200.0, 100.0])]));
+        assert!(!blocks(&menu, &[("menu#0", [800.0, 60.0, 100.0, 100.0])]));
+        // Its full-window dismiss layer does not count; the surface beside it decides.
+        let pair = [entry("popover", false, 2)];
+        let whole = [0.0, 0.0, 1000.0, 800.0];
+        assert!(!blocks(
+            &pair,
+            &[
+                ("popover#0", whole),
+                ("popover#1", [20.0, 20.0, 50.0, 50.0])
+            ]
+        ));
+        assert!(blocks(
+            &pair,
+            &[
+                ("popover#0", whole),
+                ("popover#1", [600.0, 100.0, 50.0, 50.0])
+            ]
+        ));
+        // Not measured yet counts as covering.
+        assert!(blocks(&menu, &[]));
+    }
+
+    #[test]
+    fn the_preview_has_focus_only_when_the_page_or_its_controls_do() {
+        // Idle chat, page not focused: Ctrl+R must not refresh the page.
+        assert!(!preview_has_focus(true, false, ""));
+        assert!(!preview_has_focus(true, false, "composer"));
+        assert!(!preview_has_focus(true, false, "terminal-input"));
+        // The page, the address bar or a toolbar button.
+        assert!(preview_has_focus(true, true, ""));
+        assert!(preview_has_focus(true, false, "browser-address-input"));
+        assert!(preview_has_focus(true, false, "browser-back"));
+        // Not while another tab or no tab shows.
+        assert!(!preview_has_focus(false, true, "browser-address-input"));
+    }
+
+    #[test]
+    fn the_page_script_says_when_it_has_the_keyboard() {
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        state.show_tab(Tab::Browser(id.clone()));
+        assert!(!state.preview_focus_context(""));
+        state.apply_event(&id, ViewEvent::Focus(true));
+        assert!(state.preview_focus_context(""));
+        // A press in Ochre's own window takes the keyboard back.
+        state.browser.pages[&id].visible.set(true);
+        state.browser_focus_parent();
+        assert!(!state.preview_focus_context(""));
     }
 
     #[test]

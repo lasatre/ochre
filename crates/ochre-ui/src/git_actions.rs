@@ -1557,6 +1557,7 @@ fn menu(state: &AppState, kit: &Kit) -> El {
 
 /// The menu, dialogs and toasts, in the overlay layer.
 pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let menu_from = overlays.len();
     if state.git.menu {
         overlays.push(
             el().key("git-menu-dismiss")
@@ -1574,11 +1575,20 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             4.0,
         ));
     }
-    hover_cards(state, kit, overlays);
-    commit_dialog(state, kit, overlays);
-    confirm_dialog(state, kit, overlays);
-    publish_dialog(state, kit, overlays);
-    toasts(state, kit, overlays);
+    state.browser.track(overlays, menu_from, "git-menu", false);
+    let part = |overlays: &mut Vec<El>,
+                id: &'static str,
+                modal: bool,
+                build: fn(&AppState, &Kit, &mut Vec<El>)| {
+        let from = overlays.len();
+        build(state, kit, overlays);
+        state.browser.track(overlays, from, id, modal);
+    };
+    part(overlays, "git-hover-cards", false, hover_cards);
+    part(overlays, "git-commit-dialog", true, commit_dialog);
+    part(overlays, "git-confirm-dialog", true, confirm_dialog);
+    part(overlays, "git-publish-dialog", true, publish_dialog);
+    part(overlays, "toasts", false, toasts);
 }
 
 /// T3's `ChangeBreakdownGrid`: a row per kind of changed file with lines added and removed,

@@ -66,6 +66,8 @@ pub enum ViewEvent {
     },
     /// A shortcut the page would have swallowed, as the key rules write it (`mod+l`).
     Key(String),
+    /// The page took (`true`) or lost the keyboard.
+    Focus(bool),
 }
 
 pub type EventSink = Rc<dyn Fn(ViewEvent)>;

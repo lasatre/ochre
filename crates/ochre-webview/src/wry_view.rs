@@ -27,6 +27,8 @@ const PAGE_SCRIPT: &str = r#"(() => {
     const original = history[name];
     history[name] = function () { const r = original.apply(this, arguments); nav(); return r; };
   }
+  addEventListener('focus', () => post('focus:1'));
+  addEventListener('blur', () => post('focus:0'));
   addEventListener('popstate', nav);
   addEventListener('hashchange', nav);
   document.addEventListener('DOMContentLoaded', () => {
@@ -212,6 +214,8 @@ impl ViewFactory for WryFactory {
                     sink(ViewEvent::UrlChanged);
                 } else if let Some(href) = body.strip_prefix("favicon:") {
                     sink(ViewEvent::Favicon(href.to_owned()));
+                } else if let Some(on) = body.strip_prefix("focus:") {
+                    sink(ViewEvent::Focus(on == "1"));
                 } else if let Some(combo) = body.strip_prefix("key:") {
                     sink(ViewEvent::Key(combo.to_owned()));
                 }

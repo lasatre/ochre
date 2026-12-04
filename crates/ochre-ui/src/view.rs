@@ -24,6 +24,9 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         &state.settings.timestamp_format,
     ));
     state.system_dark.set(cx.system_dark());
+    state
+        .browser
+        .begin_frame(cx.layout("app-root").map_or([0.0, 0.0], |r| [r[2], r[3]]));
     crate::theme_editor::sync_preview(state);
     let look = theme::look(&state.settings.appearance, cx.system_dark());
     let kit = look.kit.clone();
@@ -68,8 +71,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     };
     if !state.settings_open && !state.usage_page.open && !welcome_shown {
         if state.right_panel_open() {
+            let from = overlays.len();
+            let panel = crate::files::right_panel(state, &kit, &mut overlays);
+            state
+                .browser
+                .track(&mut overlays, from, "right-panel", false);
             root = root.child(crate::appearance_ui::panel_motion(
-                crate::files::right_panel(state, &kit, &mut overlays),
+                panel,
                 state,
                 rune::Edge::Trailing,
             ));
@@ -77,34 +85,235 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             root = root.child(surface_launcher(state, &kit));
         }
     }
-    rollback_dialog(state, &kit, &mut overlays);
-    crate::process_monitor_ui::kill_dialog(state, &kit, &mut overlays);
-    delete_dialog(state, &kit, &mut overlays);
-    crate::side_chat_ui::delete_dialog(state, &kit, &mut overlays);
-    crate::fanout::retry_dialog(state, &kit, &mut overlays);
-    delete_worktree_dialog(state, &kit, &mut overlays);
-    crate::projects::icon_picker_dialog(state, &kit, &mut overlays);
-    crate::projects::favicon_picker_dialog(state, &kit, &mut overlays);
-    crate::projects::remove_project_dialog(state, &kit, &mut overlays);
-    crate::tools_ui::server_dialog(state, &kit, &mut overlays);
-    crate::tools_ui::thread_tools_dialog(state, &kit, &mut overlays);
-    crate::schedules_ui::editor_dialog(state, &kit, &mut overlays);
-    crate::acp_ui::add_dialog(state, &kit, &mut overlays);
-    crate::auth_ui::sign_out_dialog(state, &kit, &mut overlays);
-    crate::antigravity_ui::remove_dialog(state, &kit, &mut overlays);
-    crate::md::expanded_dialog(state, &kit, &mut overlays);
-    crate::row_layout::dialog(state, &kit, &mut overlays);
-    crate::theme_editor::import_dialog(state, &kit, &mut overlays);
-    crate::theme_editor::remove_dialog(state, &kit, &mut overlays);
-    crate::theme_editor::editor(state, &kit, &mut overlays);
-    crate::schedules_ui::other_dialogs(state, &kit, &mut overlays);
-    terminal_view::close_dialog(state, &kit, &mut overlays);
-    snooze_dialog(state, &kit, &mut overlays);
-    crate::model_picker::overlay(state, &kit, &mut overlays);
-    crate::details_layout::popover(state, &kit, &mut overlays);
-    crate::branches::overlay(state, &kit, &mut overlays);
-    crate::actions::overlay(state, &kit, &mut overlays);
-    crate::search::overlay(state, &kit, &mut overlays);
+    {
+        let from = overlays.len();
+        rollback_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "rollback_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::process_monitor_ui::kill_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::process_monitor_ui::kill_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        delete_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "delete_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::side_chat_ui::delete_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::side_chat_ui::delete_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::fanout::retry_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::fanout::retry_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        delete_worktree_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "delete_worktree_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::projects::icon_picker_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::projects::icon_picker_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::projects::favicon_picker_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::projects::favicon_picker_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::projects::remove_project_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::projects::remove_project_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::tools_ui::server_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::tools_ui::server_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::tools_ui::thread_tools_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::tools_ui::thread_tools_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::schedules_ui::editor_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::schedules_ui::editor_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::acp_ui::add_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::acp_ui::add_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::auth_ui::sign_out_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::auth_ui::sign_out_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::antigravity_ui::remove_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::antigravity_ui::remove_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::md::expanded_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::md::expanded_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::row_layout::dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::row_layout::dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::theme_editor::import_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::theme_editor::import_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::theme_editor::remove_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::theme_editor::remove_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::theme_editor::editor(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::theme_editor::editor", true);
+    }
+    {
+        let from = overlays.len();
+        crate::schedules_ui::other_dialogs(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::schedules_ui::other_dialogs",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        terminal_view::close_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "terminal_view::close_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        snooze_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "snooze_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::model_picker::overlay(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::model_picker::overlay", false);
+    }
+    {
+        let from = overlays.len();
+        crate::details_layout::popover(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::details_layout::popover", false);
+    }
+    {
+        let from = overlays.len();
+        crate::branches::overlay(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::branches::overlay", false);
+    }
+    {
+        let from = overlays.len();
+        crate::actions::overlay(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::actions::overlay", false);
+    }
+    {
+        let from = overlays.len();
+        crate::search::overlay(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::search::overlay", false);
+    }
     // Read only while "Cite" shows: a drag moves the boxes every frame.
     if state.cite_source.is_some() {
         let rects = cx.selection_rects();
@@ -113,12 +322,30 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .map_or((f32::MAX, f32::MAX), |r| (r[2], r[3]));
         overlays.extend(crate::review_ui::cite_button(state, &rects, window, &kit));
     }
-    crate::review_ui::cite_editor(state, &kit, &mut overlays);
+    {
+        let from = overlays.len();
+        crate::review_ui::cite_editor(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::review_ui::cite_editor", true);
+    }
     crate::git_actions::overlay(state, &kit, &mut overlays);
-    crate::attachments::lightbox(state, &kit, &mut overlays);
-    crate::palette::overlay(state, &kit, &mut overlays);
-    // A web view is a native window above this surface: it steps aside for anything open here.
-    state.browser_sync_visibility(!overlays.is_empty());
+    {
+        let from = overlays.len();
+        crate::attachments::lightbox(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::attachments::lightbox", true);
+    }
+    {
+        let from = overlays.len();
+        crate::palette::overlay(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::palette::overlay", true);
+    }
+    // A web view is a native window above this surface: it steps aside for what overlaps it.
+    state.browser_sync_visibility();
     rune_kit::root(root, overlays)
 }
 
