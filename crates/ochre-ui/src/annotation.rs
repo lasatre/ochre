@@ -402,6 +402,13 @@ fn context_id(producer: &str) -> String {
 }
 
 /// T3's `toKindScopedComposerContextId`.
+/// The image attachment a screenshot is sent as, and what the envelope's `screenshot: ref=` line
+/// names. T3 names an image context record there; Ochre sends the image as an attachment, which
+/// the agent reads as `[Image: <this name>]` with its saved path, so the line names that.
+pub(crate) fn screenshot_name(annotation_id: &str) -> String {
+    format!("preview-annotation-{annotation_id}.png")
+}
+
 pub(crate) fn kind_scoped_id(kind: &str, producer: &str) -> String {
     context_id(&format!("{kind}_{producer}"))
 }
@@ -553,7 +560,7 @@ impl PreviewAnnotation {
                     short(&format!("{}: {before} → {}", change.property, change.value))
                 })
                 .collect(),
-            screenshot_context_id: screenshot.then(|| kind_scoped_id("image", &annotation.id)),
+            screenshot_context_id: screenshot.then(|| screenshot_name(&annotation.id)),
             elements,
         }
     }
@@ -868,7 +875,7 @@ targets: 2 selected elements, 1 marked region, 1 drawing\n\
 requested visual changes:\n\
 - font-size: 16px → 24px\n\
 - border-style: (unset) → solid\n\
-screenshot: ref=image_annotation_abc_1\n\
+screenshot: ref=preview-annotation-annotation_abc_1.png\n\
 element 1:\n\
 \x20 url: http://localhost:5173/\n\
 \x20 tag: button\n\
@@ -910,7 +917,7 @@ element 2:\n\
         assert_eq!(back.style_changes, record.style_changes);
         assert_eq!(
             back.screenshot_context_id.as_deref(),
-            Some("image_annotation_abc_1")
+            Some("preview-annotation-annotation_abc_1.png")
         );
         // The function name is not in the text; everything else is.
         let mut expected = record.elements.clone();

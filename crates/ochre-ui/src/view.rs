@@ -3927,6 +3927,12 @@ pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
     let mut at = 0;
     for (range, label, file) in swaps {
         body.push_str(&text[at..range.start]);
+        // A preview annotation's screenshot shows in its card, not as a link (T3's bubble
+        // leaves it out too).
+        if file.is_some() && label.starts_with(crate::annotation_card::SCREENSHOT_PREFIX) {
+            at = range.end;
+            continue;
+        }
         let begin = body.len();
         body.push_str(&label);
         refs.push(InlineRef {
@@ -3936,6 +3942,11 @@ pub(crate) fn inline_refs(source: &str) -> (String, Vec<InlineRef>) {
         at = range.end;
     }
     body.push_str(&text[at..]);
+    // What a hidden link leaves behind at the end.
+    let kept = body.trim_end().len();
+    if body.len() > kept && refs.iter().all(|r: &InlineRef| r.range.end <= kept) {
+        body.truncate(kept);
+    }
     (body, refs)
 }
 
@@ -3951,6 +3962,15 @@ mod tests {
         assert_eq!(refs[0].file.as_deref(), Some("t-1.png"));
         assert_eq!(&body[refs[1].range.clone()], "notes.md");
         assert_eq!(refs[1].file, None);
+    }
+
+    #[test]
+    fn an_annotations_screenshot_link_is_left_to_its_card() {
+        let (body, refs) = super::inline_refs(
+            "make it bigger\n![preview-annotation-annotation_a_1.png](attachment:x-1.png)",
+        );
+        assert_eq!(body, "make it bigger");
+        assert!(refs.is_empty());
     }
 
     #[test]

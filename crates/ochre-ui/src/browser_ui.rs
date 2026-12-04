@@ -2214,7 +2214,7 @@ pub(crate) mod tests {
         assert!(pills[0].starts_with(
             "<context kind=\"preview-annotation\" id=\"preview-annotation_annotation_t_1\">"
         ));
-        assert!(pills[0].contains("screenshot: ref=image_annotation_t_1"));
+        assert!(pills[0].contains("screenshot: ref=preview-annotation-annotation_t_1.png"));
         assert!(state.cs().edit.text.contains("Make it bigger"));
         let pending = &state.cs().pending;
         assert_eq!(pending.len(), 1);

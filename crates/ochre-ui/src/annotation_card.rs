@@ -31,7 +31,7 @@ pub(crate) fn cards(state: &AppState, source: &str, kit: &Kit) -> Vec<El> {
             .context_id
             .strip_prefix("preview-annotation_")
             .unwrap_or(&record.context_id);
-        let name = format!("{SCREENSHOT_PREFIX}{producer}.png");
+        let name = crate::annotation::screenshot_name(producer);
         let shot = record
             .screenshot_context_id
             .is_some()
