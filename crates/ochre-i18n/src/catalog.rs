@@ -34,13 +34,13 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Reads the T3 file, then the Ochre file; a key in both takes Ochre's text. Entries that
+    /// Reads the Ochre file, then the T3 file; a key in both takes T3's text. Entries that
     /// are not strings and keys that are not 16 hex characters (`_machine_translated`) are not
     /// translations.
     pub fn from_json(t3: &str, ochre: &str) -> Self {
         let mut catalog = Self::default();
-        catalog.read(t3);
         catalog.machine_translated = catalog.read(ochre);
+        catalog.read(t3);
         catalog
     }
 
@@ -98,6 +98,15 @@ mod tests {
     }
 
     #[test]
+    fn t3_text_wins_over_ochre_for_the_same_key() {
+        let catalog = Catalog::from_json(
+            r#"{"0000000000000001": "T3"}"#,
+            r#"{"_machine_translated": true, "0000000000000001": "Ochre"}"#,
+        );
+        assert_eq!(catalog.get(1), Some("T3"));
+    }
+
+    #[test]
     fn every_supported_locale_is_embedded() {
         for locale in crate::locale::SUPPORTED_LOCALES
             .iter()
@@ -106,5 +115,26 @@ mod tests {
             assert!(load(locale).is_some(), "{locale}");
         }
         assert!(load("en").is_none());
+    }
+
+    #[test]
+    fn every_ochre_translation_parses() {
+        for locale in crate::locale::SUPPORTED_LOCALES
+            .iter()
+            .filter(|l| **l != "en")
+        {
+            let (_, ochre) = embedded(locale).expect("embedded");
+            let map: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(ochre).expect("json");
+            for (key, value) in map {
+                if let (Some(_), Some(text)) = (parse_key(&key), value.as_str()) {
+                    // A few JSX messages are plain text with literal braces, not ICU.
+                    assert!(
+                        crate::icu::format(text, locale, &[]).is_some() || text.contains("{{"),
+                        "{locale} {key}: {text}"
+                    );
+                }
+            }
+        }
     }
 }

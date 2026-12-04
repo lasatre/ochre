@@ -330,14 +330,14 @@ mod tests {
     }
 
     #[test]
-    fn an_ochre_only_entry_overrides_and_a_broken_translation_falls_back() {
+    fn t3_text_wins_over_an_ochre_entry_and_a_broken_translation_falls_back() {
         let key = key::key_hex("Back", None);
         let active = active_in(
             "de",
             &format!(r#"{{"{key}": "Alt"}}"#),
             &format!(r#"{{"_machine_translated": true, "{key}": "Zurück"}}"#),
         );
-        assert_eq!(resolve(Some(&active), "Back", None, &[]), "Zurück");
+        assert_eq!(resolve(Some(&active), "Back", None, &[]), "Alt");
         let broken = active_in("de", &format!(r#"{{"{key}": "{{oops"}}"#), "{}");
         assert_eq!(resolve(Some(&broken), "Back", None, &[]), "Back");
     }
