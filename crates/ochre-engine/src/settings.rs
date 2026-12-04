@@ -88,6 +88,9 @@ pub struct Settings {
     /// When the first-run Welcome page was finished or skipped (T3's `onboardingCompletedAt`,
     /// an ISO timestamp); `None` until then.
     pub onboarding_completed_at: Option<String>,
+    /// T3's `language`: a locale code (`en`, `de`, `pt-BR`, ...) or `system` to follow the
+    /// operating system's languages.
+    pub language: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,6 +701,7 @@ impl Default for Settings {
             usage_access: BTreeMap::new(),
             usage_page: UsagePagePrefs::default(),
             onboarding_completed_at: None,
+            language: "en".to_owned(),
         }
     }
 }

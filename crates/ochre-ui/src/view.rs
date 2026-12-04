@@ -18,6 +18,7 @@ use crate::composer::{Pane, act, act_key, act_tx};
 use crate::{diff_view, icons, terminal_view, theme};
 
 pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
+    ochre_i18n::ensure_language(&state.settings.language);
     state.system_dark.set(cx.system_dark());
     crate::theme_editor::sync_preview(state);
     let look = theme::look(&state.settings.appearance, cx.system_dark());

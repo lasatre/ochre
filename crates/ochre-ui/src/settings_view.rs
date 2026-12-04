@@ -14,6 +14,7 @@ use crate::app::AppState;
 use crate::labels::{permission_label, supported_modes};
 use crate::{icons, theme};
 use ochre_engine::settings::IdleCompactionMode;
+use ochre_i18n::{jsx, t};
 
 const PAGE_WIDTH: f32 = 640.0;
 
@@ -51,7 +52,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .gap(24.0)
             .child(new_threads_section(state, kit, overlays))
             .child(chat_section(state, kit))
-            .child(side_threads_section(state, kit)),
+            .child(side_threads_section(state, kit))
+            .child(display_section(state, kit)),
         "Threads" => threads_page(state, kit),
         "Appearance" => appearance_section(state, kit),
         "Keybindings" => crate::keybindings_ui::page(state, kit),
@@ -1094,7 +1096,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
 fn menu_select(
     kit: &Kit,
     key: &'static str,
-    label: &'static str,
+    label: &str,
     options: &[(&'static str, &'static str)],
     current: &'static str,
     pick: impl Fn(&mut AppState, &str) + 'static,
@@ -1110,7 +1112,7 @@ fn menu_select(
 pub(crate) fn owned_select(
     kit: &Kit,
     key: &'static str,
-    label: &'static str,
+    label: &str,
     items: Vec<(String, String)>,
     current: String,
     pick: impl Fn(&mut AppState, &str) + 'static,
@@ -1218,6 +1220,72 @@ fn hidden_tool_rows(state: &AppState, kit: &Kit) -> Vec<El> {
         .collect()
 }
 
+/// T3's `SettingResetButton`: a small undo button that puts a setting back to its default.
+fn reset_button(kit: &Kit, label: &str, on_press: impl Fn(&mut AppState) + 'static) -> El {
+    el().role("button")
+        .label(label)
+        .help(t!("Reset to default"))
+        .focusable(true)
+        .size(24.0, 24.0)
+        .center()
+        .radius(kit.radius.md)
+        .hover(kit.c.hover)
+        .on_press(on_press)
+        .child(rune::icon(&icons::UNDO, 12.0).color(kit.c.icon_muted))
+}
+
+/// T3's Display section: the UI language. Dates and times keep following the system.
+fn display_section(state: &AppState, kit: &Kit) -> El {
+    use ochre_i18n::{SUPPORTED_LOCALES, SYSTEM_LANGUAGE, native_language_name};
+    let current = if SUPPORTED_LOCALES.contains(&state.settings.language.as_str()) {
+        state.settings.language.clone()
+    } else {
+        SYSTEM_LANGUAGE.to_owned()
+    };
+    let mut items = vec![(SYSTEM_LANGUAGE.to_owned(), t!("System default"))];
+    items.extend(SUPPORTED_LOCALES.iter().map(|locale| {
+        (
+            (*locale).to_owned(),
+            native_language_name(locale).to_owned(),
+        )
+    }));
+    let reset = (state.settings.language != "en").then(|| {
+        reset_button(
+            kit,
+            &t!("Reset language to default"),
+            |state: &mut AppState| {
+                state.settings.language = "en".to_owned();
+                state.save_settings();
+            },
+        )
+    });
+    section(
+        kit,
+        &t!("Display"),
+        "",
+        vec![settings_row(
+            kit,
+            &t!("Language"),
+            Some(&jsx!("System default follows your browser or OS language.")),
+            row()
+                .gap(8.0)
+                .center_y()
+                .children(reset)
+                .child(owned_select(
+                    kit,
+                    "settings-language",
+                    &t!("Language"),
+                    items,
+                    current,
+                    |state, id| {
+                        state.settings.language = id.to_owned();
+                        state.save_settings();
+                    },
+                )),
+        )],
+    )
+}
+
 /// T3's "Subagents and side chats" section: where a click opens a side chat.
 fn side_threads_section(state: &AppState, kit: &Kit) -> El {
     use ochre_engine::settings::SideThreadOpenTarget;
@@ -1232,19 +1300,14 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
         SideThreadOpenTarget::Main => "side panel",
     };
     let reset = (current != SideThreadOpenTarget::default()).then(|| {
-        el().role("button")
-            .label("Reset where subagents and side chats open to default")
-            .help("Reset to default")
-            .focusable(true)
-            .size(24.0, 24.0)
-            .center()
-            .radius(kit.radius.md)
-            .hover(kit.c.hover)
-            .on_press(|state: &mut AppState| {
+        reset_button(
+            kit,
+            "Reset where subagents and side chats open to default",
+            |state: &mut AppState| {
                 state.settings.side_thread_open_target = SideThreadOpenTarget::default();
                 state.save_settings();
-            })
-            .child(rune::icon(&icons::UNDO, 12.0).color(kit.c.icon_muted))
+            },
+        )
     });
     let select = menu_select(
         kit,

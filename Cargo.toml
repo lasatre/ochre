@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import"]
+members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ rust-version = "1.90"
 [workspace.dependencies]
 ochre-core = { path = "crates/ochre-core" }
 ochre-engine = { path = "crates/ochre-engine" }
+ochre-i18n = { path = "crates/ochre-i18n" }
 ochre-git = { path = "crates/ochre-git" }
 ochre-mcp = { path = "crates/ochre-mcp" }
 serde = { version = "1", features = ["derive"] }
