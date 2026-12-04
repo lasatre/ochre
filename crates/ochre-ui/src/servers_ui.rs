@@ -3,8 +3,6 @@
 //! hover button, stopping. The scanner polls only while the block is on screen, and the UI
 //! repaints only when the list it shows changed.
 
-use std::time::Duration;
-
 use ochre_core::ThreadId;
 use ochre_engine::port_scanner::{DiscoveredLocalServer, PortScannerGuard, StopError};
 use ochre_i18n::{jsx, t};
@@ -30,6 +28,7 @@ pub(crate) struct Servers {
     shown: usize,
     /// The server being stopped, so a second press does nothing.
     stopping: Option<(u32, u16)>,
+    next_check: f64,
 }
 
 impl Servers {
@@ -129,7 +128,8 @@ impl AppState {
                 changed = true;
             }
         }
-        tx.wake_after(Duration::from_secs(1));
+        let clock = self.clock;
+        crate::app::wake_every(clock, &mut self.servers.next_check, 1.0, tx);
         changed
     }
 

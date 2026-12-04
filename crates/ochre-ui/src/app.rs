@@ -546,6 +546,16 @@ pub(crate) struct AppState {
     pub(crate) palette_error: Option<String>,
 }
 
+/// Wakes the poll once per `secs` from a stored deadline. A tick that asks for "`secs` from
+/// now" on every poll piles up wakes, since each wake causes a poll that asks again, and two
+/// such ticks keep a quiet window polling many times a second.
+pub(crate) fn wake_every(clock: f64, next: &mut f64, secs: f64, tx: &mut Tx) {
+    if clock >= *next {
+        *next = clock + secs;
+    }
+    tx.wake_at(*next);
+}
+
 impl AppState {
     pub(crate) fn new(ochre: Ochre, rt: Handle) -> Self {
         let (sender, receiver) = channel();

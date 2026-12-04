@@ -7,8 +7,6 @@
 //! Not ported: the heaviest-agent list and Force stop (they need per-agent readings), the
 //! per-thread marker for those agents, and the notice's multi-machine wording.
 
-use std::time::Duration;
-
 use ochre_engine::host_pressure::{Hide, hide, shown_kinds};
 use ochre_engine::host_resources::{HostResourcesGuard, Pressure};
 use ochre_i18n::{jsx, t};
@@ -25,6 +23,7 @@ use crate::theme::Look;
 pub(crate) struct PressureNotice {
     guard: Option<HostResourcesGuard>,
     seen_seq: u64,
+    next_check: f64,
     pressure: Option<Pressure>,
     /// The severe kinds not hidden, as the notice shows them.
     shown: Vec<&'static str>,
@@ -105,7 +104,8 @@ impl AppState {
         }
         // A timed hide ends on its own, so the kinds are re-read every tick.
         changed |= self.recompute_pressure_shown();
-        tx.wake_after(Duration::from_secs(1));
+        let clock = self.clock;
+        crate::app::wake_every(clock, &mut self.pressure_notice.next_check, 1.0, tx);
         changed
     }
 

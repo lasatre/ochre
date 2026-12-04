@@ -7,7 +7,6 @@
 use ochre_i18n::{jsx, t};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use ochre_engine::process_monitor::{
     History, ProcessCategory, ProcessEntry, ProcessMonitorGuard, ProcessSignal, ProcessSnapshot,
@@ -39,6 +38,7 @@ pub(crate) struct ProcessPanel {
     guard: Option<ProcessMonitorGuard>,
     snapshot: Option<Arc<ProcessSnapshot>>,
     seen_seq: u64,
+    next_check: f64,
     history: Option<History>,
     window: usize,
     history_at: f64,
@@ -55,6 +55,7 @@ impl Default for ProcessPanel {
             guard: None,
             snapshot: None,
             seen_seq: 0,
+            next_check: 0.0,
             history: None,
             window: DEFAULT_WINDOW,
             history_at: 0.0,
@@ -102,7 +103,7 @@ impl AppState {
             panel.read_history(&ochre, clock);
             changed = true;
         }
-        tx.wake_after(Duration::from_millis(500));
+        crate::app::wake_every(clock, &mut self.diagnostics.processes.next_check, 0.5, tx);
         changed
     }
 

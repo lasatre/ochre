@@ -4,7 +4,6 @@
 //! reading differs from the last.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use ochre_engine::host_resources::{HostResourcesGuard, Level, Reading};
 use ochre_i18n::t;
@@ -19,6 +18,7 @@ use crate::settings_view::format_bytes;
 pub(crate) struct MachineLoad {
     guard: Option<HostResourcesGuard>,
     seen_seq: u64,
+    next_check: f64,
     reading: Option<Arc<Reading>>,
 }
 
@@ -141,7 +141,8 @@ impl AppState {
             held.reading = host.latest();
             changed = true;
         }
-        tx.wake_after(Duration::from_secs(1));
+        let clock = self.clock;
+        crate::app::wake_every(clock, &mut self.machine_load.next_check, 1.0, tx);
         changed
     }
 }
