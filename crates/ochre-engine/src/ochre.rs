@@ -858,6 +858,11 @@ impl Ochre {
         self.inner.automation.recording_tabs(thread_id)
     }
 
+    /// An agent turn began or ended: its browser tabs stay focused while one runs.
+    pub fn preview_agent_turn(&self, thread_id: &ThreadId, turn_id: &str, active: bool) {
+        self.inner.automation.agent_turn(thread_id, turn_id, active);
+    }
+
     /// A person's input reached the page: they take control from the agent for a moment.
     pub fn preview_human_input(&self, thread_id: &ThreadId, tab_id: &str) {
         self.inner.automation.human_input(thread_id, tab_id);
@@ -1422,6 +1427,7 @@ impl Ochre {
                     scheduled: false,
                 },
                 SessionOutput::TurnStarted(turn_id) => {
+                    self.preview_agent_turn(&thread_id, turn_id.as_str(), true);
                     if let Some(span) = self.turn_spans().get(&turn_id) {
                         tracing::info!(parent: span, "turn started");
                     }
@@ -1478,6 +1484,7 @@ impl Ochre {
                     continue;
                 }
                 SessionOutput::TurnFinished { turn_id, status } => {
+                    self.preview_agent_turn(&thread_id, turn_id.as_str(), false);
                     self.inner
                         .deliveries
                         .lock()

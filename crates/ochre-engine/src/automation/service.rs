@@ -131,6 +131,7 @@ pub struct PreviewAutomation {
     current: Mutex<HashMap<ThreadId, String>>,
     recordings: Recordings,
     profiles: Mutex<Profiles>,
+    activity: Arc<super::focus::Activity>,
 }
 
 /// The browser profiles an agent can open a tab in, and the one a tab opens in unless it
@@ -259,6 +260,15 @@ impl PreviewAutomation {
         }
     }
 
+    /// An agent turn began or ended on the thread: its tabs stay focused while one runs.
+    pub fn agent_turn(&self, thread: &ThreadId, turn: &str, active: bool) {
+        if active {
+            self.activity.begin(thread, turn);
+        } else {
+            self.activity.end(thread, turn);
+        }
+    }
+
     fn forget(&self, thread: &ThreadId, tab_id: &str) {
         if let Some(tab) = lock(&self.tabs).remove(&(thread.clone(), tab_id.to_owned())) {
             tab.control.close();
@@ -347,6 +357,7 @@ impl PreviewAutomation {
             .attach(&tab.thread, &tab.tab_id)
             .await
             .map_err(|e| AutomationError::execution("attach", e))?;
+        let link = super::focus::FocusLink::wrap(link, tab.thread.clone(), self.activity.clone());
         {
             let mut slot = tab.link.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = slot.as_ref() {
@@ -1827,6 +1838,53 @@ mod tests {
         let started = Instant::now();
         rig.open().await;
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    fn focus_calls(rig: &Rig) -> Vec<bool> {
+        rig.link
+            .params_of("Emulation.setFocusEmulationEnabled")
+            .iter()
+            .map(|p| p["enabled"] == json!(true))
+            .collect()
+    }
+
+    /// Waits (bounded) until the page's focus emulation has been switched `count` times.
+    async fn focus_switched(rig: &Rig, count: usize) -> Vec<bool> {
+        for _ in 0..200 {
+            if focus_calls(rig).len() >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        focus_calls(rig)
+    }
+
+    #[tokio::test]
+    async fn an_agent_tab_stays_focused_until_its_turn_ends() {
+        let rig = rig();
+        rig.auto.activity.set_idle_ms(30);
+        rig.auto.agent_turn(&rig.me, "turn_1", true);
+        let tab = rig.open().await;
+        rig.run(&rig.me, Op::Click, json!({"x": 1.0, "y": 1.0}), Some(&tab))
+            .await
+            .expect("click");
+        assert_eq!(focus_switched(&rig, 1).await, vec![true]);
+        // Idle past the wait, but the turn still runs: still focused.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(focus_calls(&rig), vec![true]);
+        rig.auto.agent_turn(&rig.me, "turn_1", false);
+        assert_eq!(focus_switched(&rig, 2).await, vec![true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_tab_used_outside_a_turn_is_released_after_the_idle_wait() {
+        let rig = rig();
+        rig.auto.activity.set_idle_ms(30);
+        let tab = rig.open().await;
+        rig.run(&rig.me, Op::Click, json!({"x": 1.0, "y": 1.0}), Some(&tab))
+            .await
+            .expect("click");
+        assert_eq!(focus_switched(&rig, 2).await, vec![true, false]);
     }
 
     #[tokio::test]

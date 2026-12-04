@@ -8,6 +8,7 @@
 
 mod control;
 mod errors;
+mod focus;
 mod page;
 mod service;
 pub mod snapshot;
