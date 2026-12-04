@@ -1,6 +1,7 @@
 //! A scripted page and window for tests: answers protocol commands from a closure, raises events
 //! on demand and keeps a registry like the real window does.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ochre_core::ThreadId;
@@ -69,6 +70,8 @@ pub struct FakeHost {
     pub shown: Mutex<Vec<String>>,
     /// The error name the next navigation ends in, as the browser's error page.
     pub fail_with: Mutex<Option<String>>,
+    /// A page that finished loading before anything attached: no load events are raised.
+    pub quiet_open: AtomicBool,
 }
 
 impl FakeHost {
@@ -79,6 +82,7 @@ impl FakeHost {
             log: Mutex::new(Vec::new()),
             shown: Mutex::new(Vec::new()),
             fail_with: Mutex::new(None),
+            quiet_open: AtomicBool::new(false),
         })
     }
 
@@ -130,7 +134,11 @@ impl PreviewHost for FakeHost {
                 },
             );
             let link = self.link.clone();
+            let quiet = self.quiet_open.load(Ordering::SeqCst);
             tokio::spawn(async move {
+                if quiet {
+                    return;
+                }
                 tokio::task::yield_now().await;
                 link.raise("Page.frameNavigated", json!({"frame": {"id": "main"}}));
                 link.raise("Page.loadEventFired", json!({}));

@@ -980,7 +980,7 @@ impl PreviewAutomation {
                         timeout_ms,
                     };
                     let load = deadline.min(Instant::now() + Duration::from_secs(15));
-                    wait_for_load(&tab, "load", 0, load).await;
+                    wait_for_opened_page(&tab, &run.link, load).await;
                     if let Err(error) = navigation_failure(reg, &me, &tab.tab_id, url).await {
                         // A failed open returns no tabId; a leftover tab would block later reuse.
                         host.close_tab(&me, &tab.tab_id).await;
@@ -1319,6 +1319,36 @@ async fn wait_for_load(tab: &Arc<TabAuto>, kind: &str, mark: u64, deadline: Inst
     }
 }
 
+/// Waits for a page made with its address to finish loading. The page starts loading before the
+/// agent attaches, so its load event may already be gone: the document's own state settles it.
+async fn wait_for_opened_page(tab: &Arc<TabAuto>, link: &Arc<dyn PageLink>, deadline: Instant) {
+    loop {
+        if tab.data().loads > 0 || Instant::now() >= deadline {
+            return;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let state = tokio::time::timeout(
+            Duration::from_millis(500).min(left),
+            link.send(
+                "Runtime.evaluate",
+                json!({"expression": "location.href !== 'about:blank' && document.readyState === 'complete'", "returnByValue": true}),
+            ),
+        )
+        .await;
+        if let Ok(Ok(v)) = state
+            && v["result"]["value"] == json!(true)
+        {
+            return;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let _ = tokio::time::timeout(
+            Duration::from_millis(50).min(left),
+            tab.load_notify.notified(),
+        )
+        .await;
+    }
+}
+
 /// A load that ended in the browser's error page, or in a download, is a failure.
 async fn navigation_failure(
     reg: &PreviewRegistry,
@@ -1430,7 +1460,9 @@ mod tests {
             }
             "Runtime.evaluate" => {
                 let e = params["expression"].as_str().unwrap_or_default();
-                if e.contains("devicePixelRatio") {
+                if e.contains("location.href !== 'about:blank'") {
+                    json!({"result": {"value": true}})
+                } else if e.contains("devicePixelRatio") {
                     json!({"result": {"value": {"ratio": 1.0, "width": 1000.0, "height": 700.0}}})
                 } else if e.contains("document.readyState") {
                     json!({"result": {"value": {"url": "https://app.test/login", "title": "Login", "loading": false, "visibleText": "Sign in\nSubmit"}}})
@@ -1784,6 +1816,17 @@ mod tests {
             none.message,
             "Preview automation dialog failed: No dialog is pending."
         );
+    }
+
+    #[tokio::test]
+    async fn open_returns_when_the_page_loaded_before_the_agent_attached() {
+        let rig = rig();
+        rig.host
+            .quiet_open
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let started = Instant::now();
+        rig.open().await;
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[tokio::test]
