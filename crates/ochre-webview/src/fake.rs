@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::{Bounds, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
+use crate::{Bounds, CdpEventHandler, CdpReply, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
 
 /// What one fake view was asked, and what it answers.
 pub struct FakeState {
@@ -15,7 +15,13 @@ pub struct FakeState {
     pub can_forward: Cell<bool>,
     sink: EventSink,
     responder: Option<Responder>,
+    cdp: Option<CdpScript>,
+    handlers: RefCell<Vec<(String, CdpEventHandler)>>,
 }
+
+/// How a fake page answers a protocol command: method, params, session.
+pub type CdpScript =
+    Rc<dyn Fn(&str, &serde_json::Value, Option<&str>) -> Result<serde_json::Value, String>>;
 
 /// What a fake page says when it is asked to load an address.
 pub type Responder = Rc<dyn Fn(&str) -> Vec<ViewEvent>>;
@@ -24,6 +30,20 @@ impl FakeState {
     /// Sends the UI an event, as the page would.
     pub fn emit(&self, event: ViewEvent) {
         (self.sink)(event);
+    }
+
+    /// Raises a protocol event to whoever subscribed to it.
+    pub fn raise(&self, event: &str, params: serde_json::Value) {
+        let handlers: Vec<CdpEventHandler> = self
+            .handlers
+            .borrow()
+            .iter()
+            .filter(|(name, _)| name == event)
+            .map(|(_, handler)| handler.clone())
+            .collect();
+        for handler in handlers {
+            handler(params.clone(), None);
+        }
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -110,6 +130,26 @@ impl View for FakeView {
     fn stop_find(&self) {
         self.0.log("stop find");
     }
+    fn cdp_send(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        session: Option<&str>,
+        reply: CdpReply,
+    ) {
+        self.0.log(format!("cdp {method} {params}"));
+        let answer = match &self.0.cdp {
+            Some(script) => script(method, &params, session),
+            None => Err(format!("{method}: no protocol in a fake view")),
+        };
+        reply(answer);
+    }
+    fn cdp_subscribe(&self, event: &str, handler: CdpEventHandler) {
+        self.0
+            .handlers
+            .borrow_mut()
+            .push((event.to_owned(), handler));
+    }
     fn focus(&self) {
         self.0.log("focus");
     }
@@ -131,6 +171,8 @@ pub struct FakeFactory {
     pub views: RefCell<Vec<Rc<FakeState>>>,
     /// How its pages answer a load; none answers nothing.
     pub responder: RefCell<Option<Responder>>,
+    /// How its pages answer protocol commands; none fails them.
+    pub cdp: RefCell<Option<CdpScript>>,
 }
 
 impl FakeFactory {
@@ -150,6 +192,8 @@ impl ViewFactory for Rc<FakeFactory> {
             can_forward: Cell::new(false),
             sink,
             responder: self.responder.borrow().clone(),
+            cdp: self.cdp.borrow().clone(),
+            handlers: RefCell::default(),
         });
         if let Some(url) = &spec.url {
             state.loaded(url);

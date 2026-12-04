@@ -176,3 +176,22 @@ accounts, guest links or native mobile app; no compatibility with T3's hosted cl
 Consequences: A wire contract exists again, but it is the core's own `Command`/`Event` types, so
 it does not drift from the engine. UI code goes through the facade so it can run over the network
 (roadmap Phase 7).
+
+## ADR-021: CDP through WebView2's COM API; unsafe confined to ochre-webview
+Status: accepted (2026-12-04); amends the workspace-wide `unsafe_code = "forbid"`
+Context: The preview browser's agent tools (Phase 6) drive pages with the Chrome DevTools Protocol.
+The first transport was `--remote-debugging-port=0` plus a WebSocket: it leaves a local port open
+that any process on the machine could attach to and use to read or drive the user's pages. T3 uses
+Electron's in-process debugger for the same reason.
+Decision: `ochre-webview` calls `ICoreWebView2::CallDevToolsProtocolMethod` (and the `ForSession`
+form) and subscribes with `GetDevToolsProtocolEventReceiver`, through the `ICoreWebView2` that wry
+hands out (`WebViewExtWindows::webview`, `webview2-com` 0.39 and `windows-core` 0.62 as wry 0.58.2
+pins them). No browser argument opens a port. COM objects live on the UI thread, so calls and their
+completion handlers run there; code elsewhere sends requests over a channel. The COM bindings are
+unsafe to call, so `unsafe` is allowed in `ochre-webview` only: it has its own `[lints]` (the
+workspace's minus the unsafe forbid), denies `unsafe_op_in_unsafe_fn` and
+`clippy::undocumented_unsafe_blocks`, and every block carries a `// SAFETY:` comment. Every other
+crate keeps `unsafe_code = "forbid"`; the rest of Ochre sees the safe `View` trait.
+Consequences: A protocol call that the browser rejects loses its error text (WebView2 reports only
+an HRESULT). Protocol sessions of a page are the browser's own, so emulation lasts as long as the
+view. Tests use the fake view's scripted protocol.

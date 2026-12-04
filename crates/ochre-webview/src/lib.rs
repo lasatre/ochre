@@ -79,10 +79,16 @@ pub enum ViewEvent {
 
 pub type EventSink = Rc<dyn Fn(ViewEvent)>;
 
+/// The answer to one protocol call: its result object, or what went wrong.
+pub type CdpReply = Box<dyn FnOnce(Result<serde_json::Value, String>)>;
+
+/// Handles one protocol event: its parameters and the session it came from (none for the page).
+pub type CdpEventHandler = Rc<dyn Fn(serde_json::Value, Option<String>)>;
+
 /// What a new view starts with.
 #[derive(Clone, Default)]
 pub struct ViewSpec {
-    /// Names the view to the debugging session.
+    /// The tab the view belongs to.
     pub tab_id: String,
     pub url: Option<String>,
     /// Page zoom, color scheme (`light`, `dark`, none for the system's) and emulated size
@@ -127,6 +133,18 @@ pub trait View {
     /// Finds `text` in the page and shows a match; results arrive as `FindResult`.
     fn find(&self, text: &str, forward: bool, new_session: bool);
     fn stop_find(&self);
+    /// Sends the page a Chrome DevTools Protocol command (to one of its attached sessions when
+    /// `session` is given); `reply` runs once, on the UI thread, with the result object.
+    fn cdp_send(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        session: Option<&str>,
+        reply: CdpReply,
+    );
+    /// Calls `handler` for every protocol `event` the page raises; the event's domain must be
+    /// enabled first.
+    fn cdp_subscribe(&self, event: &str, handler: CdpEventHandler);
     /// Gives the page keyboard focus.
     fn focus(&self);
     /// Takes keyboard focus back to the window's own UI.
@@ -139,19 +157,6 @@ pub trait View {
 /// Makes views; `Err` says why it cannot (no WebView2 runtime, no window yet).
 pub trait ViewFactory {
     fn create(&self, spec: ViewSpec, sink: EventSink) -> Result<Box<dyn View>, String>;
-}
-
-/// The port Chromium's remote debugging protocol listens on for views made by the WebView2
-/// factory whose data folder is `data_dir`, once the first view started.
-pub fn debugging_port(data_dir: &std::path::Path) -> Option<u16> {
-    let file = data_dir.join("EBWebView").join("DevToolsActivePort");
-    std::fs::read_to_string(file)
-        .ok()?
-        .lines()
-        .next()?
-        .trim()
-        .parse()
-        .ok()
 }
 
 /// The error name Chromium's error page shows (`ERR_CONNECTION_REFUSED`) in the text it renders.
@@ -188,20 +193,5 @@ mod tests {
             "ERR_CONNECTION_REFUSED"
         );
         assert_eq!(error_name("nothing here"), "");
-    }
-
-    #[test]
-    fn the_debugging_port_is_the_first_line_of_the_port_file() {
-        let dir = std::env::temp_dir().join(format!("ochre-wv-port-{}", std::process::id()));
-        let inner = dir.join("EBWebView");
-        std::fs::create_dir_all(&inner).unwrap_or_default();
-        std::fs::write(
-            inner.join("DevToolsActivePort"),
-            "53742\n/devtools/browser/x",
-        )
-        .unwrap_or_default();
-        assert_eq!(debugging_port(&dir), Some(53742));
-        std::fs::remove_dir_all(&dir).unwrap_or_default();
-        assert_eq!(debugging_port(&dir), None);
     }
 }

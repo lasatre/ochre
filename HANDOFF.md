@@ -564,8 +564,8 @@ English besides names, ids and provider-reported text.
 `crates/ochre-webview` is the only code that touches `wry` (WebView2 child windows, safe API, a fake
 for tests). Engine: `preview.rs` (T3's address-bar rules, per-project history in
 `<home>/browser/history.json`, the per-thread tab registry behind `Ochre::preview_*` so step 3's agent
-tools can use it); the browser profile is `<home>/browser/default` with remote debugging on port 0
-(`ochre_webview::debugging_port` reads the port file for CDP). UI: `browser_ui.rs` (views, events,
+tools can use it); the browser profile is `<home>/browser/default`; CDP goes through WebView2's COM API, no
+debugging port (ADR-021). UI: `browser_ui.rs` (views, events,
 airspace), `browser_view.rs` (toolbar, empty state, unreachable and download pages).
 Choices: pages stay alive per tab, six at most (least recently shown closed, reloaded from the registry
 on return, back history lost); a page hides whenever any rune overlay or toast is open, the panel is
@@ -583,8 +583,7 @@ per-surface duplicate; Download reveals the saved file's folder rather than re-d
 and blur) or a `browser-*` toolbar key; every overlay builder is tracked (`Browser::track`): modals
 hide the page, other overlay roots report their rects and hide it only when one intersects the page
 rect (a root as large as the window is a dismiss layer and does not count; unmeasured counts).
-Then: `ochre-webview` has a CDP session per page (`cdp.rs`: target found by the page script's
-`window.__ochreTab`; emulated media, device metrics override, hard reload, clear cookies and cache),
+Then: `ochre-webview` has a CDP connection per page (`cdp.rs`, over COM, ADR-021; emulated media, device metrics override, hard reload, clear cookies and cache),
 wry zoom and DevTools. `browser_tools.rs`/`browser_tools_view.rs`: native More menu, zoom (T3's
 levels), appearance, find bar (page script, count by text nodes), device toolbar with T3's presets
 and viewport layout math (the page's native window is letterboxed and the override is told the CSS

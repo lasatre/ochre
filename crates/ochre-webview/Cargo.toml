@@ -12,7 +12,13 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 wry = { version = "0.58.2", features = ["devtools"] }
-tungstenite = "0.30"
+webview2-com = "0.39"
+windows-core = "0.62"
 
-[lints]
-workspace = true
+# Unsafe is allowed in this crate only (ADR-020): WebView2's COM bindings are unsafe to call.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

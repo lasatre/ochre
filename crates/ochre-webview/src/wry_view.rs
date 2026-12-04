@@ -8,19 +8,17 @@ use std::sync::{Arc, Mutex};
 use raw_window_handle::WindowHandle;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{
-    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-    WebViewBuilderExtWindows,
+    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows,
 };
 
 use crate::cdp::Cdp;
-use crate::{Bounds, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
+use crate::{Bounds, CdpEventHandler, CdpReply, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
 
 /// Lends the parent window's native handle to the closure it is given.
 pub type ParentWindow = Rc<dyn Fn(&mut dyn for<'a> FnMut(WindowHandle<'a>))>;
 
 /// The page's own scripts: report address changes, the icon and the shortcuts the UI owns.
 const PAGE_SCRIPT: &str = r#"(() => {
-  window.__ochreTab = __TAB__;
   if (window.__ochre) return;
   window.__ochre = true;
   const post = (m) => { try { window.ipc.postMessage(m); } catch (e) {} };
@@ -84,7 +82,6 @@ const PROBE: &str =
     "document.URL + '\\n' + (document.body ? document.body.innerText.slice(0, 2000) : '')";
 
 pub struct WryFactory {
-    data_dir: PathBuf,
     parent: ParentWindow,
     context: RefCell<WebContext>,
 }
@@ -94,8 +91,7 @@ impl WryFactory {
     pub fn new(parent: ParentWindow, data_dir: PathBuf) -> Self {
         Self {
             parent,
-            context: RefCell::new(WebContext::new(Some(data_dir.clone()))),
-            data_dir,
+            context: RefCell::new(WebContext::new(Some(data_dir))),
         }
     }
 }
@@ -204,6 +200,18 @@ impl View for WryView {
     fn stop_find(&self) {
         self.with(|w| w.evaluate_script(&script_call("__ochreStopFind", &[])));
     }
+    fn cdp_send(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        session: Option<&str>,
+        reply: CdpReply,
+    ) {
+        self.cdp.send(method, params, session, reply);
+    }
+    fn cdp_subscribe(&self, event: &str, handler: CdpEventHandler) {
+        self.cdp.subscribe(event, handler).unwrap_or_default();
+    }
     fn focus(&self) {
         self.with(|w| w.focus());
     }
@@ -233,12 +241,9 @@ fn rect(bounds: Bounds, scale: f32) -> Rect {
 }
 
 /// The script with its forwarded shortcuts filled in.
-fn page_script(keys: &[String], tab_id: &str) -> String {
+fn page_script(keys: &[String]) -> String {
     let list = serde_json::to_string(keys).unwrap_or_else(|_| "[]".to_owned());
-    let tab = serde_json::to_string(tab_id).unwrap_or_else(|_| "\"\"".to_owned());
-    PAGE_SCRIPT
-        .replace("__KEYS__", &list)
-        .replace("__TAB__", &tab)
+    PAGE_SCRIPT.replace("__KEYS__", &list)
 }
 
 fn color_scheme_params(scheme: &str) -> serde_json::Value {
@@ -336,11 +341,7 @@ impl ViewFactory for WryFactory {
         (self.parent)(&mut |handle| {
             let mut builder = WebViewBuilder::new_with_web_context(&mut context)
                 .with_visible(false)
-                .with_additional_browser_args("--remote-debugging-port=0")
-                .with_initialization_script_for_main_only(
-                    page_script(&spec.forward_keys, &spec.tab_id),
-                    true,
-                )
+                .with_initialization_script_for_main_only(page_script(&spec.forward_keys), true)
                 .with_devtools(true)
                 .with_incognito(spec.incognito)
                 .with_navigation_handler(on_navigate.clone())
@@ -381,8 +382,7 @@ impl ViewFactory for WryFactory {
         match built {
             Some(Ok(webview)) => {
                 webview.zoom(spec.zoom).unwrap_or_default();
-                *slot.borrow_mut() = Some(webview);
-                let cdp = Cdp::start(self.data_dir.clone(), spec.tab_id.clone());
+                let cdp = Cdp::new(webview.webview());
                 if !spec.color_scheme.is_empty() {
                     cdp.call(
                         "Emulation.setEmulatedMedia",
@@ -392,6 +392,7 @@ impl ViewFactory for WryFactory {
                 if let Some(device) = spec.device {
                     cdp.call("Emulation.setDeviceMetricsOverride", device_params(device));
                 }
+                *slot.borrow_mut() = Some(webview);
                 Ok(Box::new(WryView {
                     cdp,
                     slot,
