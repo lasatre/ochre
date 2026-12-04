@@ -4,8 +4,8 @@ Read [MAP.md](MAP.md) first, then [DECISIONS.md](DECISIONS.md) (ADR-016 and ADR-
 newest). Codex is deferred.
 
 ## Where it stands (2026-12-03)
-- Waves 0-3 and roadmap 4.1-4.8 are done except Codex (deferred) and i18n; 4.9 is next. See MAP.md for each item and how it was
-  verified.
+- Waves 0-3 and Phase 4 (4.1-4.9) are done except Codex (deferred). Phase 5 (file viewers) is next:
+  5.1 PDF first, per ROADMAP.md. See MAP.md for each item and how it was verified.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
   `OPENCODE_CONFIG_CONTENT`).
@@ -13,7 +13,7 @@ newest). Codex is deferred.
 - UI is checked headlessly (`ochre ui --script dev/ui-scripts/<x>.json --snap out.png --at mark:end`,
   throwaway `OCHRE_HOME`); never with injected cursor or key events. Synthetic SetCursorPos input
   produced a false "settings won't scroll" report; `settings_body_scrolls_with_the_wheel` covers it.
-- Release zip: `packaging/package.ps1` -> `dist/ochre-0.1.0-windows-x64.zip`.
+- Release: `packaging/package.ps1` -> `dist/ochre-<version>-windows-x64.zip`; `-Msi` also builds the MSI and `SHA256SUMS`.
 
 ## Next
 Phase 0 and Phase 1 of [ROADMAP.md](ROADMAP.md) are done; each item was compared with a live T3
@@ -474,16 +474,57 @@ feed, and more than one Antigravity instance. `OCHRE_ACP_REGISTRY_URL` (or `Ochr
 at a development registry whose `file://` downloads are allowed. Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
 the test agent (echoes model, effort, mode, auth and launch args).
 
-## i18n (roadmap 4.9 step 1)
-`ochre-i18n` keys strings as T3's gt-react does, so T3's catalogs apply. Write `t!("English {var}",
+## 4.9 i18n and packaging (done 2026-12-03)
+Commits: f559897, b8608b1, 7932834, 7090392, 759e808, fc59e18, 98bf504, fdee079, 9fec967,
+5d570cf (i18n); d436d54 (packaging, was a17ecec before a history rewrite).
+
+**i18n, `crates/ochre-i18n`.** Strings are keyed as T3's gt-react does (a hash of the English ICU
+text, context and format, `key.rs`), so T3's catalogs apply unchanged. Write `t!("English {var}",
 var = x)` (T3's `gt()`; `context = "..."` is `$context`), `jsx!("Plain text")` for T3 `<T>` text
-with no variables (its own key, no ICU), `msg!("...")` + `Msg::text()` for constant tables.
-`cargo run -p ochre-i18n -- generate [--check] [--t3 <dir>]` scans `crates/*/src` and writes
-`crates/ochre-i18n/i18n/<locale>.json` (only the used keys, T3's text, "T3 Code" renamed;
-a string with "Ochre" is also looked up under its "T3 Code" wording). `<locale>.ochre.json`
-holds Ochre-only translations (`_machine_translated`; empty so far). Run generate after adding
-strings, `--check` lists what is untranslated. Slice converted: Settings > General (and the page
-frame, nav, scope sentence) and the sidebar; setting `language` ("en" default, "system").
-Not done: other screens; T3 `<T>` strings with variables or tags (objects in T3's catalogs, no
-match); Ochre-only strings still English (step 2: translate `.ochre.json`); relative times
-("1h"); `#` in plurals prints the number without grouping; thread context menus.
+with no variables (its own key, no ICU), `msg!("...")` + `Msg::text()` for constant tables. One
+sentence is one string: never insert a translated word into a sentence; pick between whole
+sentences by value (T3's rule). `icu.rs` is a small ICU MessageFormat (`plural`, `selectordinal`,
+`select`, `offset`, `#`) with CLDR plural rules for the ten locales; `locale.rs` resolves the
+`language` setting ("system" or a locale) as T3 does; `format.rs` formats dates, times, numbers
+and relative times in the user's locale as T3's `Intl` calls do (Settings > General: Language
+and Time format).
+`cargo run -p ochre-i18n -- generate` scans `crates/*/src` for `t!`/`jsx!`/`msg!` and writes
+`i18n/<locale>.json` (T3's text for the keys Ochre uses, "T3 Code" renamed to Ochre; a string
+with "Ochre" is also looked up under its "T3 Code" wording). `generate --check` writes nothing
+and fails on a missing key, a stale `.ochre.json` entry or an out-of-date catalog (must print
+`missing 0` for every locale). `--export-missing <file>` lists untranslated keys for translators.
+`<locale>.ochre.json` holds Ochre-only translations (`_machine_translated: true` until a person
+reviews them); T3's text wins over it for the same key. `i18n/T3-LICENSE.txt` ships with T3's text.
+After adding or changing a string: run `generate`, translate what `--check` lists into all ten
+`.ochre.json` files, run `--check`. The headless checks in ru, ja and de showed no leftover
+English besides names, ids and provider-reported text.
+
+**Packaging.** `packaging/package.ps1 -Msi` builds the zip and a per-user MSI from
+`packaging/ochre.wxs` (WiX 5.0.2, installed as a dotnet global tool: `dotnet tool install -g wix
+--version 5.0.2`) and writes `SHA256SUMS`. `packaging/winget/` holds the manifest
+(`lasatre.Ochre.yaml`) and `fill.ps1`; `.github/workflows/release.yml` builds and attaches them.
+
+**Not ported / caveats**
+- T3 `<T>` strings with tags or variables are objects in T3's catalogs and do not match Ochre's
+  keys; those places use plain `t!` strings of Ochre's own.
+- Ochre-only strings are machine translations (marked): review is welcome.
+- Palette keywords stay English (T3's too); engine and server text stays English (T3's too),
+  including model effort names a provider reports ("Medium").
+- Numeric dates are padded differently from `Intl` in de.
+- USD formatting is a per-language table, not CLDR currency data.
+- The schedule "Once" time uses a text input, not T3's date-time picker.
+- The message timestamp tooltip, the long date and the elapsed labels are not ported.
+- Wording that inserts a translated name as a variable is left where T3 does the same
+  ("Move {label}", "Decrease {label}", "{field} price for {model}", "Reasoning: {word}",
+  "Pull request #{n}, {state}: {title}", "{days} at {time}"); in languages with cases the
+  inserted word stays in its dictionary form.
+- ja: rune breaks lines with ICU4X's `new_for_non_complex_scripts`, so the Chinese/Japanese
+  dictionary is not loaded and debug builds print "ICU4X data error: No segmentation model for
+  complex script" to stderr on every layout. It is icu_provider's `eprintln!` under
+  `debug_assertions` (release builds log nothing) and it does not change wrapping: ideographs
+  break between characters either way, as UAX #14 allows. Not fixable without changing rune.
+- The git actions dropdown was not snapped in de or ru.
+- Packaging: the MSI is unsigned (SmartScreen warns); the ARP DisplayIcon is not set; the
+  AppUserModelID is only on the Start-menu shortcut; a prerelease suffix is dropped from the MSI
+  version (MSI versions are numeric); the release workflow has not run (it needs the
+  `lasatre/ochre` repository); the winget manifest needs a real release URL and SHA256.

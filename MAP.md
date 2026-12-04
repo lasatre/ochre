@@ -53,17 +53,16 @@ State: `open`, `claimed by <session> <date>`, `done`.
 - W3.3 MCP over Streamable HTTP + bearer token - done (2026-11-28, ADR-015); webhook notifier - done 2026-11-29 (thread.idle / thread.waiting-on-request, ids + status only, OpenClaw wake fields)
 - W3.4 thread rename, archive/unarchive, delete - engine/MCP/CLI done; UI done (native context menu + header menu, inline rename, delete confirm, Archived section); fork done 2026-11-29 (`thread_fork`, Claude `--fork-session` at the turn cursor; UI: Fork from latest turn)
 - W3.5 import from ~/.t3 (read-only, from a copy) - done 2026-11-29 (crate `ochre-import`, `Command::ImportHistory` idempotent, `import_t3` MCP/CLI; a run on a copy of a real database took 3.9 s, a second run adds nothing; Settings > Import)
-- W3.6 keybindings (Ctrl+K palette, Ctrl+` / Ctrl+J terminal, Ctrl+D diff, Ctrl+N new thread, Ctrl+Shift+M picker), command palette - done 2026-11-29; i18n open
+- W3.6 keybindings (Ctrl+K palette, Ctrl+` / Ctrl+J terminal, Ctrl+D diff, Ctrl+N new thread, Ctrl+Shift+M picker), command palette - done 2026-11-29; i18n done in 4.9 (2026-12-03)
 
 ## Known gaps in what is done
 - Check UI changes headlessly (`ochre ui --snap/--tree/--script`, see dev/ui-scripts), not by driving a real window.
 - A turn imported while T3 was still running it shows as a red failure row.
-- i18n: English only. Single window, no tray, no auto-update.
+- i18n: ten languages from T3's catalogs (roadmap 4.9); Ochre-only strings are machine translations marked for review. Single window, no tray, no auto-update.
 
 ### Wave 4: release
-- W4.1 packaging: icon, version resources, release zip - done 2026-11-29 (`packaging/package.ps1`); MSI open (WiX not installed)
+- W4.1 packaging: icon, version resources, release zip - done 2026-11-29 (`packaging/package.ps1`); MSI done in 4.9 (2026-12-03: `package.ps1 -Msi`, per-user, WiX 5.0.2 as a dotnet tool; SHA256SUMS and a winget manifest beside it)
 - W4.2 provider children die with the owner (Windows job object) - done 2026-11-29 (checked by force-killing the owner mid-turn)
 
 ## Open questions
 - More ACP agents (Gemini CLI, Grok, Kiro…) need only a spawn command each; which ones?
-- MSI/winget once WiX is installed, or keep the zip?
