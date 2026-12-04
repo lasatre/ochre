@@ -107,14 +107,14 @@ drawing) for each. Today they show "The file is binary and cannot be displayed a
 
 | # | Item | Size | T3 |
 |---|---|---|---|
-| 5.1 | PDF (render pages to images, e.g. `pdfium-render` or `hayro`) | M | `web/files/` PDF preview |
-| 5.2 | Office documents: DOCX, XLSX, PPTX (extract text and tables; read-only) | L | `web/files/` Office previews |
-| 5.3 | Audio and video playback | L | `<audio>` / `<video>` previews |
-| 5.4 | Jupyter notebooks (cells, outputs, embedded images) | M | notebook preview |
-| 5.5 | Fonts (glyph sample sheet) | S | font preview |
-| 5.6 | Archives: zip/tar listing | S | archive preview |
-| 5.7 | SQLite: tables and rows, read-only | M | SQLite preview |
-| 5.8 | Refresh open files when an agent changes them on disk | S | file watcher in `web/files/` |
+| 5.1 | ~~PDF (render pages to images, e.g. `pdfium-render` or `hayro`)~~ — Not planned (decided 2026-12-03): far more complex than its value; files show 'The file is binary and cannot be displayed as text.' as today | M | `web/files/` PDF preview |
+| 5.2 | ~~Office documents: DOCX, XLSX, PPTX (extract text and tables; read-only)~~ — Not planned (decided 2026-12-03): far more complex than its value; files show 'The file is binary and cannot be displayed as text.' as today | L | `web/files/` Office previews |
+| 5.3 | ~~Audio and video playback~~ — Not planned (decided 2026-12-03): far more complex than its value; files show 'The file is binary and cannot be displayed as text.' as today | L | `<audio>` / `<video>` previews |
+| 5.4 | ~~Jupyter notebooks (cells, outputs, embedded images)~~ — Not planned (decided 2026-12-03): far more complex than its value; files show 'The file is binary and cannot be displayed as text.' as today | M | notebook preview |
+| 5.5 | ~~Fonts (glyph sample sheet)~~ — Not planned (decided 2026-12-03): far more complex than its value; files show 'The file is binary and cannot be displayed as text.' as today | S | font preview |
+| 5.6 | ~~Archives: zip/tar listing~~ — Not planned (decided 2026-12-03): far more complex than its value; files show 'The file is binary and cannot be displayed as text.' as today | S | archive preview |
+| 5.7 | ~~SQLite: tables and rows, read-only~~ — Not planned (decided 2026-12-03): far more complex than its value; files show 'The file is binary and cannot be displayed as text.' as today | M | SQLite preview |
+| 5.8 | ✅ done 2026-12-03 (open files, the Files tree, quick open / `@` / content search, git status and the diff follow a workspace mutation id derived as T3 does: the latest finished tool call that may write plus the latest checkpoint; a thread's first look is the baseline; unsaved text is kept, a clean buffer takes the new text and keeps its caret, images reload, a deleted file says "'path' does not exist."; the engine drops the file index when a turn finishes; the refresh button has T3's label and tooltips. Not ported: see HANDOFF) — Refresh open files when an agent changes them on disk | S | file watcher in `web/files/` |
 
 ## Phase 6: large items, only on purpose
 

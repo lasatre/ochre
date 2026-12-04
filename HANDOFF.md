@@ -4,8 +4,9 @@ Read [MAP.md](MAP.md) first, then [DECISIONS.md](DECISIONS.md) (ADR-016 and ADR-
 newest). Codex is deferred.
 
 ## Where it stands (2026-12-03)
-- Waves 0-3 and Phase 4 (4.1-4.9) are done except Codex (deferred). Phase 5 (file viewers) is next:
-  5.1 PDF first, per ROADMAP.md. See MAP.md for each item and how it was verified.
+- Waves 0-3, Phase 4 (4.1-4.9) and Phase 5 are done except Codex (deferred). Phase 5: 5.8 is done;
+  5.1-5.7 (PDF, Office, audio/video, notebooks, fonts, archives, SQLite viewers) are not planned.
+  Next is Phase 6, and only on purpose.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
   `OPENCODE_CONFIG_CONTENT`).
@@ -473,6 +474,36 @@ skills discovery, the `/logout` chat command, the free-space check, the compatib
 feed, and more than one Antigravity instance. `OCHRE_ACP_REGISTRY_URL` (or `Ochre::use_acp_registry`) points
 at a development registry whose `file://` downloads are allowed. Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
 the test agent (echoes model, effort, mode, auth and launch args).
+
+## 5.8 Files follow agent changes (done 2026-12-03)
+Phase 5 decision (2026-12-03): 5.1-5.7 are not planned; they are far more complex than their
+value, and those files keep showing "The file is binary and cannot be displayed as text.".
+
+T3 has no disk watcher; it refetches on a workspace mutation id. `ochre-ui` `workspace_sync.rs`
+ports it: `mutation_id` (latest finished tool call that may write, via `tool_may_touch_files`, plus
+the latest turn's after-checkpoint; running calls skipped; `None` when neither), and `advance`
+(per-thread baseline on first look, so opening a thread refetches nothing; a draft that became a
+thread compares). `sync_workspace` runs from `refresh()` (the Update stream) and `show_thread`;
+no polling. A new id: open files reread (`Incoming::FileReloaded`), images reload in place
+(`Thumbnails::reload`), the tree reloads keeping open folders, quick open, the `@` popup and
+Ctrl+Shift+F rerun, `refresh_git(false)`, and the Changes/Uncommitted diff signature includes the
+id. The refresh button rereads everything and has T3's aria label "Refresh workspace files" and
+tooltips "Refresh files" / "Refreshing…". Engine: the file index for a thread's folder is
+dropped when its turn finishes (T3's passive refresh). The fake Claude takes
+`write:<file>=<text>`; the approval buttons have the key `request-allow`.
+
+Dirty buffers: unsaved text stays and is not touched by a reread (autosave usually lands within
+0.5 s, as in T3). A clean buffer takes the new text; the caret stays at its byte offset, clamped
+to the new length; scroll is rune's own. Missing files show "'path' does not exist."; other
+failures the engine's text, or "Workspace query failed." for a task failure.
+
+**Not ported / caveats**
+- The Files tab's refresh also rereads every open file (T3 rereads only the selected one).
+- The file explorer beside an open file has no refresh button of its own.
+- A tool call that changes files outside the thread folder still counts as a mutation; a
+  read-only Bash command also counts (T3 does too: commands may mutate).
+- Comment gaps are not remapped when the agent changes a file under open comments.
+- The refresh icon does not spin (no continuously repainting animations).
 
 ## 4.9 i18n and packaging (done 2026-12-03)
 Commits: f559897, b8608b1, 7932834, 7090392, 759e808, fc59e18, 98bf504, fdee079, 9fec967,
