@@ -30,9 +30,9 @@ pub(crate) struct BrowserTools {
     /// Tabs whose device toolbar was opened on a responsive viewport.
     pub(crate) device_toolbar: HashSet<String>,
     /// Where each tab's placeholder is, and the display scale.
-    areas: HashMap<String, ([f32; 4], f32)>,
+    pub(crate) areas: HashMap<String, ([f32; 4], f32)>,
     /// The device size each page was last told.
-    emulated: HashMap<String, Option<(u32, u32, f32)>>,
+    pub(crate) emulated: HashMap<String, Option<(u32, u32, f32)>>,
     pub(crate) width: TextEdit,
     pub(crate) height: TextEdit,
     pub(crate) preset_open: bool,

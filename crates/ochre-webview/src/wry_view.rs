@@ -27,6 +27,16 @@ const PAGE_SCRIPT: &str = r#"(() => {
     const original = history[name];
     history[name] = function () { const r = original.apply(this, arguments); nav(); return r; };
   }
+  let lastInput = 0;
+  for (const type of ['pointerdown', 'keydown', 'wheel']) {
+    addEventListener(type, (e) => {
+      if (!e.isTrusted) return;
+      const now = Date.now();
+      if (now - lastInput < 250) return;
+      lastInput = now;
+      post('input');
+    }, true);
+  }
   addEventListener('focus', () => post('focus:1'));
   addEventListener('blur', () => post('focus:0'));
   addEventListener('popstate', nav);
@@ -328,6 +338,8 @@ impl ViewFactory for WryFactory {
                         active: active.parse().unwrap_or(0),
                         matches: matches.parse().unwrap_or(0),
                     });
+                } else if body == "input" {
+                    sink(ViewEvent::Input);
                 } else if let Some(on) = body.strip_prefix("focus:") {
                     sink(ViewEvent::Focus(on == "1"));
                 } else if let Some(combo) = body.strip_prefix("key:") {
@@ -404,5 +416,17 @@ impl ViewFactory for WryFactory {
             Some(Err(error)) => Err(error.to_string()),
             None => Err("the window is not ready".to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_script_reports_a_persons_input_only() {
+        let script = page_script(&[]);
+        assert!(script.contains("post('input')"));
+        assert!(script.contains("if (!e.isTrusted) return;"));
     }
 }

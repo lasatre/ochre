@@ -515,7 +515,10 @@ impl Run {
         if !sel.is_some() {
             return Ok((x.unwrap_or(0.0), y.unwrap_or(0.0)));
         }
-        let target = self.resolve(sel, true).await?;
+        let target = match self.resolve(sel, true).await {
+            Ok(target) => target,
+            Err(error) => return Err(self.named_timeout(sel, action, error, None).await),
+        };
         match self.actionable(&target, needs_enabled).await {
             Ok(point) => Ok(point),
             Err((error, last)) => Err(self.named_timeout(sel, action, error, last).await),
@@ -670,7 +673,7 @@ impl Run {
         let (tx, ty) = self.point_of(target, None, None, false, "drag").await?;
         self.show_pointer(sx, sy, false).await;
         self.tab.control.agent_input();
-        let mouse = |kind: &str, x: f64, y: f64, buttons: u32| json!({"type": kind, "x": x, "y": y, "button": if buttons == 0 { "none" } else { "left" }, "buttons": buttons, "clickCount": 1});
+        let mouse = |kind: &str, x: f64, y: f64, buttons: u32| json!({"type": kind, "x": x, "y": y, "button": if kind == "mouseMoved" && buttons == 0 { "none" } else { "left" }, "buttons": buttons, "clickCount": 1});
         self.cdp("Input.dispatchMouseEvent", mouse("mouseMoved", sx, sy, 0))
             .await?;
         self.cdp("Input.dispatchMouseEvent", mouse("mousePressed", sx, sy, 1))
@@ -1118,7 +1121,7 @@ impl Run {
         let (shot, shot_full) = self.screenshot(pixels, scale, full).await?;
         done("screenshot");
         let _ = self.cdp("Accessibility.enable", json!({})).await;
-        let ax = self.cdp("Accessibility.getFullAXTree", json!({})).await?;
+        let ax_nodes = self.ax_nodes().await?;
         let dom = self
             .cdp(
                 "DOMSnapshot.captureSnapshot",
@@ -1135,9 +1138,13 @@ impl Run {
             ));
         }
 
+        #[cfg(debug_assertions)]
+        if let Some(path) = std::env::var_os("OCHRE_DEBUG_AX_DUMP") {
+            let _ = std::fs::write(path, json!({"ax": ax_nodes, "dom": dom}).to_string());
+        }
         let url = page["url"].as_str().unwrap_or_default();
         let extras = extras_from_dom_snapshot(&dom, url);
-        let nodes = ax["nodes"].as_array().cloned().unwrap_or_default();
+        let nodes = ax_nodes;
         let tree = format_tree(&nodes, &extras);
         let redacted = without_tree_data_payloads(&tree.text);
         let masked = mask_values(&redacted, &after);
@@ -1185,6 +1192,67 @@ impl Run {
             out["fullScreenshot"] = full;
         }
         Ok(out)
+    }
+
+    /// The page's accessibility nodes, with the content of its frames under their iframes.
+    async fn ax_nodes(&self) -> Result<Vec<Value>, AutomationError> {
+        const MAX_FRAMES: usize = 12;
+        let main = self.cdp("Accessibility.getFullAXTree", json!({})).await?;
+        let mut nodes = main["nodes"].as_array().cloned().unwrap_or_default();
+        let mut frames = 0;
+        let mut i = 0;
+        while i < nodes.len() && frames < MAX_FRAMES {
+            let is_iframe = matches!(
+                nodes[i]["role"]["value"].as_str(),
+                Some("Iframe" | "IframePresentational")
+            );
+            let backend = nodes[i]["backendDOMNodeId"].as_i64();
+            i += 1;
+            let (true, Some(backend)) = (is_iframe, backend) else {
+                continue;
+            };
+            let Ok(Ok(described)) = self
+                .try_cdp("DOM.describeNode", json!({"backendNodeId": backend}))
+                .await
+            else {
+                continue;
+            };
+            let Some(frame) = described["node"]["frameId"].as_str() else {
+                continue;
+            };
+            // A frame in another process answers with an error and stays an empty iframe.
+            let Ok(Ok(inner)) = self
+                .try_cdp("Accessibility.getFullAXTree", json!({"frameId": frame}))
+                .await
+            else {
+                continue;
+            };
+            frames += 1;
+            let prefix = format!("f{frames}:");
+            let mut inner_nodes = inner["nodes"].as_array().cloned().unwrap_or_default();
+            let Some(root) = inner_nodes
+                .first()
+                .and_then(|n| n["nodeId"].as_str())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            for node in &mut inner_nodes {
+                if let Some(id) = node["nodeId"].as_str() {
+                    node["nodeId"] = json!(format!("{prefix}{id}"));
+                }
+                if let Some(children) = node["childIds"].as_array_mut() {
+                    for child in children {
+                        if let Some(id) = child.as_str() {
+                            *child = json!(format!("{prefix}{id}"));
+                        }
+                    }
+                }
+            }
+            nodes[i - 1]["childIds"] = json!([format!("{prefix}{root}")]);
+            nodes.extend(inner_nodes);
+        }
+        Ok(nodes)
     }
 
     async fn hidden_values(&self) -> Vec<String> {

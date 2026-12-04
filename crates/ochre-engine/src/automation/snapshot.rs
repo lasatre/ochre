@@ -60,8 +60,9 @@ fn aria_role(raw: &str) -> String {
     match raw {
         "StaticText" => "text".into(),
         "RootWebArea" | "WebArea" => "document".into(),
-        "GenericContainer" | "generic" | "none" | "presentation" | "LabelText" | "Section"
-        | "Pre" | "Canvas" => "generic".into(),
+        "GenericContainer" | "generic" | "none" | "presentation" | "Section" | "Pre" | "Canvas" => {
+            "generic".into()
+        }
         "Iframe" | "IframePresentational" => "iframe".into(),
         "LayoutTable" => "table".into(),
         "LayoutTableRow" => "row".into(),
@@ -182,13 +183,15 @@ impl Writer<'_> {
     fn keeps(&self, idx: usize) -> bool {
         let node = &self.nodes[idx];
         match node.role.as_str() {
+            // A wrapper stays when something can be done to it or it holds text of its own.
             "generic" => {
                 !node.name.is_empty()
                     || self
                         .extra(idx)
                         .is_some_and(|e| e.cursor_pointer || e.focusable)
+                    || (node.backend.is_some() && only_text(self.nodes, idx).is_some())
             }
-            "inlineTextBox" | "lineBreak" => false,
+            "inlineTextBox" | "lineBreak" | "menuListPopup" | "labelText" => false,
             _ => true,
         }
     }
@@ -273,22 +276,38 @@ impl Writer<'_> {
             head.push_str(&format!(" [box={x},{y},{w},{h}]"));
         }
         let node = &self.nodes[idx];
-        let inline = if node.frame_root {
-            None
+        // A field's text is its value; only its options are lines of their own.
+        let value_role = matches!(
+            node.role.as_str(),
+            "textbox" | "combobox" | "searchbox" | "spinbutton" | "slider"
+        );
+        let (children, inline, has_children): (Vec<usize>, Option<String>, bool) = if value_role {
+            let options = option_nodes(self.nodes, idx);
+            let has = !options.is_empty();
+            (options, None, has)
         } else {
-            only_text(self.nodes, idx)
+            (
+                node.children.clone(),
+                if node.frame_root {
+                    None
+                } else {
+                    only_text(self.nodes, idx)
+                },
+                !(inline_only(self.nodes, idx) || node.children.is_empty()),
+            )
         };
-        let value = (!node.value.is_empty()
-            && matches!(
-                node.role.as_str(),
-                "textbox" | "combobox" | "searchbox" | "spinbutton" | "slider"
-            ))
-        .then(|| node.value.clone());
+        let value = (value_role && !has_children)
+            .then(|| {
+                if node.value.is_empty() {
+                    descendant_text(self.nodes, idx)
+                } else {
+                    node.value.clone()
+                }
+            })
+            .filter(|v| !v.is_empty());
         let same_as_name = inline.as_deref() == Some(node.name.as_str());
         let tail = value.or_else(|| inline.filter(|_| !same_as_name));
         let link = (node.role == "link").then(|| extra.href.clone()).flatten();
-        let has_children = !(inline_only(self.nodes, idx) || node.children.is_empty());
-        let children: Vec<usize> = node.children.clone();
         match (&tail, &link, has_children) {
             (Some(t), None, false) => {
                 self.line(depth, format!("{head}: {}", yaml_value(t)));
@@ -318,6 +337,35 @@ impl Writer<'_> {
         self.out.push_str(&text);
         self.out.push('\n');
     }
+}
+
+/// The options under a field, through the popups and wrappers between.
+fn option_nodes(nodes: &[Node], idx: usize) -> Vec<usize> {
+    let mut found = Vec::new();
+    for &c in &nodes[idx].children {
+        match nodes[c].role.as_str() {
+            "option" => found.push(c),
+            "menuListPopup" | "listbox" | "generic" | "none" => {
+                found.extend(option_nodes(nodes, c))
+            }
+            _ if nodes[c].ignored => found.extend(option_nodes(nodes, c)),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The text under a node, joined.
+fn descendant_text(nodes: &[Node], idx: usize) -> String {
+    let mut out = String::new();
+    for &c in &nodes[idx].children {
+        if nodes[c].role == "text" {
+            out.push_str(&nodes[c].name);
+        } else if nodes[c].role != "inlineTextBox" {
+            out.push_str(&descendant_text(nodes, c));
+        }
+    }
+    out
 }
 
 /// Whether the node's children are all text, which its own line already carries.
@@ -745,7 +793,7 @@ mod tests {
         let mut heading = ax("3", "heading", "Sign in", Some(13), &["10"]);
         heading["properties"] =
             json!([{"name": "level", "value": {"type": "integer", "value": 2}}]);
-        let mut email = ax("4", "textbox", "Email", Some(14), &[]);
+        let mut email = ax("4", "textbox", "Email", Some(14), &["13"]);
         email["value"] = json!({"type": "string", "value": "me@example.com"});
         email["properties"] =
             json!([{"name": "focused", "value": {"type": "booleanOrUndefined", "value": true}}]);
@@ -777,6 +825,8 @@ mod tests {
                 None,
                 &[],
             ),
+            ax("13", "generic", "", Some(24), &["14"]),
+            ax("14", "StaticText", "me@example.com", None, &[]),
         ]
     }
 
@@ -815,6 +865,28 @@ mod tests {
         assert_eq!(tree.text, expected);
         assert_eq!(tree.refs["e4"], 16);
         assert_eq!(tree.refs.len(), 6);
+    }
+
+    #[test]
+    fn a_select_lists_its_options_and_not_its_shown_value() {
+        let mut green = ax("5", "option", "Green", Some(5), &[]);
+        green["properties"] = json!([{"name": "selected", "value": {"value": true}}]);
+        let mut combo = ax("2", "combobox", "Color", Some(2), &["3", "7"]);
+        combo["value"] = json!({"value": "Green"});
+        let nodes = vec![
+            ax("1", "RootWebArea", "Page", Some(1), &["2"]),
+            combo,
+            ax("3", "MenuListPopup", "", None, &["4"]),
+            ax("4", "none", "", None, &["6", "5"]),
+            green,
+            ax("6", "option", "Red", Some(6), &[]),
+            ax("7", "StaticText", "Green", None, &[]),
+        ];
+        let tree = format_tree(&nodes, &HashMap::new());
+        assert_eq!(
+            tree.text,
+            "- combobox \"Color\" [ref=e1]:\n  - option \"Red\" [ref=e2]\n  - option \"Green\" [selected] [ref=e3]\n"
+        );
     }
 
     #[test]

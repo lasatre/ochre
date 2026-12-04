@@ -9,6 +9,10 @@
 //! - `fail`: ends the turn with an error result.
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
 //! - `hang`: waits until it receives an interrupt.
+//! - `mcp-script:<file>`: runs the tool calls of a JSON list (`{name, arguments}` or
+//!   `{sleep_ms}`) on the `ochre` MCP server and writes every answer to `<file>.out.json`. An
+//!   argument written `aria-ref=@text` becomes the ref of the line of the last
+//!   `preview_snapshot` tree that contains `text`.
 //! - `--version` and `auth status --json` answer for provider checks (`OCHRE_FAKE_CLAUDE_AUTH=out`
 //!   reports signed out).
 //! - anything else: replies `echo: <prompt> [resume-at=<id or none>]`.
@@ -192,6 +196,10 @@ impl Fake {
                 "status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets
             } }));
             self.result(Some("You've hit your limit"));
+        } else if let Some(file) = prompt.trim().strip_prefix("mcp-script:") {
+            let ran = run_script(file.trim());
+            self.text(&format!("ran {ran} calls"));
+            self.result(None);
         } else if prompt.trim() == "show-args" {
             // What the session was started with, for tests of agent tools.
             let shown = json!({
@@ -329,8 +337,63 @@ fn ask_secret() -> Result<String, String> {
     .map(|v| v.to_string())
 }
 
+/// Runs a list of tool calls and writes what each answered next to the file.
+fn run_script(file: &str) -> usize {
+    let steps: Vec<Value> = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let mut tree = String::new();
+    let mut out = Vec::new();
+    for step in &steps {
+        if let Some(ms) = step["sleep_ms"].as_u64() {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            continue;
+        }
+        let name = step["name"].as_str().unwrap_or_default();
+        let mut arguments = step["arguments"].clone();
+        if let Some(map) = arguments.as_object_mut() {
+            for value in map.values_mut() {
+                if let Some(text) = value.as_str().and_then(|v| v.strip_prefix("aria-ref=@")) {
+                    let found = tree
+                        .lines()
+                        .find(|l| l.contains(text))
+                        .and_then(|l| l.split("[ref=").nth(1))
+                        .and_then(|r| r.split(']').next())
+                        .unwrap_or("missing");
+                    *value = json!(format!("aria-ref={found}"));
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let answer = call_ochre_raw(name, arguments.clone());
+        if name == "preview_snapshot"
+            && let Ok(result) = &answer
+            && let Some(t) = result["structuredContent"]["accessibilityTree"].as_str()
+        {
+            tree = t.to_owned();
+        }
+        out.push(json!({
+            "name": name,
+            "arguments": arguments,
+            "ms": started.elapsed().as_millis() as u64,
+            "answer": answer.unwrap_or_else(|e| json!({ "transport_error": e })),
+        }));
+    }
+    let _ = std::fs::write(
+        format!("{file}.out.json"),
+        serde_json::to_string_pretty(&out).unwrap_or_default(),
+    );
+    steps.len()
+}
+
 /// One tool call on the `ochre` server from `--mcp-config`, over plain HTTP/1.0.
 fn call_ochre(name: &str, arguments: Value) -> Result<Value, String> {
+    call_ochre_raw(name, arguments).map(|r| r["structuredContent"].clone())
+}
+
+/// [`call_ochre`] with the whole result (its content blocks and `isError`).
+fn call_ochre_raw(name: &str, arguments: Value) -> Result<Value, String> {
     use std::io::{Read, Write};
     let config: Value = serde_json::from_str(&arg("--mcp-config").ok_or("no --mcp-config")?)
         .map_err(|e| e.to_string())?;
@@ -361,7 +424,7 @@ fn call_ochre(name: &str, arguments: Value) -> Result<Value, String> {
     stream.read_to_string(&mut raw).map_err(|e| e.to_string())?;
     let reply: Value = serde_json::from_str(raw.split_once("\r\n\r\n").map_or("", |(_, b)| b))
         .map_err(|e| e.to_string())?;
-    Ok(reply["result"]["structuredContent"].clone())
+    Ok(reply["result"].clone())
 }
 
 fn main() {

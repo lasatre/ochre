@@ -146,7 +146,9 @@ pub(crate) fn airspace_visible(a: Airspace) -> bool {
 pub(crate) struct Page {
     view: Box<dyn View>,
     thread: ThreadId,
-    visible: Cell<bool>,
+    pub(crate) visible: Cell<bool>,
+    /// The agent browser tools read this page's protocol events.
+    pub(crate) agent_subscribed: bool,
     /// Give the page keyboard focus once it is on screen (T3 focuses it after navigating).
     focus_pending: Cell<bool>,
     /// The page has the keyboard (its script saw the window focus).
@@ -165,6 +167,11 @@ pub(crate) struct Browser {
     pub(crate) fake: Option<Rc<ochre_webview::fake::FakeFactory>>,
     factory_failed: bool,
     pub(crate) pages: HashMap<String, Page>,
+    /// Where each tab's protocol events go for the agent browser tools.
+    pub(crate) agent_links:
+        HashMap<String, tokio::sync::broadcast::Sender<ochre_engine::automation::CdpEvent>>,
+    /// The tabs a page shows right now, for `preview_status`.
+    pub(crate) shown_tabs: crate::browser_agent::ShownTabs,
     /// Where each tab's placeholder last was, and the display scale then.
     rects: HashMap<String, (Bounds, f32)>,
     stamp: Cell<u64>,
@@ -451,7 +458,7 @@ impl AppState {
 
     /// Makes the tab's page (loading `url`), or points the existing one at it. Returns whether
     /// there is a page afterwards; says why on a toast when there is not.
-    fn ensure_page(&mut self, tab: &str, thread: &ThreadId, url: Option<&str>) -> bool {
+    pub(crate) fn ensure_page(&mut self, tab: &str, thread: &ThreadId, url: Option<&str>) -> bool {
         if let Some(page) = self.browser.pages.get_mut(tab) {
             if let Some(url) = url {
                 url.clone_into(&mut page.asked);
@@ -494,6 +501,7 @@ impl AppState {
                         view,
                         thread: thread.clone(),
                         visible: Cell::new(false),
+                        agent_subscribed: false,
                         focus_pending: Cell::new(false),
                         focused: Cell::new(false),
                         asked: url.unwrap_or_default().to_owned(),
@@ -502,6 +510,9 @@ impl AppState {
                     },
                 );
                 self.evict_pages(tab);
+                if self.browser.agent_links.contains_key(tab) {
+                    self.subscribe_agent_events(tab);
+                }
                 true
             }
             Err(error) => {
@@ -1053,6 +1064,10 @@ impl AppState {
                 }
                 return None;
             }
+            ViewEvent::Input => {
+                self.agent_browser_human_input(tab);
+                return None;
+            }
         };
         if let Some(stage) = stage
             && let Some(page) = self.browser.pages.get_mut(tab)
@@ -1203,6 +1218,7 @@ impl AppState {
         if !shown.is_empty() {
             self.browser.stamp.set(stamp);
         }
+        self.publish_shown_tabs();
     }
 
     // --- tick --------------------------------------------------------------------------------
@@ -1758,5 +1774,154 @@ mod tests {
             state.browser.tools.float.as_ref().map(|f| f.tab.clone()),
             Some(id)
         );
+    }
+
+    #[test]
+    fn an_agent_opens_a_tab_in_its_thread_and_the_page_floats() {
+        let mut state = state();
+        let thread = ThreadId::from("thread-a");
+        let id = state
+            .agent_open(&thread, Some("http://localhost:3000/"), true)
+            .expect("opens");
+        assert!(state.browser.has_page(&id));
+        assert_eq!(
+            fake(&state).view(0).expect("view").calls(),
+            vec!["load http://localhost:3000/"]
+        );
+        // Settings > Browser floats what an agent opens; the panel does not take it too.
+        assert_eq!(
+            state.browser.tools.float.as_ref().map(|f| f.tab.clone()),
+            Some(id.clone())
+        );
+        assert!(!state.files.tabs.contains(&Tab::Browser(id.clone())));
+        // A tab opened for the background floats nothing.
+        let quiet = state
+            .agent_open(&thread, Some("http://localhost:3001/"), false)
+            .expect("opens");
+        assert_eq!(
+            state.browser.tools.float.as_ref().map(|f| f.tab.clone()),
+            Some(id)
+        );
+        assert!(state.browser.has_page(&quiet));
+    }
+
+    #[test]
+    fn protocol_calls_reach_the_page_and_its_events_come_back() {
+        let mut state = state();
+        state.browser_factory();
+        let fake = fake(&state);
+        *fake.cdp.borrow_mut() = Some(Rc::new(|method, params, _| {
+            Ok(serde_json::json!({ "method": method, "params": params }))
+        }));
+        let thread = ThreadId::from("thread-a");
+        let id = state
+            .agent_open(&thread, Some("http://localhost:3000/"), false)
+            .expect("opens");
+        let link = state.agent_attach(&thread, &id).expect("attached");
+        let mut events = link.events();
+        // The domains the tools read are turned on when the page is attached.
+        let view = fake.view(0).expect("view");
+        let calls = view.calls();
+        for domain in [
+            "Page.enable",
+            "Runtime.enable",
+            "Network.enable",
+            "Log.enable",
+        ] {
+            assert!(
+                calls
+                    .iter()
+                    .any(|c| c.starts_with(&format!("cdp {domain}"))),
+                "{domain}"
+            );
+        }
+        // A command is answered by the page.
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        state.agent_cdp(
+            &thread,
+            &id,
+            "Runtime.evaluate",
+            serde_json::json!({"expression": "1 + 1"}),
+            None,
+            reply,
+        );
+        assert_eq!(
+            answer.try_recv().expect("answered").expect("ok")["method"],
+            "Runtime.evaluate"
+        );
+        // An event the page raises reaches the tools.
+        view.raise(
+            "Page.javascriptDialogOpening",
+            serde_json::json!({"message": "hi"}),
+        );
+        let event = events.try_recv().expect("event");
+        assert_eq!(event.method, "Page.javascriptDialogOpening");
+        assert_eq!(event.params["message"], "hi");
+    }
+
+    #[test]
+    fn a_page_the_window_let_go_of_is_made_again_for_a_call() {
+        let mut state = state();
+        state.browser_factory();
+        let fake = fake(&state);
+        *fake.cdp.borrow_mut() = Some(Rc::new(|_, _, _| Ok(serde_json::json!({}))));
+        let thread = ThreadId::from("thread-a");
+        let id = state
+            .agent_open(&thread, Some("http://localhost:3000/"), false)
+            .expect("opens");
+        state.agent_attach(&thread, &id).expect("attached");
+        state.browser.pages.remove(&id);
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        state.agent_cdp(
+            &thread,
+            &id,
+            "Page.reload",
+            serde_json::json!({}),
+            None,
+            reply,
+        );
+        assert!(answer.try_recv().expect("answered").is_ok());
+        assert!(state.browser.has_page(&id));
+        assert!(
+            state.browser.pages[&id].agent_subscribed,
+            "events follow the new page"
+        );
+        // A call for a tab that no longer exists fails instead of hanging.
+        state.ochre.preview_close(&thread, Some(&id));
+        state.browser.pages.remove(&id);
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        state.agent_cdp(
+            &thread,
+            &id,
+            "Page.reload",
+            serde_json::json!({}),
+            None,
+            reply,
+        );
+        assert!(answer.try_recv().expect("answered").is_err());
+    }
+
+    #[test]
+    fn agent_navigation_and_closing_follow_the_tabs_thread() {
+        let mut state = state();
+        let thread = ThreadId::from("thread-b");
+        let id = state
+            .agent_open(&thread, Some("http://localhost:3000/"), false)
+            .expect("opens");
+        state
+            .agent_navigate(&thread, &id, "http://localhost:3000/next")
+            .expect("navigates");
+        let view = fake(&state).view(0).expect("view");
+        assert!(
+            view.calls()
+                .contains(&"load http://localhost:3000/next".to_owned())
+        );
+        assert!(matches!(
+            state.ochre.preview_tabs(&thread)[0].nav,
+            NavStatus::Loading { .. }
+        ));
+        state.ochre.preview_close(&thread, Some(&id));
+        state.browser_refresh_tabs();
+        assert!(!state.browser.has_page(&id));
     }
 }

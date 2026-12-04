@@ -93,6 +93,8 @@ pub(crate) enum Incoming {
     BrowserEvent(String, ochre_webview::ViewEvent),
     /// A web view has results waiting for the UI thread.
     BrowserPending(String),
+    /// An agent's browser tool asks the window for something.
+    AgentBrowser(Box<crate::browser_agent::BrowserJob>),
     /// A signal to a process finished.
     ProcessSignaled {
         start_time_ms: u64,
@@ -808,6 +810,7 @@ impl AppState {
 
     pub(crate) fn setup(&mut self, wake: Waker) {
         self.wake = wake.clone();
+        self.register_agent_browser(wake.clone());
         let mut updates = self.ochre.subscribe();
         let sender = self.sender.clone();
         let _subscription = self.rt.spawn(async move {
@@ -1016,6 +1019,10 @@ impl AppState {
                     changed = true;
                 }
                 Incoming::BrowserPending(tab) => self.browser_pending(&tab),
+                Incoming::AgentBrowser(job) => {
+                    self.agent_browser_job(*job);
+                    changed = true;
+                }
                 Incoming::FaviconReady { origin, path } => {
                     self.favicon_ready(origin, path);
                     changed = true;

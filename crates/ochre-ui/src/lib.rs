@@ -8,6 +8,7 @@ mod appearance_ui;
 mod attachments;
 mod auth_ui;
 mod branches;
+mod browser_agent;
 mod browser_float;
 mod browser_settings;
 mod browser_tools;

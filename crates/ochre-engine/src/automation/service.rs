@@ -449,7 +449,14 @@ impl PreviewAutomation {
             return Err(AutomationError::control(ControlReason::DialogPending));
         }
         let _action = (!op.is_read()).then(|| tab.control.begin_action());
+        // A file picker the page opens during an action is answered with `upload`, not shown.
+        if !op.is_read() {
+            intercept_file_chooser(&run.link, true).await;
+        }
         let result = self.execute(reg, host, &tab, &run, &req).await;
+        if !op.is_read() {
+            intercept_file_chooser(&run.link, false).await;
+        }
         if generation != tab.control.generation() {
             tab.invalidate_refs();
         }
@@ -963,6 +970,14 @@ impl PreviewAutomation {
             })
             .collect()
     }
+}
+
+async fn intercept_file_chooser(link: &Arc<dyn PageLink>, on: bool) {
+    let _ = tokio::time::timeout(
+        Duration::from_millis(500),
+        link.send("Page.setInterceptFileChooserDialog", json!({"enabled": on})),
+    )
+    .await;
 }
 
 fn cut(text: &str, max: usize) -> String {

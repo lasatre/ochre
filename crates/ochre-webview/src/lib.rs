@@ -70,6 +70,8 @@ pub enum ViewEvent {
     Key(String),
     /// The page took (`true`) or lost the keyboard.
     Focus(bool),
+    /// A person used the page (a press, a key, the wheel); input a script sent does not count.
+    Input,
     /// A find in the page: the match shown (1-based, 0 for none) of this many.
     FindResult {
         active: u32,
