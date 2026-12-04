@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::key::key_hex_as;
+use crate::key::{Format, key_hex_as};
 use crate::locale::SUPPORTED_LOCALES;
 use crate::scan::{Call, Scan, scan_tree};
 
@@ -47,6 +47,8 @@ pub struct Report {
     pub calls: usize,
     pub unscannable: Vec<crate::scan::Unscannable>,
     pub locales: Vec<LocaleReport>,
+    /// The first use of each key no locale translates, in source order.
+    pub untranslated: Vec<Call>,
 }
 
 impl Report {
@@ -58,6 +60,28 @@ impl Report {
                 .iter()
                 .all(|l| l.missing.is_empty() && l.stale_ochre.is_empty() && !l.out_of_date)
     }
+}
+
+/// The JSON `--export-missing` writes: one object per untranslated key, for translators.
+pub fn export_missing(calls: &[Call]) -> Result<String> {
+    let rows: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            serde_json::json!({
+                "key": key_hex_as(&call.source, call.context.as_deref(), call.format),
+                "source": call.source,
+                "context": call.context,
+                "format": match call.format {
+                    Format::Icu => "ICU",
+                    Format::Jsx => "JSX",
+                },
+                "file": format!("{}:{}", call.file, call.line),
+            })
+        })
+        .collect();
+    let mut text = serde_json::to_string_pretty(&rows)?;
+    text.push('\n');
+    Ok(text)
 }
 
 /// The folder the embedded catalogs live in.
@@ -164,17 +188,28 @@ pub fn run(options: &Options) -> Result<Report> {
         }
         locales.push(report);
     }
+    let mut untranslated: Vec<Call> = calls
+        .iter()
+        .filter(|(key, _)| {
+            locales
+                .iter()
+                .all(|l| l.missing.iter().any(|(missing, ..)| missing == *key))
+        })
+        .map(|(_, call)| (*call).clone())
+        .collect();
+    untranslated.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     Ok(Report {
         calls: calls.len(),
         unscannable: scan.unscannable,
         locales,
+        untranslated,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::key::{Format, key_hex};
+    use crate::key::key_hex;
 
     type T3Entry<'a> = (&'a str, Option<&'a str>, &'a str);
 
@@ -331,5 +366,22 @@ mod tests {
             .expect("fr");
         assert!(!fr.out_of_date);
         assert_eq!(fr.missing.len(), 2);
+    }
+
+    #[test]
+    fn export_lists_what_no_locale_translates() {
+        let source = r#"fn x() { t!("Back"); t!("Own {n}", context = "ctx"); }"#;
+        let (_dir, options) = workspace(source, &[("de", &[("Back", None, "Zurück")])]);
+        let report = run(&options).expect("generate");
+        // Only "Own" is missing everywhere; "Back" is translated for de.
+        let rows: serde_json::Value =
+            serde_json::from_str(&export_missing(&report.untranslated).expect("json"))
+                .expect("parse");
+        assert_eq!(rows.as_array().map(Vec::len), Some(1));
+        assert_eq!(rows[0]["source"], "Own {n}");
+        assert_eq!(rows[0]["context"], "ctx");
+        assert_eq!(rows[0]["format"], "ICU");
+        assert_eq!(rows[0]["file"], "crates/app/src/lib.rs:1");
+        assert_eq!(rows[0]["key"], key_hex("Own {n}", Some("ctx")));
     }
 }

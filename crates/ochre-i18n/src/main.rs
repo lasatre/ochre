@@ -3,13 +3,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use ochre_i18n::generate::{Options, run};
+use ochre_i18n::generate::{Options, export_missing, run};
 
-const USAGE: &str = "usage: ochre-i18n generate [--check] [--t3 <translations dir>] [--root <workspace>]\n\
-    \n\
-    Scans crates/*/src for t!() and msg!() calls and writes crates/ochre-i18n/i18n/<locale>.json\n\
-    with T3's translations of the keys Ochre uses. --check writes nothing and exits 1 when a key\n\
-    is untranslated, a catalog is out of date or an .ochre.json entry is stale.\n\
+const USAGE: &str = "usage: ochre-i18n generate [--check] [--export-missing <file>] [--t3 <translations dir>] [--root <workspace>]
+    
+    Scans crates/*/src for t!() and msg!() calls and writes crates/ochre-i18n/i18n/<locale>.json
+    with T3's translations of the keys Ochre uses. --check writes nothing and exits 1 when a key
+    is untranslated, a catalog is out of date or an .ochre.json entry is stale.
+    --export-missing writes the keys no locale translates (key, source, context, format, file:line)
+    as JSON for translators.
     --t3 defaults to ../t3coderust/apps/web/src/i18n/translations beside the workspace.";
 
 /// The workspace root: the nearest folder up from here whose Cargo.toml has `[workspace]`.
@@ -32,11 +34,12 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    let (mut check, mut t3, mut root) = (false, None, None);
+    let (mut check, mut t3, mut root, mut export) = (false, None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--check" => check = true,
             "--t3" => t3 = args.next().map(PathBuf::from),
+            "--export-missing" => export = args.next().map(PathBuf::from),
             "--root" => root = args.next().map(PathBuf::from),
             _ => {
                 eprintln!("{USAGE}");
@@ -60,6 +63,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(path) = export {
+        let written =
+            export_missing(&report.untranslated).and_then(|text| Ok(std::fs::write(&path, text)?));
+        if let Err(error) = written {
+            eprintln!("error: {error:#}");
+            return ExitCode::FAILURE;
+        }
+    }
     println!("{} keys", report.calls);
     for call in &report.unscannable {
         println!("not a string literal: {}:{}", call.file, call.line);
