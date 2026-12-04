@@ -27,6 +27,8 @@ pub mod antigravity;
 pub mod cleanup;
 #[path = "delegation.rs"]
 pub mod delegation;
+#[path = "html_render/facade.rs"]
+mod html_facade;
 #[path = "keep_awake.rs"]
 pub mod keep_awake;
 #[path = "keybinding_service.rs"]
@@ -436,6 +438,7 @@ struct Inner {
     preview: crate::preview::PreviewRegistry,
     /// T3's agent browser tools over those tabs.
     automation: crate::automation::PreviewAutomation,
+    pub(crate) html: crate::html_render::HtmlState,
     /// T3's browser history ("Recently used"), loaded on first use.
     browser_history: Mutex<Option<crate::preview::BrowserHistory>>,
 }
@@ -536,6 +539,7 @@ impl Ochre {
                 }),
                 preview: Default::default(),
                 automation: Default::default(),
+                html: Default::default(),
                 browser_history: Mutex::new(None),
             }),
         };
@@ -1280,6 +1284,12 @@ impl Ochre {
                 });
             }
             Effect::DeleteCheckpoints { thread_id, root } => {
+                // The pages the thread published go with it.
+                let attachments = self.attachments_dir();
+                let thread = thread_id.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::html_render::delete_thread_pages(&attachments, &thread);
+                });
                 tokio::spawn(crate::checkpoints::delete(root, thread_id));
             }
         }

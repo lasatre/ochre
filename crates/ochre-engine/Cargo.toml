@@ -34,6 +34,7 @@ sysinfo.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 ab_glyph = "0.2"
+fancy-regex = "0.21.0"
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"

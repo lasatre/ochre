@@ -9,6 +9,7 @@ pub mod favicon;
 pub mod github;
 pub mod host_pressure;
 pub mod host_resources;
+pub mod html_render;
 pub mod keybindings;
 pub mod milestones;
 pub mod models;

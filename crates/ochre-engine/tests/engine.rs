@@ -4086,3 +4086,278 @@ async fn a_side_chat_of_a_parent_on_its_first_turn_starts_from_the_digest_alone(
     assert!(thread.side_chat.unwrap().source_turn_id.is_none());
     e.ochre.interrupt(&parent).await.unwrap();
 }
+
+/// A capture view that answers like a page: it loads, is as tall as its width says and shoots a
+/// PNG, so the facade's whole flow runs without a window.
+struct ScriptedPage {
+    width: std::sync::Mutex<u32>,
+    sent: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    events: tokio::sync::broadcast::Sender<ochre_engine::automation::CdpEvent>,
+}
+
+impl ochre_engine::automation::PageLink for ScriptedPage {
+    fn send(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> ochre_engine::automation::BoxFut<'_, Result<serde_json::Value, String>> {
+        self.sent
+            .lock()
+            .unwrap()
+            .push((method.to_owned(), params.clone()));
+        let answer = match method {
+            "Page.getFrameTree" => serde_json::json!({"frameTree": {"frame": {"id": "main"}}}),
+            "Emulation.setDeviceMetricsOverride" => {
+                *self.width.lock().unwrap() = params["width"].as_u64().unwrap_or(0) as u32;
+                serde_json::json!({})
+            }
+            "Page.navigate" if params["url"] == "about:blank" => {
+                serde_json::json!({"loaderId": "blank"})
+            }
+            "Page.navigate" => {
+                let _ = self.events.send(ochre_engine::automation::CdpEvent {
+                    method: "Page.lifecycleEvent".into(),
+                    params: serde_json::json!({"name": "load", "loaderId": "page"}),
+                });
+                serde_json::json!({"loaderId": "page"})
+            }
+            "Runtime.evaluate"
+                if params["expression"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("scrollHeight")) =>
+            {
+                let width = *self.width.lock().unwrap();
+                serde_json::json!({"result": {"type": "number", "value": 2000.0 - f64::from(width)}})
+            }
+            "Page.captureScreenshot" => serde_json::json!({"data": "UE5H"}),
+            _ => serde_json::json!({}),
+        };
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn events(&self) -> tokio::sync::broadcast::Receiver<ochre_engine::automation::CdpEvent> {
+        self.events.subscribe()
+    }
+}
+
+struct FakeHtmlHost {
+    dark: bool,
+    page: std::sync::Arc<ScriptedPage>,
+}
+
+impl ochre_engine::html_render::HtmlHost for FakeHtmlHost {
+    fn capture_link(
+        &self,
+    ) -> ochre_engine::automation::BoxFut<
+        '_,
+        Result<std::sync::Arc<dyn ochre_engine::automation::PageLink>, String>,
+    > {
+        let page = self.page.clone();
+        Box::pin(async move { Ok(page as std::sync::Arc<dyn ochre_engine::automation::PageLink>) })
+    }
+    fn close_capture(&self) -> ochre_engine::automation::BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
+    fn dark(&self) -> ochre_engine::automation::BoxFut<'_, bool> {
+        let dark = self.dark;
+        Box::pin(async move { dark })
+    }
+    fn take_proxy_notes(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+}
+
+fn page_files(e: &Env) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(e.ochre.attachments_dir())
+        .map(|d| {
+            d.flatten()
+                .map(|f| f.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn html_render_publishes_a_page_and_the_thread_takes_it_along_when_deleted() {
+    use ochre_engine::html_render::HtmlSource;
+    let e = env().await;
+    let (one, _) = e.launch("hello").await;
+    let (two, _) = e.launch("hello").await;
+    let html = "<!doctype html><html><head></head><body><p>Hi</p></body></html>";
+
+    // No window: the page is published without measured heights.
+    let reference = e
+        .ochre
+        .html_render(&one, HtmlSource::Html(html.into()), "  Chart  ", 5000)
+        .await
+        .unwrap();
+    assert_eq!(reference.title, "Chart");
+    assert_eq!(reference.height, 2000);
+    assert!(reference.heights.is_none());
+    assert!(reference.attachment_id.ends_with("-html"));
+    let file = e
+        .ochre
+        .html_render_file(&reference.attachment_id)
+        .expect("a path");
+    let published = std::fs::read_to_string(&file).unwrap();
+    assert!(published.contains("<style id=\"ochre-theme\">"));
+    assert!(published.contains("<p>Hi</p>"));
+
+    // The tool's result text carries the reference, which the timeline reads back.
+    let output = serde_json::json!({ "htmlRender": reference }).to_string();
+    let read = ochre_engine::html_render::reference_from_tool_call(
+        "mcp__ochre__html_render",
+        Some(&output),
+    );
+    assert_eq!(read.as_ref(), Some(&reference));
+
+    // A page that fails validation leaves no file behind.
+    let before = page_files(&e);
+    let refused = e
+        .ochre
+        .html_render(
+            &one,
+            HtmlSource::Html("<style>a{height:100vh}</style>".into()),
+            "vh",
+            300,
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.invalid_request);
+    assert!(
+        refused
+            .message
+            .starts_with("The page uses a viewport height unit (100vh).")
+    );
+    let missing = e
+        .ochre
+        .html_render(
+            &one,
+            HtmlSource::Html("<img src=\"/ochre-no-such/a.png\">".into()),
+            "img",
+            300,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing.message,
+        "These local images could not be read: /ochre-no-such/a.png. Use absolute paths to existing image files, or remove them."
+    );
+    assert_eq!(page_files(&e), before);
+
+    // Previewing needs a window.
+    let unavailable = e
+        .ochre
+        .html_preview(&one, HtmlSource::Html(html.into()), None, None)
+        .await
+        .err()
+        .expect("no host");
+    assert!(
+        unavailable
+            .message
+            .starts_with("No HTML capture view is available.")
+    );
+
+    // Another thread's page stays when this one is deleted.
+    let other = e
+        .ochre
+        .html_render(&two, HtmlSource::Html(html.into()), "Other", 300)
+        .await
+        .unwrap();
+    e.ochre.delete_thread(&one).await.unwrap();
+    let mut gone = false;
+    for _ in 0..100 {
+        if !file.exists() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone, "the deleted thread's page is removed");
+    assert!(
+        e.ochre
+            .html_render_file(&other.attachment_id)
+            .unwrap()
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn a_window_measures_the_page_at_each_width_and_previews_it() {
+    use ochre_engine::html_render::HtmlSource;
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let page = std::sync::Arc::new(ScriptedPage {
+        width: Default::default(),
+        sent: Default::default(),
+        events: tokio::sync::broadcast::channel(64).0,
+    });
+    e.ochre
+        .set_html_host(Some(std::sync::Arc::new(FakeHtmlHost {
+            dark: false,
+            page: page.clone(),
+        })));
+    let html = "<!doctype html><p>Hi</p>";
+    let reference = e
+        .ochre
+        .html_render(&thread, HtmlSource::Html(html.into()), "Measured", 600)
+        .await
+        .unwrap();
+    let heights = reference.heights.expect("measured with a window");
+    assert_eq!(
+        heights.iter().map(|(w, _)| *w).collect::<Vec<_>>(),
+        [320, 375, 430, 520, 640, 728, 860, 1000, 1144]
+    );
+    assert_eq!(heights[0], (320, 80 + 1600));
+    // The frame takes the agent's height as a cap while the page measures taller in the column.
+    assert_eq!(
+        ochre_engine::html_render::frame_height(&reference_with(&heights, 600), 728, None),
+        600
+    );
+
+    let preview = e
+        .ochre
+        .html_preview(&thread, HtmlSource::Html(html.into()), Some(100_000), None)
+        .await
+        .unwrap();
+    assert_eq!(preview.width, 1600, "the width is held to 1600");
+    assert_eq!(preview.content_height, 400);
+    assert_eq!(preview.png, "UE5H");
+    // Without an appearance the window's own (light here) is used for the page's media and theme.
+    let sent = page.sent.lock().unwrap().clone();
+    let media = sent
+        .iter()
+        .rev()
+        .find(|(m, _)| m == "Emulation.setEmulatedMedia")
+        .expect("media");
+    assert_eq!(media.1["features"][0]["value"], "light");
+    let dark = e
+        .ochre
+        .html_preview(
+            &thread,
+            HtmlSource::Html(html.into()),
+            Some(10),
+            Some("dark"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dark.width, 240, "the width is at least 240");
+    let sent = page.sent.lock().unwrap().clone();
+    let media = sent
+        .iter()
+        .rev()
+        .find(|(m, _)| m == "Emulation.setEmulatedMedia")
+        .expect("media");
+    assert_eq!(media.1["features"][0]["value"], "dark");
+}
+
+fn reference_with(heights: &[(u32, u32)], height: u32) -> ochre_engine::html_render::Reference {
+    ochre_engine::html_render::Reference {
+        attachment_id: "a".into(),
+        title: "t".into(),
+        height,
+        heights: Some(heights.to_vec()),
+    }
+}
