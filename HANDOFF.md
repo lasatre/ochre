@@ -4,7 +4,7 @@ Read [MAP.md](MAP.md) first, then [DECISIONS.md](DECISIONS.md) (ADR-016 and ADR-
 newest). Codex is deferred.
 
 ## Where it stands (2026-12-03)
-- Waves 0-3 are done except Codex (deferred) and i18n. See MAP.md for each item and how it was
+- Waves 0-3 and roadmap 4.1-4.7 are done except Codex (deferred) and i18n; 4.8 is next. See MAP.md for each item and how it was
   verified.
 - Providers: Claude Code (stream-json + control protocol; rollback and fork via
   `--resume-session-at` / `--fork-session`) and OpenCode over ACP (permission modes enforced via
@@ -212,7 +212,7 @@ Code projects" row on Welcome. Not ported: the Phone band (T3 Connect, out of sc
 notice (no telemetry); the Codex setup card and the Codex / Pi history sources (Codex deferred, Pi
 unsupported); the "Still connecting" / settings-read recovery screen (settings are local and
 synchronous); the route-leave blocker (the buttons are disabled while importing instead);
-managed-policy filtering; "Start without a project" in the empty home (needs scratch threads, 4.7);
+managed-policy filtering; "Start without a project" in the empty home (built in 4.7);
 Settings search terms (Ochre's settings have no search); the CLI "Add to PATH" row (not evaluated;
 packaging is 4.9); the broken-CLI "Update" action (no compatibility advisory in Ochre);
 Antigravity's "Installed · Sign-in not checked" (Ochre's check is definitive); "This connection
@@ -268,6 +268,80 @@ carries a `machine` block; CLI `ochre diagnostics processes|signal`; debug-only
   memorystatus or `vm_stat` (memory pressure stays none on macOS), details are shown inline rather
   than in a popover, and the wording is single-machine only.
 Next is 4.7 (Side chats, multi-model send, scratch threads, triage).
+
+**4.7 (side chats, multi-model send, scratch threads, triage) is done.** In five parts.
+- Scratch threads ("No project"): engine `scratch.rs` (the project at `<OCHRE_HOME>/scratch`, one
+  folder per thread `<date>-<words>-<id8>`, refused when the home is inside a git work tree so
+  checkpoints never walk into a parent repo). Facade `scratch_root`, `scratch_unavailable`,
+  `ensure_scratch_project`, `is_scratch_project`, `scratch_project`, `scratch_folder_for_thread`,
+  `launch_scratch_thread`, `create_project_from_thread`; any `launch_thread_in` into the scratch
+  project rewrites a new-worktree request to the thread's own folder. MCP `thread_launch scratch`,
+  CLI `thread launch --scratch`, `project_delete` guard, cleanup (age, settled and deleted rules,
+  "Has local files" unless keep-when is tracked-changes, orphan report), import exclusion. UI
+  `scratch_ui.rs`: Ctrl+Alt+N (`chat.newWithoutProject`), the palette's "New thread without a
+  project" and its "No project" row in "New thread in...", the empty home's "Start without a
+  project", the draft hero ("or start without a project", and on a No project draft "What should we
+  work on?" with a "No project" selector that opens a "Search projects..." palette view and moves
+  the draft with its prompt), header "No project", git controls hidden, the scratch project left
+  out of `pickable` lists (still in Settings -> Projects with T3's reset of name and icon, and
+  Remove). Availability is probed once at start (`AppState::probe_scratch`). "Turn into project":
+  core `Command::AdoptThreadFolder` (`thread.project.adopt-folder`), T3's `ScratchThreadPromotion`
+  with its errors verbatim, thread menu item and toasts; no MCP tool or CLI, as T3 has only the RPC.
+- Side chats: core `side_chat.rs` plus decider, events and model (a side chat is a thread with a
+  parent and a relationship, cascaded on delete), engine `ochre.rs` (fork beside a thread, digest
+  context, cascade in `cleanup.rs`, `provider/mod.rs`, search exclusion), MCP tools. UI
+  `side_chat_ui.rs` (`/side` and `/btw`, the pane, tabs kept per thread, opening where the
+  setting says, chips and divider as T3, the Settings -> Subagents and side chats section),
+  `relationships_ui.rs` (Lineage and Side chats in thread details, approvals roll up to the
+  parent). `composer.rs` is the refactor behind it: one composer renders for any thread.
+  `ComposerState` lives in `AppState::main_composer` for the open thread and in
+  `SideChats::slots` per open side chat; composer code asks for the subject (`cs()`, `cs_mut()`,
+  `view()`, `subject_id()`, `ckey()`) instead of naming fields, `view::composer(state, kit, pane)`
+  draws either, and handlers run through `composer::act*` / `owned*` so they fire for the pane
+  they were drawn for. The pane's keys are `side-<id>-composer` etc. (still ending in `composer`),
+  `handle_global_key` takes the subject from the focused key so `when` contexts and commands
+  follow focus, and background results (attachments, `@` search, failures) carry their pane. The
+  pane omits T3's embedded extras (branch toolbar, header, PR watch). `/usage-limits`, file drops
+  and `composer.sendAndNewThread` work from the pane as in T3 (the last sends there, then starts a
+  new thread in the main view). `/side` and `/btw` are listed in every composer, disabled on a
+  draft ("Side chats start after the first message."). Hiding the right panel keeps its tabs
+  (`Files::hidden`); closing a tab or "Close all" deletes unused side chats.
+- Multi-model send: `fanout.rs`. Shift-click (or Shift+Enter) in a new thread's model picker
+  selects several models (`ComposerState::multi`; the current model seeds the set, fewer than two
+  collapse, a plain pick resets), only in a main-pane draft in a Git project. The workspace shows
+  a locked "New worktree" and the branch picker picks the base. Sending starts one background
+  thread and worktree per model via `Ochre::launch_thread_as` (a caller-chosen thread id, so a
+  failed launch that already made its thread is an "uncertain" send: toast with Open thread /
+  Allow retry, and the same send is refused until allowed). Failures keep their models selected
+  and restore the prompt, in place or behind a "Restore prompt" toast. A draft keeps its
+  selection while another location is open, for the session (T3 keeps it per route, not saved).
+- Triage: engine `triage/` (`cli.rs`, `context.rs`, `playbook.rs`, `service.rs`, `session.rs`),
+  `ochre triage`, `.github/triage/PLAYBOOK.md` and `.github/ISSUE_TEMPLATE/via-triage.yml`, for the
+  repo `lasatre/ochre`; UI `triage_ui.rs` (Triage an issue from the palette, T3's draft hero).
+- Thread details card: `details_layout.rs` (the card no longer covers messages, and its popover
+  closes on Escape and outside clicks). Found during 4.7, fixed as T3 does.
+
+Not ported, with reasons.
+- Scratch: the sidebar group header (Ochre's sidebar is flat, so "No project" is a project chip on
+  each row); "Add a project to start" / "<selector> to start" draft headings (an Ochre draft
+  always has a project); the draft selector is a palette view rather than an inline combobox with
+  pin buttons; T3's workspace lease around removal (Ochre has no lease); docs/user pages.
+- Side chats: the portable handoff (4.8) is replaced by a digest of the parent; the refusal while
+  a worktree is pending; subagents as panel tabs; the subagent roll-up, the "Subagent waiting"
+  banner and the snooze interactions; Lineage workflow groups, merge-back, stop and disconnect;
+  general thread @-mentions and the thread chip hover card; the confirm-delete setting; the
+  details card's densities (no measured height, so the layout does not adapt to content).
+- Multi-model: the server-outdated gate and the worktree-layout approval gate (Ochre has
+  neither); "Draft changed while preparing" (no async preparation); the Ultrathink prompt prefix
+  (not offered); per-model traits for the extra models (the Reasoning column and speed/Ultracode
+  hide while several are selected; the first model keeps the options chosen before, the others
+  use defaults); Shift+Enter toggles the first listed model, since Ochre's list has no
+  highlighted row.
+- Triage: the Codex agent; OpenCode `--model`; T3-only paths. The repo `lasatre/ochre` does not
+  exist yet: `ls-remote` falls back to `main` and the clone fails until it does;
+  `OCHRE_TRIAGE_REPO` overrides it. The "Starting triage..." toast is untested headlessly.
+
+Next is 4.8 (Provider switch mid-thread with portable context handoff).
 
 **4.4 (keybindings) is done.** Engine `keybindings.rs` (T3's defaults, `parse_shortcut`,
 `parse_when` / `When::eval` / `print`, `merge` where a user rule replaces every default of its
@@ -354,66 +428,3 @@ skills discovery, the `/logout` chat command, the free-space check, the compatib
 feed, and more than one Antigravity instance. `OCHRE_ACP_REGISTRY_URL` (or `Ochre::use_acp_registry`) points
 at a development registry whose `file://` downloads are allowed. Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
 the test agent (echoes model, effort, mode, auth and launch args).
-
-Scratch threads, engine step (roadmap 4.7 step 1; `ochre-engine/src/scratch.rs`): the "No project"
-project at `<OCHRE_HOME>/scratch`, one folder per thread (`<date>-<words>-<id8>`), refused when the
-home is inside a git work tree (so checkpoints never walk into a parent repo). Facade:
-`scratch_root`, `scratch_unavailable`, `ensure_scratch_project`, `is_scratch_project`,
-`scratch_project`, `scratch_folder_for_thread`, `launch_scratch_thread`; any `launch_thread_in` into
-the scratch project rewrites a new-worktree request to the thread's own folder (a worktree ref with
-no branch). MCP `thread_launch scratch`, CLI `thread launch --scratch`, `project_delete` guard,
-cleanup (age/settled/deleted rules, `Has local files` unless keep-when is tracked-changes, orphan
-report), import exclusion. Not ported: T3's workspace lease around removal, `ScratchThreadPromotion`
-(promoting a scratch thread to a real project), the "remove it in Settings" path (the UI step adds
-a delete for the project), and the settings-page wording. The UI step adds the keybinding, palette,
-header, sidebar group and hides git controls for `is_scratch_project`.
-
-Scratch threads, UI step (roadmap 4.7 step 2; `ochre-ui/src/scratch_ui.rs`): Ctrl+Alt+N
-(`chat.newWithoutProject`), the palette's "New thread without a project" and its "No project" row
-in "New thread in..." (T3's `newThreadNoProjectIndex`), the empty home's "Start without a project",
-the draft hero (muted "or start without a project" link; on a No project draft "What should we
-work on?" with a "No project" selector, which opens a "Search projects..." palette view and moves
-the draft with its prompt), header "No project", git controls hidden for No project (strip, details
-card, refs, status), the scratch project left out of `pickable` project lists (still in Settings →
-Projects, with T3's reset of its name and icon, and Remove). Availability is probed once at start
-(`AppState::probe_scratch`). "Turn into project": core `Command::AdoptThreadFolder`
-(`thread.project.adopt-folder`), facade `Ochre::create_project_from_thread` (T3's
-`ScratchThreadPromotion`, errors verbatim), thread menu item and toasts. No MCP tool or CLI: T3 has
-none (only the RPC `projects.createFromThread`). Not ported: the draft selector is a palette view
-rather than an inline combobox with pin buttons; no "Add a project to start" / "<selector> to start"
-headings (an Ochre draft always has a project); the sidebar is flat, so "No project" is a project
-chip on each row rather than a group header; docs/user pages (Ochre has none).
-
-Side chats, composer in the pane (roadmap 4.7 part 3; `ochre-ui/src/composer.rs`): one composer
-renders for any thread. `ComposerState` (draft, chips, attachments, menu and history state, model
-picker, send error) lives in `AppState::main_composer` for the open thread and in
-`SideChats::slots` per open side chat; composer code asks for the *subject* (`cs()`, `cs_mut()`,
-`view()`, `subject_id()`, `ckey()`) instead of naming fields, `view::composer(state, kit, pane)`
-draws either, and handlers built there run through `composer::act*` / `owned*` so they fire for the
-pane they were drawn for. The pane's keys are `side-<id>-composer` etc. (still ending in
-`composer`), `handle_global_key` takes the subject from the focused key so `when` contexts and
-commands (stop, stash, picker) follow focus, and background results (attachments, `@` search,
-failures) carry their pane. The pane omits T3's embedded extras (branch toolbar, header, PR
-watch, child approvals). `/usage-limits` and its panel are per composer (T3 does not hide them
-when embedded). Files dropped on the pane attach to its composer (the pane takes the drop, with
-its own overlay). `composer.sendAndNewThread` works from the pane as in T3 (its shortcut logic
-treats any non-draft thread alike): it sends there, then starts a new thread in the main view. `/side` and `/btw` are listed in every composer and
-disabled with the reason (draft: "Side chats start after the first message."). Hiding the right
-panel (toggle, its X) keeps its tabs (`Files::hidden`); "Close all" and closing a tab still delete
-unused side chats.
-
-Multi-model send (roadmap 4.7 part 4; `ochre-ui/src/fanout.rs`): Shift-click (or Shift+Enter on the
-first match) in a new thread's model picker selects several models (`ComposerState::multi`; the
-current model seeds the set, fewer than two collapse, a plain pick resets). Only in a main-pane
-draft in a Git project. The workspace shows a locked "New worktree" (tooltip "Each model starts in
-its own worktree.") and the branch picker picks the base. Sending clears the draft and starts
-one background thread + worktree per model via `Ochre::launch_thread_as` (a caller-chosen thread id,
-so a failed launch that already made its thread is an "uncertain" send: toast with Open thread /
-Allow retry, and sending the same thing again is refused until allowed). Failures keep their models
-selected and restore the prompt (in place, or behind a "Restore prompt" toast). Not ported: the
-server-outdated and worktree-layout-approval gates (Ochre has neither), "Draft changed while
-preparing" (no async preparation here), the Ultrathink prompt prefix (not offered), per-model
-traits in the picker (the Reasoning column and speed/Ultracode hide while several are selected;
-the first model keeps the options chosen before, others use defaults), and a selection that
-survives switching drafts (cleared on navigation; T3 keeps it per route). Shift+Enter toggles the
-first listed model since Ochre's list has no highlighted row.
