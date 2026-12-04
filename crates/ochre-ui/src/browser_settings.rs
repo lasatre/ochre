@@ -1,6 +1,5 @@
 //! T3's Settings page for the browser (`IntegrationsSettings.tsx`, `BrowserSettingsPanel`):
-//! "Agent access" and "Browsing". Recordings come with recording; browser profiles are not
-//! ported.
+//! "Agent access", "Browsing" and "Recordings"; browser profiles are not ported.
 
 use ochre_engine::preview::{
     SEARCH_ENGINES, VIEWPORT_PRESETS, Viewport, ZOOM_LEVELS, is_valid_search_url_template,
@@ -272,9 +271,69 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         ),
     ));
 
+    let rates = vec![30u32, 60];
+    let frame_rate = settings_row(
+        kit,
+        &t!("Browser recording frame rate"),
+        Some(&t!(
+            "Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother."
+        )),
+        picker(
+            "browser-recording-frame-rate",
+            t!("Browser recording frame rate"),
+            rates.iter().map(|r| format!("{r} fps")).collect(),
+            format!("{} fps", b.recording_frame_rate),
+            rates,
+            state,
+            kit,
+            overlays,
+            |state, rate| state.change_browser_settings(|b| b.recording_frame_rate = rate),
+        ),
+    );
+    let key_presses = settings_row(
+        kit,
+        &t!("Show key presses in recordings"),
+        Some(&t!(
+            "Show pressed keys and shortcuts in new recordings. Password fields are excluded."
+        )),
+        rune_kit::Switch::new(b.recording_show_key_presses)
+            .web()
+            .label(t!("Show key presses in recordings"))
+            .hide_label()
+            .on_toggle(|state: &mut AppState| {
+                state.change_browser_settings(|b| {
+                    b.recording_show_key_presses = !b.recording_show_key_presses;
+                });
+            })
+            .build(kit),
+    );
+    let mouse_presses = settings_row(
+        kit,
+        &t!("Show mouse presses in recordings"),
+        Some(&t!(
+            "Highlight mouse presses and held buttons in new recordings."
+        )),
+        rune_kit::Switch::new(b.recording_show_mouse_presses)
+            .web()
+            .label(t!("Show mouse presses in recordings"))
+            .hide_label()
+            .on_toggle(|state: &mut AppState| {
+                state.change_browser_settings(|b| {
+                    b.recording_show_mouse_presses = !b.recording_show_mouse_presses;
+                });
+            })
+            .build(kit),
+    );
+
     col()
         .w_full()
         .gap(24.0)
         .child(section(kit, &t!("Agent access"), "", vec![access]))
         .child(section(kit, &t!("Browsing"), "", rows))
+        .child(section(
+            kit,
+            &t!("Recordings"),
+            "",
+            vec![frame_rate, key_presses, mouse_presses],
+        ))
 }

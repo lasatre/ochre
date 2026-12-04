@@ -1295,6 +1295,7 @@ impl AppState {
         #[cfg(debug_assertions)]
         if let Some(id) = &active {
             self.debug_annotate_tick(id, tx);
+            self.debug_capture_tick(id, tx);
         }
         let empty_shown = active
             .as_deref()

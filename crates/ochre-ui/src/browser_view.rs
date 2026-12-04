@@ -189,6 +189,7 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
     )
     .group_opacity(0.0, 1.0);
     let annotate = annotate_button(state, tab, kit);
+    let capture = crate::browser_capture::camera_button(state, tab, kit);
     let float_id = tab.tab_id.clone();
     let float = icon_button(
         "browser-float",
@@ -264,6 +265,7 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
                 .child(address)
                 .child(open_external)
                 .child(annotate)
+                .child(capture)
                 .child(float)
                 .child(more),
         )

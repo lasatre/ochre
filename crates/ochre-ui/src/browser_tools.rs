@@ -47,6 +47,8 @@ pub(crate) struct BrowserTools {
     /// The Annotate tool's running annotation, and how many have started.
     pub(crate) annotate: Option<Box<crate::browser_annotate::Annotate>>,
     pub(crate) annotate_seq: u64,
+    /// The camera button's captures in flight.
+    pub(crate) capture: crate::browser_capture::Capture,
     #[cfg(debug_assertions)]
     pub(crate) debug_annotate: Option<Box<crate::browser_annotate::DebugScript>>,
     #[cfg(debug_assertions)]

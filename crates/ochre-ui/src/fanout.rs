@@ -211,8 +211,18 @@ pub(crate) fn started_title(count: usize) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToastAction {
     OpenThread(ThreadId),
-    AllowRetry { key: String, thread: ThreadId },
-    RestorePrompt { run: u64 },
+    AllowRetry {
+        key: String,
+        thread: ThreadId,
+    },
+    RestorePrompt {
+        run: u64,
+    },
+    /// A saved screenshot or recording (T3's toast after the camera button): show it, copy
+    /// its path (`true` for a screenshot's), copy the image.
+    Reveal(std::path::PathBuf),
+    CopyPath(std::path::PathBuf, bool),
+    CopyImage(std::path::PathBuf),
 }
 
 /// The draft a send cleared, which a failed send puts back.
@@ -687,6 +697,9 @@ impl AppState {
                 });
             }
             ToastAction::RestorePrompt { run } => self.restore_prompt(*run, toast),
+            ToastAction::Reveal(_) | ToastAction::CopyPath(..) | ToastAction::CopyImage(_) => {
+                self.run_capture_action(action, toast, tx)
+            }
         }
     }
 

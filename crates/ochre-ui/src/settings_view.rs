@@ -78,6 +78,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .w_full()
             .gap(24.0)
             .child(maintenance_section(state, kit))
+            .child(artifacts_section(state, kit))
             .child(cleanup_run_section(state, kit))
             .children(crate::database_notice_ui::section_if_recommended(
                 state, kit, overlays,
@@ -2099,6 +2100,29 @@ fn retention(
     first: u32,
     field: DaysField,
 ) -> El {
+    retention_with(
+        kit,
+        key,
+        label,
+        value,
+        minimum,
+        first,
+        std::rc::Rc::new(move |state, change| edit_rules(state, |r| change(field(r)))),
+    )
+}
+
+/// Edits the days a retention rule keeps: the state, and what to do to the days.
+type EditDays = std::rc::Rc<dyn Fn(&mut AppState, &dyn Fn(&mut Option<u32>))>;
+
+fn retention_with(
+    kit: &Kit,
+    key: &'static str,
+    label: &str,
+    value: Option<u32>,
+    minimum: u32,
+    first: u32,
+    edit: EditDays,
+) -> El {
     let mut control = row().gap(6.0).center_y();
     if let Some(days) = value {
         control = control
@@ -2107,11 +2131,13 @@ fn retention(
                 format!("{key}-less"),
                 t!("Decrease {label}", label = label),
                 true,
-                move |state| {
-                    edit_rules(state, |r| {
-                        let v = field(r);
-                        *v = Some(v.unwrap_or(first).saturating_sub(1).max(minimum));
-                    })
+                {
+                    let edit = edit.clone();
+                    move |state| {
+                        edit(state, &|v| {
+                            *v = Some(v.unwrap_or(first).saturating_sub(1).max(minimum));
+                        })
+                    }
                 },
             ))
             .child(readout(kit, &days.to_string()).label(t!("{label} in days", label = label)))
@@ -2120,11 +2146,13 @@ fn retention(
                 format!("{key}-more"),
                 t!("Increase {label}", label = label),
                 false,
-                move |state| {
-                    edit_rules(state, |r| {
-                        let v = field(r);
-                        *v = Some((v.unwrap_or(first) + 1).min(3650));
-                    })
+                {
+                    let edit = edit.clone();
+                    move |state| {
+                        edit(state, &|v| {
+                            *v = Some((v.unwrap_or(first) + 1).min(3650));
+                        })
+                    }
                 },
             ))
             .child(
@@ -2137,12 +2165,41 @@ fn retention(
     }
     control.child(
         switch_row(label, value.is_some(), move |state: &mut AppState| {
-            edit_rules(state, |r| {
-                let v = field(r);
+            edit(state, &|v| {
                 *v = if v.is_some() { None } else { Some(first) };
             })
         })
         .build(kit),
+    )
+}
+
+/// T3's "Artifacts and logs" (Storage): how long saved screenshots and recordings are kept.
+/// Ochre keeps no rotated logs, so only the first of T3's two rows applies.
+fn artifacts_section(state: &AppState, kit: &Kit) -> El {
+    let label = t!("Delete old browser artifacts");
+    section(
+        kit,
+        &t!("Artifacts and logs"),
+        "",
+        vec![settings_row(
+            kit,
+            &label,
+            Some(&t!(
+                "Delete saved browser captures after this many days. Older capture links will no longer open."
+            )),
+            retention_with(
+                kit,
+                "settings-artifacts",
+                &label,
+                state.settings.browser_artifacts_after_days,
+                1,
+                30,
+                std::rc::Rc::new(|state, change| {
+                    change(&mut state.settings.browser_artifacts_after_days);
+                    state.save_settings();
+                }),
+            ),
+        )],
     )
 }
 

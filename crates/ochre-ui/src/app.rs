@@ -183,6 +183,8 @@ pub(crate) enum Incoming {
         path: String,
         result: Result<ochre_engine::workspace::ReadFile, String>,
     },
+    /// The camera button's screenshot or recording finished.
+    BrowserCapture(crate::browser_capture::Done),
     GitStatus {
         cwd: PathBuf,
         status: ochre_engine::source_control::VcsStatus,
@@ -1255,6 +1257,10 @@ impl AppState {
                     self.file_search = Some((query, entries));
                 }
                 Incoming::SaveDue { path, edits } => self.save_due(path, edits),
+                Incoming::BrowserCapture(done) => {
+                    changed = true;
+                    self.capture_done(done);
+                }
                 Incoming::GitStatus { cwd, status } => {
                     changed = true;
                     self.git_status_loaded(cwd, status);

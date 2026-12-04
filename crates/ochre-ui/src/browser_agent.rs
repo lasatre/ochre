@@ -69,7 +69,7 @@ pub(crate) enum BrowserJob {
 
 /// The protocol events the tools read from a page; the domains they belong to are enabled when
 /// the page is attached.
-const EVENTS: [&str; 12] = [
+const EVENTS: [&str; 14] = [
     "Runtime.consoleAPICalled",
     "Runtime.exceptionThrown",
     "Log.entryAdded",
@@ -82,6 +82,9 @@ const EVENTS: [&str; 12] = [
     "Page.javascriptDialogOpening",
     "Page.javascriptDialogClosed",
     "Page.fileChooserOpened",
+    // A recording's frames and the reports of its page script.
+    "Page.screencastFrame",
+    "Runtime.bindingCalled",
 ];
 
 const DOMAINS: [&str; 4] = [
