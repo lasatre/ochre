@@ -3,6 +3,7 @@
 //! the sidebar, the palette or Ctrl+U; `c` / `t` / `l` switch the metric and Ctrl+Shift+1..4
 //! the period.
 
+use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::BTreeMap;
 
 use chrono::{Local, TimeZone};
@@ -24,12 +25,18 @@ pub(crate) enum Metric {
     Limits,
 }
 
-pub(crate) const PERIODS: [(u32, &str); 4] = [
-    (1, "Past 24h"),
-    (7, "7 days"),
-    (30, "30 days"),
-    (90, "90 days"),
+pub(crate) const PERIODS: [(u32, Msg); 4] = [
+    (1, msg!("Past 24h")),
+    (7, msg!("7 days")),
+    (30, msg!("30 days")),
+    (90, msg!("90 days")),
 ];
+
+const INPUT: Msg = msg!("Input");
+const OUTPUT: Msg = msg!("Output");
+const CACHE_READ: Msg = msg!("Cache read");
+const CACHE_WRITE: Msg = msg!("Cache write");
+const OTHER: Msg = msg!("Other");
 
 /// The page's state; the metric, period and hidden providers are kept in settings.
 #[derive(Default)]
@@ -178,10 +185,6 @@ fn date_time_short(ts: i64) -> String {
         .unwrap_or_default()
 }
 
-fn plural(n: u64, one: &str, many: &str) -> String {
-    format!("{} {}", group(n), if n == 1 { one } else { many })
-}
-
 /// The provider's colour on this theme.
 fn provider_color(p: Provider, kit: &Kit) -> Color {
     p.color().map_or(kit.c.text_base, crate::theme::color)
@@ -214,7 +217,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     } else {
         match &u.summary {
             None if u.error.is_some() => muted_center(u.error.clone().unwrap_or_default(), kit),
-            None => muted_center("Scanning…".into(), kit),
+            None => muted_center(t!("Scanning…"), kit),
             Some(s) => overview(state, s, metric, kit),
         }
     };
@@ -263,18 +266,21 @@ fn header(state: &AppState, kit: &Kit) -> El {
     let prefs = &state.settings.usage_page;
     let hidden = &prefs.hidden_providers;
     let filter_label = match Provider::ALL.len() - hidden.len() {
-        n if n == Provider::ALL.len() => "All providers".to_owned(),
-        0 => "No providers".to_owned(),
+        n if n == Provider::ALL.len() => t!("All providers"),
+        0 => t!("No providers"),
         1 => Provider::ALL
             .into_iter()
             .find(|p| !hidden.contains(p))
             .map_or_else(String::new, |p| p.label().to_owned()),
-        n => format!("{n} providers"),
+        n => t!(
+            "{count, plural, one {{count} providers} other {{count} providers}}",
+            count = n
+        ),
     };
     let filter = row()
         .key("usage-provider-filter")
         .role("button")
-        .label("Providers")
+        .label(t!("Providers"))
         .focusable(true)
         .h(28.0)
         .px(8.0)
@@ -302,7 +308,11 @@ fn header(state: &AppState, kit: &Kit) -> El {
     let mut left = row()
         .gap(6.0)
         .center_y()
-        .child(text("Usage").font(kit.ty.ui_medium).color(kit.c.text_base))
+        .child(
+            text(jsx!("Usage"))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
         .child(text("/").font(kit.ty.ui).color(kit.c.text_faint))
         .child(filter);
     if metric != Metric::Limits
@@ -313,13 +323,17 @@ fn header(state: &AppState, kit: &Kit) -> El {
             .and_then(|s| s.window.clone())
     {
         let range = if w.hourly {
-            format!(
-                "{} to {}",
-                date_time_short(w.since_ms),
-                date_time_short(w.until_ms)
+            t!(
+                "{start} to {end}",
+                start = date_time_short(w.since_ms),
+                end = date_time_short(w.until_ms)
             )
         } else {
-            format!("{} to {}", day_short(&w.since_day), day_short(&w.until_day))
+            t!(
+                "{start} to {end}",
+                start = day_short(&w.since_day),
+                end = day_short(&w.until_day)
+            )
         };
         left = left.child(
             text(range)
@@ -334,9 +348,10 @@ fn header(state: &AppState, kit: &Kit) -> El {
         .unwrap_or(2);
     let mut right = row().gap(8.0).center_y();
     if metric != Metric::Limits {
-        let labels: Vec<&str> = PERIODS.iter().map(|(_, l)| *l).collect();
+        let labels: Vec<String> = PERIODS.iter().map(|(_, l)| l.text()).collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         let mut seg = SegmentedControl::new(&labels, Some(period_index))
-            .label("Usage period")
+            .label(t!("Usage period"))
             .fit()
             .on_pick(|state: &mut AppState, i, _| state.set_usage_days(PERIODS[i].0));
         for i in 0..4 {
@@ -349,9 +364,11 @@ fn header(state: &AppState, kit: &Kit) -> El {
         Metric::Tokens => 1,
         Metric::Limits => 2,
     };
+    let metric_labels = [t!("Cost"), t!("Tokens"), t!("Limits")];
+    let metric_labels: Vec<&str> = metric_labels.iter().map(String::as_str).collect();
     right = right.child(
-        SegmentedControl::new(&["Cost", "Tokens", "Limits"], Some(metric_index))
-            .label("Usage metric")
+        SegmentedControl::new(&metric_labels, Some(metric_index))
+            .label(t!("Usage metric"))
             .fit()
             .shortcut(0, "C")
             .shortcut(1, "T")
@@ -364,26 +381,26 @@ fn header(state: &AppState, kit: &Kit) -> El {
     );
     let refreshing = state.usage_page.loading;
     let refresh_label = if metric == Metric::Limits {
-        "Refresh limits"
+        t!("Refresh limits")
     } else {
-        "Refresh usage"
+        t!("Refresh usage")
     };
     right = right
         .child(
-            icon_button(&icons::REFRESH, refresh_label, kit, |state| {
+            icon_button(&icons::REFRESH, &refresh_label, kit, |state| {
                 state.refresh_usage()
             })
             .opacity(if refreshing { 0.5 } else { 1.0 })
             .key("usage-refresh"),
         )
         .child(
-            icon_button(&icons::SLIDERS, "Model prices", kit, |state| {
+            icon_button(&icons::SLIDERS, &jsx!("Model prices"), kit, |state| {
                 state.open_usage_prices()
             })
             .key("usage-prices"),
         )
         .child(
-            icon_button(&icons::CLOSE, "Close usage", kit, |state| {
+            icon_button(&icons::CLOSE, &t!("Close usage"), kit, |state| {
                 state.close_usage()
             })
             .key("usage-close"),
@@ -401,27 +418,26 @@ fn header(state: &AppState, kit: &Kit) -> El {
 }
 
 fn provider_menu_items() -> rune::PopupMenu {
-    let items: Vec<(String, String)> =
-        std::iter::once(("all".to_owned(), "All providers".to_owned()))
-            .chain(
-                Provider::ALL
-                    .into_iter()
-                    .map(|p| (p.key().to_owned(), p.label().to_owned())),
-            )
-            .collect();
+    let items: Vec<(String, String)> = std::iter::once(("all".to_owned(), jsx!("All providers")))
+        .chain(
+            Provider::ALL
+                .into_iter()
+                .map(|p| (p.key().to_owned(), p.label().to_owned())),
+        )
+        .collect();
     rune::PopupMenu::picker(items, "")
 }
 
 fn icon_button(
     i: &'static rune::Icon,
-    label: &'static str,
+    label: &str,
     kit: &Kit,
     f: impl Fn(&mut AppState) + 'static,
 ) -> El {
     row()
         .role("button")
-        .label(label)
-        .help(label)
+        .label(label.to_owned())
+        .help(label.to_owned())
         .focusable(true)
         .size(28.0, 28.0)
         .center()
@@ -456,21 +472,28 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
         tokens(v.total_tokens as f64)
     };
     let mut sub = row().gap(6.0).center_y().child(
-        text(format!(
-            "{}{}",
-            plural(v.sessions, "session", "sessions"),
-            if cost { " · API estimate" } else { "" }
-        ))
+        text({
+            let sessions = t!(
+                "{count, plural, one {{formatted} session} other {{formatted} sessions}}",
+                count = v.sessions,
+                formatted = group(v.sessions)
+            );
+            if cost {
+                format!("{sessions} · {}", t!("API estimate"))
+            } else {
+                sessions
+            }
+        })
         .font(kit.ty.small)
         .color(kit.c.text_muted),
     );
     if cost && v.unpriced_share > 0.0 {
         sub = sub.child(
             el().role("img")
-                .label("Unpriced usage details")
-                .help(format!(
-                    "API estimate excludes {} unpriced records.",
-                    percent(v.unpriced_share)
+                .label(t!("Unpriced usage details"))
+                .help(t!(
+                    "API estimate excludes {share} unpriced records.",
+                    share = percent(v.unpriced_share)
                 ))
                 .child(rune::icon(&icons::INFO, 13.0).color(kit.c.icon_faint)),
         );
@@ -496,18 +519,18 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
             tokens(p.total_tokens as f64)
         };
         let detail = if cost {
-            format!(
-                "{} of cost · {} {}",
-                percent(p.cost_share),
-                tokens(p.total_tokens as f64),
-                if p.total_tokens == 1 {
-                    "token"
-                } else {
-                    "tokens"
-                }
+            t!(
+                "{share} of cost · {tokens} {n, plural, one {token} other {tokens}}",
+                share = percent(p.cost_share),
+                tokens = tokens(p.total_tokens as f64),
+                n = p.total_tokens
             )
         } else {
-            format!("{} of tokens · {}", percent(p.token_share), usd(p.cost_usd))
+            t!(
+                "{share} of tokens · {cost}",
+                share = percent(p.token_share),
+                cost = usd(p.cost_usd)
+            )
         };
         left = left.child(
             col()
@@ -528,7 +551,11 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
                                 .color(kit.c.text_base),
                         )
                         .child(
-                            text(plural(p.sessions, "session", "sessions"))
+                            text(t!(
+                                "{count, plural, one {{formatted} session} other {{formatted} sessions}}",
+                                count = p.sessions,
+                                formatted = group(p.sessions)
+                            ))
                                 .font(kit.ty.caption())
                                 .color(kit.c.text_faint),
                         )
@@ -540,17 +567,17 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
     }
     let hourly = s.window.as_ref().is_some_and(|w| w.hourly);
     let title = match (hourly, cost) {
-        (true, false) => "Hourly processed tokens",
-        (true, true) => "Hourly cost",
-        (false, false) => "Daily processed tokens",
-        (false, true) => "Daily cost",
+        (true, false) => t!("Hourly processed tokens"),
+        (true, true) => t!("Hourly cost"),
+        (false, false) => t!("Daily processed tokens"),
+        (false, true) => t!("Daily cost"),
     };
     let right = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(12.0)
-        .child(section_title(title, kit))
+        .child(section_title(&title, kit))
         .child(chart(state, &v, cost, hourly, kit));
     page = page.child(row().w_full().gap(32.0).child(left).child(right));
 
@@ -567,19 +594,28 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
             .child(text(value).font(kit.ty.ui_medium).color(kit.c.text_base))
     };
     page = page.child(
-        col().gap(12.0).child(section_title("Totals", kit)).child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .child(stat("Processed tokens", tokens(v.total_tokens as f64)))
-                .child(stat("Cached input", tokens(v.totals.cached_input as f64)))
-                .child(stat(
-                    "Uncached input",
-                    tokens(v.totals.uncached_input as f64),
-                ))
-                .child(stat("Output", tokens(v.totals.output as f64)))
-                .child(stat("Cache savings", usd(v.cache_savings_usd))),
-        ),
+        col()
+            .gap(12.0)
+            .child(section_title(&jsx!("Totals"), kit))
+            .child(
+                row()
+                    .w_full()
+                    .gap(16.0)
+                    .child(stat(&t!("Processed tokens"), tokens(v.total_tokens as f64)))
+                    .child(stat(
+                        &t!("Cached input"),
+                        tokens(v.totals.cached_input as f64),
+                    ))
+                    .child(stat(
+                        &t!("Uncached input"),
+                        tokens(v.totals.uncached_input as f64),
+                    ))
+                    .child(stat(
+                        &t!("Output", context = "output tokens"),
+                        tokens(v.totals.output as f64),
+                    ))
+                    .child(stat(&t!("Cache savings"), usd(v.cache_savings_usd))),
+            ),
     );
 
     // Share bars.
@@ -588,23 +624,23 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
         if cost {
             let c = v.category_cost;
             let mut segs = vec![
-                ("Input", c[0], 0.60),
-                ("Cache read", c[1], 0.30),
-                ("Cache write", c[2], 0.72),
-                ("Output", c[3], 1.0),
+                (INPUT, c[0], 0.60),
+                (CACHE_READ, c[1], 0.30),
+                (CACHE_WRITE, c[2], 0.72),
+                (OUTPUT, c[3], 1.0),
             ];
             if c[4] >= 0.005 {
-                segs.push(("Other", c[4], 0.44));
+                segs.push((OTHER, c[4], 0.44));
             }
-            bars = bars.child(share_bar("Cost by type", None, &segs, true, kit));
+            bars = bars.child(share_bar(&t!("Cost by type"), None, &segs, true, kit));
             if v.speed_cost[1] + v.speed_cost[2] > 0.0 {
                 bars = bars.child(share_bar(
-                    "Cost by speed",
-                    Some(format!("Premium {}", usd(v.speed_cost[3]))),
+                    &t!("Cost by speed"),
+                    Some(t!("Premium {amount}", amount = usd(v.speed_cost[3]))),
                     &[
-                        ("Standard", v.speed_cost[0], 0.34),
-                        ("Fast", v.speed_cost[1], 0.66),
-                        ("Ultrafast", v.speed_cost[2], 1.0),
+                        (msg!("Standard"), v.speed_cost[0], 0.34),
+                        (msg!("Fast"), v.speed_cost[1], 0.66),
+                        (msg!("Ultrafast"), v.speed_cost[2], 1.0),
                     ],
                     true,
                     kit,
@@ -613,13 +649,13 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
         } else {
             let t = v.totals;
             bars = bars.child(share_bar(
-                "Tokens by type",
+                &t!("Tokens by type"),
                 None,
                 &[
-                    ("Input", t.uncached_input as f64, 0.60),
-                    ("Cache read", t.cached_input as f64, 0.30),
-                    ("Cache write", t.cache_creation as f64, 0.72),
-                    ("Output", t.output as f64, 1.0),
+                    (INPUT, t.uncached_input as f64, 0.60),
+                    (CACHE_READ, t.cached_input as f64, 0.30),
+                    (CACHE_WRITE, t.cache_creation as f64, 0.72),
+                    (OUTPUT, t.output as f64, 1.0),
                 ],
                 false,
                 kit,
@@ -629,7 +665,8 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
     }
 
     // Breakdown.
-    let time_label = if hourly { "Hour" } else { "Day" };
+    let time_label = if hourly { t!("Hour") } else { t!("Day") };
+    let model_label = t!("Model");
     page = page.child(
         col()
             .w_full()
@@ -638,13 +675,13 @@ fn overview(state: &AppState, s: &Summary, metric: Metric, kit: &Kit) -> El {
                 row()
                     .gap(12.0)
                     .center_y()
-                    .child(section_title("Breakdown", kit))
+                    .child(section_title(&jsx!("Breakdown"), kit))
                     .child(
                         SegmentedControl::new(
-                            &["Model", time_label],
+                            &[model_label.as_str(), time_label.as_str()],
                             Some(usize::from(state.usage_page.breakdown_time)),
                         )
-                        .label("Usage breakdown")
+                        .label(t!("Usage breakdown"))
                         .fit()
                         .on_pick(|state: &mut AppState, i, _| {
                             state.usage_page.breakdown_time = i == 1
@@ -677,7 +714,7 @@ fn mix(kit: &Kit, amount: f32) -> Color {
 fn share_bar(
     title: &str,
     aside: Option<String>,
-    segs: &[(&str, f64, f32)],
+    segs: &[(Msg, f64, f32)],
     money: bool,
     kit: &Kit,
 ) -> El {
@@ -708,10 +745,11 @@ fn share_bar(
                     .h(8.0)
                     .radius(if first || last { 4.0 } else { 0.0 })
                     .fill(mix(kit, *amount))
-                    .help(format!(
-                        "{label} · {} · {}",
-                        fmt(*value),
-                        percent(*value / total)
+                    .help(t!(
+                        "{label} · {value} · {share}",
+                        label = label.text(),
+                        value = fmt(*value),
+                        share = percent(*value / total)
                     )),
             );
         }
@@ -724,7 +762,7 @@ fn share_bar(
                     .center_y()
                     .child(el().size(8.0, 8.0).radius(2.0).fill(mix(kit, *amount)))
                     .child(
-                        text((*label).to_owned())
+                        text(label.text())
                             .font(kit.ty.caption())
                             .color(kit.c.text_muted),
                     )
@@ -1016,7 +1054,11 @@ fn chart(state: &AppState, v: &View, cost: bool, hourly: bool, kit: &Kit) -> El 
                 .gap(8.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
                 .pt(4.0)
-                .child(text("Total").font(kit.ty.caption()).color(kit.c.text_muted))
+                .child(
+                    text(jsx!("Total"))
+                        .font(kit.ty.caption())
+                        .color(kit.c.text_muted),
+                )
                 .child(el().grow(1.0))
                 .child(
                     text(fmt(total))
@@ -1079,13 +1121,18 @@ fn model_table(v: &View, cost: bool, kit: &Kit) -> El {
             .w_full()
             .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
             .child(head_cell("#", kit, false, Some(40.0)))
-            .child(head_cell("Model", kit, false, None))
-            .child(head_cell("Cost", kit, true, Some(110.0)))
-            .child(head_cell("Share", kit, true, Some(80.0)))
-            .child(head_cell("Tokens", kit, true, Some(90.0))),
+            .child(head_cell(&jsx!("Model"), kit, false, None))
+            .child(head_cell(&jsx!("Cost"), kit, true, Some(110.0)))
+            .child(head_cell(
+                &jsx!("Share", context = "column heading, percentage share"),
+                kit,
+                true,
+                Some(80.0),
+            ))
+            .child(head_cell(&jsx!("Tokens"), kit, true, Some(90.0))),
     );
     if rows.is_empty() {
-        return table.child(muted_center("No activity in this window.".into(), kit));
+        return table.child(muted_center(jsx!("No activity in this window."), kit));
     }
     for (i, m) in rows.iter().enumerate() {
         let Some(p) = m.provider else { continue };
@@ -1138,11 +1185,11 @@ fn model_table(v: &View, cost: bool, kit: &Kit) -> El {
                         ),
                 )
                 .child(if unknown {
-                    row()
-                        .w(110.0)
-                        .px(8.0)
-                        .justify_end()
-                        .child(text("Unpriced").font(kit.ty.small).color(kit.c.text_muted))
+                    row().w(110.0).px(8.0).justify_end().child(
+                        text(jsx!("Unpriced"))
+                            .font(kit.ty.small)
+                            .color(kit.c.text_muted),
+                    )
                 } else {
                     cell(usd(m.cost_usd), kit, true, Some(110.0))
                 })
@@ -1175,7 +1222,7 @@ fn time_table(v: &View, hourly: bool, kit: &Kit) -> El {
         .w_full()
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
         .child(head_cell(
-            if hourly { "Hour" } else { "Day" },
+            &if hourly { t!("Hour") } else { t!("Day") },
             kit,
             false,
             None,
@@ -1184,11 +1231,11 @@ fn time_table(v: &View, hourly: bool, kit: &Kit) -> El {
         head = head.child(head_cell(p.label(), kit, true, Some(110.0)));
     }
     head = head
-        .child(head_cell("Total", kit, true, Some(100.0)))
-        .child(head_cell("Tokens", kit, true, Some(90.0)));
+        .child(head_cell(&jsx!("Total"), kit, true, Some(100.0)))
+        .child(head_cell(&jsx!("Tokens"), kit, true, Some(90.0)));
     let mut table = col().w_full().child(head);
     if v.total_tokens == 0 && v.cost_usd == 0.0 {
-        return table.child(muted_center("No activity in this window.".into(), kit));
+        return table.child(muted_center(jsx!("No activity in this window."), kit));
     }
     for p in v.periods.iter().rev() {
         let label = match p.period.hour_start {
@@ -1215,26 +1262,26 @@ fn time_table(v: &View, hourly: bool, kit: &Kit) -> El {
     table
         .key("usage-breakdown-time")
         .role("table")
-        .label("Usage breakdown by time")
+        .label(t!("Usage breakdown by time"))
 }
 
 // ---- Limits ----
 
-fn pace(w: &LimitWindow, now: i64) -> Option<(&'static rune::Icon, &'static str)> {
+fn pace(w: &LimitWindow, now: i64) -> Option<(&'static rune::Icon, String)> {
     let elapsed = w.elapsed(now)?;
     let gap = w.used_percent - elapsed * 100.0;
     Some(if gap > 5.0 {
         (
             &icons::TRENDING_UP,
-            "Ahead of pace: spending faster than the window elapses",
+            msg!("Ahead of pace: spending faster than the window elapses").text(),
         )
     } else if gap < -5.0 {
         (
             &icons::TRENDING_DOWN,
-            "Under pace: headroom left for the rest of the window",
+            msg!("Under pace: headroom left for the rest of the window").text(),
         )
     } else {
-        (&icons::GAUGE, "On pace with the window")
+        (&icons::GAUGE, msg!("On pace with the window").text())
     })
 }
 
@@ -1324,13 +1371,13 @@ fn limits_view(state: &AppState, kit: &Kit) -> El {
                                 .color(kit.c.text_muted),
                         )
                         .child(
-                            text("View usage in ChatGPT with your connected account.")
+                            text(jsx!("View usage in ChatGPT with your connected account."))
                                 .font(kit.ty.caption())
                                 .color(kit.c.text_muted),
                         ),
                 )
                 .child(
-                    Button::new("Manage usage")
+                    Button::new(t!("Manage usage"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
@@ -1368,9 +1415,9 @@ fn limits_view(state: &AppState, kit: &Kit) -> El {
         let allowed = state.settings.usage_access.values().any(|v| v == "allowed");
         return muted_center(
             if allowed {
-                "No provider on the selected environments reports subscription limits.".into()
+                jsx!("No provider on the selected environments reports subscription limits.")
             } else {
-                "Allow usage access to show this agent's limits.".into()
+                t!("Allow usage access to show this agent's limits.")
             },
             kit,
         );
@@ -1403,15 +1450,15 @@ fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, kit: &Kit) -
     if let Some(email) = &l.email {
         let shown = if reveal { email.clone() } else { redact(email) };
         let tip = if reveal {
-            "Click to hide email"
+            t!("Click to hide email")
         } else {
-            "Click to reveal email"
+            t!("Click to reveal email")
         };
         head = head.child(
             row()
                 .key(format!("usage-email-{}", p.key()))
                 .role("button")
-                .label("Toggle account email visibility")
+                .label(t!("Toggle account email visibility"))
                 .help(tip)
                 .focusable(true)
                 .on_press(|state: &mut AppState| {
@@ -1437,24 +1484,35 @@ fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, kit: &Kit) -
                     .font(big_font(kit))
                     .color(kit.c.text_base),
             )
-            .child(text("left").font(kit.ty.small).color(kit.c.text_muted));
+            .child(
+                text(jsx!("left", context = "remaining usage percentage"))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            );
         if let Some((i, tip)) = pace(w, now) {
             big = big.child(
                 el().role("img")
-                    .label(tip)
+                    .label(tip.clone())
                     .help(tip)
                     .child(rune::icon(i, 14.0).color(kit.c.icon_muted)),
             );
         }
         let resets = ochre_engine::usage::limits::resets_in(w, now).unwrap_or_default();
         let elapsed = w.elapsed(now).map(|e| ((1.0 - e) * 100.0).round() as i64);
-        let mut tip = format!("{}% left", w.remaining());
-        if let Some(t) = elapsed {
-            tip.push_str(&format!(" · {t}% of the window left"));
-        }
+        let tip = match elapsed {
+            Some(time_left) => t!(
+                "{remaining}% left · {timeLeft}% of the window left",
+                remaining = w.remaining(),
+                timeLeft = time_left
+            ),
+            None => t!("{remaining}% left", remaining = w.remaining()),
+        };
         let mut right = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(
             el().w_full()
-                .help(format!("{tip}\nThe line is where even spending would be."))
+                .help(format!(
+                    "{tip}\n{}",
+                    jsx!("The line is where even spending would be.")
+                ))
                 .child(window_bar(w, color, now, 24.0, kit)),
         );
         let mut meta = row().gap(8.0);
@@ -1463,7 +1521,7 @@ fn provider_limits(p: Provider, l: &Limits, now: i64, reveal: bool, kit: &Kit) -
         }
         if l.zero_spend_cap && w.id == "monthly_spend" {
             meta = meta.child(
-                text("$0 cap")
+                text(t!("$0 cap"))
                     .font(kit.ty.caption())
                     .color(kit.c.text_muted),
             );
@@ -1538,7 +1596,7 @@ fn access_question(state: &AppState, kit: &Kit) -> El {
     let all_off = requests
         .iter()
         .all(|(p, _)| !state.usage_page.access.get(p).copied().unwrap_or(true));
-    let mut allow = Button::new("Allow").control_size(ControlSize::Small);
+    let mut allow = Button::new(jsx!("Allow")).control_size(ControlSize::Small);
     if !all_off {
         allow = allow.on_press(|state: &mut AppState| state.answer_usage_access(true));
     }
@@ -1547,15 +1605,17 @@ fn access_question(state: &AppState, kit: &Kit) -> El {
             .w(384.0)
             .gap(16.0)
             .child(
-                text("Show agent usage?")
+                text(jsx!("Show agent usage?"))
                     .font(kit.ty.ui_medium)
                     .color(kit.c.text_base),
             )
             .child(
-                text("Ochre reads these from each agent, system-wide. Pick which agents to allow.")
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted)
-                    .wrap(),
+                text(jsx!(
+                    "Ochre reads these from each agent, system-wide. Pick which agents to allow."
+                ))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap(),
             )
             .child(list)
             .child(
@@ -1564,7 +1624,7 @@ fn access_question(state: &AppState, kit: &Kit) -> El {
                     .gap(8.0)
                     .justify_end()
                     .child(
-                        Button::new("Don't allow")
+                        Button::new(jsx!("Don't allow"))
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Outline)
                             .on_press(|state: &mut AppState| state.answer_usage_access(false))
@@ -1605,25 +1665,25 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let cost_tab = state.usage_metric() == Metric::Cost && !unknown;
     let priced_tokens = m.total_tokens.saturating_sub(m.unpriced_tokens);
     let input = m.tokens.uncached_input + m.tokens.cached_input + m.tokens.cache_creation;
-    let stats: Vec<(&str, String)> = [
+    let stats: Vec<(String, String)> = [
         Some((
-            "Cost",
+            t!("Cost"),
             if unknown {
-                "Unpriced".into()
+                t!("Unpriced")
             } else {
                 usd(m.cost_usd)
             },
         )),
-        Some(("Tokens", tokens(m.total_tokens as f64))),
+        Some((t!("Tokens"), tokens(m.total_tokens as f64))),
         (!unknown && priced_tokens > 0).then(|| {
             (
-                "Per 1M tokens",
+                t!("Per 1M tokens"),
                 usd(m.cost_usd / priced_tokens as f64 * 1e6),
             )
         }),
         (input > 0).then(|| {
             (
-                "Cache hit",
+                t!("Cache hit"),
                 percent(m.tokens.cached_input as f64 / input as f64),
             )
         }),
@@ -1652,14 +1712,14 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     if !unknown {
         let c = only.category_cost;
         bars = bars.child(share_bar(
-            "Cost by type",
+            &t!("Cost by type"),
             None,
             &[
-                ("Input", c[0], 0.60),
-                ("Cache read", c[1], 0.30),
-                ("Cache write", c[2], 0.72),
-                ("Output", c[3], 1.0),
-                ("Other", if c[4] >= 0.005 { c[4] } else { 0.0 }, 0.44),
+                (INPUT, c[0], 0.60),
+                (CACHE_READ, c[1], 0.30),
+                (CACHE_WRITE, c[2], 0.72),
+                (OUTPUT, c[3], 1.0),
+                (OTHER, if c[4] >= 0.005 { c[4] } else { 0.0 }, 0.44),
             ],
             true,
             kit,
@@ -1667,13 +1727,13 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     }
     let t = m.tokens;
     bars = bars.child(share_bar(
-        "Tokens by type",
+        &t!("Tokens by type"),
         None,
         &[
-            ("Input", t.uncached_input as f64, 0.60),
-            ("Cache read", t.cached_input as f64, 0.30),
-            ("Cache write", t.cache_creation as f64, 0.72),
-            ("Output", t.output as f64, 1.0),
+            (INPUT, t.uncached_input as f64, 0.60),
+            (CACHE_READ, t.cached_input as f64, 0.30),
+            (CACHE_WRITE, t.cache_creation as f64, 0.72),
+            (OUTPUT, t.output as f64, 1.0),
         ],
         false,
         kit,
@@ -1687,21 +1747,17 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text(format!(
-                        "{} {}",
-                        tokens(m.unpriced_tokens as f64),
-                        if m.unpriced_tokens == 1 {
-                            "token has no known price"
-                        } else {
-                            "tokens have no known price"
-                        }
+                    text(t!(
+                        "{tokens} {n, plural, one {token has no known price} other {tokens have no known price}}",
+                        tokens = tokens(m.unpriced_tokens as f64),
+                        n = m.unpriced_tokens
                     ))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
                 )
                 .child(el().grow(1.0))
                 .child(
-                    Button::new("Set price")
+                    Button::new(jsx!("Set price"))
                         .control_size(ControlSize::Small)
                         .on_press(move |state: &mut AppState| {
                             state.usage_page.model = None;
@@ -1721,7 +1777,11 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let description = if unknown {
         p.label().to_owned()
     } else {
-        format!("{} · {} of cost", p.label(), percent(m.cost_share))
+        format!(
+            "{}{}",
+            p.label(),
+            t!(" · {share} of cost", share = percent(m.cost_share))
+        )
     };
     Dialog::new("usage-model", model)
         .description(description)
@@ -1733,7 +1793,7 @@ fn model_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .build(kit, overlays);
 }
 
-const PRICE_FIELDS: [&str; 4] = ["Input", "Output", "Cache read", "Cache write"];
+const PRICE_FIELDS: [Msg; 4] = [INPUT, OUTPUT, CACHE_READ, CACHE_WRITE];
 
 fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let Some(editor) = &state.usage_page.prices else {
@@ -1743,16 +1803,16 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         row()
             .w_full()
             .gap(6.0)
-            .child(head_cell("Model ID", kit, false, Some(180.0)))
-            .child(head_cell("Map to", kit, false, Some(150.0)))
+            .child(head_cell(&jsx!("Model ID"), kit, false, Some(180.0)))
+            .child(head_cell(&jsx!("Map to"), kit, false, Some(150.0)))
             .children(
                 PRICE_FIELDS
                     .iter()
-                    .map(|f| head_cell(f, kit, false, Some(90.0))),
+                    .map(|f| head_cell(&f.text(), kit, false, Some(90.0))),
             )
             .child(
                 row().w(32.0).child(
-                    icon_button(&icons::PLUS, "Add model price", kit, |state| {
+                    icon_button(&icons::PLUS, &t!("Add model price"), kit, |state| {
                         if let Some(e) = state.usage_page.prices.as_mut() {
                             e.rows.push(PriceRow::default());
                         }
@@ -1762,7 +1822,7 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             ),
     );
     for (i, r) in editor.rows.iter().enumerate() {
-        let input = |edit: &TextEdit, label: String, hint: &'static str, w: f32, slot: usize| {
+        let input = |edit: &TextEdit, label: String, hint: String, w: f32, slot: usize| {
             TextInput::new(edit)
                 .label(label)
                 .placeholder(hint)
@@ -1795,12 +1855,18 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     ),
                 )
             } else {
-                line.child(input(&r.model, "New model ID".into(), "Model ID", 180.0, 0))
+                line.child(input(
+                    &r.model,
+                    t!("New model ID"),
+                    t!("Model ID"),
+                    180.0,
+                    0,
+                ))
             };
         if r.reset {
             line = line.child(
                 row().grow(1.0).px(8.0).child(
-                    text("Automatic pricing after saving")
+                    text(jsx!("Automatic pricing after saving"))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 ),
@@ -1808,17 +1874,40 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         } else {
             line = line.child(input(
                 &r.alias,
-                format!("Map {} to", r.model.text),
-                if r.existing { "None" } else { "Optional" },
+                t!(
+                    "Map {model} to model",
+                    model = if r.model.text.is_empty() {
+                        t!("new model")
+                    } else {
+                        r.model.text.clone()
+                    }
+                ),
+                if r.existing {
+                    t!("None")
+                } else {
+                    t!("Optional")
+                },
                 150.0,
                 1,
             ));
             if r.alias.text.trim().is_empty() {
                 for (f, field) in PRICE_FIELDS.iter().enumerate() {
-                    let hint = if f < 2 { "0.00" } else { "Input rate" };
+                    let hint = if f < 2 {
+                        "0.00".to_owned()
+                    } else {
+                        t!("Input rate")
+                    };
                     line = line.child(input(
                         &r.prices[f],
-                        format!("{field} price"),
+                        t!(
+                            "{field} price for {model}",
+                            field = field.text(),
+                            model = if r.model.text.is_empty() {
+                                t!("new model")
+                            } else {
+                                r.model.text.clone()
+                            }
+                        ),
                         hint,
                         90.0,
                         f + 2,
@@ -1827,7 +1916,7 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             } else {
                 line = line.child(
                     row().grow(1.0).px(8.0).child(
-                        text(format!("Counted as {}", r.alias.text.trim()))
+                        text(t!("Counted as {model}", model = r.alias.text.trim()))
                             .font(kit.ty.small)
                             .color(kit.c.text_muted),
                     ),
@@ -1835,11 +1924,11 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             }
         }
         let label = if !r.existing {
-            "Remove row"
+            t!("Remove row")
         } else if r.reset {
-            "Undo reset"
+            t!("Undo reset")
         } else {
-            "Reset to automatic"
+            t!("Reset to automatic")
         };
         let i_ = i;
         line = line.child(
@@ -1849,7 +1938,7 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 } else {
                     &icons::CLOSE
                 },
-                label,
+                &label,
                 kit,
                 move |state| {
                     if let Some(e) = state.usage_page.prices.as_mut()
@@ -1868,7 +1957,7 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         table = table.child(line);
     }
     if editor.rows.is_empty() {
-        table = table.child(muted_center("No custom prices yet.".into(), kit));
+        table = table.child(muted_center(t!("No custom prices yet."), kit));
     }
     // Models seen in usage, for the new row being typed (T3's datalist).
     if let Some((ri, r)) = editor
@@ -1888,7 +1977,7 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .collect();
         if !picks.is_empty() {
             let mut chips = row().gap(6.0).flex_wrap().child(
-                text("Seen in usage:")
+                text(t!("Seen in usage:"))
                     .font(kit.ty.caption())
                     .color(kit.c.text_muted),
             );
@@ -1922,11 +2011,11 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             row()
                 .w_full()
                 .child(el().grow(1.0))
-                .child(text("USD / million tokens").font(kit.ty.caption()).color(kit.c.text_muted)),
+                .child(text(jsx!("USD / million tokens")).font(kit.ty.caption()).color(kit.c.text_muted)),
         )
         .child(table)
         .child(
-            text("Blank cache rates use the input price. Enter 0 for free tokens. A mapped model’s usage counts as the model it maps to.")
+            text(t!("Blank cache rates use the input price. Enter 0 for free tokens. A mapped model’s usage counts as the model it maps to."))
                 .font(kit.ty.caption())
                 .color(kit.c.text_muted)
                 .wrap(),
@@ -1940,22 +2029,24 @@ fn prices_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .gap(8.0)
             .justify_end()
             .child(
-                Button::new("Discard changes")
+                Button::new(t!("Discard changes"))
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Ghost)
                     .on_press(|state: &mut AppState| state.usage_page.prices = None)
                     .build(kit),
             )
             .child(
-                Button::new("Save changes")
+                Button::new(t!("Save changes"))
                     .control_size(ControlSize::Small)
                     .on_press(|state: &mut AppState| state.save_usage_prices())
                     .build(kit)
                     .key("usage-price-save"),
             ),
     );
-    Dialog::new("usage-prices", "Custom model prices")
-        .description("Prices and mappings apply to all past and future usage on the environments you select.")
+    Dialog::new("usage-prices", jsx!("Custom model prices"))
+        .description(jsx!(
+            "Prices and mappings apply to all past and future usage on the environments you select."
+        ))
         .width(900.0)
         .fit()
         .open(true)
@@ -1974,7 +2065,7 @@ fn parse_price(s: &str) -> Result<Option<f64>, String> {
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)
         .map(Some)
-        .ok_or_else(|| "Use non-negative numbers for prices.".to_owned())
+        .ok_or_else(|| t!("Use non-negative numbers for prices."))
 }
 
 /// `/usage-limits`'s panel (T3's `ComposerUsageLimits`): the provider's windows as they were
@@ -2007,7 +2098,7 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
                                 )
                                 .child(el().grow(1.0))
                                 .child(
-                                    text(format!("{}% left", w.remaining()))
+                                    text(t!("{remaining}% left", remaining = w.remaining()))
                                         .font(kit.ty.small_medium)
                                         .color(kit.c.text_base),
                                 ),
@@ -2044,7 +2135,7 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
     if let Some((_, url)) = &l.external_usage {
         let open = url.clone();
         body = body.child(
-            Button::new("Manage usage")
+            Button::new(t!("Manage usage"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
@@ -2069,7 +2160,7 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
                     .center_y()
                     .child(rune::icon(&icons::GAUGE, 14.0).color(kit.c.icon_muted))
                     .child(
-                        text("Usage limits")
+                        text(t!("Usage limits"))
                             .font(kit.ty.small_medium)
                             .color(kit.c.text_base),
                     )
@@ -2078,7 +2169,7 @@ pub(crate) fn composer_limits(state: &AppState, kit: &Kit) -> Option<El> {
                     .child(
                         icon_button(
                             &icons::CLOSE,
-                            "Dismiss usage limits",
+                            &t!("Dismiss usage limits"),
                             kit,
                             crate::composer::act(&state.subject_pane(), |state| {
                                 state.cs_mut().limits = None;
@@ -2130,7 +2221,7 @@ impl AppState {
                 self.cs_mut().limits = Some((p, chrono::Utc::now().timestamp_millis(), l));
             }
             None => self.toast(
-                "Usage limits are unavailable for this provider",
+                t!("Usage limits are unavailable for this provider"),
                 None,
                 false,
                 ochre_engine::source_control::Cta::None,
@@ -2295,7 +2386,7 @@ impl AppState {
                 self.load_usage();
             }
             Err(e) => self.toast(
-                "Could not save usage access",
+                t!("Could not save usage access"),
                 Some(e.to_string()),
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -2394,12 +2485,15 @@ impl AppState {
                 continue;
             }
             if model.is_empty() {
-                return fail(self, "Enter a model ID.");
+                return fail(self, &t!("Enter a model ID."));
             }
             if !seen.insert(model.clone())
                 || (!r.existing && (prices.contains_key(&model) || aliases.contains_key(&model)))
             {
-                return fail(self, "This model already has a row. Edit its prices there.");
+                return fail(
+                    self,
+                    &t!("This model already has a row. Edit its prices there."),
+                );
             }
             if r.reset {
                 prices.remove(&model);
@@ -2409,7 +2503,7 @@ impl AppState {
             let alias = r.alias.text.trim().to_owned();
             if !alias.is_empty() {
                 if alias == model {
-                    return fail(self, "Map to a different model.");
+                    return fail(self, &t!("Map to a different model."));
                 }
                 aliases.insert(model.clone(), alias);
                 prices.remove(&model);
@@ -2424,8 +2518,15 @@ impl AppState {
                 }
             }
             let (Some(input), Some(output)) = (vals[0], vals[1]) else {
-                let missing = if vals[0].is_none() { "Input" } else { "Output" };
-                return fail(self, &format!("{missing} is required on this computer."));
+                let missing = if vals[0].is_none() { INPUT } else { OUTPUT };
+                return fail(
+                    self,
+                    &t!(
+                        "{field} is required on {target}.",
+                        field = missing.text(),
+                        target = t!("this computer")
+                    ),
+                );
             };
             prices.insert(
                 model,
@@ -2445,7 +2546,13 @@ impl AppState {
                 cur = next.clone();
                 steps += 1;
                 if cur == *start || steps > aliases.len() {
-                    return fail(self, "Model mappings cannot form a cycle on this computer.");
+                    return fail(
+                        self,
+                        &t!(
+                            "Model mappings cannot form a cycle on {target}.",
+                            target = t!("this computer")
+                        ),
+                    );
                 }
             }
         }

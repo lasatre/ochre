@@ -1,6 +1,7 @@
 //! T3's Diagnostics page (`DiagnosticsSettings.tsx`): a sub-page of Maintenance whose sections
 //! read the local trace file. The process-monitor sections go above the trace ones in `sections`.
 
+use ochre_i18n::{jsx, t};
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -126,13 +127,13 @@ fn format_count(value: u64) -> String {
 /// T3's `DiagnosticsLastChecked` text.
 fn checked_label(read_at: Option<&str>, now: i64) -> String {
     let Some(read_at) = read_at else {
-        return "Checking".into();
+        return jsx!("Checking");
     };
     let label = crate::diff_sources::relative_time(read_at, now);
     if label.is_empty() {
-        "Checked unavailable".into()
+        jsx!("Checked unavailable")
     } else {
-        format!("Checked {label}")
+        t!("Checked {time}", time = label)
     }
 }
 
@@ -146,13 +147,15 @@ fn ended(iso: &str, now: i64) -> String {
 pub(crate) fn entry_section(kit: &Kit) -> El {
     crate::settings_view::section(
         kit,
-        "Diagnostics",
-        "Logs and traces Ochre keeps on this machine.",
+        &t!("Diagnostics"),
+        &t!("Logs and traces Ochre keeps on this machine."),
         vec![crate::settings_view::settings_row(
             kit,
-            "Diagnostics",
-            Some("Inspect processes, resource use, and logs on this environment."),
-            Button::new("View diagnostics")
+            &t!("Diagnostics"),
+            Some(&t!(
+                "Inspect processes, resource use, and logs on this environment."
+            )),
+            Button::new(jsx!("View diagnostics"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .on_press(|state: &mut AppState| state.open_diagnostics())
@@ -168,10 +171,10 @@ pub(crate) fn breadcrumb(kit: &Kit) -> El {
         .key("settings-breadcrumb")
         .gap(6.0)
         .center_y()
-        .child(text("Settings").font(kit.ty.ui).color(kit.c.text_muted))
+        .child(text(t!("Settings")).font(kit.ty.ui).color(kit.c.text_muted))
         .child(rune::icon(&icons::CHEVRON_RIGHT, 12.0).color(kit.c.icon_faint))
         .child(
-            text("Diagnostics")
+            text(t!("Diagnostics"))
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
@@ -252,14 +255,14 @@ pub(crate) fn header_icon(
     kit: &Kit,
     key: &'static str,
     icon: &'static rune::Icon,
-    label: &'static str,
+    label: &str,
     busy: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     el().key(key)
         .role("button")
-        .label(label)
-        .help(label)
+        .label(label.to_owned())
+        .help(label.to_owned())
         .size(24.0, 24.0)
         .center()
         .radius(kit.radius.sm)
@@ -357,17 +360,17 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
         _ => Tone::Plain,
     };
     let tip = match data {
-        Some(d) => format!(
-            "Spans with a duration of {} or longer.",
-            format_duration(d.slow_span_threshold_ms as f64)
+        Some(d) => t!(
+            "Spans with a duration of {duration} or longer.",
+            duration = format_duration(d.slow_span_threshold_ms as f64)
         ),
-        None => "Spans at or above the configured slow-span threshold.".to_owned(),
+        None => t!("Spans at or above the configured slow-span threshold."),
     };
     let stats = row()
         .w_full()
         .child(stat_block(
             kit,
-            "Spans",
+            &t!("Spans"),
             count(data.map(|d| d.record_count)),
             Tone::Plain,
             None,
@@ -375,7 +378,7 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
         ))
         .child(stat_block(
             kit,
-            "Failures",
+            &t!("Failures"),
             count(data.map(|d| d.failure_count)),
             tone(data.map(|d| d.failure_count), Tone::Danger),
             None,
@@ -383,7 +386,7 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
         ))
         .child(stat_block(
             kit,
-            "Slow Spans",
+            &t!("Slow Spans"),
             count(data.map(|d| d.slow_span_count)),
             tone(data.map(|d| d.slow_span_count), Tone::Warning),
             Some(tip),
@@ -391,7 +394,7 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
         ))
         .child(stat_block(
             kit,
-            "Parse Errors",
+            &t!("Parse Errors"),
             count(data.map(|d| d.parse_error_count)),
             tone(data.map(|d| d.parse_error_count), Tone::Warning),
             None,
@@ -410,9 +413,9 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
             kit,
             partial,
             if partial {
-                format!(
-                    "Some trace files could not be read, so diagnostics may be incomplete. {}",
-                    error.message
+                t!(
+                    "Some trace files could not be read, so diagnostics may be incomplete. {message}",
+                    message = error.message.clone()
                 )
             } else {
                 error.message.clone()
@@ -432,21 +435,21 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
             kit,
             "diagnostics-open-logs",
             &icons::FOLDER_OPEN,
-            "Open logs folder",
+            &t!("Open logs folder"),
             false,
             |state, tx| {
                 let dir = state.ochre.logs_dir();
                 state.diagnostics.open_error = tx
                     .open_path(dir)
                     .err()
-                    .map(|_| "Unable to open logs folder.".to_owned());
+                    .map(|_| t!("Unable to open logs folder."));
             },
         ))
         .child(header_icon(
             kit,
             "diagnostics-refresh-traces",
             &icons::REFRESH,
-            "Refresh trace diagnostics",
+            &t!("Refresh trace diagnostics"),
             page.loading,
             |state, _| {
                 if !state.diagnostics.loading {
@@ -457,7 +460,7 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
     card_section(
         kit,
         "diagnostics-trace",
-        "Trace Diagnostics",
+        &t!("Trace Diagnostics"),
         Some(actions),
         col()
             .w_full()
@@ -468,7 +471,7 @@ fn trace_section(state: &AppState, kit: &Kit, now: i64) -> El {
 
 // ---- Tables ----
 
-fn table(kit: &Kit, headers: &[(&str, f32)], rows: Vec<Vec<El>>) -> El {
+fn table(kit: &Kit, headers: &[(String, f32)], rows: Vec<Vec<El>>) -> El {
     let cell = |weight: f32, child: El| el().grow(weight).min_w(0.0).px(16.0).py(12.0).child(child);
     let mut head = row()
         .w_full()
@@ -498,7 +501,7 @@ fn table(kit: &Kit, headers: &[(&str, f32)], rows: Vec<Vec<El>>) -> El {
     out
 }
 
-fn empty_rows(kit: &Kit, label: &str) -> El {
+fn empty_rows(kit: &Kit, label: String) -> El {
     el().w_full()
         .px(20.0)
         .py(16.0)
@@ -530,7 +533,7 @@ fn expandable(
     id: String,
     body: &str,
     lines: usize,
-    expand_label: &'static str,
+    expand_label: String,
 ) -> El {
     let can_expand = body.chars().count() > 180 || body.contains('\n');
     let open = state.diagnostics.expanded.contains(&id);
@@ -546,10 +549,10 @@ fn expandable(
             shown.wrap()
         })
         .children(can_expand.then(|| {
-            let label = if open { "Show less" } else { expand_label };
+            let label = if open { t!("Show less") } else { expand_label };
             el().key(format!("diagnostics-expand-{id}"))
                 .role("button")
-                .label(label)
+                .label(label.clone())
                 .focusable(true)
                 .self_start()
                 .radius(4.0)
@@ -590,14 +593,14 @@ fn trace_cell(state: &AppState, kit: &Kit, cell: String, trace_id: &str) -> El {
             el().key(key)
                 .role("button")
                 .label(if copied {
-                    "Copied trace ID"
+                    t!("Copied trace ID")
                 } else {
-                    "Copy trace ID"
+                    t!("Copy trace ID")
                 })
                 .help(if copied {
-                    "Copied"
+                    t!("Copied")
                 } else {
-                    "Copy full trace ID"
+                    t!("Copy full trace ID")
                 })
                 .size(20.0, 20.0)
                 .center()
@@ -627,9 +630,9 @@ fn latest_failures(
         empty_rows(
             kit,
             if loading {
-                "Loading failures..."
+                t!("Loading failures...")
             } else {
-                "No failed spans found."
+                t!("No failed spans found.")
             },
         )
     } else {
@@ -645,7 +648,7 @@ fn latest_failures(
                         format!("latest-{i}"),
                         &f.cause,
                         3,
-                        "Show full error",
+                        t!("Show full error"),
                     ),
                     mono_cell(kit, format_duration(f.duration_ms), false),
                     mono_cell(kit, ended(&f.ended_at, now), true),
@@ -655,10 +658,10 @@ fn latest_failures(
         table(
             kit,
             &[
-                ("Span", 30.0),
-                ("Cause", 40.0),
-                ("Duration", 12.0),
-                ("Ended", 12.0),
+                (t!("Span"), 30.0),
+                (t!("Cause"), 40.0),
+                (t!("Duration"), 12.0),
+                (t!("Ended"), 12.0),
             ],
             rows,
         )
@@ -666,7 +669,7 @@ fn latest_failures(
     card_section(
         kit,
         "diagnostics-latest-failures",
-        "Latest Failures",
+        &t!("Latest Failures"),
         None,
         body,
     )
@@ -684,9 +687,9 @@ fn common_failures(
         empty_rows(
             kit,
             if loading {
-                "Loading failure groups..."
+                t!("Loading failure groups...")
             } else {
-                "No repeated failures found."
+                t!("No repeated failures found.")
             },
         )
     } else {
@@ -703,7 +706,7 @@ fn common_failures(
                         format!("common-{i}"),
                         &f.cause,
                         3,
-                        "Show full error",
+                        t!("Show full error"),
                     ),
                     mono_cell(kit, ended(&f.last_seen_at, now), true),
                 ]
@@ -712,10 +715,10 @@ fn common_failures(
         table(
             kit,
             &[
-                ("Span", 30.0),
-                ("Count", 8.0),
-                ("Cause", 46.0),
-                ("Last Seen", 12.0),
+                (t!("Span"), 30.0),
+                (t!("Count"), 8.0),
+                (t!("Cause"), 46.0),
+                (t!("Last Seen"), 12.0),
             ],
             rows,
         )
@@ -723,7 +726,7 @@ fn common_failures(
     card_section(
         kit,
         "diagnostics-common-failures",
-        "Most Common Failures",
+        &t!("Most Common Failures"),
         None,
         body,
     )
@@ -741,9 +744,9 @@ fn slowest_spans(
         empty_rows(
             kit,
             if loading {
-                "Loading slow spans..."
+                t!("Loading slow spans...")
             } else {
-                "No spans found."
+                t!("No spans found.")
             },
         )
     } else {
@@ -762,10 +765,10 @@ fn slowest_spans(
         table(
             kit,
             &[
-                ("Span", 44.0),
-                ("Duration", 14.0),
-                ("Ended", 12.0),
-                ("Trace", 30.0),
+                (t!("Span"), 44.0),
+                (t!("Duration"), 14.0),
+                (t!("Ended"), 12.0),
+                (t!("Trace"), 30.0),
             ],
             rows,
         )
@@ -773,7 +776,7 @@ fn slowest_spans(
     card_section(
         kit,
         "diagnostics-slowest-spans",
-        "Slowest Spans",
+        &t!("Slowest Spans"),
         None,
         body,
     )
@@ -804,9 +807,9 @@ fn span_logs(
         empty_rows(
             kit,
             if loading {
-                "Loading recent logs..."
+                t!("Loading recent logs...")
             } else {
-                "No warnings or errors found."
+                t!("No warnings or errors found.")
             },
         )
     } else {
@@ -827,7 +830,7 @@ fn span_logs(
                         format!("log-{i}"),
                         &e.message,
                         2,
-                        "Show full message",
+                        t!("Show full message"),
                     ),
                     trace_cell(state, kit, format!("log-{i}"), &e.trace_id),
                 ]
@@ -836,16 +839,16 @@ fn span_logs(
         table(
             kit,
             &[
-                ("Time", 11.0),
-                ("Level", 9.0),
-                ("Span", 24.0),
-                ("Message", 26.0),
-                ("Trace", 30.0),
+                (jsx!("Time"), 11.0),
+                (jsx!("Level"), 9.0),
+                (jsx!("Span"), 24.0),
+                (jsx!("Message"), 26.0),
+                (jsx!("Trace"), 30.0),
             ],
             rows,
         )
     };
-    card_section(kit, "diagnostics-span-logs", "Span Logs", None, body)
+    card_section(kit, "diagnostics-span-logs", &t!("Span Logs"), None, body)
 }
 
 fn top_span_names(
@@ -859,9 +862,9 @@ fn top_span_names(
         empty_rows(
             kit,
             if loading {
-                "Loading span names..."
+                t!("Loading span names...")
             } else {
-                "No spans found."
+                t!("No spans found.")
             },
         )
     } else {
@@ -880,16 +883,22 @@ fn top_span_names(
         table(
             kit,
             &[
-                ("Span", 48.0),
-                ("Count", 13.0),
-                ("Failures", 13.0),
-                ("Average", 13.0),
-                ("Max", 13.0),
+                (t!("Span"), 48.0),
+                (t!("Count"), 13.0),
+                (t!("Failures"), 13.0),
+                (t!("Average"), 13.0),
+                (t!("Max"), 13.0),
             ],
             rows,
         )
     };
-    card_section(kit, "diagnostics-top-spans", "Top Span Names", None, body)
+    card_section(
+        kit,
+        "diagnostics-top-spans",
+        &t!("Top Span Names"),
+        None,
+        body,
+    )
 }
 
 #[cfg(test)]

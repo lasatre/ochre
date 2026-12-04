@@ -4,6 +4,7 @@
 //! and the folder browser.
 
 use ochre_core::{Project, ProjectId, ThreadId};
+use ochre_i18n::{Msg, jsx, msg, t};
 use rune::{Color, El, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 
@@ -85,7 +86,7 @@ pub(crate) struct Row {
 }
 
 pub(crate) struct Group {
-    pub(crate) label: &'static str,
+    pub(crate) label: Msg,
     pub(crate) rows: Vec<Row>,
 }
 
@@ -135,7 +136,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     {
         list.push(
             row_of(
-                format!("New thread in {}", project.name),
+                t!("New thread in {project}", project = project.name.clone()),
                 Glyph::Icon(&icons::COMPOSE),
                 Target::Action(PaletteAction::NewThread),
             )
@@ -146,7 +147,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     if state.thread.is_some() || state.draft_project.is_some() {
         list.push(
             row_of(
-                "Go to file",
+                t!("Go to file"),
                 Glyph::Icon(&icons::FILE_SEARCH),
                 Target::Open(View::Files),
             )
@@ -157,7 +158,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     if state.thread.is_some() || state.draft_project.is_some() {
         list.push(
             row_of(
-                "Search project contents",
+                t!("Search project contents"),
                 Glyph::Icon(&icons::SEARCH),
                 Target::Action(PaletteAction::SearchContents),
             )
@@ -168,7 +169,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     if !state.projects.is_empty() {
         list.push(
             row_of(
-                "New thread in...",
+                t!("New thread in..."),
                 Glyph::Icon(&icons::COMPOSE),
                 Target::Open(View::NewThreadIn),
             )
@@ -178,7 +179,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     if state.scratch.available {
         list.push(
             row_of(
-                "New thread without a project",
+                t!("New thread without a project"),
                 Glyph::Icon(crate::scratch_ui::dashed_message()),
                 Target::Action(PaletteAction::NewScratchThread),
             )
@@ -189,17 +190,19 @@ fn actions(state: &AppState) -> Vec<Row> {
     if state.scratch.available {
         list.push(
             row_of(
-                "Triage an issue",
+                t!("Triage an issue"),
                 Glyph::Icon(&icons::BUG),
                 Target::Action(PaletteAction::Triage),
             )
-            .detail("An agent investigates an Ochre problem and helps file an issue")
+            .detail(t!(
+                "An agent investigates an Ochre problem and helps file an issue"
+            ))
             .keywords("triage bug issue report broken debug help support"),
         );
     }
     list.push(
         row_of(
-            "Add project",
+            t!("Add project"),
             Glyph::Icon(&icons::FOLDER_PLUS),
             Target::Open(View::Sources),
         )
@@ -208,7 +211,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     if state.selected.is_some() {
         list.push(
             row_of(
-                "Toggle terminal",
+                t!("Toggle terminal"),
                 Glyph::Icon(&icons::TERMINAL),
                 Target::Action(PaletteAction::ToggleTerminal),
             )
@@ -216,7 +219,7 @@ fn actions(state: &AppState) -> Vec<Row> {
         );
         list.push(
             row_of(
-                "Toggle diff panel",
+                t!("Toggle diff panel"),
                 Glyph::Icon(&icons::PANEL),
                 Target::Action(PaletteAction::ToggleDiff),
             )
@@ -225,7 +228,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     }
     list.push(
         row_of(
-            "Settings",
+            t!("Settings"),
             Glyph::Icon(&icons::SETTINGS),
             Target::Action(PaletteAction::ToggleSettings),
         )
@@ -233,7 +236,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     );
     list.push(
         row_of(
-            "Change theme",
+            t!("Change theme"),
             Glyph::Icon(&icons::PALETTE),
             Target::Open(View::Themes),
         )
@@ -242,7 +245,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     );
     list.push(
         row_of(
-            "Toggle theme editor",
+            t!("Toggle theme editor"),
             Glyph::Icon(&icons::PAINTBRUSH),
             Target::Action(PaletteAction::ToggleThemeEditor),
         )
@@ -251,7 +254,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     );
     list.push(
         row_of(
-            "Change appearance",
+            t!("Change appearance"),
             Glyph::Icon(&icons::PALETTE),
             Target::Open(View::Appearance),
         )
@@ -260,7 +263,7 @@ fn actions(state: &AppState) -> Vec<Row> {
     );
     list.push(
         row_of(
-            "Open usage",
+            t!("Open usage"),
             Glyph::Icon(&icons::CHART),
             Target::Action(PaletteAction::OpenUsage),
         )
@@ -271,9 +274,9 @@ fn actions(state: &AppState) -> Vec<Row> {
         list.push(
             row_of(
                 if project.pinned_at.is_some() {
-                    "Unpin project"
+                    t!("Unpin project")
                 } else {
-                    "Pin project"
+                    t!("Pin project")
                 },
                 Glyph::Icon(&icons::PIN),
                 Target::Action(PaletteAction::PinProject),
@@ -287,7 +290,7 @@ fn actions(state: &AppState) -> Vec<Row> {
         if thread.summary.thread.archived {
             list.push(
                 row_of(
-                    "Unarchive current thread",
+                    t!("Unarchive current thread"),
                     Glyph::Icon(&icons::UNARCHIVE),
                     Target::Action(PaletteAction::UnarchiveCurrent),
                 )
@@ -296,7 +299,7 @@ fn actions(state: &AppState) -> Vec<Row> {
         } else {
             list.push(
                 row_of(
-                    "Archive current thread",
+                    t!("Archive current thread"),
                     Glyph::Icon(&icons::ARCHIVE),
                     Target::Action(PaletteAction::ArchiveCurrent),
                 )
@@ -305,7 +308,7 @@ fn actions(state: &AppState) -> Vec<Row> {
         }
         list.push(
             row_of(
-                "Delete current thread",
+                t!("Delete current thread"),
                 Glyph::Icon(&icons::TRASH),
                 Target::Action(PaletteAction::DeleteCurrent),
             )
@@ -380,8 +383,8 @@ pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
         .into_iter()
         .map(|project| {
             let detail = match (current.as_ref() == Some(&project.id), project.pinned_at) {
-                (true, _) => format!("Current · {}", project.root),
-                (false, Some(_)) => format!("Pinned · {}", project.root),
+                (true, _) => t!("Current · {path}", path = project.root.clone()),
+                (false, Some(_)) => t!("Pinned · {path}", path = project.root.clone()),
                 (false, None) => project.root.clone(),
             };
             row_of(
@@ -397,7 +400,7 @@ pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
         rows.insert(
             at.min(rows.len()),
             row_of(
-                crate::scratch_ui::NO_PROJECT,
+                t!("No project"),
                 Glyph::Icon(crate::scratch_ui::dashed_message()),
                 Target::Action(PaletteAction::NewScratchThread),
             )
@@ -450,7 +453,7 @@ fn draft_project_rows(state: &AppState) -> Vec<Row> {
                 Target::MoveDraft(project.id.clone()),
             )
             .detail(if state.draft_project.as_ref() == Some(&project.id) {
-                format!("Current \u{b7} {}", project.root)
+                t!("Current · {path}", path = project.root.clone())
             } else {
                 project.root.clone()
             })
@@ -459,7 +462,7 @@ fn draft_project_rows(state: &AppState) -> Vec<Row> {
         .collect();
     rows.push(
         row_of(
-            "Add project",
+            t!("Add project"),
             Glyph::Icon(&icons::FOLDER_PLUS),
             Target::Open(View::Sources),
         )
@@ -473,7 +476,7 @@ fn theme_rows() -> Vec<Row> {
         .iter()
         .map(|t| {
             row_of(
-                format!("Change theme: {}", t.label),
+                t!("Change theme: {theme}", theme = t.label.clone()),
                 Glyph::Theme(t.light.get("accent"), t.dark.get("accent")),
                 Target::Theme(t.id.clone()),
             )
@@ -505,7 +508,7 @@ fn theme_choices(state: &AppState) -> Vec<Row> {
             )
             .keywords("theme appearance color palette");
             if t.id == current {
-                r.detail("Current")
+                r.detail(jsx!("Current", context = "the theme or mode in use now"))
             } else {
                 r
             }
@@ -518,16 +521,16 @@ fn appearance_choices(state: &AppState) -> Vec<Row> {
     use ochre_engine::settings::ColorScheme;
     let current = state.settings.appearance.color_scheme;
     [
-        (ColorScheme::System, "System"),
-        (ColorScheme::Light, "Light"),
-        (ColorScheme::Dark, "Dark"),
+        (ColorScheme::System, t!("System")),
+        (ColorScheme::Light, t!("Light")),
+        (ColorScheme::Dark, t!("Dark")),
     ]
     .into_iter()
     .map(|(scheme, label)| {
         let r = row_of(label, Glyph::Icon(&icons::PALETTE), Target::Scheme(scheme))
             .keywords("appearance light dark system mode");
         if scheme == current {
-            r.detail("Current")
+            r.detail(jsx!("Current", context = "the theme or mode in use now"))
         } else {
             r
         }
@@ -538,23 +541,23 @@ fn appearance_choices(state: &AppState) -> Vec<Row> {
 fn source_rows() -> Vec<Row> {
     vec![
         row_of(
-            "New project",
+            t!("New project"),
             Glyph::Icon(&icons::FOLDER_PLUS),
             Target::Open(View::NewProject),
         )
-        .detail("Start a new Git repository from a name"),
+        .detail(t!("Start a new Git repository from a name")),
         row_of(
-            "Local folder",
+            t!("Local folder"),
             Glyph::Icon(&icons::FOLDER),
             Target::LocalFolder,
         )
-        .detail("Browse a folder on disk"),
+        .detail(t!("Browse a folder on disk")),
         row_of(
-            "Git URL",
+            t!("Git URL"),
             Glyph::Icon(&icons::LINK),
             Target::Open(View::GitUrl),
         )
-        .detail("Clone from a remote URL"),
+        .detail(t!("Clone from a remote URL")),
     ]
 }
 
@@ -563,7 +566,7 @@ fn ranked(query: &str, rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
-fn push(groups: &mut Vec<Group>, label: &'static str, rows: Vec<Row>) {
+fn push(groups: &mut Vec<Group>, label: Msg, rows: Vec<Row>) {
     if !rows.is_empty() {
         groups.push(Group { label, rows });
     }
@@ -575,41 +578,49 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
     let mut groups = Vec::new();
     match state.palette_view.last() {
         None if query.is_empty() => {
-            push(&mut groups, "Actions", actions(state));
+            push(&mut groups, msg!("Actions"), actions(state));
             let mut recent = thread_rows(state);
             recent.truncate(8);
-            push(&mut groups, "Recent threads", recent);
+            push(&mut groups, msg!("Recent Threads"), recent);
         }
         None => {
-            push(&mut groups, "Actions", ranked(&query, actions(state)));
-            push(&mut groups, "Suggestions", ranked(&query, theme_rows()));
-            push(&mut groups, "Threads", ranked(&query, thread_rows(state)));
+            push(&mut groups, msg!("Actions"), ranked(&query, actions(state)));
             push(
                 &mut groups,
-                "Projects",
+                msg!("Suggestions"),
+                ranked(&query, theme_rows()),
+            );
+            push(
+                &mut groups,
+                msg!("Threads"),
+                ranked(&query, thread_rows(state)),
+            );
+            push(
+                &mut groups,
+                msg!("Projects"),
                 ranked(&query, project_rows(state, false)),
             );
         }
         Some(View::Themes) => {
             push(
                 &mut groups,
-                "Change theme",
+                msg!("Change theme"),
                 ranked(&query, theme_choices(state)),
             );
         }
         Some(View::Appearance) => {
             push(
                 &mut groups,
-                "Change appearance",
+                msg!("Change appearance"),
                 ranked(&query, appearance_choices(state)),
             );
         }
         Some(View::Sources) => {
-            push(&mut groups, "Sources", ranked(&query, source_rows()));
+            push(&mut groups, msg!("Sources"), ranked(&query, source_rows()));
             if !query.is_empty() {
                 push(
                     &mut groups,
-                    "Projects",
+                    msg!("Projects"),
                     ranked(&query, project_rows(state, false)),
                 );
             }
@@ -617,14 +628,14 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
         Some(View::NewThreadIn) => {
             push(
                 &mut groups,
-                "Projects",
+                msg!("Projects"),
                 ranked(&query, project_rows(state, true)),
             );
         }
         Some(View::DraftProject) => {
             push(
                 &mut groups,
-                "Projects",
+                msg!("Projects"),
                 ranked(&query, draft_project_rows(state)),
             );
         }
@@ -633,10 +644,10 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
                 let dir = state.ochre.config().home.join("projects").join(&query);
                 push(
                     &mut groups,
-                    "New project",
+                    msg!("New project"),
                     vec![
                         row_of(
-                            format!("Create {query}"),
+                            t!("Create {name}", name = query.clone()),
                             Glyph::Icon(&icons::FOLDER_PLUS),
                             Target::CreateNamed(query.clone()),
                         )
@@ -665,20 +676,20 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
                         .collect()
                 })
                 .unwrap_or_default();
-            push(&mut groups, "Files", rows);
+            push(&mut groups, msg!("Files"), rows);
         }
         Some(View::GitUrl) => {
             if let Some(name) = ochre_git::repo_name_from_url(&query) {
                 push(
                     &mut groups,
-                    "Git URL",
+                    msg!("Git URL"),
                     vec![
                         row_of(
-                            format!("Clone {name}"),
+                            t!("Clone {repository}", repository = name.clone()),
                             Glyph::Icon(&icons::LINK),
                             Target::CloneUrl(query.clone()),
                         )
-                        .detail("Choose where to clone it next"),
+                        .detail(t!("Choose where to clone it next")),
                     ],
                 );
             }
@@ -692,36 +703,36 @@ pub(crate) fn rows(state: &AppState) -> Vec<Row> {
     groups(state).into_iter().flat_map(|g| g.rows).collect()
 }
 
-fn placeholder(view: Option<&View>) -> &'static str {
+fn placeholder(view: Option<&View>) -> String {
     match view {
-        None => "Search commands, projects, and threads...",
-        Some(View::NewProject) => "Name the new project",
-        Some(View::GitUrl) => "https://github.com/owner/repo.git",
-        Some(View::Files) => "Search files…",
-        Some(View::DraftProject) => "Search projects...",
-        Some(_) => "Search...",
+        None => t!("Search commands, projects, and threads..."),
+        Some(View::NewProject) => t!("Name the new project"),
+        Some(View::GitUrl) => "https://github.com/owner/repo.git".to_owned(),
+        Some(View::Files) => t!("Search files…"),
+        Some(View::DraftProject) => t!("Search projects..."),
+        Some(_) => t!("Search..."),
     }
 }
 
-fn empty_message(state: &AppState, view: Option<&View>) -> &'static str {
+fn empty_message(state: &AppState, view: Option<&View>) -> String {
     let query = state.palette_query.text.trim();
     match view {
         Some(View::Files) if state.workspace_root().is_none() => {
-            "Open a project to search its files."
+            jsx!("Open a project to search its files.")
         }
         Some(View::Files) if state.file_search.as_ref().is_none_or(|(q, _)| q != query) => {
             if query.is_empty() {
-                "Indexing workspace files…"
+                t!("Indexing workspace files…")
             } else {
-                "Searching workspace files…"
+                t!("Searching workspace files…")
             }
         }
-        Some(View::Files) if query.is_empty() => "No files found.",
-        Some(View::Files) => "No matching files.",
-        Some(View::DraftProject) => "No matching projects.",
-        Some(View::NewProject) => "Type a name for the new repository.",
-        Some(View::GitUrl) => "Paste the URL of a Git repository.",
-        _ => "No matching commands, projects, or threads.",
+        Some(View::Files) if query.is_empty() => t!("No files found."),
+        Some(View::Files) => t!("No matching files."),
+        Some(View::DraftProject) => t!("No matching projects."),
+        Some(View::NewProject) => t!("Type a name for the new repository."),
+        Some(View::GitUrl) => t!("Paste the URL of a Git repository."),
+        _ => jsx!("No matching commands, projects, or threads."),
     }
 }
 
@@ -778,8 +789,11 @@ fn input_row(state: &AppState, kit: &Kit, input: El, trailing: Option<El>) -> El
     let back = !state.palette_view.is_empty() || state.browse.is_some();
     let leading = if back {
         el().role("button")
-            .label("Back")
-            .help("Back (Backspace)")
+            .label(t!("Back", context = "browser navigation"))
+            .help(format!(
+                "{} (Backspace)",
+                t!("Back", context = "browser navigation")
+            ))
             .size(24.0, 24.0)
             .center()
             .radius(kit.radius.md)
@@ -807,7 +821,7 @@ fn input_row(state: &AppState, kit: &Kit, input: El, trailing: Option<El>) -> El
 fn command_panel(state: &AppState, kit: &Kit) -> El {
     let view = state.palette_view.last();
     let input = TextArea::new(&state.palette_query)
-        .label("Search the palette")
+        .label(t!("Search the palette"))
         .placeholder(placeholder(view))
         .plain()
         .width(None)
@@ -826,7 +840,7 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
     let mut index = 0;
     for group in &groups {
         list = list.child(
-            text(group.label)
+            text(group.label.text())
                 .font(kit.ty.small_medium)
                 .color(kit.c.text_muted)
                 .px(10.0)
@@ -865,16 +879,16 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
     }
     panel_frame(
         kit,
-        "Command palette",
+        &t!("Command palette"),
         input_row(state, kit, input, None),
         list,
         footer(
             kit,
             &[
-                ("↑↓", "Navigate"),
-                ("Enter", "Select"),
-                ("Backspace", "Back"),
-                ("Esc", "Close"),
+                ("↑↓", jsx!("Navigate")),
+                ("Enter", t!("Select")),
+                ("Backspace", t!("Back", context = "browser navigation")),
+                ("Esc", t!("Close")),
             ],
             None,
         ),
@@ -941,11 +955,11 @@ fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool)
         .children(trailing)
 }
 
-fn panel_frame(kit: &Kit, label: &'static str, input: El, list: El, footer: El) -> El {
+fn panel_frame(kit: &Kit, label: &str, input: El, list: El, footer: El) -> El {
     col()
         .key("palette-panel")
         .role("dialog")
-        .label(label)
+        .label(label.to_owned())
         .w(576.0)
         .radius(kit.radius.xl)
         .fill(kit.c.surface_float)
@@ -964,7 +978,7 @@ fn panel_frame(kit: &Kit, label: &'static str, input: El, list: El, footer: El) 
         .child(footer)
 }
 
-fn footer(kit: &Kit, hints: &[(&str, &str)], trailing: Option<El>) -> El {
+fn footer(kit: &Kit, hints: &[(&str, String)], trailing: Option<El>) -> El {
     let mut bar = row()
         .w_full()
         .px(14.0)
@@ -1016,8 +1030,8 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     let exists = typed.as_ref().is_some_and(|p| p.is_dir());
     let cloning = browse.clone_url.is_some();
     let input = TextArea::new(&state.palette_query)
-        .label("Folder path")
-        .placeholder("Enter path (e.g. ~/projects/my-app)")
+        .label(jsx!("Folder path"))
+        .placeholder(t!("Enter path (e.g. ~/projects/my-app)"))
         .plain()
         .width(None)
         .auto_grow(1, 1)
@@ -1055,9 +1069,9 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
         .build(kit)
         .key("palette-input");
     let label = match (cloning, exists || typed.is_none()) {
-        (true, _) => "Clone here",
-        (false, true) => "Add",
-        (false, false) => "Create & Add",
+        (true, _) => t!("Clone here"),
+        (false, true) => t!("Add"),
+        (false, false) => t!("Create & Add"),
     };
     let add = Button::new(label)
         .control_size(ControlSize::Small)
@@ -1070,9 +1084,9 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     let rows = browse_rows(state);
     let mut list = col().w_full().gap(1.0).child(
         text(if cloning {
-            "Select where to clone"
+            t!("Select where to clone")
         } else {
-            "Directories"
+            t!("Directories")
         })
         .font(kit.ty.small_medium)
         .color(kit.c.text_muted)
@@ -1110,13 +1124,13 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
     }
     if rows.is_empty() {
         let empty = if browse.list_error.is_some() {
-            "This folder can't be read."
+            t!("This folder can't be read.")
         } else if folders::split(&state.palette_query.text).1.is_empty() {
-            "No folders here."
+            t!("No folders here.")
         } else if cloning {
-            "Press Enter to clone into this new folder."
+            t!("Press Enter to clone into this new folder.")
         } else {
-            "Press Enter to create this folder and add it as a project."
+            t!("Press Enter to create this folder and add it as a project.")
         };
         list = list.child(
             text(empty)
@@ -1142,15 +1156,15 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
 
     let dir = folders::split(&state.palette_query.text).0;
     let explorer = Button::new(if cfg!(target_os = "macos") {
-        "Open in Finder"
+        t!("Open in Finder")
     } else {
-        "Open in Explorer"
+        t!("Open in Explorer")
     })
     .control_size(ControlSize::Small)
     .variant(ButtonVariant::Ghost)
     .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
         let options = rune::FileDialogOptions {
-            title: "Choose a folder".into(),
+            title: t!("Choose a folder"),
             directory: folders::expand(&dir),
             ..Default::default()
         };
@@ -1165,15 +1179,19 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
 
     panel_frame(
         kit,
-        if cloning { "Clone" } else { "Add project" },
+        &if cloning {
+            t!("Clone")
+        } else {
+            t!("Add project")
+        },
         input_row(state, kit, input, Some(add)),
         list,
         footer(
             kit,
             &[
-                ("Tab", "Complete"),
-                ("Enter", "Open or add"),
-                ("Ctrl+Enter", "Add highlighted"),
+                ("Tab", t!("Complete")),
+                ("Enter", t!("Open or add")),
+                ("Ctrl+Enter", t!("Add highlighted")),
             ],
             Some(explorer),
         ),
@@ -1292,13 +1310,13 @@ mod tests {
     }
 
     fn labels(state: &AppState) -> Vec<&'static str> {
-        groups(state).iter().map(|g| g.label).collect()
+        groups(state).iter().map(|g| g.label.source).collect()
     }
 
     #[test]
     fn the_root_lists_actions_then_recent_threads() {
         let state = state_with_threads();
-        assert_eq!(labels(&state), ["Actions", "Recent threads"]);
+        assert_eq!(labels(&state), ["Actions", "Recent Threads"]);
         let first = &rows(&state)[0];
         assert_eq!(first.target, Target::Action(PaletteAction::NewThread));
         assert!(

@@ -3,6 +3,7 @@
 //! title cannot be hidden; empty lines fold away unless rows keep the same height. Edited in
 //! Settings → Appearance → Sidebar thread rows → Customize.
 
+use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::BTreeMap;
 
 use rune::{El, Key, Phase, Tx, col, el, row, text};
@@ -11,37 +12,63 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 use crate::app::AppState;
 use crate::icons;
 
-pub(crate) const LINES: [(&str, &str); 4] = [
-    ("top", "Top"),
-    ("middle", "Middle"),
-    ("bottom", "Bottom"),
-    ("hidden", "Hidden"),
+pub(crate) const LINES: [(&str, Msg); 4] = [
+    ("top", msg!("Top", context = "sidebar row line")),
+    ("middle", msg!("Middle", context = "sidebar row line")),
+    ("bottom", msg!("Bottom", context = "sidebar row line")),
+    (
+        "hidden",
+        msg!("Hidden", context = "sidebar row items that are not shown"),
+    ),
 ];
 
 /// (id, label, forms as (form id, label)): T3's items Ochre has. (Its Environment and Linked
 /// issues items have nothing to show in Ochre.)
 /// An item's forms: (form id, label), the first the default.
-type Forms = &'static [(&'static str, &'static str)];
+type Forms = &'static [(&'static str, Msg)];
 
-pub(crate) const ITEMS: [(&str, &str, Forms); 10] = [
+pub(crate) const ITEMS: [(&str, Msg, Forms); 10] = [
     (
         "title",
-        "Thread title",
-        &[("truncate", "One line"), ("wrap", "Wrap to two lines")],
+        msg!("Thread title"),
+        &[
+            (
+                "truncate",
+                msg!("One line", context = "thread title stays on one line"),
+            ),
+            (
+                "wrap",
+                msg!("Wrap to two lines", context = "thread title may wrap"),
+            ),
+        ],
     ),
-    ("projectIcon", "Project icon", &[]),
-    ("projectName", "Project name", &[]),
+    ("projectIcon", msg!("Project icon"), &[]),
+    ("projectName", msg!("Project name"), &[]),
     (
         "branch",
-        "Branch and worktree",
-        &[("wide", "Icon and name"), ("compact", "Icon only")],
+        msg!("Branch and worktree"),
+        &[
+            ("wide", msg!("Icon and name")),
+            ("compact", msg!("Icon only")),
+        ],
     ),
-    ("terminals", "Running terminals", &[]),
-    ("pullRequest", "Pull request", &[]),
-    ("agents", "Provider", &[]),
-    ("subagents", "Running subagents", &[]),
-    ("time", "Time and status", &[]),
-    ("spacer", "Spacer", &[]),
+    ("terminals", msg!("Running terminals"), &[]),
+    ("pullRequest", msg!("Pull request"), &[]),
+    ("agents", msg!("Provider"), &[]),
+    ("subagents", msg!("Running subagents"), &[]),
+    (
+        "time",
+        msg!(
+            "Time and status",
+            context = "how long ago a thread was active, or its status such as Working"
+        ),
+        &[],
+    ),
+    (
+        "spacer",
+        msg!("Spacer", context = "flexible empty space in a layout"),
+        &[],
+    ),
 ];
 
 /// One placed item: its id and form (`None`: the first).
@@ -173,8 +200,11 @@ pub(crate) fn encode(l: &Layout) -> BTreeMap<String, Vec<String>> {
     out
 }
 
-fn label(id: &str) -> &'static str {
-    ITEMS.iter().find(|i| i.0 == id).map_or("Item", |i| i.1)
+fn label(id: &str) -> String {
+    ITEMS
+        .iter()
+        .find(|i| i.0 == id)
+        .map_or_else(|| t!("Item"), |i| i.1.text())
 }
 
 /// Moves the item at (line, index) to (line, index), keeping the rules: the title is never
@@ -337,8 +367,8 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
         .children(changed.then(|| {
             row()
                 .role("button")
-                .label("Reset sidebar thread rows to default")
-                .help("Reset to default")
+                .label(t!("Reset sidebar thread rows to default"))
+                .help(t!("Reset to default"))
                 .focusable(true)
                 .size(24.0, 24.0)
                 .center()
@@ -350,7 +380,7 @@ pub(crate) fn settings_control(state: &AppState, kit: &Kit) -> El {
                 .child(rune::icon(&icons::UNDO, 12.0).color(kit.c.icon_muted))
         }))
         .child(
-            Button::new("Customize")
+            Button::new(jsx!("Customize"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.row_layout_open = true)
@@ -370,8 +400,8 @@ fn chip(state: &AppState, kit: &Kit, line: usize, index: usize, e: &Entry) -> El
     let mut c = row()
         .key(format!("row-chip-{line}-{index}"))
         .role("button")
-        .label(format!("Move {name}"))
-        .help(name)
+        .label(t!("Move {item}", item = name.clone()))
+        .help(name.clone())
         .focusable(true)
         .h(28.0)
         .px(8.0)
@@ -390,7 +420,7 @@ fn chip(state: &AppState, kit: &Kit, line: usize, index: usize, e: &Entry) -> El
             .border_dash(4.0, 3.0)
             .child(text("space").font(kit.ty.small).color(kit.c.text_faint));
     } else {
-        c = c.child(text(name).font(kit.ty.small).color(kit.c.text_base));
+        c = c.child(text(name.clone()).font(kit.ty.small).color(kit.c.text_base));
     }
     // Arrow keys move it: left and right within its line, up and down to another.
     c = c.on_key(move |state: &mut AppState, event, _| {
@@ -441,14 +471,14 @@ fn chip(state: &AppState, kit: &Kit, line: usize, index: usize, e: &Entry) -> El
     let current = e.form().to_owned();
     let items: Vec<(String, String)> = forms
         .iter()
-        .map(|(id, l)| ((*id).to_owned(), (*l).to_owned()))
+        .map(|(id, l)| ((*id).to_owned(), l.text()))
         .collect();
     let anchor = format!("row-chip-form-{line}-{index}");
     let anchor2 = anchor.clone();
     row().gap(0.0).child(c).child(
         el().key(anchor)
             .role("button")
-            .label(format!("Show {name} as"))
+            .label(t!("Show {item} as", item = name.clone()))
             .focusable(true)
             .h(28.0)
             .w(22.0)
@@ -487,7 +517,7 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         }
         if i == 3 && l.lines[3].is_empty() {
             chips = chips.child(
-                text("Drop an item here to hide it.")
+                text(jsx!("Drop an item here to hide it."))
                     .font(kit.ty.small)
                     .color(kit.c.text_faint),
             );
@@ -502,7 +532,7 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .radius(kit.radius.lg)
             .child(
                 row().w(56.0).child(
-                    text(*name)
+                    text(name.text())
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_muted),
                 ),
@@ -522,12 +552,12 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .fill(crate::theme::color("#00000000"))
         .border(1.0, kit.c.border_muted)
         .children(crate::sidebar::preview_rows(state));
-    let height = |keep: bool, label: &'static str, key: &'static str| {
+    let height = |keep: bool, label: String, key: &'static str| {
         let on = l.keep == keep;
         row()
             .key(key)
             .role("radio")
-            .label(label)
+            .label(label.clone())
             .focusable(true)
             .grow(1.0)
             .h(40.0)
@@ -558,20 +588,24 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .w_full()
         .padding(16.0)
         .gap(14.0)
-        .child(text("Preview").font(kit.ty.small_medium).color(kit.c.text_muted))
+        .child(
+            text(jsx!("Preview"))
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_muted),
+        )
         .child(preview)
         .child(
             row()
                 .w_full()
                 .center_y()
                 .child(
-                    text("Layout · drag items to move them")
+                    text(jsx!("Layout · drag items to move them"))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_muted)
                         .grow(1.0),
                 )
                 .child(
-                    Button::new("+ Spacer")
+                    Button::new(format!("+ {}", label("spacer")))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost)
                         .on_press(|state: &mut AppState| {
@@ -588,18 +622,22 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         )
         .child(lanes)
         .child(
-            text("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.")
+            text(jsx!("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line."))
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
                 .wrap(),
         )
-        .child(text("Row height").font(kit.ty.small_medium).color(kit.c.text_muted))
+        .child(
+            text(jsx!("Row height"))
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_muted),
+        )
         .child(
             row()
                 .w_full()
                 .gap(8.0)
-                .child(height(false, "Fit each thread", "row-height-fit"))
-                .child(height(true, "Same height", "row-height-same")),
+                .child(height(false, t!("Fit each thread"), "row-height-fit"))
+                .child(height(true, t!("Same height"), "row-height-same")),
         )
         .child(
             row()
@@ -607,7 +645,7 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .gap(8.0)
                 .justify_end()
                 .child({
-                    let mut b = Button::new("Reset")
+                    let mut b = Button::new(jsx!("Reset"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Ghost);
                     if l != default_layout() {
@@ -619,15 +657,15 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     if l == default_layout() { b.opacity(0.5) } else { b }
                 })
                 .child(
-                    Button::new("Done")
+                    Button::new(jsx!("Done"))
                         .control_size(ControlSize::Small)
                         .on_press(|state: &mut AppState| state.row_layout_open = false)
                         .build(kit)
                         .key("row-layout-done"),
                 ),
         );
-    Dialog::new("sidebar-row-layout", "Sidebar thread rows")
-        .description("Choose what each thread row shows, and where.")
+    Dialog::new("sidebar-row-layout", jsx!("Sidebar thread rows"))
+        .description(jsx!("Choose what each thread row shows, and where."))
         .width(768.0)
         .fit()
         .open(true)

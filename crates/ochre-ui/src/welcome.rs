@@ -5,6 +5,7 @@
 
 use ochre_core::ProviderKind;
 use ochre_engine::acp_auth::Target;
+use ochre_i18n::{jsx, t};
 use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
@@ -148,15 +149,38 @@ pub(crate) fn group(agents: Vec<Agent>) -> Groups {
 }
 
 /// T3's `getProviderSummary` headline, for the states Welcome shows one for.
-fn headline(state: AgentState) -> &'static str {
+fn headline(state: AgentState) -> String {
     match state {
-        AgentState::Checking => "Checking provider status",
-        AgentState::Disabled => "Disabled",
-        AgentState::Install => "Not found",
-        AgentState::SignIn => "Not authenticated",
-        AgentState::Ready => "Available",
-        AgentState::Attention => "Needs attention",
+        AgentState::Checking => t!("Checking provider status"),
+        AgentState::Disabled => t!("Disabled"),
+        AgentState::Install => t!("Not found", context = "provider status, CLI is missing"),
+        AgentState::SignIn => t!("Not authenticated"),
+        AgentState::Ready => t!("Available"),
+        AgentState::Attention => t!("Needs attention"),
     }
+}
+
+/// "Setting up {computer}." with the computer's name in the base color.
+fn setting_up(kit: &Kit, computer: &str) -> El {
+    let line = t!("Setting up {computer}.", computer = computer);
+    rich_with(line, computer, |span| span.color(kit.c.text_base))
+        .font(kit.ty.ui)
+        .color(kit.c.text_muted)
+}
+
+/// A translated sentence with one substituted value styled: the value's span is found in the
+/// finished text, wherever the language put it.
+pub(crate) fn rich_with(
+    line: String,
+    value: &str,
+    style: impl FnOnce(rune::Span) -> rune::Span,
+) -> El {
+    let spans = line
+        .find(value)
+        .filter(|_| !value.is_empty())
+        .map(|start| vec![style(rune::Span::new(start, start + value.len()))])
+        .unwrap_or_default();
+    rune::rich(line, spans)
 }
 
 /// The line under an agent's name (T3's `AgentRow`); none in the compact grid, where the button
@@ -164,16 +188,16 @@ fn headline(state: AgentState) -> &'static str {
 pub(crate) fn detail(agent: &Agent, compact: bool) -> Option<String> {
     match agent.state {
         AgentState::Install if agent.installable() => None,
-        AgentState::Install => Some("Not installed".into()),
+        AgentState::Install => Some(t!("Not installed")),
         _ if compact => None,
         AgentState::Ready | AgentState::Checking => None,
         AgentState::Attention => Some(
             agent
                 .message
                 .clone()
-                .unwrap_or_else(|| headline(agent.state).into()),
+                .unwrap_or_else(|| headline(agent.state)),
         ),
-        state => Some(headline(state).into()),
+        state => Some(headline(state)),
     }
 }
 
@@ -188,13 +212,13 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> String {
         match self {
-            Action::TurnOn => "Turn on",
-            Action::SignIn => "Sign in",
-            Action::Details => "Details",
-            Action::SetUp => "Set up",
-            Action::Install => "Install",
+            Action::TurnOn => jsx!("Turn on"),
+            Action::SignIn => t!("Sign in"),
+            Action::Details => t!("Details"),
+            Action::SetUp => jsx!("Set up"),
+            Action::Install => t!("Install"),
         }
     }
 }
@@ -221,25 +245,23 @@ fn runs_in_terminal(agent: &Agent, action: Action) -> bool {
 pub(crate) fn start_label(importing: bool, selected: usize, new_projects: usize) -> String {
     if importing {
         if selected > 0 {
-            "Importing…"
+            t!("Importing…")
         } else {
-            "Starting…"
+            t!("Starting…")
         }
-        .into()
     } else if new_projects > 0 {
-        format!(
-            "Import {new_projects} project{} and start",
-            if new_projects == 1 { "" } else { "s" }
+        t!(
+            "{count, plural, one {Import {count} project and start} other {Import {count} projects and start}}",
+            count = new_projects
         )
     } else if selected > 0 {
-        "Import threads and start".into()
+        t!("Import threads and start")
     } else {
-        "Start".into()
+        t!("Start", context = "verb, finishes setup")
     }
 }
 
 const BODY_WIDTH: f32 = 768.0;
-const ACP_REGISTRY: &str = "More agents in the ACP Registry";
 
 fn tag(target: &Target) -> String {
     target.key()
@@ -274,7 +296,11 @@ fn action_button(state: &AppState, kit: &Kit, agent: &Agent, action: Action) -> 
     });
     button
         .build(kit)
-        .label(format!("{}: {}", action.label(), agent.name))
+        .label(t!(
+            "{action}: {agent}",
+            action = action.label(),
+            agent = agent.name.clone()
+        ))
         .key(format!("welcome-agent-action-{}", tag(&agent.target)))
 }
 
@@ -302,13 +328,15 @@ fn agent_row(state: &AppState, kit: &Kit, agent: &Agent, compact: bool) -> El {
             .center_y()
             .child(glyph(&icons::CHECK, 14.0, kit.c.success.fg))
             .child(
-                text("Ready")
+                text(jsx!("Ready", context = "agent status"))
                     .font(kit.ty.small_medium)
                     .color(kit.c.success.fg),
             ),
-        AgentState::Checking => {
-            row().child(text("Checking…").font(kit.ty.small).color(kit.c.text_muted))
-        }
+        AgentState::Checking => row().child(
+            text(jsx!("Checking…"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        ),
         _ => match action(agent) {
             Some(a) => row().child(action_button(state, kit, agent, a)),
             None => row(),
@@ -363,7 +391,7 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
         .collect();
     if groups.checking && !found {
         rows.push(
-            text("Checking this computer…")
+            text(t!("Checking this computer…"))
                 .font(kit.ty.ui.lh(40.0))
                 .color(kit.c.text_muted),
         );
@@ -372,9 +400,9 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
         .key("welcome-add-more")
         .role("button")
         .label(if found {
-            "Add more agents"
+            t!("Add more agents")
         } else {
-            "Set up an agent"
+            t!("Set up an agent")
         })
         .focusable(true)
         .w_full()
@@ -387,9 +415,9 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
         .child(icon_slot(glyph(&icons::PLUS, 16.0, kit.c.text_muted)))
         .child(
             text(if found {
-                "Add more agents"
+                t!("Add more agents")
             } else {
-                "Set up an agent"
+                t!("Set up an agent")
             })
             .font(kit.ty.ui)
             .color(if found {
@@ -442,7 +470,7 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
                     kit.c.text_muted,
                 )))
                 .child(
-                    text(ACP_REGISTRY)
+                    text(jsx!("More agents in the ACP Registry"))
                         .font(kit.ty.ui)
                         .color(kit.c.text_muted)
                         .grow(1.0)
@@ -450,7 +478,7 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
                         .min_w(0.0),
                 )
                 .child(
-                    Button::new("Browse")
+                    Button::new(jsx!("Browse"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Outline)
                         .on_press(|state: &mut AppState| state.open_acp_add())
@@ -462,7 +490,7 @@ fn agents_band(state: &AppState, kit: &Kit, groups: &Groups) -> El {
     if let Some(terminal) = page.and_then(|p| p.terminal.as_deref()) {
         rows.push(crate::welcome_terminal::panel(state, kit, terminal));
     }
-    band(kit, "Agents", rows)
+    band(kit, &t!("Agents"), rows)
 }
 
 /// T3's `NoProjectsHero`, the home page while there is no project and Welcome is closed.
@@ -486,15 +514,15 @@ pub(crate) fn no_projects_hero(state: &AppState, kit: &Kit) -> El {
                 .py(48.0)
                 .items_center()
                 .child(
-                    text("What should we work on?")
+                    text(jsx!("What should we work on?"))
                         .font(TextStyle::new(30.0, 600.0).lh(36.0))
                         .color(kit.c.text_base),
                 )
                 .child(
                     text(if scratch {
-                        "Add a project, or start without one."
+                        t!("Add a project, or start without one.")
                     } else {
-                        "Add a project to start your first thread."
+                        t!("Add a project to start your first thread.")
                     })
                     .font(kit.ty.ui)
                     .color(kit.c.text_muted)
@@ -505,7 +533,7 @@ pub(crate) fn no_projects_hero(state: &AppState, kit: &Kit) -> El {
                         .mt(24.0)
                         .gap(8.0)
                         .child(
-                            Button::new("Add project")
+                            Button::new(t!("Add project"))
                                 .control_size(ControlSize::Small)
                                 .variant(ButtonVariant::Submit)
                                 .icon(&icons::PLUS)
@@ -524,11 +552,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     let groups = group(state.welcome_agents());
     let ready = groups.ready_count > 0;
     let heading = TextStyle::new(24.0, 600.0).lh(32.0);
-    let subtitle = row()
-        .pt(6.0)
-        .child(text("Setting up ").font(kit.ty.ui).color(kit.c.text_muted))
-        .child(text("this computer").font(kit.ty.ui).color(kit.c.text_base))
-        .child(text(".").font(kit.ty.ui).color(kit.c.text_muted));
+    let subtitle = row().pt(6.0).child(setting_up(kit, &t!("this computer")));
     let importing = state.welcome_importing();
     let (selected, new_projects) = state.welcome_counts();
     let start = |key: &'static str, label: String, variant: ButtonVariant| {
@@ -546,12 +570,12 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         footer = footer
             .child(start(
                 "welcome-start-without-agent",
-                "Start without an agent".into(),
+                jsx!("Start without an agent"),
                 ButtonVariant::GhostMuted,
             ))
             .child(el().grow(1.0))
             .child(
-                text("Set up one agent to start.")
+                text(jsx!("Set up one agent to start."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
@@ -581,7 +605,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
         .pt(80.0)
         .pb(32.0)
         .child(
-            text("Welcome to Ochre")
+            text(jsx!("Welcome to Ochre"))
                 .font(heading)
                 .color(kit.c.text_base),
         )
@@ -776,7 +800,7 @@ impl AppState {
         self.save_settings();
         if let Some(error) = self.settings_error.take() {
             self.toast(
-                format!("Could not turn on {name}"),
+                t!("Could not turn on {agent}", agent = name),
                 Some(error),
                 true,
                 ochre_engine::source_control::Cta::None,

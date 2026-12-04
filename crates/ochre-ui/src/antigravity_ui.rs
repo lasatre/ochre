@@ -4,6 +4,7 @@
 
 use ochre_core::ProviderKind;
 use ochre_engine::antigravity::{AUTH_METHODS, InstallPhase, InstallState};
+use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
@@ -21,21 +22,24 @@ fn status_line(state: &AppState, s: &InstallState) -> String {
     let custom = state.settings.provider(KIND).binary.is_some();
     match s.phase {
         InstallPhase::Downloading => match s.total_bytes.filter(|t| *t > 0) {
-            Some(total) => format!(
-                "Downloading {} MB of {} MB.",
-                mb(s.downloaded_bytes),
-                mb(total)
+            Some(total) => t!(
+                "Downloading {downloaded} MB of {total} MB.",
+                downloaded = mb(s.downloaded_bytes),
+                total = mb(total)
             ),
-            None => format!("Downloading {} MB.", mb(s.downloaded_bytes)),
+            None => t!(
+                "Downloading {downloaded} MB.",
+                downloaded = mb(s.downloaded_bytes)
+            ),
         },
-        InstallPhase::Extracting => "Extracting Antigravity.".into(),
-        InstallPhase::Verifying => "Checking the downloaded runtime.".into(),
-        _ if s.installed_version.is_some() => "Installed.".into(),
+        InstallPhase::Extracting => t!("Extracting Antigravity."),
+        InstallPhase::Verifying => t!("Checking the downloaded runtime."),
+        _ if s.installed_version.is_some() => t!("Installed."),
         _ if custom && state.settings.provider(KIND).enabled => {
-            "The configured Antigravity runtime is unavailable.".into()
+            t!("The configured Antigravity runtime is unavailable.")
         }
-        _ if custom => "The configured Antigravity runtime has not been checked.".into(),
-        _ => "Not installed.".into(),
+        _ if custom => t!("The configured Antigravity runtime has not been checked."),
+        _ => t!("Not installed."),
     }
 }
 
@@ -50,7 +54,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     let mut controls = row().gap(8.0).center_y();
     if installing {
         controls = controls.child(
-            Button::new("Cancel installation")
+            Button::new(jsx!("Cancel installation"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.ochre.cancel_antigravity_install())
@@ -59,19 +63,19 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
         );
     } else if s.supported {
         let label = match (&s.installed_version, &s.version) {
-            (Some(installed), Some(latest)) if installed != latest => "Update Antigravity",
-            (Some(_), _) => "Reinstall Antigravity",
+            (Some(installed), Some(latest)) if installed != latest => t!("Update Antigravity"),
+            (Some(_), _) => t!("Reinstall Antigravity"),
             _ if matches!(s.phase, InstallPhase::Failed | InstallPhase::Cancelled) => {
-                "Retry installation"
+                t!("Retry installation")
             }
             _ if state
                 .provider_status
                 .get(&KIND)
                 .is_some_and(|p| p.installed) =>
             {
-                "Install managed runtime"
+                t!("Install managed runtime")
             }
-            _ => "Install Antigravity",
+            _ => t!("Install Antigravity"),
         };
         let mut b = Button::new(label)
             .control_size(ControlSize::Small)
@@ -89,8 +93,8 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
                 row()
                     .key("ag-remove")
                     .role("button")
-                    .label("Remove downloaded runtime")
-                    .help("Remove downloaded runtime")
+                    .label(t!("Remove downloaded runtime"))
+                    .help(t!("Remove downloaded runtime"))
                     .focusable(true)
                     .size(28.0, 28.0)
                     .center()
@@ -107,12 +111,12 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
         .shrink()
         .min_w(0.0)
         .child(
-            text("Runtime")
+            text(t!("Runtime"))
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
         .child(
-            text("Install and manage Antigravity.")
+            text(t!("Install and manage Antigravity."))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         )
@@ -132,16 +136,18 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     }
     if state.settings.provider(KIND).binary.is_some() {
         desc = desc.child(
-            text("Uses the custom binary path below. Installation keeps that path.")
-                .font(kit.ty.small)
-                .color(kit.c.text_faint)
-                .wrap(),
+            text(jsx!(
+                "Uses the custom binary path below. Installation keeps that path."
+            ))
+            .font(kit.ty.small)
+            .color(kit.c.text_faint)
+            .wrap(),
         );
     } else if !s.supported {
         desc = desc.child(
-            text(
-                "Automatic installation unavailable. Set a binary path or use another environment.",
-            )
+            text(jsx!(
+                "Automatic installation unavailable. Set a binary path or use another environment."
+            ))
             .font(kit.ty.small)
             .color(kit.c.text_faint)
             .wrap(),
@@ -167,12 +173,12 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
         .collect();
     rows.push(settings_row(
         kit,
-        "Sign-in method",
-        Some("Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project."),
+        &t!("Sign-in method"),
+        Some(&t!("Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project.")),
         crate::settings_view::owned_select(
             kit,
             "ag-auth-method",
-            "Sign-in method",
+            &t!("Sign-in method"),
             items,
             method.clone(),
             |state, id| {
@@ -183,7 +189,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
             },
         ),
     ));
-    let field = |slot: usize, label: &'static str, hint: &'static str, secure: bool| {
+    let field = |slot: usize, label: String, hint: String, secure: bool| {
         let mut input = TextInput::new(&state.antigravity_edits[slot])
             .label(label)
             .placeholder(hint)
@@ -198,23 +204,27 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     if matches!(method.as_str(), "gemini-api-key" | "agent-platform") {
         rows.push(settings_row(
             kit,
-            "API key",
-            Some("Gemini or Vertex AI express key. Stored separately on this computer."),
-            field(0, "API key", "Optional", true),
+            &t!("API key"),
+            Some(&t!(
+                "Gemini or Vertex AI express key. Stored separately on this computer."
+            )),
+            field(0, t!("API key"), t!("Optional"), true),
         ));
     }
     if matches!(method.as_str(), "oauth-business" | "agent-platform") {
         rows.push(settings_row(
             kit,
-            "GCP project",
-            Some("Required for Gemini Enterprise. Agent Platform uses it when no API key is set."),
-            field(1, "GCP project", "my-project-id", false),
+            &t!("GCP project"),
+            Some(&t!(
+                "Required for Gemini Enterprise. Agent Platform uses it when no API key is set."
+            )),
+            field(1, t!("GCP project"), "my-project-id".to_owned(), false),
         ));
         rows.push(settings_row(
             kit,
-            "GCP location",
-            Some("Region for Gemini Enterprise or Agent Platform."),
-            field(2, "GCP location", "us-central1", false),
+            &t!("GCP location"),
+            Some(&t!("Region for Gemini Enterprise or Agent Platform.")),
+            field(2, t!("GCP location"), "us-central1".to_owned(), false),
         ));
     }
     rows.extend(crate::auth_ui::account_rows(
@@ -230,8 +240,8 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     if !state.antigravity_remove_confirm {
         return;
     }
-    Dialog::new("ag-remove-runtime", "Remove downloaded runtime")
-        .description("Remove the downloaded Antigravity runtime from this computer? Google sign-in and thread history are kept.")
+    Dialog::new("ag-remove-runtime", t!("Remove downloaded runtime"))
+        .description(t!("Remove the downloaded Antigravity runtime from this computer? Google sign-in and thread history are kept."))
         .width(420.0)
         .fit()
         .open(true)
@@ -243,14 +253,14 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .gap(8.0)
                 .justify_end()
                 .child(
-                    Button::new("Cancel")
+                    Button::new(jsx!("Cancel"))
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Small)
                         .on_press(|state: &mut AppState| state.antigravity_remove_confirm = false)
                         .build(kit),
                 )
                 .child(
-                    Button::new("Remove")
+                    Button::new(jsx!("Remove"))
                         .variant(ButtonVariant::Danger)
                         .control_size(ControlSize::Small)
                         .on_press(|state: &mut AppState| state.remove_antigravity())
@@ -282,7 +292,7 @@ impl AppState {
     pub(crate) fn install_antigravity(&mut self) {
         if let Err(e) = self.ochre.install_antigravity() {
             self.toast(
-                "Provider setup failed. Try again.",
+                t!("Provider setup failed. Try again."),
                 Some(e.to_string()),
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -298,7 +308,7 @@ impl AppState {
             match ochre.remove_antigravity_runtime().await {
                 Ok(()) => crate::app::Incoming::Done,
                 Err(e) => crate::app::Incoming::Toast {
-                    title: "Provider setup failed.".into(),
+                    title: t!("Provider setup failed."),
                     description: Some(e.to_string()),
                 },
             }
@@ -315,7 +325,7 @@ impl AppState {
                     .set_antigravity_api_key(Some(value.as_str()).filter(|v| !v.is_empty()))
                 {
                     self.toast(
-                        "Could not save the API key",
+                        t!("Could not save the API key"),
                         Some(e.to_string()),
                         true,
                         ochre_engine::source_control::Cta::None,
@@ -337,7 +347,7 @@ impl AppState {
         match self.ochre.submit_sign_in_code(target, &code) {
             Ok(()) => self.auth_code_edit = TextEdit::default(),
             Err(e) => self.toast(
-                "Provider sign-in failed. Try again.",
+                t!("Provider sign-in failed. Try again."),
                 Some(e.to_string()),
                 true,
                 ochre_engine::source_control::Cta::None,

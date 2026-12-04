@@ -4,6 +4,7 @@
 //! the app is quit and opened again).
 
 use ochre_engine::reclaim::DatabaseStorage;
+use ochre_i18n::{jsx, t};
 use rune::{El, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
@@ -33,19 +34,19 @@ impl AppState {
         };
         match self.ochre.request_database_reclaim() {
             Ok(()) => self.toast(
-                format!(
-                    "Reclaiming {}",
-                    format_gib(storage.status.reclaimable_bytes)
+                t!(
+                    "Reclaiming {amount}",
+                    amount = format_gib(storage.status.reclaimable_bytes)
                 ),
-                Some(format!(
-                    "Quit and reopen Ochre to start. It is back in about {} min.",
-                    storage.minutes()
+                Some(t!(
+                    "Quit and reopen Ochre to start. It is back in about {minutes} min.",
+                    minutes = storage.minutes()
                 )),
                 false,
                 ochre_engine::source_control::Cta::None,
             ),
             Err(reason) => self.toast(
-                "Could not reclaim space",
+                t!("Could not reclaim space"),
                 Some(reason),
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -68,18 +69,20 @@ pub(crate) fn section_if_recommended(
     let amount = format_gib(storage.status.reclaimable_bytes);
     let minutes = storage.minutes();
     let description = if storage.requested {
-        format!(
-            "Quit and reopen Ochre to reclaim this space. It will be offline for about {minutes} min."
+        t!(
+            "Quit and reopen Ochre to reclaim this space. It will be offline for about {minutes} min.",
+            minutes = minutes
         )
     } else if let Some(reason) = &storage.failure {
-        format!("The last attempt failed: {reason}")
+        t!("The last attempt failed: {reason}", reason = reason.clone())
     } else {
-        format!(
-            "Ochre rebuilds its database the next time it starts. It will be offline for about {minutes} min."
+        t!(
+            "Ochre rebuilds its database the next time it starts. It will be offline for about {minutes} min.",
+            minutes = minutes
         )
     };
     let control = if storage.requested {
-        Button::new("Cancel")
+        Button::new(jsx!("Cancel"))
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
             .on_press(|state: &mut AppState| {
@@ -94,7 +97,7 @@ pub(crate) fn section_if_recommended(
             .center_y()
             .flex_wrap()
             .child(
-                Button::new("Reclaim")
+                Button::new(t!("Reclaim"))
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Small)
                     .on_press(|state: &mut AppState| state.database_notice.confirming = true)
@@ -102,7 +105,7 @@ pub(crate) fn section_if_recommended(
                     .key("settings-reclaim"),
             )
             .child(
-                Button::new("Dismiss")
+                Button::new(jsx!("Dismiss"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press(|state: &mut AppState| {
@@ -122,20 +125,24 @@ pub(crate) fn section_if_recommended(
             .center_y()
             .child(el().grow(1.0))
             .child(
-                Button::new("Cancel")
+                Button::new(jsx!("Cancel"))
                     .variant(ButtonVariant::Outline)
                     .on_press(close)
                     .build(kit),
             )
             .child(
-                Button::new("Reclaim on next start")
+                Button::new(t!("Reclaim on next start"))
                     .on_press(|state: &mut AppState| state.request_reclaim())
                     .build(kit)
                     .key("settings-reclaim-confirm"),
             );
-        Dialog::new("settings-reclaim-dialog", format!("Reclaim {amount}?"))
-            .description(format!(
-                "Ochre stops, rebuilds its database, and starts again once you quit and reopen it. It will be offline for about {minutes} min. Running agents stop when it quits."
+        Dialog::new(
+            "settings-reclaim-dialog",
+            t!("Reclaim {amount}?", amount = amount.clone()),
+        )
+            .description(t!(
+                "Ochre stops, rebuilds its database, and starts again once you quit and reopen it. It will be offline for about {minutes} min. Running agents stop when it quits.",
+                minutes = minutes
             ))
             .width(520.0)
             .fit()
@@ -146,11 +153,11 @@ pub(crate) fn section_if_recommended(
     }
     Some(section(
         kit,
-        "Database",
-        "This database still holds space freed by history cleanup.",
+        &t!("Database"),
+        &t!("This database still holds space freed by history cleanup."),
         vec![settings_row(
             kit,
-            &format!("{amount} on this computer"),
+            &t!("{amount} on this computer", amount = amount),
             Some(&description),
             control,
         )],

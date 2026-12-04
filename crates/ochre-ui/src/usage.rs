@@ -5,6 +5,7 @@
 use chrono::{Local, TimeZone};
 use ochre_core::{ContextUsage, Millis, Thread};
 use ochre_engine::ThreadSummary;
+use ochre_i18n::t;
 use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
@@ -41,7 +42,7 @@ pub(crate) fn when(at: Millis, now: Millis) -> String {
     let days = (at.date_naive() - now.date_naive()).num_days();
     match days {
         0 => time,
-        1 => format!("tomorrow at {time}"),
+        1 => t!("tomorrow at {time}", time = time),
         _ => format!("{} {time}", at.format("%-m/%-d/%Y")),
     }
 }
@@ -114,7 +115,7 @@ fn limits_block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
                         )
                         .child(el().grow(1.0))
                         .child(
-                            text(format!("{}% left", w.remaining()))
+                            text(t!("{remaining}% left", remaining = w.remaining()))
                                 .font(kit.ty.small_medium)
                                 .color(kit.c.text_base),
                         ),
@@ -138,10 +139,15 @@ fn context_row(context: &ContextUsage, kit: &Kit) -> El {
     };
     let help = match (percent, context.window) {
         (Some(p), Some(w)) => format!(
-            "Context: {p:.0}% used\n{} of {} tokens\nContext compacts automatically when needed.",
-            context.used, w
+            "{}\n{}\n{}",
+            t!("Context: {used}% used", used = format!("{p:.0}")),
+            t!("{used} of {max} tokens", used = context.used, max = w),
+            t!("Context compacts automatically when needed.")
         ),
-        _ => format!("{} tokens used", context.used),
+        _ => t!(
+            "Context: {usedTokens} tokens used",
+            usedTokens = context.used
+        ),
     };
     let bar_width = 96.0;
     let filled = percent.map_or(0.0, |p| (p / 100.0 * bar_width).max(6.0));
@@ -149,8 +155,8 @@ fn context_row(context: &ContextUsage, kit: &Kit) -> El {
         .key("thread-details-context")
         .role("meter")
         .label(match percent {
-            Some(p) => format!("{p:.0}% used"),
-            None => format!("{} tokens used", context.used),
+            Some(p) => t!("{used}% used", used = format!("{p:.0}")),
+            None => t!("{usedTokens} tokens used", usedTokens = context.used),
         })
         .help(help)
         .w_full()
@@ -160,7 +166,11 @@ fn context_row(context: &ContextUsage, kit: &Kit) -> El {
         .center_y()
         .radius(8.0)
         .hover(kit.c.text_base.alpha(0.08))
-        .child(text("Context").font(kit.ty.small).color(kit.c.text_muted))
+        .child(
+            text(t!("Context"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        )
         .child(
             el().grow(1.0).h(3.0).radius(2.0).child(
                 el().w(bar_width)
@@ -201,17 +211,17 @@ pub(crate) fn limit_banner(summary: &ThreadSummary, now: Millis, kit: &Kit) -> O
         (None, _) => 0,
     };
     let description = match limit.reset_at {
-        None => "Reset time unavailable; retry manually".to_owned(),
-        Some(_) if passed => format!("Reset {}", when(shown_at, now)),
-        Some(_) if limit.auto_resume => format!("Resumes {}", when(shown_at, now)),
-        Some(_) => format!("Resets {}", when(shown_at, now)),
+        None => t!("Reset time unavailable; retry manually"),
+        Some(_) if passed => t!("Reset {time}", time = when(shown_at, now)),
+        Some(_) if limit.auto_resume => t!("Resumes {time}", time = when(shown_at, now)),
+        Some(_) => t!("Resets {time}", time = when(shown_at, now)),
     };
     // T3 offers the buttons only while the thread can be scheduled.
     let can_schedule = thread.shelf.settled_at.is_none()
         && summary.pending_requests == 0
         && limit.reset_at.is_some();
-    let action = |label: &'static str, key: &'static str, enabled: bool, on: fn(&mut AppState)| {
-        let mut t = text(label)
+    let action = |label: String, key: &'static str, enabled: bool, on: fn(&mut AppState)| {
+        let mut t = text(label.clone())
             .key(key)
             .role("button")
             .label(label)
@@ -230,22 +240,22 @@ pub(crate) fn limit_banner(summary: &ThreadSummary, now: Millis, kit: &Kit) -> O
     let mut actions = row().gap(12.0).center_y();
     if can_schedule {
         actions = actions.child(if limit.auto_resume {
-            action("Cancel auto-resume", "limit-cancel", true, |s| {
+            action(t!("Cancel auto-resume"), "limit-cancel", true, |s| {
                 s.set_auto_resume(false)
             })
         } else if passed {
-            action("Resume now", "limit-resume-now", true, |s| {
+            action(t!("Resume now"), "limit-resume-now", true, |s| {
                 s.resume_after_limit()
             })
         } else {
-            action("Resume at reset", "limit-resume-at-reset", true, |s| {
+            action(t!("Resume at reset"), "limit-resume-at-reset", true, |s| {
                 s.set_auto_resume(true)
             })
         });
         actions = actions.child(if snoozed {
-            action("Wake now", "limit-wake", true, |s| s.wake_selected())
+            action(t!("Wake now"), "limit-wake", true, |s| s.wake_selected())
         } else {
-            action("Snooze until reset", "limit-snooze", !passed, |s| {
+            action(t!("Snooze until reset"), "limit-snooze", !passed, |s| {
                 s.snooze_until_reset()
             })
         });
@@ -264,7 +274,7 @@ pub(crate) fn limit_banner(summary: &ThreadSummary, now: Millis, kit: &Kit) -> O
             .border(1.0, kit.c.warning.fg.alpha(0.28))
             .child(glyph(&icons::GAUGE, 14.0, kit.c.warning.fg))
             .child(
-                text("Usage limit reached")
+                text(t!("Usage limit reached"))
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_base),
             )
@@ -294,10 +304,10 @@ pub(crate) fn snooze_line(summary: &ThreadSummary, now: Millis, kit: &Kit) -> Op
     if limit_owned && !woke {
         return None;
     }
-    let (label, button, key, on): (String, &str, &str, fn(&mut AppState)) = if woke {
+    let (label, button, key, on): (String, String, &str, fn(&mut AppState)) = if woke {
         (
-            "Woke from snooze".into(),
-            "Dismiss",
+            t!("Woke from snooze"),
+            t!("Dismiss"),
             "snooze-dismiss",
             |s| s.wake_selected(),
         )
@@ -305,11 +315,11 @@ pub(crate) fn snooze_line(summary: &ThreadSummary, now: Millis, kit: &Kit) -> Op
         let left = crate::shelf::wake_label(snooze.until, now);
         (
             if left == "∞" {
-                "Snoozed".into()
+                t!("Snoozed", context = "thread status")
             } else {
-                format!("Snoozed, {left} left")
+                t!("Snoozed, {remaining} left", remaining = left)
             },
-            "Wake now",
+            t!("Wake now"),
             "snooze-wake",
             |s| s.wake_selected(),
         )
@@ -336,7 +346,7 @@ pub(crate) fn snooze_line(summary: &ThreadSummary, now: Millis, kit: &Kit) -> Op
                     .truncate(),
             )
             .child(
-                text(button)
+                text(button.clone())
                     .key(key)
                     .role("button")
                     .label(button)

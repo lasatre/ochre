@@ -4,6 +4,7 @@
 
 use ochre_core::ProviderKind;
 use ochre_engine::acp_auth::{AuthKind, AuthState, Interaction, Phase, Target};
+use ochre_i18n::{jsx, t};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
@@ -52,26 +53,25 @@ fn description(s: &AuthState, key: bool) -> String {
     match s.phase {
         Phase::Starting => s.message.clone().unwrap_or_else(|| {
             if key {
-                "Connecting…"
+                t!("Connecting…")
             } else {
-                "Starting sign-in…"
+                t!("Starting sign-in…")
             }
-            .into()
         }),
-        Phase::Verifying if key => "Checking credentials and loading models…".into(),
-        Phase::Verifying => "Checking your account…".into(),
+        Phase::Verifying if key => t!("Checking credentials and loading models…"),
+        Phase::Verifying => t!("Checking your account…"),
         Phase::Waiting => match s.interaction {
-            Interaction::Terminal => "Complete sign-in in the terminal below.".into(),
-            Interaction::Code { .. } => "Enter your credentials below.".into(),
-            _ => "Finish signing in in your browser.".into(),
+            Interaction::Terminal => t!("Complete sign-in in the terminal below."),
+            Interaction::Code { .. } => t!("Enter your credentials below."),
+            _ => t!("Finish signing in in your browser."),
         },
-        _ if s.signed_in => "Signed in.".into(),
-        _ if key => "Connect on this computer to load models.".into(),
-        _ if s.discovering || s.methods.is_none() => "Discovering sign-in methods…".into(),
+        _ if s.signed_in => t!("Signed in."),
+        _ if key => t!("Connect on this computer to load models."),
+        _ if s.discovering || s.methods.is_none() => t!("Discovering sign-in methods…"),
         _ if s.methods.as_ref().is_some_and(Vec::is_empty) => {
-            "No in-app sign-in advertised. Follow the provider's docs to finish setup.".into()
+            t!("No in-app sign-in advertised. Follow the provider's docs to finish setup.")
         }
-        _ => "Sign in on this computer.".into(),
+        _ => t!("Sign in on this computer."),
     }
 }
 
@@ -88,9 +88,9 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
         let current = picked
             .as_ref()
             .and_then(|p| methods.iter().find(|m| &m.id == p))
-            .map_or_else(|| "Provider default".to_owned(), |m| m.name.clone());
+            .map_or_else(|| t!("Provider default"), |m| m.name.clone());
         let items: Vec<(String, String)> =
-            std::iter::once(("default".to_owned(), "Provider default".to_owned()))
+            std::iter::once(("default".to_owned(), t!("Provider default")))
                 .chain(methods.iter().map(|m| (m.id.clone(), m.name.clone())))
                 .collect();
         let anchor = format!("auth-method-{key}");
@@ -100,7 +100,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
             row()
                 .key(anchor)
                 .role("button")
-                .label("Sign-in method")
+                .label(t!("Sign-in method"))
                 .focusable(true)
                 .h(28.0)
                 .px(8.0)
@@ -146,7 +146,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
     if s.active() {
         let t = target.clone();
         controls = controls.child(
-            Button::new("Cancel")
+            Button::new(jsx!("Cancel"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
                 .on_press(move |state: &mut AppState| state.ochre.cancel_sign_in(&t))
@@ -159,11 +159,11 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
             matches!(s.phase, Phase::Failed | Phase::Cancelled),
             connects,
         ) {
-            (true, _, _) => "Change account",
-            (_, true, true) => "Retry connection",
-            (_, true, false) => "Retry sign-in",
-            (_, _, true) => "Connect",
-            _ => "Sign in",
+            (true, _, _) => t!("Change account"),
+            (_, true, true) => t!("Retry connection"),
+            (_, true, false) => t!("Retry sign-in"),
+            (_, _, true) => t!("Connect"),
+            _ => t!("Sign in"),
         };
         let usable = enabled && !methods.is_empty() && !s.discovering;
         let t = target.clone();
@@ -183,7 +183,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
         if s.signed_in && signs_out && s.can_logout {
             let k = key.clone();
             controls = controls.child(
-                Button::new("Sign out")
+                Button::new(jsx!("Sign out"))
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |state: &mut AppState| {
@@ -200,7 +200,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
         .shrink()
         .min_w(0.0)
         .child(
-            text("Account")
+            text(t!("Account"))
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
@@ -233,11 +233,14 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
         let how = match &m.kind {
             AuthKind::Agent => m.description.clone().unwrap_or_else(|| m.name.clone()),
             AuthKind::Terminal { .. } => {
-                format!("{}: runs the login command in a terminal here.", m.name)
+                t!(
+                    "{method}: runs the login command in a terminal here.",
+                    method = m.name.clone()
+                )
             }
-            AuthKind::Credentials { vars, .. } => format!(
-                "Set {} under this provider's environment variables, then sign in.",
-                vars.join(", ")
+            AuthKind::Credentials { vars, .. } => t!(
+                "Set {variables} under this provider's environment variables, then sign in.",
+                variables = vars.join(", ")
             ),
         };
         desc = desc.child(text(how).font(kit.ty.small).color(kit.c.text_faint).wrap());
@@ -268,7 +271,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                             .radius(kit.radius.md)
                             .border(1.0, kit.c.border_muted)
                             .fill(kit.c.layer_01)
-                            .label("Provider sign-in terminal")
+                            .label(t!("Provider sign-in terminal"))
                             .child(crate::terminal_view::terminal_screen(state, &id, kit)),
                     ),
             );
@@ -299,12 +302,12 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                         row()
                             .gap(8.0)
                             .child(
-                                Button::new("Open browser")
+                                Button::new(jsx!("Open browser"))
                                     .control_size(ControlSize::Small)
                                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                                         if tx.open_url(&open_url).is_err() {
                                             state.toast(
-                                                "Could not open the sign-in page. Copy the link and open it in your browser.",
+                                                t!("Could not open the sign-in page. Copy the link and open it in your browser."),
                                                 None,
                                                 true,
                                                 ochre_engine::source_control::Cta::None,
@@ -316,7 +319,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                     .key(format!("auth-open-{key}")),
                             )
                             .child(
-                                Button::new("Copy sign-in link")
+                                Button::new(t!("Copy sign-in link"))
                                     .control_size(ControlSize::Small)
                                     .variant(ButtonVariant::Outline)
                                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
@@ -353,12 +356,12 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                         row()
                             .gap(8.0)
                             .child(
-                                Button::new("Open browser")
+                                Button::new(jsx!("Open browser"))
                                     .control_size(ControlSize::Small)
                                     .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                                         if tx.open_url(&open_url).is_err() {
                                             state.toast(
-                                                "Could not open the sign-in page. Copy the link and open it in your browser.",
+                                                t!("Could not open the sign-in page. Copy the link and open it in your browser."),
                                                 None,
                                                 true,
                                                 ochre_engine::source_control::Cta::None,
@@ -369,7 +372,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                     .key(format!("auth-open-{key}")),
                             )
                             .child(
-                                Button::new("Copy sign-in link")
+                                Button::new(t!("Copy sign-in link"))
                                     .control_size(ControlSize::Small)
                                     .variant(ButtonVariant::Outline)
                                     .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
@@ -396,7 +399,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                     .key(format!("auth-code-input-{key}")),
                             )
                             .child(
-                                Button::new("Connect")
+                                Button::new(t!("Connect"))
                                     .control_size(ControlSize::Small)
                                     .on_press(move |state: &mut AppState| {
                                         state.submit_auth_code(&submit2)
@@ -422,9 +425,10 @@ pub(crate) fn sign_out_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El
     };
     let name = provider_label(state, &target);
     let t = target.clone();
-    Dialog::new("auth-sign-out", "Sign out")
-        .description(format!(
-            "Sign out of {name} on this computer? This stops running threads that share this sign-in. Thread history is kept."
+    Dialog::new("auth-sign-out", jsx!("Sign out"))
+        .description(t!(
+            "Sign out of {name} on this computer? This stops running threads that share this sign-in. Thread history is kept.",
+            name = name
         ))
         .width(420.0)
         .fit()
@@ -437,14 +441,14 @@ pub(crate) fn sign_out_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El
                 .gap(8.0)
                 .justify_end()
                 .child(
-                    Button::new("Cancel")
+                    Button::new(jsx!("Cancel"))
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Small)
                         .on_press(|state: &mut AppState| state.auth_sign_out_confirm = None)
                         .build(kit),
                 )
                 .child(
-                    Button::new("Sign out")
+                    Button::new(jsx!("Sign out"))
                         .variant(ButtonVariant::Danger)
                         .control_size(ControlSize::Small)
                         .on_press(move |state: &mut AppState| state.sign_out(&t))
@@ -507,7 +511,7 @@ impl AppState {
         let method = self.auth_method_picks.get(&target.key()).cloned();
         if let Err(e) = self.ochre.start_sign_in(target.clone(), method) {
             self.toast(
-                "Provider sign-in failed. Try again.",
+                t!("Provider sign-in failed. Try again."),
                 Some(e.to_string()),
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -522,7 +526,7 @@ impl AppState {
             match ochre.sign_out(&target).await {
                 Ok(()) => crate::app::Incoming::Done,
                 Err(e) => crate::app::Incoming::Toast {
-                    title: "Could not sign out".into(),
+                    title: t!("Could not sign out"),
                     description: Some(e.to_string()),
                 },
             }

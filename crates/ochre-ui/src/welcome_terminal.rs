@@ -2,6 +2,7 @@
 //! the Agents band with the command typed at its prompt, not run, so the user reads it and
 //! presses Enter. It belongs to no thread (T3 uses the synthetic thread `onboarding-agent-setup`).
 
+use ochre_i18n::{jsx, t};
 use std::path::Path;
 
 use ochre_core::ProviderKind;
@@ -112,12 +113,12 @@ pub(crate) enum Setup {
 }
 
 /// The header's line (T3 shows the command in a code chip when the typing failed).
-pub(crate) fn status_line(state: Setup) -> &'static str {
+pub(crate) fn status_line(state: Setup) -> String {
     match state {
-        Setup::Ready => "Review the command, then press Enter to run it.",
-        Setup::OpenFailed => "Could not open the setup terminal.",
-        Setup::Preparing => "Preparing command...",
-        Setup::WriteFailed => "",
+        Setup::Ready => t!("Review the command, then press Enter to run it."),
+        Setup::OpenFailed => t!("Could not open the setup terminal."),
+        Setup::Preparing => t!("Preparing command..."),
+        Setup::WriteFailed => String::new(),
     }
 }
 
@@ -139,27 +140,18 @@ pub(crate) fn is_setup_pane(id: &str) -> bool {
 
 fn header(kit: &Kit, t: &SetupTerminal) -> El {
     let status = if t.state == Setup::WriteFailed {
-        row()
-            .gap(4.0)
-            .center_y()
-            .child(
-                text("Run")
-                    .font(kit.ty.small_medium)
-                    .color(kit.c.text_muted),
+        row().child(
+            crate::welcome::rich_with(
+                t!(
+                    "Run {command} in this terminal.",
+                    command = t.command.clone()
+                ),
+                &t.command,
+                |span| span.mono().color(kit.c.text_base).bg(kit.c.layer_01, 4.0),
             )
-            .child(
-                text(t.command.clone())
-                    .font(kit.ty.mono)
-                    .color(kit.c.text_base)
-                    .px(4.0)
-                    .radius(kit.radius.sm)
-                    .fill(kit.c.layer_01),
-            )
-            .child(
-                text("in this terminal.")
-                    .font(kit.ty.small_medium)
-                    .color(kit.c.text_muted),
-            )
+            .font(kit.ty.small_medium)
+            .color(kit.c.text_muted),
+        )
     } else {
         row().child(
             text(status_line(t.state))
@@ -170,7 +162,7 @@ fn header(kit: &Kit, t: &SetupTerminal) -> El {
     let mut buttons = row().gap(4.0).center_y();
     if t.state == Setup::OpenFailed {
         buttons = buttons.child(
-            Button::new("Retry")
+            Button::new(jsx!("Retry"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.welcome_retry_terminal(tx))
@@ -179,7 +171,7 @@ fn header(kit: &Kit, t: &SetupTerminal) -> El {
         );
     }
     buttons = buttons.child(
-        Button::new("Close")
+        Button::new(jsx!("Close"))
             .control_size(ControlSize::Small)
             .variant(ButtonVariant::GhostMuted)
             .on_press(|state: &mut AppState| state.welcome_close_terminal())
@@ -210,7 +202,7 @@ pub(crate) fn panel(state: &AppState, kit: &Kit, t: &SetupTerminal) -> El {
     col()
         .key("welcome-terminal")
         .role("group")
-        .label(format!("Install {}", agent_name(&t.target)))
+        .label(t!("Install {agent}", agent = agent_name(&t.target)))
         .w_full()
         .mt(16.0)
         .radius(kit.radius.lg)

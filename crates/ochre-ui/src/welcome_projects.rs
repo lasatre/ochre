@@ -4,6 +4,7 @@
 //! bring the picks in as projects with their recent threads when Start is pressed. Ochre adds
 //! one row of its own, "Bring in your T3 Code projects", for a T3 Code install on this computer.
 
+use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::{HashMap, HashSet};
 
 use ochre_core::{ProjectId, ProviderKind};
@@ -20,8 +21,8 @@ use crate::welcome::{band, icon_slot};
 
 const RECENT_WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const MIN_DEFAULT_THREADS: usize = 3;
-const SCAN_LIMIT_MESSAGE: &str =
-    "Scan limit reached. Some projects or conversations may be missing.";
+const SCAN_LIMIT_MESSAGE: Msg =
+    msg!("Scan limit reached. Some projects or conversations may be missing.");
 const OTHER_GROUP: &str = "welcome-other-folders";
 
 // -- stored selection ---------------------------------------------------------------------------
@@ -305,7 +306,7 @@ pub(crate) fn age(at: Option<&str>, now_ms: i64) -> String {
     let seconds = (now_ms - at.timestamp_millis()).max(0) / 1000;
     let minutes = seconds / 60;
     if seconds < 60 {
-        "now".to_owned()
+        t!("now", context = "relative time")
     } else if minutes < 60 {
         format!("{minutes}m")
     } else if minutes < 60 * 24 {
@@ -315,14 +316,17 @@ pub(crate) fn age(at: Option<&str>, now_ms: i64) -> String {
     }
 }
 
-fn plural(count: usize, one: &str, other: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { other })
+fn threads_imported(count: usize) -> String {
+    t!(
+        "{count, plural, one {Imported {count} thread.} other {Imported {count} threads.}}",
+        count = count
+    )
 }
 
 fn could_not_import(count: usize) -> String {
-    format!(
-        "{count} thread{} could not be imported.",
-        if count == 1 { "" } else { "s" }
+    t!(
+        "{count, plural, one {{count} thread could not be imported.} other {{count} threads could not be imported.}}",
+        count = count
     )
 }
 
@@ -364,19 +368,19 @@ impl Outcome {
         let (imported, skipped) = (self.imported(), self.skipped());
         Some(if imported > 0 && skipped > 0 {
             format!(
-                "Imported {}. {}",
-                plural(imported, "thread", "threads"),
+                "{} {}",
+                threads_imported(imported),
                 could_not_import(skipped)
             )
         } else if skipped > 0 {
             could_not_import(skipped)
         } else if imported > 0 {
-            format!(
-                "Imported {}. Some thread history could not be imported.",
-                plural(imported, "thread", "threads")
+            t!(
+                "{count, plural, one {Imported {count} thread. Some thread history could not be imported.} other {Imported {count} threads. Some thread history could not be imported.}}",
+                count = imported
             )
         } else {
-            "Could not import thread history.".to_owned()
+            t!("Could not import thread history.")
         })
     }
 
@@ -519,7 +523,7 @@ impl AppState {
             Ok(()) => self.settings = self.ochre.settings(),
             // Discovery goes ahead either way; Usage asks again.
             Err(error) => self.toast(
-                "Could not save usage access",
+                t!("Could not save usage access"),
                 Some(error.to_string()),
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -701,8 +705,8 @@ impl AppState {
                 band.importing = false;
             }
             self.toast(
-                "Could not finish setup",
-                Some("Your settings could not be saved. Try again.".into()),
+                t!("Could not finish setup"),
+                Some(t!("Your settings could not be saved. Try again.")),
                 true,
                 ochre_engine::source_control::Cta::None,
             );
@@ -723,14 +727,17 @@ impl AppState {
         }
         if let Some(warning) = warning {
             self.toast(
-                "Some history was not imported",
+                t!("Some history was not imported"),
                 Some(warning),
                 true,
                 ochre_engine::source_control::Cta::None,
             );
         } else if imported > 0 {
             self.toast(
-                format!("Imported {}", plural(imported, "thread", "threads")),
+                t!(
+                    "{count, plural, one {Imported {count} thread} other {Imported {count} threads}}",
+                    count = imported
+                ),
                 None,
                 false,
                 ochre_engine::source_control::Cta::None,
@@ -780,7 +787,7 @@ fn lead_row(
 fn find_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
     let band = &state.welcome.as_deref().map(|p| &p.projects);
     let (include, busy) = band.map_or((true, false), |b| (b.include_usage, b.importing));
-    let find = Button::new("Find my projects")
+    let find = Button::new(jsx!("Find my projects"))
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Outline)
         .disabled(busy)
@@ -795,7 +802,7 @@ fn find_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
         .center_y()
         .child(icon_slot(
             Checkbox::new(include)
-                .label("Also show my usage stats from these agents")
+                .label(t!("Also show my usage stats from these agents"))
                 .hide_label()
                 .disabled(busy)
                 .on_toggle(|state: &mut AppState| {
@@ -807,7 +814,7 @@ fn find_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
                 .key("welcome-usage-access"),
         ))
         .child(
-            text("Also show my usage stats from these agents, which can read their sign-in to check limits")
+            text(jsx!("Also show my usage stats from these agents, which can read their sign-in to check limits"))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted)
                 .wrap()
@@ -820,9 +827,10 @@ fn find_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
             kit,
             "welcome-find-row",
             &icons::FOLDER_SEARCH,
-            "Bring in your projects",
-            format!(
-                "Ochre can read your {sources} session history to find the folders you worked in, and their git remotes."
+            &jsx!("Bring in your projects"),
+            t!(
+                "Ochre can read your {sources} session history to find the folders you worked in, and their git remotes.",
+                sources = sources
             ),
             find,
         ),
@@ -831,7 +839,7 @@ fn find_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
 }
 
 fn retry(kit: &Kit, key: &'static str) -> El {
-    Button::new("Retry")
+    Button::new(jsx!("Retry"))
         .control_size(ControlSize::Small)
         .variant(ButtonVariant::Ghost)
         .on_press(|state: &mut AppState| state.welcome_scan())
@@ -883,15 +891,18 @@ fn projects_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
         .map_or(&empty, |data| &data.candidates);
     if band.scan.pending && candidates.is_empty() {
         return vec![
-            text(format!("Looking for projects in your {sources} history…"))
-                .font(kit.ty.ui.lh(40.0))
-                .color(kit.c.text_muted),
+            text(t!(
+                "Looking for projects in your {sources} history…",
+                sources = sources
+            ))
+            .font(kit.ty.ui.lh(40.0))
+            .color(kit.c.text_muted),
         ];
     }
     if let Some(error) = band.scan.error.as_ref().filter(|_| candidates.is_empty()) {
         return vec![alert(
             kit,
-            format!("Could not check projects. {error}"),
+            t!("Could not check projects. {error}", error = error.clone()),
             "welcome-projects-error",
             true,
         )];
@@ -899,7 +910,7 @@ fn projects_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
     let truncated = band.scan.data.as_ref().is_some_and(|d| d.truncated);
     if candidates.is_empty() {
         return if truncated {
-            vec![note(kit, SCAN_LIMIT_MESSAGE, true)]
+            vec![note(kit, &SCAN_LIMIT_MESSAGE.text(), true)]
         } else {
             Vec::new()
         };
@@ -910,12 +921,12 @@ fn projects_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
     let busy = band.importing;
     let selected = m.selected.len();
     let title = if selected > 0 {
-        format!(
-            "Import {} and their threads",
-            plural(selected, "project", "projects")
+        t!(
+            "{count, plural, one {Import {count} project and their threads} other {Import {count} projects and their threads}}",
+            count = selected
         )
     } else {
-        "Import projects and their threads".to_owned()
+        t!("Import projects and their threads")
     };
     let main = Checkbox::new(selected > 0)
         .indeterminate(m.partial)
@@ -926,9 +937,12 @@ fn projects_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
         .build(kit)
         .key("welcome-projects-main");
     let review = if band.reviewing {
-        "Hide".to_owned()
+        t!("Hide")
     } else {
-        format!("Review all {}", candidates.len())
+        t!(
+            "{count, plural, one {Review all {count}} other {Review all {count}}}",
+            count = candidates.len()
+        )
     };
     let header = row()
         .w_full()
@@ -943,7 +957,10 @@ fn projects_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
                 .shrink()
                 .min_w(0.0)
                 .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
-                .child(description(kit, format!("From your {sources} history"))),
+                .child(description(
+                    kit,
+                    t!("From your {sources} history", sources = sources),
+                )),
         )
         .child(
             row()
@@ -975,7 +992,7 @@ fn projects_rows(state: &AppState, kit: &Kit, sources: &str) -> Vec<El> {
         rows.push(review_panel(kit, band, candidates, &m, busy));
     }
     if truncated {
-        rows.push(note(kit, SCAN_LIMIT_MESSAGE, false).pl(32.0));
+        rows.push(note(kit, &SCAN_LIMIT_MESSAGE.text(), false).pl(32.0));
     }
     if let Some(error) = &band.scan.error {
         rows.push(
@@ -1000,7 +1017,7 @@ fn review_panel(
 ) -> El {
     let total = candidates.len();
     let selected = m.selected.len();
-    let small = |label: &'static str, key: &'static str, off: bool, on: fn(&mut AppState)| {
+    let small = |label: String, key: &'static str, off: bool, on: fn(&mut AppState)| {
         Button::new(label)
             .control_size(ControlSize::Mini)
             .variant(ButtonVariant::Ghost)
@@ -1015,7 +1032,11 @@ fn review_panel(
         .gap(12.0)
         .center_y()
         .child(
-            text(format!("{selected} of {total} selected"))
+            text(t!(
+                "{selected, plural, one {{selected} of {total} selected} other {{selected} of {total} selected}}",
+                selected = selected,
+                total = total
+            ))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted)
                 .grow(1.0)
@@ -1027,13 +1048,13 @@ fn review_panel(
                 .gap(4.0)
                 .center_y()
                 .child(small(
-                    "Select all",
+                    jsx!("Select all"),
                     "welcome-projects-all",
                     selected == total,
                     |state| state.welcome_select_all(),
                 ))
                 .child(small(
-                    "Select none",
+                    jsx!("Select none"),
                     "welcome-projects-none",
                     selected == 0,
                     |state| state.welcome_set_picks(Vec::new(), false),
@@ -1207,7 +1228,7 @@ fn candidate_row(
             checked,
             false,
             busy,
-            format!("Import {}", c.path),
+            t!("Import {path}", path = c.path.clone()),
             format!("welcome-candidate-{index}"),
             toggle,
         ))
@@ -1242,7 +1263,7 @@ fn group_header(
             checked,
             partial,
             busy,
-            "Import all in this group".to_owned(),
+            t!("Import all in this group"),
             format!("{key}-check"),
             move |state: &mut AppState| state.welcome_set_keys(&toggle_keys, !checked),
         ))
@@ -1344,7 +1365,7 @@ fn other_folders(
     let header = group_header(
         kit,
         "welcome-other-folders".to_owned(),
-        text("Other folders")
+        text(jsx!("Other folders"))
             .font(kit.ty.ui.lh(20.0))
             .color(kit.c.text_muted)
             .truncate()
@@ -1355,9 +1376,12 @@ fn other_folders(
         open,
         busy,
         row().grow(1.0).justify_end().child(
-            text(plural(other.len(), "folder", "folders"))
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
+            text(t!(
+                "{count, plural, one {{count} folder} other {{count} folders}}",
+                count = other.len()
+            ))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
         ),
     );
     let mut out = col().w_full().child(header);
@@ -1373,23 +1397,27 @@ fn other_folders(
 
 fn t3_rows(state: &AppState, kit: &Kit) -> Vec<El> {
     let busy = state.import_status.as_deref() == Some("Importing…");
-    let button = Button::new(if busy { "Importing…" } else { "Import" })
-        .control_size(ControlSize::Small)
-        .variant(if busy {
-            ButtonVariant::Loading
-        } else {
-            ButtonVariant::Outline
-        })
-        .disabled(busy)
-        .on_press(|state: &mut AppState| state.import_t3())
-        .build(kit)
-        .key("welcome-import-t3");
+    let button = Button::new(if busy {
+        t!("Importing…")
+    } else {
+        t!("Import", context = "verb")
+    })
+    .control_size(ControlSize::Small)
+    .variant(if busy {
+        ButtonVariant::Loading
+    } else {
+        ButtonVariant::Outline
+    })
+    .disabled(busy)
+    .on_press(|state: &mut AppState| state.import_t3())
+    .build(kit)
+    .key("welcome-import-t3");
     let mut rows = vec![lead_row(
         kit,
         "welcome-t3-row",
         &icons::DOWNLOAD,
-        "Bring in your T3 Code projects",
-        "Copy your T3 Code projects and threads into Ochre. T3 Code is left untouched.".to_owned(),
+        &t!("Bring in your T3 Code projects"),
+        t!("Copy your T3 Code projects and threads into Ochre. T3 Code is left untouched."),
         button,
     )];
     if let Some(line) = state.import_status.as_ref().filter(|_| !busy) {
@@ -1423,7 +1451,7 @@ pub(crate) fn projects_band(state: &AppState, kit: &Kit) -> Option<El> {
 }
 
 fn band_with_key(kit: &Kit, rows: Vec<El>) -> El {
-    band(kit, "Projects", rows).key("welcome-projects")
+    band(kit, &t!("Projects"), rows).key("welcome-projects")
 }
 
 #[cfg(test)]

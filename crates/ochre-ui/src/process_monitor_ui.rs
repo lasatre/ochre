@@ -4,6 +4,7 @@
 //! The page holds a [`ProcessMonitorGuard`] while it is on screen, so the engine samples every
 //! second only then; the UI repaints when a new reading arrives (`process_monitor_tick`).
 
+use ochre_i18n::{jsx, t};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -153,14 +154,14 @@ impl AppState {
             .remove(&(result.pid, start_time_ms));
         if !result.signaled {
             let message = result.message.unwrap_or_else(|| {
-                format!(
-                    "Failed to send {} to process {}.",
-                    signal.name(),
-                    result.pid
+                t!(
+                    "Failed to send {signal} to process {pid}.",
+                    signal = signal.name(),
+                    pid = result.pid
                 )
             });
             self.toast(
-                format!("Could not send {}", signal.name()),
+                t!("Could not send {signal}", signal = signal.name()),
                 Some(message),
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -210,42 +211,49 @@ pub(crate) fn format_cpu_time(seconds: f64) -> String {
     let format = |value: f64| trimmed(value, if value >= 10.0 { 1 } else { 2 });
     let short_seconds = format(seconds);
     if short_seconds.parse::<f64>().unwrap_or(0.0) < 60.0 {
-        return format!("{short_seconds}s");
+        return t!(
+            "{value}s",
+            context = "CPU time in seconds",
+            value = short_seconds
+        );
     }
     let short_minutes = format(seconds / 60.0);
     if short_minutes.parse::<f64>().unwrap_or(0.0) < 60.0 {
-        return format!("{short_minutes}m");
+        return t!(
+            "{value}m",
+            context = "CPU time in minutes",
+            value = short_minutes
+        );
     }
-    format!("{}h", trimmed(seconds / 3_600.0, 2))
+    t!(
+        "{value}h",
+        context = "CPU time in hours",
+        value = trimmed(seconds / 3_600.0, 2)
+    )
 }
 
 /// T3's `formatSamplingStatus`.
 pub(crate) fn format_sampling_status(interval_ms: u64) -> String {
     if interval_ms == 0 {
-        return "Sampling on demand".to_owned();
+        return t!("Sampling on demand");
     }
     if interval_ms < 1_000 {
-        return format!("Sampling every {interval_ms} ms");
+        return t!("Sampling every {ms} ms", ms = interval_ms);
     }
     let seconds = interval_ms as f64 / 1_000.0;
     let shown = trimmed(seconds, 1);
-    let unit = if (seconds - 1.0).abs() < f64::EPSILON {
-        "second"
-    } else {
-        "seconds"
-    };
-    format!("Sampling every {shown} {unit}")
-}
-
-fn plural(count: u64, one: &str, other: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { other })
+    t!(
+        "{count, plural, one {Sampling every {seconds} second} other {Sampling every {seconds} seconds}}",
+        count = seconds,
+        seconds = shown
+    )
 }
 
 /// T3's `categoryLabel` for the categories Ochre has.
-fn category_label(category: ProcessCategory) -> &'static str {
+fn category_label(category: ProcessCategory) -> String {
     match category {
-        ProcessCategory::Server => "Server",
-        ProcessCategory::ServerChild => "Backend child",
+        ProcessCategory::Server => t!("Server"),
+        ProcessCategory::ServerChild => t!("Backend child"),
     }
 }
 
@@ -307,13 +315,13 @@ pub(crate) fn sections(state: &AppState, kit: &Kit, now: i64) -> Vec<El> {
 fn last_sample(kit: &Kit, sampled_at: Option<u64>, now: i64) -> El {
     let (label, color) = match sampled_at {
         Some(at) => (
-            format!(
-                "Updated {}",
-                crate::diff_sources::relative_ms(at as i64, now)
+            t!(
+                "Updated {time}",
+                time = crate::diff_sources::relative_ms(at as i64, now)
             ),
             kit.c.text_faint,
         ),
-        None => ("Waiting for sample".to_owned(), kit.c.text_faint),
+        None => (jsx!("Waiting for sample"), kit.c.text_faint),
     };
     text(label)
         .font(TextStyle::new(11.0, 400.0))
@@ -382,7 +390,7 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
             kit,
             "diagnostics-refresh-processes",
             &icons::REFRESH,
-            "Refresh resource telemetry",
+            &t!("Refresh resource telemetry"),
             panel.refreshing,
             |state, _| state.refresh_process_snapshot(),
         ));
@@ -403,7 +411,7 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
         .child(
             text(match interval {
                 Some(ms) => format_sampling_status(ms),
-                None => "Sampling every ...".to_owned(),
+                None => t!("Sampling every ..."),
             })
             .font(TextStyle::new(11.0, 400.0))
             .color(kit.c.text_faint)
@@ -424,12 +432,12 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
                 .min_w(0.0)
                 .gap(4.0)
                 .child(
-                    text("OCHRE SYSTEM FOOTPRINT")
+                    text(jsx!("Ochre system footprint").to_uppercase())
                         .font(TextStyle::new(11.0, 600.0))
                         .color(kit.c.text_faint),
                 )
                 .child(
-                    text("Live counters for Ochre, its agents and terminals.")
+                    text(jsx!("Live counters for Ochre, its agents and terminals."))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted)
                         .wrap(),
@@ -437,7 +445,8 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
         )
         .child(status);
 
-    let observed = |v: Option<u64>| v.map(|bytes| format!("{} observed", format_bytes(bytes)));
+    let observed =
+        |v: Option<u64>| v.map(|bytes| t!("{bytes} observed", bytes = format_bytes(bytes)));
     let write_rate = total.map_or(0.0, |t| t.io_write_bytes_per_second);
     let write_tone = if write_rate >= 10.0 * 1_024.0 * 1_024.0 {
         Some(kit.c.danger.fg)
@@ -452,12 +461,12 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
         .child(icon_stat(
             kit,
             &icons::CPU,
-            "Current CPU",
+            &t!("Current CPU"),
             total.map_or(dots.clone(), |t| format!("{:.1}%", t.current_cpu_percent)),
             total.map(|t| {
-                format!(
-                    "{} observed CPU time",
-                    format_cpu_time(t.cpu_time_ms as f64 / 1_000.0)
+                t!(
+                    "{time} observed CPU time",
+                    time = format_cpu_time(t.cpu_time_ms as f64 / 1_000.0)
                 )
             }),
             None,
@@ -466,22 +475,27 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
         .child(icon_stat(
             kit,
             &icons::MEMORY_STICK,
-            "Resident memory",
+            &t!("Resident memory"),
             total.map_or(dots.clone(), |t| format_bytes(t.current_rss_bytes)),
-            total.map(|t| format!("{} combined process peaks", format_bytes(t.peak_rss_bytes))),
+            total.map(|t| {
+                t!(
+                    "{bytes} combined process peaks",
+                    bytes = format_bytes(t.peak_rss_bytes)
+                )
+            }),
             None,
             true,
         ))
         .child(icon_stat(
             kit,
             &icons::ACTIVITY,
-            "Process count",
+            &t!("Process count"),
             total.map_or(dots.clone(), |t| t.process_count.to_string()),
             total.map(|t| {
-                format!(
-                    "{} \u{b7} {}",
-                    plural(t.process_starts, "start", "starts"),
-                    plural(t.process_exits, "exit", "exits")
+                t!(
+                    "{processStarts, plural, one {{processStarts} start} other {{processStarts} starts}} · {processExits, plural, one {{processExits} exit} other {{processExits} exits}}",
+                    processStarts = t.process_starts,
+                    processExits = t.process_exits
                 )
             }),
             None,
@@ -490,7 +504,7 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
         .child(icon_stat(
             kit,
             &icons::HARD_DRIVE,
-            "Read throughput",
+            &t!("Read throughput"),
             total.map_or(dots.clone(), |t| format_rate(t.io_read_bytes_per_second)),
             observed(total.map(|t| t.io_read_bytes)),
             None,
@@ -499,7 +513,7 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
         .child(icon_stat(
             kit,
             &icons::DATABASE,
-            "Write throughput",
+            &t!("Write throughput"),
             total.map_or(dots, |t| format_rate(t.io_write_bytes_per_second)),
             observed(total.map(|t| t.io_write_bytes)),
             write_tone,
@@ -530,7 +544,7 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
     card_section_icon(
         kit,
         "diagnostics-resource-monitor",
-        "Resource monitor",
+        &t!("Resource monitor"),
         Some(&icons::ACTIVITY),
         Some(actions),
         body,
@@ -552,7 +566,7 @@ fn window_toggle(state: &AppState, kit: &Kit) -> El {
         group = group.child(
             el().key(format!("diagnostics-window-{label}"))
                 .role("button")
-                .label(*label)
+                .label(label.to_string())
                 .focusable(true)
                 .h(24.0)
                 .px(10.0)
@@ -626,13 +640,19 @@ fn chart(kit: &Kit, history: Option<&History>) -> El {
         let cpu = height(bar_share(bucket.avg_cpu_percent, max_cpu, 2.0));
         let read = height(bar_share(bucket.io_read_bytes as f64, max_io, 1.0));
         let write = height(bar_share(bucket.io_write_bytes as f64, max_io, 1.0));
-        let tip = format!(
-            "CPU avg {:.1}%\nCPU peak {:.1}%\nRead {}\nWrite {}",
-            bucket.avg_cpu_percent,
-            bucket.max_cpu_percent,
-            format_bytes(bucket.io_read_bytes),
-            format_bytes(bucket.io_write_bytes),
-        );
+        let tip = [
+            t!(
+                "CPU avg {percent}%",
+                percent = format!("{:.1}", bucket.avg_cpu_percent)
+            ),
+            t!(
+                "CPU peak {percent}%",
+                percent = format!("{:.1}", bucket.max_cpu_percent)
+            ),
+            t!("Read {bytes}", bytes = format_bytes(bucket.io_read_bytes)),
+            t!("Write {bytes}", bytes = format_bytes(bucket.io_write_bytes)),
+        ]
+        .join("\n");
         bars = bars.child(
             row()
                 .grow(1.0)
@@ -655,9 +675,9 @@ fn chart(kit: &Kit, history: Option<&History>) -> El {
             row()
                 .gap(16.0)
                 .flex_wrap()
-                .child(legend_item(kit, cpu_color, "CPU average"))
-                .child(legend_item(kit, read_color, "I/O reads"))
-                .child(legend_item(kit, write_color, "I/O writes")),
+                .child(legend_item(kit, cpu_color, &jsx!("CPU average")))
+                .child(legend_item(kit, read_color, &jsx!("I/O reads")))
+                .child(legend_item(kit, write_color, &jsx!("I/O writes"))),
         )
         .child(bars)
 }
@@ -665,13 +685,13 @@ fn chart(kit: &Kit, history: Option<&History>) -> El {
 /// A column: a title and its share of the row (`weight`) or a fixed width.
 #[derive(Clone, Copy)]
 struct Column {
-    title: &'static str,
+    title: fn() -> String,
     weight: f32,
     fixed: Option<f32>,
     right: bool,
 }
 
-const fn col_w(title: &'static str, weight: f32, right: bool) -> Column {
+const fn col_w(title: fn() -> String, weight: f32, right: bool) -> Column {
     Column {
         title,
         weight,
@@ -680,7 +700,7 @@ const fn col_w(title: &'static str, weight: f32, right: bool) -> Column {
     }
 }
 
-const fn fixed_w(title: &'static str, width: f32, right: bool) -> Column {
+const fn fixed_w(title: fn() -> String, width: f32, right: bool) -> Column {
     Column {
         title,
         weight: 0.0,
@@ -710,10 +730,10 @@ fn grid_header(kit: &Kit, columns: &[Column]) -> El {
     for column in columns {
         head = head.child(cell(
             column,
-            text(column.title.to_uppercase())
+            text((column.title)().to_uppercase())
                 .font(TextStyle::new(10.0, 600.0))
                 .color(kit.c.text_faint)
-                .wrap(),
+                .truncate(),
         ));
     }
     head
@@ -741,22 +761,22 @@ fn mono(kit: &Kit, value: String, color: Color) -> El {
 
 fn history_table(kit: &Kit, history: Option<&History>) -> El {
     let columns = [
-        col_w("Process", 24.0, false),
-        fixed_w("Category", 104.0, false),
-        col_w("CPU Time", 10.0, true),
-        col_w("Peak CPU", 10.0, true),
-        col_w("Peak Mem", 11.0, true),
-        col_w("Read", 11.0, true),
-        col_w("Write", 11.0, true),
-        col_w("Samples", 7.0, true),
-        col_w("PID", 5.0, true),
+        col_w(|| jsx!("Process"), 24.0, false),
+        fixed_w(|| jsx!("Category"), 104.0, false),
+        col_w(|| jsx!("CPU Time"), 10.0, true),
+        col_w(|| jsx!("Peak CPU"), 10.0, true),
+        col_w(|| jsx!("Peak Mem"), 11.0, true),
+        col_w(|| jsx!("Read"), 11.0, true),
+        col_w(|| jsx!("Write"), 11.0, true),
+        col_w(|| jsx!("Samples"), 7.0, true),
+        col_w(|| jsx!("PID"), 5.0, true),
     ];
     let processes: &[ProcessSummary] = history.map_or(&[][..], |h| h.top_processes.as_slice());
     let mut table = col().w_full().child(grid_header(kit, &columns));
     if processes.is_empty() {
         table = table.child(
             el().w_full().px(20.0).py(16.0).child(
-                text("No retained process samples in this window.")
+                text(jsx!("No retained process samples in this window."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -813,7 +833,7 @@ fn timeline_section(state: &AppState, kit: &Kit) -> El {
             kit,
             "diagnostics-refresh-history",
             &icons::REFRESH,
-            "Refresh resource history",
+            &t!("Refresh resource history"),
             false,
             |state, _| {
                 let index = state.diagnostics.processes.window;
@@ -823,7 +843,7 @@ fn timeline_section(state: &AppState, kit: &Kit) -> El {
     card_section_icon(
         kit,
         "diagnostics-resource-timeline",
-        "Resource timeline",
+        &t!("Resource timeline"),
         Some(&icons::HARD_DRIVE),
         Some(actions),
         col()
@@ -843,7 +863,7 @@ fn text_button(
     kit: &Kit,
     key: String,
     label: &'static str,
-    tip: &'static str,
+    tip: String,
     color: Color,
     disabled: bool,
     on_press: impl Fn(&mut AppState) + 'static,
@@ -851,7 +871,7 @@ fn text_button(
     let button = el()
         .key(key)
         .role("button")
-        .label(tip)
+        .label(tip.clone())
         .help(tip)
         .focusable(true)
         .h(20.0)
@@ -883,10 +903,11 @@ fn name_cell(kit: &Kit, p: &ProcessEntry, collapsed: bool) -> El {
     } else {
         el().key(format!("diagnostics-collapse-{}", p.pid))
             .role("button")
-            .label(format!(
-                "{} {name}",
-                if collapsed { "Expand" } else { "Collapse" }
-            ))
+            .label(if collapsed {
+                t!("Expand {name}", name = name.clone())
+            } else {
+                t!("Collapse {name}", name = name.clone())
+            })
             .focusable(true)
             .size(20.0, 20.0)
             .center()
@@ -949,7 +970,7 @@ fn kill_cell(state: &AppState, kit: &Kit, p: &ProcessEntry) -> El {
             kit,
             format!("diagnostics-int-{pid}"),
             "INT",
-            "Send SIGINT",
+            t!("Send SIGINT"),
             kit.c.text_muted,
             busy,
             move |state| state.signal_process_now(pid, start, ProcessSignal::Interrupt),
@@ -958,7 +979,7 @@ fn kill_cell(state: &AppState, kit: &Kit, p: &ProcessEntry) -> El {
             kit,
             format!("diagnostics-kill-{pid}"),
             "KILL",
-            "Send SIGKILL",
+            t!("Send SIGKILL"),
             kit.c.danger.fg,
             busy,
             move |state| state.diagnostics.processes.confirm_kill = Some((pid, start)),
@@ -967,18 +988,18 @@ fn kill_cell(state: &AppState, kit: &Kit, p: &ProcessEntry) -> El {
 
 fn tree_table(state: &AppState, kit: &Kit, snapshot: Option<&ProcessSnapshot>) -> El {
     let columns = [
-        col_w("Process", 20.0, false),
-        fixed_w("Category", 104.0, false),
-        col_w("CPU", 6.0, true),
-        col_w("CPU Time", 8.0, true),
-        col_w("Memory", 8.0, true),
-        col_w("Read/s", 9.0, true),
-        col_w("Write/s", 9.0, true),
-        col_w("Read Total", 10.0, true),
-        col_w("Write Total", 10.0, true),
-        col_w("PID", 6.0, true),
+        col_w(|| jsx!("Process"), 20.0, false),
+        fixed_w(|| jsx!("Category"), 104.0, false),
+        col_w(|| jsx!("CPU"), 6.0, true),
+        col_w(|| jsx!("CPU Time"), 8.0, true),
+        col_w(|| jsx!("Memory"), 8.0, true),
+        col_w(|| jsx!("Read/s"), 9.0, true),
+        col_w(|| jsx!("Write/s"), 9.0, true),
+        col_w(|| jsx!("Read Total"), 10.0, true),
+        col_w(|| jsx!("Write Total"), 10.0, true),
+        col_w(|| jsx!("PID"), 6.0, true),
         Column {
-            title: "Kill",
+            title: || jsx!("Kill"),
             weight: 0.0,
             fixed: Some(88.0),
             right: true,
@@ -988,15 +1009,15 @@ fn tree_table(state: &AppState, kit: &Kit, snapshot: Option<&ProcessSnapshot>) -
     let processes = snapshot.map_or(&[][..], |s| s.processes.as_slice());
     let visible = visible_processes(processes, &panel.collapsed);
     let semantics = if cfg!(windows) {
-        "All I/O bytes"
+        t!("All I/O bytes")
     } else {
-        "Storage bytes"
+        t!("Storage bytes")
     };
     let mut table = col().w_full().child(grid_header(kit, &columns));
     if visible.is_empty() {
         table = table.child(
             el().w_full().px(20.0).py(16.0).child(
-                text("Waiting for the process monitor.")
+                text(jsx!("Waiting for the process monitor."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
@@ -1027,7 +1048,7 @@ fn tree_table(state: &AppState, kit: &Kit, snapshot: Option<&ProcessSnapshot>) -
                     kit.c.warning.fg,
                 ),
                 mono(kit, format_bytes(p.io_read_bytes), kit.c.text_muted),
-                mono(kit, format_bytes(p.io_write_bytes), kit.c.text_muted).help(semantics),
+                mono(kit, format_bytes(p.io_write_bytes), kit.c.text_muted).help(semantics.clone()),
                 mono(kit, p.pid.to_string(), kit.c.text_muted),
                 kill_cell(state, kit, p),
             ],
@@ -1042,12 +1063,12 @@ fn tree_section(state: &AppState, kit: &Kit) -> El {
         row()
             .gap(4.0)
             .child(
-                text("Identity: ")
+                text(jsx!("Identity: "))
                     .font(TextStyle::new(11.0, 400.0))
                     .color(kit.alpha(kit.c.text_faint, 0.85)),
             )
             .child(
-                text("PID + start time")
+                text(jsx!("PID + start time"))
                     .font(TextStyle::new(11.0, 400.0).mono())
                     .color(kit.alpha(kit.c.text_faint, 0.85)),
             )
@@ -1055,7 +1076,7 @@ fn tree_section(state: &AppState, kit: &Kit) -> El {
     card_section_icon(
         kit,
         "diagnostics-process-tree",
-        "Live process tree",
+        &t!("Live process tree"),
         Some(&icons::CPU),
         action,
         tree_table(state, kit, snapshot),
@@ -1073,14 +1094,14 @@ pub(crate) fn kill_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(8.0)
         .justify_end()
         .child(
-            Button::new("Cancel")
+            Button::new(jsx!("Cancel"))
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.diagnostics.processes.confirm_kill = None)
                 .build(kit)
                 .key("diagnostics-kill-cancel"),
         )
         .child(
-            Button::new("Send SIGKILL")
+            Button::new(t!("Send SIGKILL"))
                 .variant(ButtonVariant::Danger)
                 .on_press(move |state: &mut AppState| {
                     state.diagnostics.processes.confirm_kill = None;
@@ -1091,7 +1112,10 @@ pub(crate) fn kill_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         );
     Dialog::new(
         "diagnostics-kill",
-        format!("Send SIGKILL to process {pid}? This cannot be handled by the process."),
+        t!(
+            "Send SIGKILL to process {pid}? This cannot be handled by the process.",
+            pid = pid
+        ),
     )
     .width(460.0)
     .fit()

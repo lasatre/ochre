@@ -1,6 +1,7 @@
 //! Added ACP agents in Settings → Providers (T3's provider instance cards for `acpRegistry`) and
 //! the Add provider dialog with the ACP Registry search and the local command form.
 
+use ochre_i18n::{jsx, t};
 use std::collections::BTreeMap;
 
 use ochre_engine::acp_registry::{DistKind, SearchResult};
@@ -57,10 +58,26 @@ pub(crate) fn agent_edits(agents: &[AcpAgent]) -> BTreeMap<String, [TextEdit; 4]
         .collect()
 }
 
+/// The label of a pending step; the tags stay English in the state.
+fn busy_label(tag: &str) -> String {
+    match tag {
+        "Downloading" => t!("Downloading"),
+        "Preparing" => t!("Preparing"),
+        other => other.to_owned(),
+    }
+}
+
 fn source_line(a: &AcpAgent) -> String {
     match &a.source {
-        AcpSource::Registry { agent_id, .. } => format!("ACP Registry · {agent_id}"),
-        AcpSource::Local { command } => format!("Local ACP · {}", command.display()),
+        AcpSource::Registry { agent_id, .. } => {
+            t!("ACP Registry · {id}", id = agent_id.clone())
+        }
+        AcpSource::Local { command } => {
+            t!(
+                "Local ACP · {command}",
+                command = command.display().to_string()
+            )
+        }
     }
 }
 
@@ -74,23 +91,23 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
         let (ready, version, error) = state.acp_status.get(&a.id).cloned().unwrap_or((
             false,
             None,
-            Some("Checking provider status".into()),
+            Some(t!("Checking provider status")),
         ));
         let (dot, line) = if !a.enabled {
-            (kit.c.text_faint, "Turned off".to_owned())
+            (kit.c.text_faint, t!("Turned off"))
         } else if ready {
             (
                 kit.c.success.fg,
                 match version {
-                    Some(v) => format!("Available · {v}"),
-                    None => "Available".into(),
+                    Some(v) => t!("Available · {version}", version = v),
+                    None => t!("Available"),
                 },
             )
         } else {
             (kit.c.danger.fg, error.unwrap_or_default())
         };
         let id = a.id.clone();
-        let field = |edit: &TextEdit, label: &'static str, hint: &'static str, slot: usize| {
+        let field = |edit: &TextEdit, label: String, hint: String, slot: usize| {
             let id = id.clone();
             TextInput::new(edit)
                 .label(label)
@@ -127,7 +144,7 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
                         ),
                 )
                 .child(
-                    Button::new("Remove")
+                    Button::new(jsx!("Remove"))
                         .control_size(ControlSize::Small)
                         .variant(ButtonVariant::Outline)
                         .on_press(move |state: &mut AppState| state.remove_acp_agent(&remove_id))
@@ -136,41 +153,43 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
                 ),
             crate::settings_view::settings_row(
                 kit,
-                "Enabled",
-                Some("Turned-off providers cannot start threads."),
+                &jsx!("Enabled"),
+                Some(&t!("Turned-off providers cannot start threads.")),
                 Switch::new(a.enabled)
                     .web()
-                    .label("Enabled")
+                    .label(jsx!("Enabled"))
                     .hide_label()
                     .on_toggle(move |state: &mut AppState| state.toggle_acp_agent(&toggle_id))
                     .build(kit),
             ),
             crate::settings_view::settings_row(
                 kit,
-                "Executable override",
-                Some("Runs this instead, with the agent's own arguments."),
-                field(binary, "Executable override", "Registry default", 0),
+                &t!("Executable override"),
+                Some(&t!("Runs this instead, with the agent's own arguments.")),
+                field(binary, t!("Executable override"), t!("Registry default"), 0),
             ),
             crate::settings_view::settings_row(
                 kit,
-                "Extra arguments",
-                Some("Added after the agent's own."),
-                field(args, "Extra arguments", "--flag value", 1),
+                &t!("Extra arguments"),
+                Some(&t!("Added after the agent's own.")),
+                field(args, t!("Extra arguments"), "--flag value".to_owned(), 1),
             ),
             crate::settings_view::settings_row(
                 kit,
-                "Authentication method",
-                Some("The sign-in method to use at session start; empty lets the agent decide."),
-                field(auth, "Authentication method", "auto", 3),
+                &t!("Authentication method"),
+                Some(&t!(
+                    "The sign-in method to use at session start; empty lets the agent decide."
+                )),
+                field(auth, t!("Authentication method"), "auto".to_owned(), 3),
             ),
             crate::settings_view::settings_row(
                 kit,
-                "Environment",
-                Some(
-                    "API keys, base URLs, and other per-instance CLI settings. One KEY=VALUE per line.",
-                ),
+                &t!("Environment"),
+                Some(&t!(
+                    "API keys, base URLs, and other per-instance CLI settings. One KEY=VALUE per line."
+                )),
                 rune_kit::TextArea::new(env)
-                    .label("Environment")
+                    .label(t!("Environment"))
                     .placeholder("KEY=value")
                     .width(Some(280.0))
                     .auto_grow(1, 4)
@@ -196,7 +215,7 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
     }
     col().w_full().gap(16.0).child(list).child(
         row().w_full().child(
-            Button::new("Add provider")
+            Button::new(t!("Add provider"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Outline)
                 .on_press(|state: &mut AppState| state.open_acp_add())
@@ -209,22 +228,22 @@ pub(crate) fn agents_section(state: &AppState, kit: &Kit) -> El {
 fn result_row(r: &SearchResult, add: &crate::acp_ui::AcpAdd, kit: &Kit) -> El {
     let id = r.agent.id.clone();
     let (label, enabled) = if add.added.contains(&id) {
-        ("Added", false)
+        (t!("Added"), false)
     } else if let Some(busy) = add.busy.get(&id) {
-        (*busy, false)
+        (busy_label(busy), false)
     } else {
-        ("Add", add.busy.is_empty())
+        (t!("Add"), add.busy.is_empty())
     };
     let integrity = if r.integrity == "sha256" {
-        "SHA-256 verified"
+        t!("SHA-256 verified")
     } else {
-        "Registry"
+        t!("Registry")
     };
     let how = match r.distribution {
-        DistKind::Binary => "Binary",
-        DistKind::Npx => "npm",
-        DistKind::Uvx => "uv",
-        DistKind::Auto => "",
+        DistKind::Binary => t!("Binary"),
+        DistKind::Npx => "npm".to_owned(),
+        DistKind::Uvx => "uv".to_owned(),
+        DistKind::Auto => String::new(),
     };
     let mut button = Button::new(label)
         .control_size(ControlSize::Small)
@@ -298,18 +317,22 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .iter()
             .find(|a| &a.id == id)
             .map_or_else(|| id.clone(), |a| a.label.clone());
-        let mut done = Button::new(if s.signed_in { "Done" } else { "Skip for now" })
-            .control_size(ControlSize::Small)
-            .variant(if s.signed_in {
-                ButtonVariant::Submit
-            } else {
-                ButtonVariant::Outline
-            });
+        let mut done = Button::new(if s.signed_in {
+            jsx!("Done")
+        } else {
+            t!("Skip for now")
+        })
+        .control_size(ControlSize::Small)
+        .variant(if s.signed_in {
+            ButtonVariant::Submit
+        } else {
+            ButtonVariant::Outline
+        });
         if !s.active() {
             done = done.on_press(|state: &mut AppState| state.acp_add = None);
         }
-        Dialog::new("acp-add", "Add provider")
-            .description(format!("Sign in to {label}."))
+        Dialog::new("acp-add", t!("Add provider"))
+            .description(t!("Sign in to {provider}.", provider = label))
             .width(560.0)
             .fit()
             .open(true)
@@ -330,8 +353,8 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         return;
     }
     let search = TextInput::new(&add.query)
-        .label("Search ACP Registry")
-        .placeholder("Search agents…")
+        .label(t!("Search ACP Registry"))
+        .placeholder(t!("Search agents…"))
         .width(None)
         .on_edit(|state: &mut AppState| {
             &mut state.acp_add.get_or_insert_with(Default::default).query
@@ -342,7 +365,7 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let mut results = col().w_full();
     if add.searching {
         results = results.child(
-            text("Searching the registry...")
+            text(jsx!("Searching the registry..."))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted)
                 .padding(12.0),
@@ -362,12 +385,12 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     .padding(12.0)
                     .gap(2.0)
                     .child(
-                        text("No compatible agents found")
+                        text(jsx!("No compatible agents found"))
                             .font(kit.ty.ui_medium)
                             .color(kit.c.text_base),
                     )
                     .child(
-                        text("Try a broader search.")
+                        text(jsx!("Try a broader search."))
                             .font(kit.ty.small)
                             .color(kit.c.text_muted),
                     ),
@@ -377,12 +400,12 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             results = results.child(result_row(r, add, kit));
         }
     }
-    let local_input = |edit: &TextEdit, label: &'static str, hint: &'static str, slot: usize| {
+    let local_input = |edit: &TextEdit, label: String, hint: String, slot: usize| {
         col()
             .w_full()
             .gap(4.0)
             .child(
-                text(label)
+                text(label.clone())
                     .font(kit.ty.small_medium)
                     .color(kit.c.text_muted),
             )
@@ -408,28 +431,33 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .gap(8.0)
         .padding(12.0)
         .child(
-            text("Local ACP command")
+            text(t!("Local ACP command"))
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
         .child(
-            text("Run an installed ACP executable on this machine.")
+            text(t!("Run an installed ACP executable on this machine."))
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         )
         .child(local_input(
             &add.local_label,
-            "Label",
-            "Shown in the provider list.",
+            t!("Label", context = "noun, display name"),
+            jsx!("Shown in the provider list."),
             0,
         ))
         .child(local_input(
             &add.local_command,
-            "Executable",
-            "C:\\path\\to\\agent.exe",
+            t!("Executable"),
+            "C:\\path\\to\\agent.exe".to_owned(),
             1,
         ))
-        .child(local_input(&add.local_args, "Arguments", "acp", 2))
+        .child(local_input(
+            &add.local_args,
+            t!("Arguments"),
+            "acp".to_owned(),
+            2,
+        ))
         .children(
             add.local_error
                 .clone()
@@ -437,7 +465,7 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         )
         .child(
             row().w_full().justify_end().child(
-                Button::new("Add instance")
+                Button::new(t!("Add instance"))
                     .control_size(ControlSize::Small)
                     .on_press(|state: &mut AppState| state.add_local_acp_agent())
                     .build(kit)
@@ -453,7 +481,7 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .px(12.0)
                 .gap(6.0)
                 .child(
-                    text("Or choose from ACP Registry")
+                    text(jsx!("Or choose from ACP Registry"))
                         .font(kit.ty.ui_medium)
                         .color(kit.c.text_base),
                 )
@@ -468,8 +496,8 @@ pub(crate) fn add_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         )
         .child(el().w_full().h(1.0).fill(kit.c.border_muted))
         .child(local);
-    Dialog::new("acp-add", "Add provider")
-        .description("Select an ACP or configure one manually.")
+    Dialog::new("acp-add", t!("Add provider"))
+        .description(t!("Select an ACP or configure one manually."))
         .width(560.0)
         .fit()
         .open(true)
@@ -562,7 +590,7 @@ impl AppState {
                     add.busy.remove(&agent_id);
                 }
                 self.toast(
-                    "Could not add the agent",
+                    t!("Could not add the agent"),
                     Some(e),
                     true,
                     ochre_engine::source_control::Cta::None,
@@ -589,8 +617,11 @@ impl AppState {
                 self.acp_add = None;
                 self.reload_acp_agents();
                 self.toast(
-                    "Provider instance added",
-                    Some(format!("ACP agent '{}' was added.", agent.label)),
+                    t!("Provider instance added"),
+                    Some(t!(
+                        "ACP agent ''{name}'' was added.",
+                        name = agent.label.clone()
+                    )),
                     false,
                     ochre_engine::source_control::Cta::None,
                 );
@@ -613,7 +644,7 @@ impl AppState {
             match ochre.remove_acp_agent(&id).await {
                 Ok(()) => crate::app::Incoming::AcpRemoved,
                 Err(e) => crate::app::Incoming::Toast {
-                    title: "Could not remove the agent".into(),
+                    title: t!("Could not remove the agent"),
                     description: Some(e.to_string()),
                 },
             }
@@ -692,7 +723,7 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
     let chosen_name = chosen
         .as_ref()
         .and_then(|c| state.projects.iter().find(|p| &p.id == c))
-        .map_or_else(|| "No project".to_owned(), |p| p.name.clone());
+        .map_or_else(|| t!("No project"), |p| p.name.clone());
     let id = agent.id.clone();
     let anchor = format!("acp-sessions-project-{}", agent.id);
     let anchor2 = anchor.clone();
@@ -700,7 +731,7 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
     let picker = row()
         .key(anchor)
         .role("button")
-        .label("Project for ACP sessions")
+        .label(t!("Project for ACP sessions"))
         .focusable(true)
         .h(28.0)
         .px(8.0)
@@ -732,11 +763,11 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
     let loading = view.is_some_and(|v| v.loading);
     let list_id = agent.id.clone();
     let list_label = if loading {
-        "Loading"
+        t!("Loading")
     } else if view.is_some_and(|v| v.page.is_some()) {
-        "Refresh"
+        t!("Refresh")
     } else {
-        "List sessions"
+        t!("List sessions")
     };
     let mut list_button = Button::new(list_label)
         .control_size(ControlSize::Small)
@@ -751,11 +782,11 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
     }
     let mut rows = vec![crate::settings_view::settings_row(
         kit,
-        "Native sessions",
-        Some(if state.projects.is_empty() {
-            "Add a project before importing sessions."
+        &t!("Native sessions"),
+        Some(&if state.projects.is_empty() {
+            t!("Add a project before importing sessions.")
         } else {
-            "Resume agent-owned conversations as Ochre threads."
+            t!("Resume agent-owned conversations as Ochre threads.")
         }),
         row().gap(8.0).center_y().child(picker).child(
             list_button
@@ -769,7 +800,7 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
         let mut list = col().w_full().px(16.0).pb(10.0).gap(2.0);
         if page.sessions.is_empty() {
             list = list.child(
-                text("No sessions in this project.")
+                text(t!("No sessions in this project."))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
@@ -786,9 +817,9 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
             );
             let imported = s.thread_id.is_some();
             let mut import = Button::new(match busy {
-                Some("Importing") => "Importing",
-                _ if imported => "Imported",
-                _ => "Import",
+                Some("Importing") => t!("Importing"),
+                _ if imported => t!("Imported"),
+                _ => t!("Import", context = "verb"),
             })
             .control_size(ControlSize::Small)
             .variant(ButtonVariant::Outline);
@@ -798,9 +829,9 @@ pub(crate) fn sessions_rows(state: &AppState, kit: &Kit, agent: &AcpAgent) -> Ve
                 });
             }
             let mut delete = Button::new(if busy == Some("Deleting") {
-                "Deleting"
+                t!("Deleting")
             } else {
-                "Delete"
+                t!("Delete", context = "verb, deletes a session")
             })
             .control_size(ControlSize::Small)
             .variant(ButtonVariant::Ghost);
@@ -870,7 +901,7 @@ pub(crate) fn custom_models_row(state: &AppState, kit: &Kit, agent: &AcpAgent) -
                 .child(
                     row()
                         .role("button")
-                        .label(format!("Remove custom model {m}"))
+                        .label(t!("Remove custom model {model}", model = m.clone()))
                         .focusable(true)
                         .on_press(move |state: &mut AppState| state.remove_custom_model(&rid, &rm))
                         .child(rune::icon(&crate::icons::CLOSE, 11.0).color(kit.c.icon_muted)),
@@ -881,7 +912,7 @@ pub(crate) fn custom_models_row(state: &AppState, kit: &Kit, agent: &AcpAgent) -
     let add_id = id.clone();
     let empty = TextEdit::default();
     let input = TextInput::new(state.acp_custom_model_edits.get(&id).unwrap_or(&empty))
-        .label("Add custom model")
+        .label(jsx!("Add custom model"))
         .placeholder("model-slug")
         .width(Some(180.0))
         .on_edit(move |state: &mut AppState| {
@@ -896,11 +927,11 @@ pub(crate) fn custom_models_row(state: &AppState, kit: &Kit, agent: &AcpAgent) -
     let add_id2 = id.clone();
     crate::settings_view::settings_row(
         kit,
-        "Custom models",
-        Some("Custom models are always shown in the picker."),
+        &t!("Custom models"),
+        Some(&t!("Custom models are always shown in the picker.")),
         col().gap(6.0).child(chips).child(
             row().gap(6.0).center_y().child(input).child(
-                Button::new("Add")
+                Button::new(t!("Add"))
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Outline)
                     .on_press(move |state: &mut AppState| state.add_custom_model(&add_id2))
@@ -957,7 +988,7 @@ impl AppState {
         }
         if let Some(e) = failed {
             self.toast(
-                "Could not list ACP sessions",
+                t!("Could not list ACP sessions"),
                 Some(e),
                 true,
                 ochre_engine::source_control::Cta::None,
@@ -977,12 +1008,9 @@ impl AppState {
         let (ochre, id) = (self.ochre.clone(), id.to_owned());
         self.spawn_message(async move {
             let toast = match ochre.import_acp_session(&id, &project, &session).await {
-                Ok((_, true)) => ("ACP session imported".to_owned(), None),
-                Ok((_, false)) => ("ACP session already imported".to_owned(), None),
-                Err(e) => (
-                    "Could not import ACP session".to_owned(),
-                    Some(e.to_string()),
-                ),
+                Ok((_, true)) => (t!("ACP session imported"), None),
+                Ok((_, false)) => (t!("ACP session already imported"), None),
+                Err(e) => (t!("Could not import ACP session"), Some(e.to_string())),
             };
             let result = ochre
                 .acp_sessions(&id, &project, None)
@@ -1008,11 +1036,8 @@ impl AppState {
         let (ochre, id, sid) = (self.ochre.clone(), id.to_owned(), session_id.to_owned());
         self.spawn_message(async move {
             let toast = match ochre.delete_acp_session(&id, &project, &sid).await {
-                Ok(()) => ("ACP session deleted".to_owned(), None),
-                Err(e) => (
-                    "Could not delete ACP session".to_owned(),
-                    Some(e.to_string()),
-                ),
+                Ok(()) => (t!("ACP session deleted"), None),
+                Err(e) => (t!("Could not delete ACP session"), Some(e.to_string())),
             };
             let result = ochre
                 .acp_sessions(&id, &project, None)
@@ -1033,28 +1058,28 @@ impl AppState {
             .map(|e| e.text.trim().to_owned())
             .unwrap_or_default();
         let problem = if slug.is_empty() {
-            Some("Enter a model slug.")
+            Some(t!("Enter a model slug."))
         } else if slug.len() > 256 {
-            Some("Model slugs must be 256 characters or less.")
+            Some(t!("Model slugs must be 256 characters or less."))
         } else if self
             .settings
             .acp_agents
             .iter()
             .any(|a| a.id == id && a.custom_models.contains(&slug))
         {
-            Some("That custom model is already saved.")
+            Some(t!("That custom model is already saved."))
         } else if self
             .ochre
             .models_for(ochre_core::ProviderKind::Acp, Some(id))
             .iter()
             .any(|m| m.slug == slug)
         {
-            Some("That model is already built in.")
+            Some(t!("That model is already built in."))
         } else {
             None
         };
         if let Some(p) = problem {
-            self.toast(p, None, true, ochre_engine::source_control::Cta::None);
+            self.toast(&p, None, true, ochre_engine::source_control::Cta::None);
             return;
         }
         if let Some(a) = self.settings.acp_agents.iter_mut().find(|a| a.id == id) {
