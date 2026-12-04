@@ -272,6 +272,49 @@ impl PreviewAutomation {
         }
     }
 
+    /// The open file chooser, with the `accept` list of its input (T3 reports it in `preview_status`).
+    async fn chooser_with_accept(&self, tab: &Arc<TabAuto>) -> Option<super::tab::Chooser> {
+        let chooser = tab.data().chooser.clone()?;
+        if chooser.accept.is_some() {
+            return Some(chooser);
+        }
+        let mut accept = None;
+        if let (Some(node), Some(link)) = (chooser.backend_node_id, tab.link()) {
+            let read = async {
+                let resolved = link
+                    .send("DOM.resolveNode", json!({"backendNodeId": node}))
+                    .await
+                    .ok()?;
+                let object = resolved["object"]["objectId"].as_str()?.to_owned();
+                let value = link
+                    .send(
+                        "Runtime.callFunctionOn",
+                        json!({
+                            "objectId": object,
+                            "functionDeclaration": "function () { return this.getAttribute('accept') || ''; }",
+                            "returnByValue": true,
+                        }),
+                    )
+                    .await
+                    .ok()?;
+                value["result"]["value"].as_str().map(str::to_owned)
+            };
+            if let Ok(Some(found)) = tokio::time::timeout(Duration::from_millis(500), read).await {
+                accept = Some(found.chars().take(1024).collect::<String>());
+            }
+        }
+        // A read that failed is tried again on the next status.
+        if accept.is_some() {
+            let mut data = tab.data();
+            if let Some(current) = data.chooser.as_mut()
+                && current.backend_node_id == chooser.backend_node_id
+            {
+                current.accept.clone_from(&accept);
+            }
+        }
+        Some(super::tab::Chooser { accept, ..chooser })
+    }
+
     /// T3's `markUsed`: the agent's own tabs, and the one named, were just used.
     fn mark_used(&self, thread: &ThreadId, tab_id: Option<&str>) {
         let now = Instant::now();
@@ -880,7 +923,7 @@ impl PreviewAutomation {
             .map(crate::automation::snapshot::without_data_payload);
         let title = Some(entry.nav.title().to_owned()).filter(|t| !t.is_empty() && url.is_some());
         let dialog = tab.data().dialog.clone();
-        let chooser = tab.data().chooser.clone();
+        let chooser = self.chooser_with_accept(&tab).await;
         let viewport = if dialog.is_none() && tab.link().is_some() {
             let run = Run {
                 tab: tab.clone(),
@@ -912,7 +955,7 @@ impl PreviewAutomation {
                 }
                 out
             }),
-            "fileChooser": chooser.map(|c| json!({"multiple": c.multiple, "accept": ""})),
+            "fileChooser": chooser.map(|c| json!({"multiple": c.multiple, "accept": c.accept.unwrap_or_default()})),
             "viewportSetting": setting_json(&entry.viewport),
         });
         if let Some(e) = load_failed {
@@ -1550,7 +1593,9 @@ mod tests {
             | "Page.handleJavaScriptDialog" => json!({}),
             "Runtime.callFunctionOn" => {
                 let f = params["functionDeclaration"].as_str().unwrap_or_default();
-                if f.contains("intercepts pointer events") {
+                if f.contains("getAttribute('accept')") {
+                    json!({"result": {"value": "image/*,.pdf"}})
+                } else if f.contains("intercepts pointer events") {
                     json!({"result": {"value": {"x": 55.0, "y": 115.0}}})
                 } else {
                     json!({"result": {"value": true}})
@@ -1861,6 +1906,28 @@ mod tests {
             rig.run(&rig.me, Op::Open, json!({"reuseExistingTab": false}), None)
                 .await
                 .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_chooser_is_reported_with_its_accept_list() {
+        let rig = rig();
+        let tab = rig.open().await;
+        rig.run(&rig.me, Op::Status, json!({}), Some(&tab))
+            .await
+            .expect("status attaches");
+        rig.link.raise(
+            "Page.fileChooserOpened",
+            json!({"mode": "selectMultiple", "backendNodeId": 5}),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let status = rig
+            .run(&rig.me, Op::Status, json!({}), Some(&tab))
+            .await
+            .expect("status");
+        assert_eq!(
+            status["fileChooser"],
+            json!({"multiple": true, "accept": "image/*,.pdf"})
         );
     }
 

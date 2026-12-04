@@ -30,6 +30,8 @@ pub struct Dialog {
 pub struct Chooser {
     pub multiple: bool,
     pub backend_node_id: Option<i64>,
+    /// The input's `accept` attribute (at most 1024 characters), read when first asked for.
+    pub accept: Option<String>,
 }
 
 #[derive(Default)]
@@ -332,6 +334,7 @@ impl TabAuto {
                 self.data().chooser = Some(Chooser {
                     multiple: p["mode"] == "selectMultiple",
                     backend_node_id: p["backendNodeId"].as_i64(),
+                    accept: None,
                 });
             }
             _ => {}
