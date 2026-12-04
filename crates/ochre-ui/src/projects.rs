@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use ochre_core::{PROJECT_ICON_COLORS, Project, ProjectIcon, ProjectId, ProjectPatch};
+use ochre_i18n::t;
 use rune::{Color, El, Icon, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextInput,
@@ -940,12 +941,16 @@ pub(crate) fn remove_project_dialog(state: &AppState, kit: &Kit, overlays: &mut 
 /// T3's `SettingsScopeSentence`: "Applying settings for [project]".
 pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
     // A menu item needs a non-empty id.
-    let mut items = vec![("all".to_owned(), "All projects".to_owned())];
+    let mut items = vec![("all".to_owned(), t!("All projects"))];
     let mut ordered: Vec<&Project> = state.projects.iter().collect();
     ordered.sort_by_key(|p| (p.archived_at.is_some(), p.pinned_at.is_none()));
     items.extend(ordered.iter().map(|p| {
         let label = if p.archived_at.is_some() {
-            format!("{} \u{b7} Archived", p.name)
+            format!(
+                "{} \u{b7} {}",
+                p.name,
+                t!("Archived", context = "project state")
+            )
         } else {
             p.name.clone()
         };
@@ -958,7 +963,7 @@ pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
     let shown = items
         .iter()
         .find(|(id, _)| *id == current)
-        .map_or_else(|| "All projects".to_owned(), |(_, l)| l.clone());
+        .map_or_else(|| t!("All projects"), |(_, l)| l.clone());
     let project = state
         .settings_project
         .as_ref()
@@ -966,7 +971,7 @@ pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
     let mut button = row()
         .key("settings-scope-project")
         .role("button")
-        .label("Project scope")
+        .label(t!("Project scope"))
         .focusable(true)
         .h(28.0)
         .px(8.0)
@@ -1002,7 +1007,7 @@ pub(crate) fn scope_sentence(state: &AppState, kit: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .child(
-            text("Applying settings for")
+            text(t!("Applying settings for"))
                 .font(kit.ty.ui)
                 .color(kit.c.text_muted),
         )

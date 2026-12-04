@@ -473,3 +473,17 @@ skills discovery, the `/logout` chat command, the free-space check, the compatib
 feed, and more than one Antigravity instance. `OCHRE_ACP_REGISTRY_URL` (or `Ochre::use_acp_registry`) points
 at a development registry whose `file://` downloads are allowed. Cursor is not ACP in T3 (Cursor SDK). The `ochre-fake-acp` binary is
 the test agent (echoes model, effort, mode, auth and launch args).
+
+## i18n (roadmap 4.9 step 1)
+`ochre-i18n` keys strings as T3's gt-react does, so T3's catalogs apply. Write `t!("English {var}",
+var = x)` (T3's `gt()`; `context = "..."` is `$context`), `jsx!("Plain text")` for T3 `<T>` text
+with no variables (its own key, no ICU), `msg!("...")` + `Msg::text()` for constant tables.
+`cargo run -p ochre-i18n -- generate [--check] [--t3 <dir>]` scans `crates/*/src` and writes
+`crates/ochre-i18n/i18n/<locale>.json` (only the used keys, T3's text, "T3 Code" renamed;
+a string with "Ochre" is also looked up under its "T3 Code" wording). `<locale>.ochre.json`
+holds Ochre-only translations (`_machine_translated`; empty so far). Run generate after adding
+strings, `--check` lists what is untranslated. Slice converted: Settings > General (and the page
+frame, nav, scope sentence) and the sidebar; setting `language` ("en" default, "system").
+Not done: other screens; T3 `<T>` strings with variables or tags (objects in T3's catalogs, no
+match); Ochre-only strings still English (step 2: translate `.ochre.json`); relative times
+("1h"); `#` in plurals prints the number without grouping; thread context menus.

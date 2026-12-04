@@ -349,6 +349,14 @@ mod tests {
         assert_eq!(selection.formatting_locale, "ja-JP");
         assert_eq!(active_locale(), "ja");
         assert_eq!(formatting_locale(), "ja-JP");
+        // The embedded catalogs carry T3's translations of what the UI uses.
+        set_language_from("de", &[]);
+        assert_eq!(t!("Language"), "Sprache");
+        assert_eq!(t!("Back", context = "browser navigation"), "Zurück");
+        set_language_from("ru", &[]);
+        assert_eq!(t!("Settings"), "Настройки");
+        // Text no catalog has stays English.
+        assert_eq!(t!("Not a translated string"), "Not a translated string");
         set_language_from("en", &[]);
         assert_eq!(active_locale(), "en");
         assert_eq!(t!("Back"), "Back");

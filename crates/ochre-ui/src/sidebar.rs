@@ -17,6 +17,7 @@ use crate::view::{
     compact_elapsed, glyph, input_color, non_empty_title, now_millis, project_chip,
     thread_popup_menu,
 };
+use ochre_i18n::{jsx, t};
 
 /// T3's drag boundary label row.
 const MARKER_HEIGHT: f32 = 20.0;
@@ -445,9 +446,9 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         content = content.child(empty_projects(side, look));
     } else if rows_empty {
         let message = if query.is_empty() {
-            "No threads yet"
+            jsx!("No threads yet")
         } else {
-            "No matching threads"
+            t!("No threads found")
         };
         content = content.child(
             text(message)
@@ -474,7 +475,7 @@ fn header(state: &AppState, look: &Look) -> El {
         .center_y()
         .child(side_button(
             &icons::SIDEBAR,
-            "Hide sidebar (Ctrl+B)",
+            &format!("{} (Ctrl+B)", t!("Toggle Sidebar")),
             28.0,
             15.0,
             side,
@@ -489,14 +490,14 @@ fn header(state: &AppState, look: &Look) -> El {
         .child(el().grow(1.0))
         .child(history_button(
             &icons::ARROW_LEFT,
-            "Back (Ctrl+[)",
+            &format!("{} (Ctrl+[)", t!("Back", context = "browser navigation")),
             state.back.is_empty(),
             side,
             |s, tx| s.go_back(tx),
         ))
         .child(history_button(
             &icons::ARROW_RIGHT,
-            "Forward (Ctrl+])",
+            &format!("{} (Ctrl+])", t!("Forward", context = "browser navigation")),
             state.forward.is_empty(),
             side,
             |s, tx| s.go_forward(tx),
@@ -513,12 +514,15 @@ fn search_row(state: &AppState, look: &Look) -> El {
         .and_then(|id| state.projects.iter().find(|p| &p.id == id))
         .filter(|p| p.archived_at.is_none());
     let scope_label = match scoped {
-        Some(project) => format!("Showing {} (change projects)", project.name),
-        None => "Projects".to_owned(),
+        Some(project) => t!(
+            "Showing {project} (change projects)",
+            project = &project.name
+        ),
+        None => t!("Projects"),
     };
     let mut items = vec![
-        ("add".to_owned(), "Add project".to_owned()),
-        ("all".to_owned(), "All projects".to_owned()),
+        ("add".to_owned(), t!("Add project")),
+        ("all".to_owned(), t!("All projects")),
     ];
     items.extend(
         crate::projects::pickable(state)
@@ -552,8 +556,8 @@ fn search_row(state: &AppState, look: &Look) -> El {
                 .child(
                     col().grow(1.0).shrink().min_w(0.0).child(
                         TextArea::new(&state.search)
-                            .label("Search threads")
-                            .placeholder("Search")
+                            .label(t!("Search threads"))
+                            .placeholder(t!("Search", context = "search field placeholder"))
                             .plain()
                             .width(None)
                             .auto_grow(1, 1)
@@ -565,30 +569,39 @@ fn search_row(state: &AppState, look: &Look) -> El {
                 ),
         )
         .child(
-            side_button(scope_icon, "Projects", 28.0, 16.0, side, move |_, tx| {
-                tx.popup_menu(
-                    rune::PopupMenu::picker(items.clone(), &selected),
-                    "project-scope",
-                    |state: &mut AppState, picked, tx| match picked {
-                        Some("add") => state.open_add_project(tx),
-                        Some("all") => state.project_scope = None,
-                        Some(id) => {
-                            state.project_scope = id
-                                .strip_prefix("p:")
-                                .and_then(|id| state.projects.iter().find(|p| p.id.as_str() == id))
-                                .map(|p| p.id.clone())
-                        }
-                        None => {}
-                    },
-                );
-            })
+            side_button(
+                scope_icon,
+                &t!("Projects"),
+                28.0,
+                16.0,
+                side,
+                move |_, tx| {
+                    tx.popup_menu(
+                        rune::PopupMenu::picker(items.clone(), &selected),
+                        "project-scope",
+                        |state: &mut AppState, picked, tx| match picked {
+                            Some("add") => state.open_add_project(tx),
+                            Some("all") => state.project_scope = None,
+                            Some(id) => {
+                                state.project_scope = id
+                                    .strip_prefix("p:")
+                                    .and_then(|id| {
+                                        state.projects.iter().find(|p| p.id.as_str() == id)
+                                    })
+                                    .map(|p| p.id.clone())
+                            }
+                            None => {}
+                        },
+                    );
+                },
+            )
             .key("project-scope")
             .help(scope_label),
         )
         .child(
             side_button(
                 &icons::COMPOSE,
-                "New thread (Ctrl+N)",
+                &format!("{} (Ctrl+N)", t!("New thread")),
                 28.0,
                 16.0,
                 side,
@@ -606,12 +619,16 @@ fn empty_projects(side: &Side, look: &Look) -> El {
         .px(INSET + ROW_INSET)
         .py(12.0)
         .gap(8.0)
-        .child(text("No projects yet").font(kit.ty.small).color(side.muted))
+        .child(
+            text(jsx!("No projects yet"))
+                .font(kit.ty.small)
+                .color(side.muted),
+        )
         .child(
             row()
                 .key("empty-add-project")
                 .role("button")
-                .label("Add project")
+                .label(t!("Add project"))
                 .focusable(true)
                 .h(26.0)
                 .px(10.0)
@@ -623,7 +640,7 @@ fn empty_projects(side: &Side, look: &Look) -> El {
                 .on_press_tx(|state: &mut AppState, tx: &mut Tx| state.open_add_project(tx))
                 .child(glyph(&icons::FOLDER_PLUS, 14.0, side.icon))
                 .child(
-                    text("Add project")
+                    text(t!("Add project"))
                         .font(kit.ty.small_medium)
                         .color(side.muted),
                 ),
@@ -643,7 +660,7 @@ fn footer(state: &AppState, look: &Look) -> El {
         .child(
             side_button(
                 &icons::SETTINGS,
-                "Settings",
+                &t!("Settings"),
                 32.0,
                 16.0,
                 side,
@@ -652,7 +669,7 @@ fn footer(state: &AppState, look: &Look) -> El {
             .key("open-settings"),
         )
         .child(
-            side_button(&icons::CHART, "Usage", 32.0, 16.0, side, |state, _| {
+            side_button(&icons::CHART, &t!("Usage"), 32.0, 16.0, side, |state, _| {
                 state.toggle_usage()
             })
             .key("open-usage"),
@@ -663,7 +680,7 @@ fn footer(state: &AppState, look: &Look) -> El {
 /// T3's `SidebarMenuButton size="icon"`: a quiet square button in the sidebar's icon colour.
 fn side_button(
     icon: &'static Icon,
-    label: &'static str,
+    label: &str,
     size: f32,
     icon_size: f32,
     side: &Side,
@@ -683,7 +700,7 @@ fn side_button(
 
 fn history_button(
     icon: &'static Icon,
-    label: &'static str,
+    label: &str,
     disabled: bool,
     side: &Side,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -838,8 +855,14 @@ fn marker_row(marker: Marker, drop: Option<Drop>, look: &Look) -> El {
     let kit = &look.kit;
     let side = &look.side;
     let (label, lit) = match marker {
-        Marker::Pinned => ("Pinned", matches!(drop, Some(Drop::Pinned(_)))),
-        Marker::Active => ("Active", drop == Some(Drop::Active)),
+        Marker::Pinned => (
+            t!("Pinned", context = "sidebar section"),
+            matches!(drop, Some(Drop::Pinned(_))),
+        ),
+        Marker::Active => (
+            t!("Active", context = "sidebar section"),
+            drop == Some(Drop::Active),
+        ),
     };
     let accent = kit.c.text_accent;
     row()
@@ -872,10 +895,10 @@ fn section_row(
     let side = &look.side;
     let is_expanded = expanded.contains(&key);
     let label = match kind {
-        SectionKind::Working => "Working",
-        SectionKind::Snoozed => "Snoozed",
-        SectionKind::Settled => "Settled",
-        SectionKind::Archived => "Archived",
+        SectionKind::Working => t!("Working", context = "sidebar section"),
+        SectionKind::Snoozed => t!("Snoozed", context = "sidebar section"),
+        SectionKind::Settled => t!("Settled", context = "sidebar section"),
+        SectionKind::Archived => t!("Archived", context = "project state"),
     };
     let tone = if lit { kit.c.text_accent } else { side.muted };
     row()
@@ -919,24 +942,37 @@ fn status(
         && let Some(need) = rolled
     {
         return match need {
-            Need::Approval => ("Approval".into(), c.warning.fg),
-            Need::Input => ("Input".into(), input_color()),
+            Need::Approval => (
+                t!("Approval", context = "thread status: needs approval"),
+                c.warning.fg,
+            ),
+            Need::Input => (
+                t!("Input", context = "thread status: needs user input"),
+                input_color(),
+            ),
         };
     }
     match summary.activity {
         ThreadActivity::Running => (
-            format!(
-                "Working {}",
-                compact_elapsed(now.saturating_sub(summary.thread.updated_at))
+            t!(
+                "Working {elapsed}",
+                elapsed = compact_elapsed(now.saturating_sub(summary.thread.updated_at))
             ),
             c.info.fg,
         ),
-        ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => {
-            ("Input".into(), input_color())
-        }
-        ThreadActivity::WaitingOnRequest => ("Approval".into(), c.warning.fg),
+        ThreadActivity::WaitingOnRequest if summary.pending_questions > 0 => (
+            t!("Input", context = "thread status: needs user input"),
+            input_color(),
+        ),
+        ThreadActivity::WaitingOnRequest => (
+            t!("Approval", context = "thread status: needs approval"),
+            c.warning.fg,
+        ),
         // T3's violet "Plan Ready" (`text-violet-300/90` dark, `text-violet-600` light).
-        ThreadActivity::Idle if crate::shelf::woke(summary, now) => ("Woke".into(), c.info.fg),
+        ThreadActivity::Idle if crate::shelf::woke(summary, now) => (
+            t!("Woke", context = "thread status: woke from snooze"),
+            c.info.fg,
+        ),
         ThreadActivity::Idle if summary.thread.shelf.sleeping(now) => (
             crate::shelf::wake_label(
                 summary.thread.shelf.snooze.as_ref().and_then(|s| s.until),
@@ -945,7 +981,7 @@ fn status(
             look.secondary_label,
         ),
         ThreadActivity::Idle if summary.plan_ready => (
-            "Plan Ready".into(),
+            t!("Plan Ready"),
             crate::theme::color(if look.kit.c.text_base.luminance() > 0.5 {
                 "#c4b5fde6"
             } else {
@@ -1010,7 +1046,7 @@ fn thread_row(
     let renaming = state.rename.as_ref() == Some(&thread_id);
     let title_el = if renaming {
         TextInput::new(&state.rename_edit)
-            .label("Thread title")
+            .label(t!("Thread title"))
             .width(None)
             .on_edit(|state: &mut AppState| &mut state.rename_edit)
             .on_key(|state: &mut AppState, event, _| match event.key {
@@ -1064,10 +1100,10 @@ fn thread_row(
     // pin button joins the project line.
     let place = crate::shelf::place(summary, now);
     let hovered = state.hovered_row.as_ref() == Some(&thread_id) && state.drag.is_none();
-    let hover_button = |label: &'static str, icon: &'static Icon, word: Option<&'static str>| {
+    let hover_button = |label: String, icon: &'static Icon, word: Option<String>| {
         row()
             .role("button")
-            .label(label)
+            .label(label.clone())
             .help(label)
             .h(20.0)
             .px(6.0)
@@ -1084,14 +1120,14 @@ fn thread_row(
         let actions = match place {
             crate::shelf::Place::Working => return None,
             crate::shelf::Place::Snoozed => row().child(
-                hover_button("Wake thread now", &icons::ALARM_OFF, None)
+                hover_button(t!("Wake thread now"), &icons::ALARM_OFF, None)
                     .key(format!("wake-{id}"))
                     .on_press(move |state: &mut AppState| {
                         state.shelve(id.clone(), ochre_engine::ShelfAction::Wake)
                     }),
             ),
             crate::shelf::Place::Settled => row().child(
-                hover_button("Un-settle thread", &icons::UNDO, None)
+                hover_button(t!("Un-settle thread"), &icons::UNDO, None)
                     .key(format!("unsettle-{id}"))
                     .on_press(move |state: &mut AppState| {
                         state.shelve(id.clone(), ochre_engine::ShelfAction::Unsettle)
@@ -1101,7 +1137,7 @@ fn thread_row(
                 let snooze_id = id.clone();
                 row()
                     .child(
-                        hover_button("Snooze thread", &icons::CLOCK, None)
+                        hover_button(t!("Snooze thread"), &icons::CLOCK, None)
                             .key(format!("snooze-{id}"))
                             .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
                                 let id = snooze_id.clone();
@@ -1115,7 +1151,7 @@ fn thread_row(
                             }),
                     )
                     .child(
-                        hover_button("Settle thread", &icons::CHECK, Some("Settle"))
+                        hover_button(t!("Settle thread"), &icons::CHECK, Some(jsx!("Settle")))
                             .key(format!("settle-{id}"))
                             .on_press(move |state: &mut AppState| {
                                 state.shelve(id.clone(), ochre_engine::ShelfAction::Settle)
@@ -1129,8 +1165,8 @@ fn thread_row(
     let pin_button = (hovered && summary.thread.shelf.pin.is_none() && !thread.slim).then(|| {
         let id = thread_id.clone();
         el().role("button")
-            .label("Pin thread")
-            .help("Pin thread")
+            .label(t!("Pin thread"))
+            .help(t!("Pin thread"))
             .key(format!("pin-{id}"))
             .size(12.0, 12.0)
             .center()
@@ -1181,11 +1217,10 @@ fn thread_row(
             0
         };
         if running > 0 {
-            let said = if running == 1 {
-                "1 subagent running".to_owned()
-            } else {
-                format!("{running} subagents running")
-            };
+            let said = t!(
+                "{count, plural, one {# subagent running} other {# subagents running}}",
+                count = running
+            );
             slot = slot.child(
                 row()
                     .gap(2.0)
@@ -1204,7 +1239,7 @@ fn thread_row(
         if summary.thread.shelf.pin.is_some() && !thread.slim {
             slot = slot.child(
                 glyph(&icons::PIN, 12.0, look.secondary_label)
-                    .label("Pinned")
+                    .label(t!("Pinned", context = "sidebar section"))
                     .role("img"),
             );
         }
@@ -1275,11 +1310,10 @@ fn thread_row(
         });
         let running = running_subagents(state, &thread_id);
         let subagents = (running > 0).then(|| {
-            let said = if running == 1 {
-                "1 subagent running".to_owned()
-            } else {
-                format!("{running} subagents running")
-            };
+            let said = t!(
+                "{count, plural, one {# subagent running} other {# subagents running}}",
+                count = running
+            );
             row()
                 .gap(2.0)
                 .center_y()
@@ -1299,11 +1333,10 @@ fn thread_row(
             .get(&thread_id)
             .map_or(0, crate::terminals::Layout::count);
         let terminals = (terminal_count > 0).then(|| {
-            let said = if terminal_count == 1 {
-                "1 terminal running".to_owned()
-            } else {
-                format!("{terminal_count} terminals running")
-            };
+            let said = t!(
+                "{count, plural, one {{count} terminal process running} other {{count} terminal processes running}}",
+                count = terminal_count
+            );
             row()
                 .gap(2.0)
                 .center_y()

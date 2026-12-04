@@ -30,14 +30,14 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .fill(kit.c.bg_base)
         .child(icon_action(
             &icons::ARROW_LEFT,
-            "Back",
+            &t!("Back"),
             kit,
             |state: &mut AppState| state.close_settings(),
         ))
         .child(if diagnostics_shown {
             crate::diagnostics_ui::breadcrumb(kit)
         } else {
-            text("Settings")
+            text(t!("Settings"))
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base)
         });
@@ -99,7 +99,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             row()
                 .key(format!("settings-nav-{name}"))
                 .role("tab")
-                .label(*name)
+                .label(page_label(name))
                 .focusable(true)
                 .w_full()
                 .h(30.0)
@@ -117,7 +117,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     state.close_diagnostics();
                     state.refresh_database_storage();
                 })
-                .child(text(*name).font(kit.ty.ui).color(if selected {
+                .child(text(page_label(name)).font(kit.ty.ui).color(if selected {
                     kit.c.text_base
                 } else {
                     kit.c.text_muted
@@ -187,6 +187,29 @@ pub(crate) const PAGES: [&str; 16] = [
     "About",
 ];
 
+/// A settings page's name in the active language; the English name is its id.
+fn page_label(page: &str) -> String {
+    match page {
+        "General" => t!("General"),
+        "Threads" => t!("Threads"),
+        "Projects" => t!("Projects"),
+        "Appearance" => t!("Appearance"),
+        "Keybindings" => t!("Keybindings"),
+        "Diffs" => t!("Diffs"),
+        "Source control" => t!("Source control"),
+        "Worktrees" => t!("Worktrees"),
+        "Tools" => jsx!("Tools"),
+        "Scheduled tasks" => t!("Scheduled tasks"),
+        "Providers" => t!("Providers"),
+        "Notifications" => t!("Notifications"),
+        "Connections" => t!("Connections"),
+        "Maintenance" => t!("Maintenance"),
+        "Import" => t!("Import"),
+        "About" => t!("About"),
+        other => other.to_owned(),
+    }
+}
+
 fn error_banner(error: &str, kit: &Kit) -> El {
     row()
         .w_full()
@@ -197,7 +220,7 @@ fn error_banner(error: &str, kit: &Kit) -> El {
         .fill(kit.c.danger.bg)
         .child(text(error).font(kit.ty.small).color(kit.c.danger.fg).wrap())
         .child(
-            Button::new("Dismiss")
+            Button::new(t!("Dismiss"))
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .on_press(|state: &mut AppState| state.settings_error = None)
@@ -273,7 +296,9 @@ thread_local! {
 }
 
 /// T3's message on a setting a project cannot override.
-const DEVICE_ONLY: &str = "Saved on this device. Select All projects to change it.";
+fn device_only() -> String {
+    t!("Saved on this device. Select All projects to change it.")
+}
 
 /// T3 dims a control a project cannot override and explains why on hover.
 fn inert_in_project_scope(el: El) -> El {
@@ -313,9 +338,9 @@ fn scoped_row(
 ) -> El {
     let status = match &state.settings_project {
         Some(p) => Some(if overridden(state, p.as_str(), key) {
-            "Overridden for this project".to_owned()
+            t!("Overridden for this project")
         } else {
-            "Inherited from all projects".to_owned()
+            t!("Inherited from all projects")
         }),
         None => {
             let n = state
@@ -326,8 +351,10 @@ fn scoped_row(
                 .count();
             match n {
                 0 => None,
-                1 => Some("1 project override".to_owned()),
-                n => Some(format!("{n} project overrides")),
+                n => Some(t!(
+                    "{count, plural, one {{count} project override} other {{count} project overrides}}",
+                    count = n
+                )),
             }
         }
     };
@@ -336,10 +363,10 @@ fn scoped_row(
         .as_ref()
         .filter(|p| overridden(state, p.as_str(), key))
         .map(|_| {
-            let label = format!("Reset {title} to default");
+            let label = t!("Reset {title} to default", title = title);
             el().role("button")
                 .label(label)
-                .help("Reset to inherited value")
+                .help(t!("Reset to inherited value"))
                 .focusable(true)
                 .size(28.0, 28.0)
                 .center()
@@ -379,7 +406,7 @@ fn scoped_row(
 
 pub(crate) fn settings_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
     let control = if PROJECT_SCOPE.get() {
-        el().help(DEVICE_ONLY).child(control.inert().opacity(0.5))
+        el().help(device_only()).child(control.inert().opacity(0.5))
     } else {
         control
     };
@@ -416,7 +443,7 @@ fn plain_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> 
 
 fn icon_action(
     icon: &'static Icon,
-    label: &'static str,
+    label: &str,
     kit: &Kit,
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
@@ -434,7 +461,7 @@ fn icon_action(
 
 fn icon_action_tx(
     icon: &'static Icon,
-    label: &'static str,
+    label: &str,
     kit: &Kit,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
@@ -457,7 +484,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
     let provider = Select::new("settings-provider", &provider_labels)
         .appearance(SelectAppearance::Field)
         .width(220.0)
-        .label("Default provider")
+        .label(t!("Default provider"))
         .current(Some(state.scoped().default_provider.label()))
         .open(state.provider_select_open)
         .on_toggle(|state: &mut AppState| {
@@ -475,8 +502,8 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         .build(kit, overlays);
 
     let model = TextInput::new(&state.settings_edits.model)
-        .label("Default model")
-        .placeholder("Provider default")
+        .label(t!("Default model"))
+        .placeholder(t!("Provider default"))
         .width(Some(240.0))
         .on_edit(|state: &mut AppState| &mut state.settings_edits.model)
         .on_change(|state: &mut AppState, _| state.save_settings())
@@ -488,7 +515,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
     let permission = Select::new("settings-permission", &mode_labels)
         .appearance(SelectAppearance::Field)
         .width(220.0)
-        .label("Default permission mode")
+        .label(t!("Default permission mode"))
         .current(Some(permission_label(scoped.default_permission_mode)))
         .open(state.permission_select_open)
         .on_toggle(|state: &mut AppState| {
@@ -504,18 +531,18 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
 
     section(
         kit,
-        "New threads",
-        "What every thread starts with unless you change it in the composer.",
+        &t!("New threads"),
+        &t!("What every thread starts with unless you change it in the composer."),
         vec![
             scoped_row(
                 state,
                 kit,
                 Scoped::Model,
-                "Default provider",
-                Some(if state.settings_project.is_some() {
-                    "The agent new threads in this project run."
+                &t!("Default provider"),
+                Some(&if state.settings_project.is_some() {
+                    t!("The agent new threads in this project run.")
                 } else {
-                    "The agent new threads run. Projects can override it."
+                    t!("The agent new threads run. Projects can override it.")
                 }),
                 provider,
             ),
@@ -523,11 +550,11 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 state,
                 kit,
                 Scoped::Model,
-                "Default model",
-                Some(if state.settings_project.is_some() {
-                    "Model for new threads in this project."
+                &t!("Default model"),
+                Some(&if state.settings_project.is_some() {
+                    t!("Model for new threads in this project.")
                 } else {
-                    "Empty uses the provider's own default model. Projects can override it."
+                    t!("Empty uses the provider's own default model. Projects can override it.")
                 }),
                 model,
             ),
@@ -535,17 +562,21 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 state,
                 kit,
                 Scoped::Permission,
-                "Default permission mode",
-                Some("Only modes the provider enforces natively are offered."),
+                &t!("Default permission mode"),
+                Some(&t!(
+                    "Only modes the provider enforces natively are offered."
+                )),
                 permission,
             ),
             settings_row(
                 kit,
-                "Generate titles",
-                Some("Name new threads from their first message with one small Claude call."),
+                &t!("Generate titles"),
+                Some(&t!(
+                    "Name new threads from their first message with one small Claude call."
+                )),
                 Switch::new(state.settings.auto_titles)
                     .web()
-                    .label("Generate titles")
+                    .label(t!("Generate titles"))
                     .hide_label()
                     .on_toggle(|state: &mut AppState| {
                         state.settings.auto_titles = !state.settings.auto_titles;
@@ -555,10 +586,12 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
             ),
             settings_row(
                 kit,
-                "Terminal close confirmation",
-                Some("Ask before closing terminals and stopping their running processes."),
+                &t!("Terminal close confirmation"),
+                Some(&jsx!(
+                    "Ask before closing terminals and stopping their running processes."
+                )),
                 switch_row(
-                    "Confirm terminal closing",
+                    &t!("Confirm terminal closing"),
                     state.settings.confirm_terminal_close,
                     |state: &mut AppState| {
                         state.settings.confirm_terminal_close =
@@ -657,11 +690,7 @@ fn webhook_section(state: &AppState, kit: &Kit) -> El {
     )
 }
 
-fn switch_row(
-    label: &'static str,
-    checked: bool,
-    on_toggle: impl Fn(&mut AppState) + 'static,
-) -> Switch {
+fn switch_row(label: &str, checked: bool, on_toggle: impl Fn(&mut AppState) + 'static) -> Switch {
     Switch::new(checked)
         .web()
         .label(label)
@@ -1097,7 +1126,7 @@ fn menu_select(
     kit: &Kit,
     key: &'static str,
     label: &str,
-    options: &[(&'static str, &'static str)],
+    options: &[(&'static str, &str)],
     current: &'static str,
     pick: impl Fn(&mut AppState, &str) + 'static,
 ) -> El {
@@ -1169,34 +1198,34 @@ fn hidden_tool_rows(state: &AppState, kit: &Kit) -> Vec<El> {
     }
     let h = state.settings.hidden_tools;
     type Field = fn(&mut HiddenTools) -> &mut bool;
-    let kinds: [(&'static str, &'static str, bool, Field); 5] = [
+    let kinds: [(String, String, bool, Field); 5] = [
         (
-            "Commands",
-            "Shell commands such as Bash.",
+            t!("Commands"),
+            t!("Shell commands such as Bash."),
             h.commands,
             |t| &mut t.commands,
         ),
         (
-            "File edits",
-            "Edit, Write and other file changes.",
+            t!("File edits"),
+            t!("Edit, Write and other file changes."),
             h.file_edits,
             |t| &mut t.file_edits,
         ),
         (
-            "File reads and searches",
-            "Read, Grep, Glob and LS.",
+            t!("File reads and searches"),
+            t!("Read, Grep, Glob and LS."),
             h.reads,
             |t| &mut t.reads,
         ),
         (
-            "Web searches and fetches",
-            "WebSearch and WebFetch.",
+            t!("Web searches and fetches"),
+            t!("WebSearch and WebFetch."),
             h.web,
             |t| &mut t.web,
         ),
         (
-            "Other tools",
-            "MCP tools, to-do lists and every other tool.",
+            t!("Other tools"),
+            t!("MCP tools, to-do lists and every other tool."),
             h.other,
             |t| &mut t.other,
         ),
@@ -1206,9 +1235,9 @@ fn hidden_tool_rows(state: &AppState, kit: &Kit) -> Vec<El> {
         .map(|(title, description, on, field)| {
             settings_row(
                 kit,
-                title,
-                Some(description),
-                switch_row(title, on, move |state: &mut AppState| {
+                &title,
+                Some(&description),
+                switch_row(&title, on, move |state: &mut AppState| {
                     let f = field(&mut state.settings.hidden_tools);
                     *f = !*f;
                     state.save_settings();
@@ -1296,13 +1325,13 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
         "Ctrl"
     };
     let other = match current {
-        SideThreadOpenTarget::Panel => "main view",
-        SideThreadOpenTarget::Main => "side panel",
+        SideThreadOpenTarget::Panel => t!("main view"),
+        SideThreadOpenTarget::Main => t!("side panel"),
     };
     let reset = (current != SideThreadOpenTarget::default()).then(|| {
         reset_button(
             kit,
-            "Reset where subagents and side chats open to default",
+            &t!("Reset where subagents and side chats open to default"),
             |state: &mut AppState| {
                 state.settings.side_thread_open_target = SideThreadOpenTarget::default();
                 state.save_settings();
@@ -1312,8 +1341,8 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
     let select = menu_select(
         kit,
         "settings-side-thread-open-target",
-        "Open subagents and side chats in",
-        &[("panel", "Side panel"), ("main", "Main view")],
+        &t!("Open subagents and side chats in"),
+        &[("panel", &t!("Side panel")), ("main", &t!("Main view"))],
         match current {
             SideThreadOpenTarget::Panel => "panel",
             SideThreadOpenTarget::Main => "main",
@@ -1329,13 +1358,15 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
     );
     section(
         kit,
-        "Subagents and side chats",
+        &t!("Subagents and side chats"),
         "",
         vec![settings_row(
             kit,
-            "Open subagents and side chats in",
-            Some(&format!(
-                "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the {other} instead."
+            &t!("Open subagents and side chats in"),
+            Some(&t!(
+                "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the {other} instead.",
+                modifier = modifier,
+                other = other
             )),
             row().gap(8.0).center_y().children(reset).child(select),
         )],
@@ -1352,21 +1383,20 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
     };
     section(
         kit,
-        "Chat",
-        "How threads read.",
+        &t!("Chat"),
+        &t!("How threads read."),
         vec![
             settings_row(
                 kit,
-                "Follow-up behavior",
-                Some(
-                    "Queue follow-ups while the agent runs or steer the current run. \
-                     Press Ctrl + Enter to do the opposite for one message.",
-                ),
+                &t!("Follow-up behavior"),
+                Some(&t!(
+                    "Queue follow-ups while the agent runs or steer the current run. Press Ctrl + Enter to do the opposite for one message."
+                )),
                 menu_select(
                     kit,
                     "settings-follow-up",
-                    "Follow-up behavior",
-                    &[("steer", "Steer"), ("queue", "Queue")],
+                    &t!("Follow-up behavior"),
+                    &[("steer", &t!("Steer")), ("queue", &t!("Queue"))],
                     match state.settings.follow_up {
                         ochre_engine::settings::FollowUp::Steer => "steer",
                         ochre_engine::settings::FollowUp::Queue => "queue",
@@ -1383,20 +1413,19 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
             ),
             settings_row(
                 kit,
-                "Tool calls in chat",
-                Some(
-                    "Hide the commands, edits, and searches agents run. Hide successful keeps failures. \
-                     Zen shows only final answers. Approvals, questions, and errors always show.",
-                ),
+                &t!("Tool calls in chat"),
+                Some(&t!(
+                    "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+                )),
                 menu_select(
                     kit,
                     "settings-tool-calls",
-                    "Tool calls in chat",
+                    &t!("Tool calls in chat"),
                     &[
-                        ("show-all", "Show all"),
-                        ("hide-successful", "Hide successful"),
-                        ("hide-all", "Hide all"),
-                        ("zen", "Zen"),
+                        ("show-all", &t!("Show all")),
+                        ("hide-successful", &t!("Hide successful")),
+                        ("hide-all", &t!("Hide all")),
+                        ("zen", &t!("Zen", context = "tool call visibility")),
                     ],
                     current,
                     |state, id| {
