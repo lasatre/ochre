@@ -1521,6 +1521,7 @@ impl AppState {
         self.find = None;
         // Picking a thread navigates to it, as in T3, even from the settings page.
         self.settings_open = false;
+        self.keep_multi();
         self.selected = Some(thread_id);
         self.main_composer.multi = None;
         self.load_draft();
@@ -1576,10 +1577,11 @@ impl AppState {
 
     fn show_draft(&mut self, project_id: ProjectId) {
         self.settings_open = false;
+        self.keep_multi();
         self.selected = None;
         self.thread = None;
-        self.main_composer.multi = None;
         self.draft_project = Some(project_id.clone());
+        self.restore_multi();
         self.load_draft();
         self.draft_project = Some(project_id);
         self.draft_base = None;

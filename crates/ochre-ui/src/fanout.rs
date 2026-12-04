@@ -251,9 +251,35 @@ pub(crate) struct Fanout {
     /// Failed sends' drafts, kept for their toast's "Restore prompt" (failed selections).
     recoveries: HashMap<u64, (Recovery, Vec<ModelPick>)>,
     retry_confirm: Option<RetryConfirm>,
+    /// Each draft's selection while another location is open (T3 keeps it per route).
+    kept: HashMap<ProjectId, Vec<ModelPick>>,
 }
 
 impl AppState {
+    /// Sets the open draft's selection aside before the main view moves elsewhere.
+    pub(crate) fn keep_multi(&mut self) {
+        let Some(project) = self
+            .draft_project
+            .clone()
+            .filter(|_| self.selected.is_none())
+        else {
+            return;
+        };
+        match self.main_composer.multi.take() {
+            Some(picks) => self.fanout.kept.insert(project, picks),
+            None => self.fanout.kept.remove(&project),
+        };
+    }
+
+    /// Brings back the selection a draft had when it was left.
+    pub(crate) fn restore_multi(&mut self) {
+        self.main_composer.multi = self
+            .draft_project
+            .as_ref()
+            .filter(|_| self.selected.is_none())
+            .and_then(|project| self.fanout.kept.get(project).cloned());
+    }
+
     /// Whether Shift-click can select several models: a new thread's draft in a Git project,
     /// not No project and not a side chat's composer.
     pub(crate) fn multi_enabled(&self) -> bool {
@@ -991,6 +1017,21 @@ mod tests {
         state.scratch.id = None;
         state.draft_project = None;
         assert!(!state.multi_enabled());
+    }
+
+    #[test]
+    fn a_draft_keeps_its_selection_while_another_location_is_open() {
+        let mut state = state();
+        let picks = vec![pick("a"), pick("b")];
+        state.main_composer.multi = Some(picks.clone());
+        state.new_thread(ProjectId::from("q"));
+        assert!(state.main_composer.multi.is_none());
+        state.new_thread(ProjectId::from("p"));
+        assert_eq!(state.main_composer.multi, Some(picks.clone()));
+        state.main_composer.multi = None;
+        state.new_thread(ProjectId::from("q"));
+        state.new_thread(ProjectId::from("p"));
+        assert!(state.main_composer.multi.is_none());
     }
 
     #[test]
