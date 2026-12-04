@@ -12,6 +12,7 @@ use wry::{
     NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows,
 };
 
+use crate::auth::Auth;
 use crate::cdp::Cdp;
 use crate::{Bounds, CdpEventHandler, CdpReply, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
 
@@ -112,6 +113,7 @@ impl WryFactory {
 /// slot weakly, so closing the view frees it.
 struct WryView {
     cdp: Cdp,
+    auth: Option<Auth>,
     slot: Rc<RefCell<Option<WebView>>>,
     /// Page texts the load probe read, waiting for the UI thread to turn them into events.
     probes: Arc<Mutex<Vec<String>>>,
@@ -233,6 +235,11 @@ impl View for WryView {
         });
         if let Some(hwnd) = hwnd {
             self.with(|w| w.reparent(hwnd));
+        }
+    }
+    fn answer_auth(&self, id: u64, credentials: Option<(String, String)>) {
+        if let Some(auth) = &self.auth {
+            auth.answer(id, credentials);
         }
     }
     fn focus(&self) {
@@ -411,6 +418,7 @@ impl ViewFactory for WryFactory {
             Some(Ok(webview)) => {
                 webview.zoom(spec.zoom).unwrap_or_default();
                 let cdp = Cdp::new(webview.webview());
+                let auth = Auth::new(&webview.webview(), sink.clone());
                 if !spec.color_scheme.is_empty() {
                     cdp.call(
                         "Emulation.setEmulatedMedia",
@@ -423,6 +431,7 @@ impl ViewFactory for WryFactory {
                 *slot.borrow_mut() = Some(webview);
                 Ok(Box::new(WryView {
                     cdp,
+                    auth,
                     slot,
                     probes,
                     asked,

@@ -776,6 +776,7 @@ impl AppState {
         self.browser_popout_close(tab);
         self.browser.pages.remove(tab);
         self.browser.rects.remove(tab);
+        self.browser.tools.auth.remove(tab);
         self.browser_refresh_tabs();
     }
 
@@ -1009,6 +1010,14 @@ impl AppState {
         // T3 ends a pick when the page starts a navigation: its overlay goes with the document.
         if matches!(event, ViewEvent::Navigating(_)) {
             self.annotate_dropped(tab);
+            self.browser_auth_dropped(tab);
+        }
+        if let ViewEvent::AuthRequired { id, origin, realm } = &event {
+            self.browser_auth_asked(tab, *id, origin, realm);
+            if self.browser.tools.areas.contains_key(tab) {
+                tx.focus("browser-auth-user", false);
+            }
+            return;
         }
         if let Some(combo) = self.apply_event(tab, event) {
             self.forwarded_key(&combo, tx);
@@ -1016,7 +1025,8 @@ impl AppState {
     }
 
     /// Takes in what a page reported; returns a shortcut it handed over, for the caller to run.
-    fn apply_event(&mut self, tab: &str, event: ViewEvent) -> Option<String> {
+    pub(crate) fn apply_event(&mut self, tab: &str, event: ViewEvent) -> Option<String> {
+        let event = self.browser_auth_holds(tab, event)?;
         let thread = self.browser.pages.get(tab).map(|p| p.thread.clone())?;
         let current = self
             .ochre
@@ -1114,6 +1124,7 @@ impl AppState {
                     saved_to: Some(saved_to),
                 }),
             }),
+            ViewEvent::AuthRequired { .. } => return None,
             ViewEvent::Key(combo) => return Some(combo),
             ViewEvent::FindResult { active, matches } => {
                 self.browser_find_result(tab, active, matches);
@@ -1812,6 +1823,46 @@ pub(crate) mod tests {
         state.browser_find_close(&id);
         assert!(!state.browser.tools.finds.contains_key(&id));
         assert!(view.calls().contains(&"stop find".to_owned()));
+    }
+
+    #[test]
+    fn a_sign_in_prompt_is_answered_by_the_person_or_dismissed_by_an_agent() {
+        let mut state = state();
+        let (id, _) = state
+            .open_tab_core(Some("https://example.com/"))
+            .expect("opens");
+        let view = fake(&state).view(0).expect("view");
+        state.browser_auth_asked(&id, 7, "http://a.test:8080", "Staging");
+        let pending = state.agent_pending_auth(&id);
+        assert_eq!(
+            pending["message"],
+            "http://a.test:8080 asks you to sign in. It says: Staging"
+        );
+        // A second request waits for nothing: only one prompt is answered at a time.
+        state.browser_auth_asked(&id, 8, "http://a.test:8080", "");
+        assert!(view.calls().contains(&"auth 8 cancel".to_owned()));
+        let prompt = state.browser.tools.auth.get_mut(&id).expect("prompt");
+        prompt.set_credentials("bob", "pw");
+        state.browser_auth_answer(&id, true);
+        assert!(view.calls().contains(&"auth 7 bob:pw".to_owned()));
+        assert!(state.browser.tools.auth.is_empty());
+        // An agent can only dismiss, with the id it read.
+        state.browser_auth_asked(&id, 9, "http://a.test:8080", "");
+        assert_eq!(
+            state.agent_pending_auth(&id)["message"],
+            "http://a.test:8080 asks you to sign in."
+        );
+        assert!(state.agent_dismiss_auth(&id, "stale").is_err());
+        let current = state.agent_pending_auth(&id)["authChallengeId"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+        state.agent_dismiss_auth(&id, &current).expect("dismissed");
+        assert!(view.calls().contains(&"auth 9 cancel".to_owned()));
+        // A new navigation ends a pending one.
+        state.browser_auth_asked(&id, 10, "http://a.test:8080", "");
+        state.browser_auth_dropped(&id);
+        assert!(state.browser.tools.auth.is_empty());
     }
 
     #[test]

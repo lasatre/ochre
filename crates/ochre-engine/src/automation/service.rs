@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::errors::{AutomationError, ControlReason};
 use super::page::{Button, DEFAULT_TIMEOUT_MS, Run, Selector};
-use super::tab::TabAuto;
+use super::tab::{TabAuto, TabData};
 use super::{Owner, PageLink, PreviewHost};
 use crate::browser_profile::{self, BrowserProfile};
 use crate::preview::{
@@ -416,6 +416,15 @@ impl PreviewAutomation {
         ] {
             let _ =
                 tokio::time::timeout(Duration::from_secs(3), link.send(domain, json!({}))).await;
+        }
+        // A sign-in prompt that came before the agent did.
+        if let Ok(Ok(pending)) = tokio::time::timeout(
+            Duration::from_secs(1),
+            link.send("Ochre.pendingAuth", json!({})),
+        )
+        .await
+        {
+            tab.sign_in_asked(&pending);
         }
         tab.data().attached = true;
         Ok(link)
@@ -896,7 +905,13 @@ impl PreviewAutomation {
                 "ownedByCaller": tab.control.owned_by(me),
                 "generation": tab.control.generation(),
             },
-            "dialog": dialog.map(|d| json!({"type": d.kind, "message": cut(&d.message, 4000), "defaultValue": cut(&d.default_value, 4000)})),
+            "dialog": dialog.map(|d| {
+                let mut out = json!({"type": d.kind, "message": cut(&d.message, 4000), "defaultValue": cut(&d.default_value, 4000)});
+                if let Some(id) = d.auth_challenge_id {
+                    out["authChallengeId"] = json!(id);
+                }
+                out
+            }),
             "fileChooser": chooser.map(|c| json!({"multiple": c.multiple, "accept": ""})),
             "viewportSetting": setting_json(&entry.viewport),
         });
@@ -1155,6 +1170,27 @@ impl PreviewAutomation {
             ));
         };
         let accept = req.input["accept"].as_bool().unwrap_or(false);
+        if dialog.kind == "auth" && accept {
+            return Err(AutomationError::sign_in_in_panel());
+        }
+        if dialog.auth_challenge_id.as_deref() != req.input["authChallengeId"].as_str() {
+            return Err(AutomationError::execution(
+                "dialog",
+                "The browser dialog has changed. Read its current status before responding.",
+            ));
+        }
+        if let Some(id) = &dialog.auth_challenge_id {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                link.send("Ochre.dismissAuth", json!({"authChallengeId": id})),
+            )
+            .await
+            .map_err(|_| AutomationError::timeout("dialog", 5000, &[], None))?
+            .map_err(|e| AutomationError::execution("dialog", e))?;
+            tab.data().dialog = None;
+            tab.invalidate_refs();
+            return Ok(self.status(reg, host, Some(tab.clone()), &req.thread).await);
+        }
         let mut params = json!({"accept": accept});
         if let Some(text) = req.input["promptText"].as_str() {
             params["promptText"] = json!(text);
@@ -1355,12 +1391,18 @@ fn check_size(w: u64, h: u64) -> Result<(), AutomationError> {
     Ok(())
 }
 
+/// A sign-in prompt holds its navigation, so waiting for the load ends when it shows (T3's
+/// `settleOnAuth`).
+fn signing_in(data: &TabData) -> bool {
+    data.dialog.as_ref().is_some_and(|d| d.kind == "auth")
+}
+
 /// Waits until the main frame has navigated and then loaded since `mark` (or `deadline`).
 async fn wait_for_load(tab: &Arc<TabAuto>, kind: &str, mark: u64, deadline: Instant) {
     loop {
         let done = {
             let d = tab.data();
-            (if kind == "dom" { d.dom_loads } else { d.loads }) > mark
+            (if kind == "dom" { d.dom_loads } else { d.loads }) > mark || signing_in(&d)
         };
         if done || Instant::now() >= deadline {
             return;
@@ -1378,7 +1420,7 @@ async fn wait_for_load(tab: &Arc<TabAuto>, kind: &str, mark: u64, deadline: Inst
 /// agent attaches, so its load event may already be gone: the document's own state settles it.
 async fn wait_for_opened_page(tab: &Arc<TabAuto>, link: &Arc<dyn PageLink>, deadline: Instant) {
     loop {
-        if tab.data().loads > 0 || Instant::now() >= deadline {
+        if tab.data().loads > 0 || signing_in(&tab.data()) || Instant::now() >= deadline {
             return;
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1504,6 +1546,7 @@ mod tests {
             | "Network.enable"
             | "Log.enable"
             | "Accessibility.enable"
+            | "Ochre.dismissAuth"
             | "Page.handleJavaScriptDialog" => json!({}),
             "Runtime.callFunctionOn" => {
                 let f = params["functionDeclaration"].as_str().unwrap_or_default();
@@ -1818,6 +1861,64 @@ mod tests {
             rig.run(&rig.me, Op::Open, json!({"reuseExistingTab": false}), None)
                 .await
                 .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_http_sign_in_is_reported_and_an_agent_can_only_dismiss_it() {
+        let rig = rig();
+        let tab = rig.open().await;
+        rig.run(&rig.me, Op::Status, json!({}), Some(&tab))
+            .await
+            .expect("status attaches");
+        rig.link.raise(
+            "Ochre.authRequired",
+            json!({"authChallengeId": "auth-1", "message": "http://a.test asks you to sign in. It says: Secret"}),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let status = rig
+            .run(&rig.me, Op::Status, json!({}), Some(&tab))
+            .await
+            .expect("status");
+        assert_eq!(
+            status["dialog"],
+            json!({"type": "auth", "message": "http://a.test asks you to sign in. It says: Secret",
+                "defaultValue": "", "authChallengeId": "auth-1"})
+        );
+        let accepted = rig
+            .run(
+                &rig.me,
+                Op::Dialog,
+                json!({"accept": true, "authChallengeId": "auth-1"}),
+                Some(&tab),
+            )
+            .await
+            .expect_err("only a person signs in");
+        assert_eq!(
+            accepted.message,
+            "Enter HTTP sign-in credentials in the Browser panel."
+        );
+        let stale = rig
+            .run(&rig.me, Op::Dialog, json!({"accept": false}), Some(&tab))
+            .await
+            .expect_err("needs its id");
+        assert_eq!(
+            stale.message,
+            "Preview automation dialog failed: The browser dialog has changed. Read its current status before responding."
+        );
+        let dismissed = rig
+            .run(
+                &rig.me,
+                Op::Dialog,
+                json!({"accept": false, "authChallengeId": "auth-1"}),
+                Some(&tab),
+            )
+            .await
+            .expect("dismiss");
+        assert_eq!(dismissed["dialog"], Value::Null);
+        assert_eq!(
+            rig.link.params_of("Ochre.dismissAuth"),
+            vec![json!({"authChallengeId": "auth-1"})]
         );
     }
 

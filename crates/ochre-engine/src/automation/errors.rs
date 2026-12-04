@@ -139,6 +139,17 @@ impl AutomationError {
         }
     }
 
+    /// An agent tried to answer an HTTP sign-in prompt: only the person can.
+    pub fn sign_in_in_panel() -> Self {
+        Self {
+            tag: "PreviewAutomationControlInterruptedError",
+            message: "Enter HTTP sign-in credentials in the Browser panel.".to_owned(),
+            detail: Some(Value::String(
+                ControlReason::DialogPending.name().to_owned(),
+            )),
+        }
+    }
+
     pub fn execution(op: &str, reason: impl AsRef<str>) -> Self {
         let reason: String = reason.as_ref().chars().take(500).collect();
         Self::new(

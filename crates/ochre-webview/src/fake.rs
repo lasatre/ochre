@@ -156,6 +156,12 @@ impl View for FakeView {
     fn move_to(&self, _parent: &crate::ParentWindow) {
         self.0.log("move to window");
     }
+    fn answer_auth(&self, id: u64, credentials: Option<(String, String)>) {
+        self.0.log(match credentials {
+            Some((user, password)) => format!("auth {id} {user}:{password}"),
+            None => format!("auth {id} cancel"),
+        });
+    }
     fn focus(&self) {
         self.0.log("focus");
     }

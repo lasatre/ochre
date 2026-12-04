@@ -12,6 +12,7 @@ mod auth_ui;
 mod branches;
 mod browser_agent;
 mod browser_annotate;
+mod browser_auth;
 mod browser_capture;
 mod browser_float;
 mod browser_popout;

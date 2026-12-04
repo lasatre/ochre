@@ -21,6 +21,9 @@ pub struct Dialog {
     pub kind: String,
     pub message: String,
     pub default_value: String,
+    /// An HTTP sign-in prompt (`kind` is `auth`): the id that dismisses it. A person answers
+    /// with credentials; an agent can only dismiss.
+    pub auth_challenge_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +175,26 @@ impl TabAuto {
         });
     }
 
+    /// Takes in a pending sign-in prompt (one dialog at a time: a JavaScript dialog keeps its place).
+    pub fn sign_in_asked(&self, p: &Value) {
+        let Some(id) = p["authChallengeId"].as_str() else {
+            return;
+        };
+        let mut data = self.data();
+        if data.dialog.is_some() {
+            return;
+        }
+        data.dialog = Some(Dialog {
+            kind: "auth".to_owned(),
+            message: p["message"].as_str().unwrap_or_default().to_owned(),
+            default_value: String::new(),
+            auth_challenge_id: Some(id.to_owned()),
+        });
+        drop(data);
+        self.dialog_notify.notify_waiters();
+        self.load_notify.notify_waiters();
+    }
+
     pub fn apply(&self, event: &CdpEvent) {
         let p = &event.params;
         match event.method.as_str() {
@@ -284,8 +307,21 @@ impl TabAuto {
                     kind: p["type"].as_str().unwrap_or("alert").to_owned(),
                     message: p["message"].as_str().unwrap_or_default().to_owned(),
                     default_value: p["defaultPrompt"].as_str().unwrap_or_default().to_owned(),
+                    auth_challenge_id: None,
                 });
                 self.dialog_notify.notify_waiters();
+            }
+            // The window's own events: an HTTP sign-in prompt showed or was answered.
+            "Ochre.authRequired" => self.sign_in_asked(p),
+            "Ochre.authResolved" => {
+                let mut data = self.data();
+                if data.dialog.as_ref().is_some_and(|d| d.kind == "auth") {
+                    data.dialog = None;
+                    drop(data);
+                    self.invalidate_refs();
+                    self.dialog_notify.notify_waiters();
+                    self.load_notify.notify_waiters();
+                }
             }
             "Page.javascriptDialogClosed" => {
                 self.data().dialog = None;

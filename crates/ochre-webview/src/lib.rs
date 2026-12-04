@@ -5,6 +5,8 @@
 //! code and everything runs on the UI thread, where WebView2 requires it.
 
 #[cfg(windows)]
+pub mod auth;
+#[cfg(windows)]
 pub mod cdp;
 pub mod fake;
 #[cfg(windows)]
@@ -77,6 +79,13 @@ pub enum ViewEvent {
     Focus(bool),
     /// A person used the page (a press, a key, the wheel); input a script sent does not count.
     Input,
+    /// The page asked for an HTTP sign-in (Basic or Digest): the site that asks and what it says
+    /// (the realm), held until `answer_auth` with this `id`.
+    AuthRequired {
+        id: u64,
+        origin: String,
+        realm: String,
+    },
     /// A find in the page: the match shown (1-based, 0 for none) of this many.
     FindResult {
         active: u32,
@@ -158,6 +167,8 @@ pub trait View {
     /// Moves the page into another window (it keeps loading and stays interactive). Its bounds
     /// are then in that window's coordinates.
     fn move_to(&self, parent: &ParentWindow);
+    /// Answers a held HTTP sign-in request with a user name and password, or cancels it.
+    fn answer_auth(&self, id: u64, credentials: Option<(String, String)>);
     /// Gives the page keyboard focus.
     fn focus(&self);
     /// Takes keyboard focus back to the window's own UI.
@@ -170,6 +181,31 @@ pub trait View {
 /// Makes views; `Err` says why it cannot (no WebView2 runtime, no window yet).
 pub trait ViewFactory {
     fn create(&self, spec: ViewSpec, sink: EventSink) -> Result<Box<dyn View>, String>;
+}
+
+/// The site that asks for a sign-in (`http://host:port` of the request's address) and the realm
+/// its challenge names (`Basic realm="Staging"`), empty when it names none.
+pub fn challenge_parts(uri: &str, challenge: &str) -> (String, String) {
+    let origin = match uri.split_once("://") {
+        Some((scheme, rest)) => {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            format!("{scheme}://{host}")
+        }
+        None => uri.to_owned(),
+    };
+    let realm = challenge
+        .find("realm=")
+        .map(|at| &challenge[at + "realm=".len()..])
+        .map(|rest| match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+            None => rest.split([',', ' ']).next().unwrap_or_default(),
+        })
+        .unwrap_or_default()
+        .to_owned();
+    (origin, realm)
 }
 
 /// The error name Chromium's error page shows (`ERR_CONNECTION_REFUSED`) in the text it renders.
@@ -197,6 +233,31 @@ mod tests {
         };
         assert_eq!(b.physical(1.5), (361, 66, 840, 450));
         assert_eq!(b.physical(0.0), (240, 44, 560, 300));
+    }
+
+    #[test]
+    fn a_challenge_names_its_origin_and_realm() {
+        assert_eq!(
+            challenge_parts(
+                "http://user@127.0.0.1:8765/secret/x?y=1",
+                "Basic realm=\"Staging area\""
+            ),
+            (
+                "http://127.0.0.1:8765".to_owned(),
+                "Staging area".to_owned()
+            )
+        );
+        assert_eq!(
+            challenge_parts(
+                "https://a.test/",
+                "Digest qop=\"auth\", realm=\"r1\", nonce=\"x\""
+            ),
+            ("https://a.test".to_owned(), "r1".to_owned())
+        );
+        assert_eq!(
+            challenge_parts("https://a.test", "Basic"),
+            ("https://a.test".to_owned(), String::new())
+        );
     }
 
     #[test]

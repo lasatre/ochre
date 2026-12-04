@@ -394,7 +394,9 @@ impl AppState {
         if self.selected.as_ref() != Some(thread) {
             return;
         }
-        if self.settings.browser.auto_show_floating_preview {
+        if self.settings.browser.auto_show_floating_preview
+            && !self.browser.tools.auth.contains_key(tab)
+        {
             self.browser_float(tab);
         } else {
             self.show_tab(crate::files::Tab::Browser(tab.to_owned()));
@@ -522,6 +524,19 @@ impl AppState {
         session: Option<String>,
         reply: Reply<Result<Value, String>>,
     ) {
+        // The window's own questions, not the page's.
+        match method {
+            "Ochre.pendingAuth" => {
+                let _ = reply.send(Ok(self.agent_pending_auth(tab)));
+                return;
+            }
+            "Ochre.dismissAuth" => {
+                let id = params["authChallengeId"].as_str().unwrap_or_default();
+                let _ = reply.send(self.agent_dismiss_auth(tab, id));
+                return;
+            }
+            _ => {}
+        }
         // A page the window let go of (too many open) is made again for the call.
         if !self.browser.pages.contains_key(tab) {
             let Some(entry) = self

@@ -27,6 +27,8 @@ pub(crate) struct Find {
 #[derive(Default)]
 pub(crate) struct BrowserTools {
     pub(crate) finds: HashMap<String, Find>,
+    /// Tabs whose page waits for an HTTP sign-in.
+    pub(crate) auth: HashMap<String, Box<crate::browser_auth::AuthPrompt>>,
     /// Tabs whose device toolbar was opened on a responsive viewport.
     pub(crate) device_toolbar: HashSet<String>,
     /// Where each tab's placeholder is, and the display scale.

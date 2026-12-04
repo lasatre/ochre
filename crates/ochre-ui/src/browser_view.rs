@@ -57,6 +57,7 @@ pub(crate) fn surface(state: &AppState, tab_id: &str, kit: &Kit, overlays: &mut 
         .h_full()
         .child(toolbar(state, tab, kit))
         .children(crate::browser_tools_view::find_bar(state, tab_id, kit))
+        .children(crate::browser_auth::auth_card(state, tab_id, kit))
         .children(
             state
                 .device_toolbar_shown(tab)
