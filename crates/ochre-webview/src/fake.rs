@@ -1,0 +1,132 @@
+//! A view that does nothing but remember what it was asked, for headless tests.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use crate::{Bounds, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
+
+/// What one fake view was asked, and what it answers.
+pub struct FakeState {
+    pub calls: RefCell<Vec<String>>,
+    pub bounds: Cell<Bounds>,
+    pub visible: Cell<bool>,
+    pub url: RefCell<Option<String>>,
+    pub can_back: Cell<bool>,
+    pub can_forward: Cell<bool>,
+    sink: EventSink,
+    responder: Option<Responder>,
+}
+
+/// What a fake page says when it is asked to load an address.
+pub type Responder = Rc<dyn Fn(&str) -> Vec<ViewEvent>>;
+
+impl FakeState {
+    /// Sends the UI an event, as the page would.
+    pub fn emit(&self, event: ViewEvent) {
+        (self.sink)(event);
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.borrow().clone()
+    }
+
+    fn log(&self, call: impl Into<String>) {
+        self.calls.borrow_mut().push(call.into());
+    }
+
+    fn loaded(&self, url: &str) {
+        *self.url.borrow_mut() = Some(url.to_owned());
+        self.log(format!("load {url}"));
+        if let Some(responder) = &self.responder {
+            for event in responder(url) {
+                self.emit(event);
+            }
+        }
+    }
+}
+
+struct FakeView(Rc<FakeState>);
+
+impl View for FakeView {
+    fn set_bounds(&self, bounds: Bounds, _scale: f32) {
+        self.0.bounds.set(bounds);
+    }
+    fn set_visible(&self, visible: bool) {
+        self.0.visible.set(visible);
+        self.0.log(format!("visible {visible}"));
+    }
+    fn load_url(&self, url: &str) {
+        self.0.loaded(url);
+    }
+    fn go_back(&self) {
+        self.0.log("back");
+    }
+    fn go_forward(&self) {
+        self.0.log("forward");
+    }
+    fn reload(&self) {
+        self.0.log("reload");
+    }
+    fn stop(&self) {
+        self.0.log("stop");
+    }
+    fn evaluate(&self, script: &str) {
+        self.0.log(format!("eval {script}"));
+    }
+    fn url(&self) -> Option<String> {
+        self.0.url.borrow().clone()
+    }
+    fn can_go_back(&self) -> bool {
+        self.0.can_back.get()
+    }
+    fn can_go_forward(&self) -> bool {
+        self.0.can_forward.get()
+    }
+    fn focus(&self) {
+        self.0.log("focus");
+    }
+    fn focus_parent(&self) {
+        self.0.log("focus parent");
+    }
+    fn deliver_pending(&self) {}
+}
+
+impl Drop for FakeView {
+    fn drop(&mut self) {
+        self.0.log("closed");
+    }
+}
+
+/// Makes fake views and keeps their states for the test to read.
+#[derive(Default)]
+pub struct FakeFactory {
+    pub views: RefCell<Vec<Rc<FakeState>>>,
+    /// How its pages answer a load; none answers nothing.
+    pub responder: RefCell<Option<Responder>>,
+}
+
+impl FakeFactory {
+    pub fn view(&self, index: usize) -> Option<Rc<FakeState>> {
+        self.views.borrow().get(index).cloned()
+    }
+}
+
+impl ViewFactory for Rc<FakeFactory> {
+    fn create(&self, spec: ViewSpec, sink: EventSink) -> Result<Box<dyn View>, String> {
+        let state = Rc::new(FakeState {
+            calls: RefCell::new(Vec::new()),
+            bounds: Cell::new(Bounds::default()),
+            visible: Cell::new(false),
+            url: RefCell::new(spec.url.clone()),
+            can_back: Cell::new(false),
+            can_forward: Cell::new(false),
+            sink,
+            responder: self.responder.borrow().clone(),
+        });
+        if let Some(url) = &spec.url {
+            state.loaded(url);
+        }
+        self.views.borrow_mut().push(state.clone());
+        Ok(Box::new(FakeView(state)))
+    }
+}

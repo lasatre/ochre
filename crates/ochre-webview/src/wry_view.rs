@@ -1,0 +1,277 @@
+//! The WebView2 factory: `wry` child webviews in the app window, one shared user data folder.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use raw_window_handle::WindowHandle;
+use wry::dpi::{PhysicalPosition, PhysicalSize};
+use wry::{
+    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    WebViewBuilderExtWindows,
+};
+
+use crate::{Bounds, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
+
+/// Lends the parent window's native handle to the closure it is given.
+pub type ParentWindow = Rc<dyn Fn(&mut dyn for<'a> FnMut(WindowHandle<'a>))>;
+
+/// The page's own scripts: report address changes, the icon and the shortcuts the UI owns.
+const PAGE_SCRIPT: &str = r#"(() => {
+  if (window.__ochre) return;
+  window.__ochre = true;
+  const post = (m) => { try { window.ipc.postMessage(m); } catch (e) {} };
+  const nav = () => post('nav');
+  for (const name of ['pushState', 'replaceState']) {
+    const original = history[name];
+    history[name] = function () { const r = original.apply(this, arguments); nav(); return r; };
+  }
+  addEventListener('popstate', nav);
+  addEventListener('hashchange', nav);
+  document.addEventListener('DOMContentLoaded', () => {
+    if (!/^https?:/.test(location.protocol)) return;
+    const link = document.querySelector('link[rel~="icon" i]');
+    post('favicon:' + (link ? link.href : location.origin + '/favicon.ico'));
+  });
+  const forwarded = new Set(__KEYS__);
+  addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey || e.altKey)) return;
+    const key = (e.key || '').toLowerCase();
+    if (!key || key === 'control' || key === 'shift' || key === 'alt' || key === 'meta') return;
+    const combo = [(e.ctrlKey || e.metaKey) ? 'mod' : '', e.altKey ? 'alt' : '', e.shiftKey ? 'shift' : '', key]
+      .filter(Boolean).join('+');
+    if (forwarded.has(combo)) {
+      e.preventDefault();
+      e.stopPropagation();
+      post('key:' + combo);
+    }
+  }, true);
+})();"#;
+
+/// What the load probe asks a finished page: its address, then its text. Chromium's error page
+/// has an address of its own and names the error in its text.
+const PROBE: &str =
+    "document.URL + '\\n' + (document.body ? document.body.innerText.slice(0, 2000) : '')";
+
+pub struct WryFactory {
+    parent: ParentWindow,
+    context: RefCell<WebContext>,
+}
+
+impl WryFactory {
+    /// `data_dir` is the browser's own profile folder, never the user's Edge profile.
+    pub fn new(parent: ParentWindow, data_dir: PathBuf) -> Self {
+        Self {
+            parent,
+            context: RefCell::new(WebContext::new(Some(data_dir))),
+        }
+    }
+}
+
+/// The webview sits in a shared slot so its own handlers can ask it questions; they hold the
+/// slot weakly, so closing the view frees it.
+struct WryView {
+    slot: Rc<RefCell<Option<WebView>>>,
+    /// Page texts the load probe read, waiting for the UI thread to turn them into events.
+    probes: Arc<Mutex<Vec<String>>>,
+    asked: Rc<RefCell<String>>,
+    sink: EventSink,
+}
+
+impl WryView {
+    fn with(&self, f: impl FnOnce(&WebView) -> wry::Result<()>) {
+        if let Some(webview) = self.slot.borrow().as_ref() {
+            f(webview).unwrap_or_default();
+        }
+    }
+}
+
+impl View for WryView {
+    fn set_bounds(&self, bounds: Bounds, scale: f32) {
+        self.with(|w| w.set_bounds(rect(bounds, scale)));
+    }
+    fn set_visible(&self, visible: bool) {
+        self.with(|w| w.set_visible(visible));
+    }
+    fn load_url(&self, url: &str) {
+        self.with(|w| w.load_url(url));
+    }
+    fn go_back(&self) {
+        self.with(|w| w.go_back());
+    }
+    fn go_forward(&self) {
+        self.with(|w| w.go_forward());
+    }
+    fn reload(&self) {
+        self.with(|w| w.reload());
+    }
+    fn stop(&self) {
+        self.with(|w| w.evaluate_script("window.stop()"));
+    }
+    fn evaluate(&self, script: &str) {
+        self.with(|w| w.evaluate_script(script));
+    }
+    fn url(&self) -> Option<String> {
+        self.slot.borrow().as_ref()?.url().ok()
+    }
+    fn can_go_back(&self) -> bool {
+        self.slot
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.can_go_back().unwrap_or(false))
+    }
+    fn can_go_forward(&self) -> bool {
+        self.slot
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.can_go_forward().unwrap_or(false))
+    }
+    fn focus(&self) {
+        self.with(|w| w.focus());
+    }
+    fn focus_parent(&self) {
+        self.with(|w| w.focus_parent());
+    }
+    fn deliver_pending(&self) {
+        let texts = std::mem::take(&mut *self.probes.lock().unwrap_or_else(|p| p.into_inner()));
+        for text in texts {
+            let (page, body) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+            if page.starts_with("chrome-error:") {
+                (self.sink)(ViewEvent::Failed {
+                    url: self.asked.borrow().clone(),
+                    description: crate::error_name(body),
+                });
+            }
+        }
+    }
+}
+
+fn rect(bounds: Bounds, scale: f32) -> Rect {
+    let (x, y, width, height) = bounds.physical(scale);
+    Rect {
+        position: PhysicalPosition::new(x, y).into(),
+        size: PhysicalSize::new(width, height).into(),
+    }
+}
+
+/// The script with its forwarded shortcuts filled in.
+fn page_script(keys: &[String]) -> String {
+    let list = serde_json::to_string(keys).unwrap_or_else(|_| "[]".to_owned());
+    PAGE_SCRIPT.replace("__KEYS__", &list)
+}
+
+impl ViewFactory for WryFactory {
+    fn create(&self, spec: ViewSpec, sink: EventSink) -> Result<Box<dyn View>, String> {
+        // The address a load was asked for: the error page forgets it.
+        let asked = Rc::new(RefCell::new(String::new()));
+        let slot: Rc<RefCell<Option<WebView>>> = Rc::default();
+
+        let on_navigate = {
+            let (sink, asked) = (sink.clone(), asked.clone());
+            move |url: String| {
+                if !url.starts_with("chrome-error:") {
+                    *asked.borrow_mut() = url.clone();
+                    sink(ViewEvent::Navigating(url));
+                }
+                true
+            }
+        };
+        let probes: Arc<Mutex<Vec<String>>> = Arc::default();
+        let on_load = {
+            let (sink, slot, probes) = (sink.clone(), Rc::downgrade(&slot), probes.clone());
+            let wake = spec.wake.clone();
+            move |event: PageLoadEvent, url: String| {
+                if !matches!(event, PageLoadEvent::Finished) {
+                    return;
+                }
+                sink(ViewEvent::Loaded(url));
+                let Some(slot) = slot.upgrade() else {
+                    return;
+                };
+                let (probes, wake) = (probes.clone(), wake.clone());
+                let reply = move |value: String| {
+                    // The callback gets JSON; the probe's answer is one string.
+                    let text = serde_json::from_str::<String>(&value).unwrap_or_default();
+                    probes.lock().unwrap_or_else(|p| p.into_inner()).push(text);
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
+                };
+                if let Some(view) = slot.borrow().as_ref() {
+                    view.evaluate_script_with_callback(PROBE, reply)
+                        .unwrap_or_default();
+                }
+            }
+        };
+        let on_ipc = {
+            let sink = sink.clone();
+            move |request: wry::http::Request<String>| {
+                let body = request.body().as_str();
+                if body == "nav" {
+                    sink(ViewEvent::UrlChanged);
+                } else if let Some(href) = body.strip_prefix("favicon:") {
+                    sink(ViewEvent::Favicon(href.to_owned()));
+                } else if let Some(combo) = body.strip_prefix("key:") {
+                    sink(ViewEvent::Key(combo.to_owned()));
+                }
+            }
+        };
+
+        let mut context = self.context.borrow_mut();
+        let mut built = None;
+        (self.parent)(&mut |handle| {
+            let mut builder = WebViewBuilder::new_with_web_context(&mut context)
+                .with_visible(false)
+                .with_additional_browser_args("--remote-debugging-port=0")
+                .with_initialization_script_for_main_only(page_script(&spec.forward_keys), true)
+                .with_navigation_handler(on_navigate.clone())
+                .with_on_page_load_handler(on_load.clone())
+                .with_ipc_handler(on_ipc.clone())
+                .with_document_title_changed_handler({
+                    let sink = sink.clone();
+                    move |title| sink(ViewEvent::Title(title))
+                })
+                .with_new_window_req_handler({
+                    let sink = sink.clone();
+                    move |url, _| {
+                        sink(ViewEvent::NewWindow(url));
+                        NewWindowResponse::Deny
+                    }
+                })
+                .with_download_started_handler({
+                    let sink = sink.clone();
+                    move |url, path| {
+                        let file_name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let saved_to = path.display().to_string();
+                        sink(ViewEvent::Download {
+                            url,
+                            file_name,
+                            saved_to,
+                        });
+                        true
+                    }
+                });
+            if let Some(url) = &spec.url {
+                builder = builder.with_url(url.clone());
+            }
+            built = Some(builder.build_as_child(&handle));
+        });
+        match built {
+            Some(Ok(webview)) => {
+                *slot.borrow_mut() = Some(webview);
+                Ok(Box::new(WryView {
+                    slot,
+                    probes,
+                    asked,
+                    sink,
+                }))
+            }
+            Some(Err(error)) => Err(error.to_string()),
+            None => Err("the window is not ready".to_owned()),
+        }
+    }
+}

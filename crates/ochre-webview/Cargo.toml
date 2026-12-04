@@ -1,0 +1,17 @@
+[package]
+name = "ochre-webview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "A safe WebView2 child window for Ochre's preview browser, behind a trait so tests use a fake"
+
+[dependencies]
+raw-window-handle = "0.6"
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wry = "0.58.2"
+
+[lints]
+workspace = true
