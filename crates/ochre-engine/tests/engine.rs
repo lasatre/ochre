@@ -3492,6 +3492,20 @@ async fn bare_ochre(home: &Path) -> Ochre {
     .unwrap()
 }
 
+/// The generated title lands after the turn: waits for the event that carries it, so a read of
+/// the title is of the one that stays.
+async fn generated_title(ochre: &Ochre, thread: &ThreadId) -> String {
+    let mut rx = ochre.subscribe();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let title = ochre.read_thread(thread).unwrap().summary.thread.title;
+        if title == "Fake Generated Title" || tokio::time::Instant::now() > deadline {
+            return title;
+        }
+        let _ = tokio::time::timeout_at(deadline, rx.recv()).await;
+    }
+}
+
 fn scratch_launch(project: &ProjectId, prompt: Option<&str>) -> LaunchThread {
     LaunchThread {
         project_id: project.clone(),
@@ -3653,7 +3667,8 @@ async fn a_scratch_thread_becomes_a_project_with_every_thread_in_its_folder() {
         .thread
         .worktree
         .unwrap();
-    let title = ochre.read_thread(&a).unwrap().summary.thread.title;
+    // The project is named for the title, so the generated one has to have landed.
+    let title = generated_title(&ochre, &a).await;
 
     // A second thread in the same folder, archived, and a task that posts in the first.
     let (b, _) = ochre
