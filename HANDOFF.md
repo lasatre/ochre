@@ -326,7 +326,7 @@ Not ported, with reasons.
   each row); "Add a project to start" / "<selector> to start" draft headings (an Ochre draft
   always has a project); the draft selector is a palette view rather than an inline combobox with
   pin buttons; T3's workspace lease around removal (Ochre has no lease); docs/user pages.
-- Side chats: the portable handoff (4.8) is replaced by a digest of the parent; the refusal while
+- Side chats: the refusal while
   a worktree is pending; subagents as panel tabs; the subagent roll-up, the "Subagent waiting"
   banner and the snooze interactions; Lineage workflow groups, merge-back, stop and disconnect;
   general thread @-mentions and the thread chip hover card; the confirm-delete setting; the
@@ -341,7 +341,20 @@ Not ported, with reasons.
   exist yet: `ls-remote` falls back to `main` and the clone fails until it does;
   `OCHRE_TRIAGE_REPO` overrides it. The "Starting triage..." toast is untested headlessly.
 
-Next is 4.8 (Provider switch mid-thread with portable context handoff).
+**4.8 step C (other uses of the handoff) is done.** Core: `Thread.pending_context` (`Fork` or
+`Imported`) makes the next prompt carry the thread's history ("Fork context" / "Imported context");
+`ForkThread` branches natively only where T3's `decideForkExecution` would (`ProviderKind::can_rewind`,
+completed cut with cursor and session), else portable; side chats that cannot branch get the parent's
+history through the stable turn (`prepare_side_chat`) then the digest, and may switch provider (only
+subagents stay locked); `RollbackThread` on a provider that cannot rewind drops the session and
+replays the kept turns ("Recovered context"); `ItemKind::Interrupt` records why a turn stopped for the
+history; `ItemKind::Notice` carries "Native fork failed" (engine `fall_back_to_portable_fork` on a
+fork that never reports a session). Importer: T3 `handoff` rows come across as delivered dividers,
+threads without a provider session get `Imported`. Prompt order is history, side context, then
+"User message:". Not ported: a provider/model chooser on fork (T3 has none); merge-back handoffs;
+"Fork context" title when a native fork is parked by a switch is only set for the pending case.
+
+Next is 4.9.
 
 **4.4 (keybindings) is done.** Engine `keybindings.rs` (T3's defaults, `parse_shortcut`,
 `parse_when` / `When::eval` / `print`, `merge` where a user rule replaces every default of its
