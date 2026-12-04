@@ -765,7 +765,13 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
                 .w_full()
                 .pr(16.0)
                 .child(el().grow(1.0))
-                .child(card),
+                .child(
+                    card.on_layout_tx(|state: &mut AppState, rect, tx: &mut Tx| {
+                        if state.row_rects.insert("details-card".into(), rect) == Some(rect) {
+                            tx.live_only();
+                        }
+                    }),
+                ),
         );
     }
     if let Some(bar) = crate::find::bar(state, kit) {
@@ -783,7 +789,13 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         main = main
             .child(match provider_subagent_bar(state, kit) {
                 Some(bar) => col().w_full().items_center().px(24.0).pb(16.0).child(bar),
-                None => composer(state, kit, &None),
+                None => composer(state, kit, &None).on_layout_tx(
+                    |state: &mut AppState, rect, tx: &mut Tx| {
+                        if state.row_rects.insert("composer-area".into(), rect) == Some(rect) {
+                            tx.live_only();
+                        }
+                    },
+                ),
             })
             .on_drop_files(|state: &mut AppState, paths: &[std::path::PathBuf], _| {
                 state.drop_hover = false;
