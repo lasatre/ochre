@@ -420,6 +420,8 @@ pub(crate) struct AppState {
     /// answers.
     pub(crate) question_files: std::collections::BTreeMap<String, Vec<crate::attachments::Pending>>,
     pub(crate) question_folded: std::collections::HashSet<RequestId>,
+    /// Turns whose predicted next message Esc dismissed.
+    pub(crate) dismissed_suggestions: std::collections::HashSet<TurnId>,
     pub(crate) draft_project: Option<ProjectId>,
     /// The main thread's composer; each open side chat has its own beside its pane.
     pub(crate) main_composer: Box<crate::composer::ComposerState>,
@@ -687,6 +689,7 @@ impl AppState {
             question_picks: Default::default(),
             question_step: Default::default(),
             question_files: Default::default(),
+            dismissed_suggestions: Default::default(),
             question_folded: Default::default(),
             draft_project: None,
             permission_mode,
@@ -972,9 +975,12 @@ impl AppState {
                         });
                     entry.text.push_str(&text);
                 }
-                Incoming::Update(Update::Catalog | Update::Cleanup | Update::ScheduledTasks) => {
-                    changed = true
-                }
+                Incoming::Update(
+                    Update::Catalog
+                    | Update::Cleanup
+                    | Update::ScheduledTasks
+                    | Update::PromptSuggestion(_),
+                ) => changed = true,
                 Incoming::CleanupDone(report) => {
                     changed = true;
                     self.cleanup_pending = false;

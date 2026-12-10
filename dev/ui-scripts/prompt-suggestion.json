@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"thread-<id>"},{"t":0.8,"type":"tap","key":"composer"},{"t":0.9,"type":"type","text":"again","every":0.01},{"t":1.3,"type":"key","name":"Enter"},{"t":3.5,"type":"mark","name":"hint"},{"t":3.8,"type":"key","name":"Tab"},{"t":4.5,"type":"mark","name":"taken"}]}

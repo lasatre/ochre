@@ -64,6 +64,10 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
         config.model.as_deref(),
         &config.model_options,
     ));
+    if config.prompt_suggestions {
+        // `--prompt-suggestions [value]` is optional-valued, so the value is joined to it.
+        a.push("--prompt-suggestions=true".into());
+    }
     if let Some(id) = &config.resume {
         a.extend(["--resume".into(), id.clone()]);
         if let Some(at) = &config.resume_at {
@@ -161,6 +165,11 @@ pub struct Translator {
     subagent_tools: HashMap<String, (ItemId, String, String, Value, Millis)>,
     /// What the session's `init` said Claude Code can do (`capabilities`).
     capabilities: std::collections::HashSet<String>,
+    /// Whether the turn running is a restart or limit continuation, whose prediction would refer
+    /// to a turn the user never saw.
+    continuation: bool,
+    /// The turn that finished last and whether it was a continuation: a prediction follows it.
+    settled: Option<(TurnId, bool)>,
 }
 
 /// Claude Code's subagent tool (`Agent`, `Task` in older versions).
@@ -263,6 +272,8 @@ impl Translator {
             task_calls: HashMap::new(),
             subagent_tools: HashMap::new(),
             capabilities: Default::default(),
+            continuation: false,
+            settled: None,
         }
     }
 
@@ -343,7 +354,14 @@ impl Translator {
         }
     }
 
+    /// Marks the turn just begun as a continuation (T3's `isClaudeProviderContinuationTurn`).
+    pub fn continuation(&mut self, continuation: bool) {
+        self.continuation = continuation;
+    }
+
     pub fn begin_turn(&mut self, turn_id: TurnId) {
+        self.settled = None;
+        self.continuation = false;
         self.turn = Some(turn_id);
         self.text_item = None;
         self.cursor = None;
@@ -411,6 +429,19 @@ impl Translator {
                         request_id: request_id.to_owned(),
                         result,
                     });
+                }
+            }
+            // Arrives after `result`; T3 offers it only for a finished turn that is not a
+            // continuation, with text, while no other turn runs.
+            "prompt_suggestion" => {
+                let text = v["suggestion"].as_str().unwrap_or_default().trim();
+                if let (Some((turn_id, false)), None, false) =
+                    (self.settled.clone(), &self.turn, text.is_empty())
+                {
+                    out.push(Action::Out(SessionOutput::PromptSuggestion {
+                        turn_id,
+                        text: text.to_owned(),
+                    }));
                 }
             }
             "rate_limit_event" => {
@@ -852,6 +883,7 @@ impl Translator {
                 self.turn = None;
                 self.text_item = None;
                 self.tools.clear();
+                self.settled = Some((turn_id.clone(), self.continuation));
                 if let Some(cursor) = self.cursor.take() {
                     out.push(Action::Out(SessionOutput::TurnCursor {
                         turn_id: turn_id.clone(),
@@ -1298,6 +1330,7 @@ async fn run(
             }
             if let Some(p) = proc.as_mut() {
                 tr.begin_turn(turn_id.clone());
+                tr.continuation(text.starts_with(crate::RESUME_PROMPT));
                 let (notes, now_offered) = app_notes(&config, &delivered);
                 offered = now_offered.filter(|_| !text.trim_start().starts_with('/'));
                 if let Err(e) = write(
@@ -1499,6 +1532,36 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("../../fixtures/claude-approval-turn.jsonl");
+
+    #[test]
+    fn a_prompt_suggestion_follows_a_finished_turn_that_is_not_a_continuation() {
+        let suggestion = r#"{"type":"prompt_suggestion","suggestion":"  Add tests  ","uuid":"u","session_id":"s"}"#;
+        let offered = |acts: Vec<Action>| {
+            acts.into_iter().find_map(|a| match a {
+                Action::Out(SessionOutput::PromptSuggestion { text, .. }) => Some(text),
+                _ => None,
+            })
+        };
+        let result = r#"{"type":"result","subtype":"success","is_error":false}"#;
+        let mut tr = Translator::new(ThreadId::new());
+        // Before any turn finished, or while one runs, there is nothing to follow.
+        assert_eq!(offered(tr.on_line(suggestion, 1)), None);
+        tr.begin_turn(TurnId::new());
+        assert_eq!(offered(tr.on_line(suggestion, 2)), None);
+        tr.on_line(result, 3);
+        assert_eq!(offered(tr.on_line(suggestion, 4)), Some("Add tests".into()));
+        let blank = r#"{"type":"prompt_suggestion","suggestion":"  ","uuid":"u","session_id":"s"}"#;
+        assert_eq!(offered(tr.on_line(blank, 5)), None);
+        // A continuation's prediction refers to a turn the user never saw.
+        tr.begin_turn(TurnId::new());
+        tr.continuation(true);
+        tr.on_line(result, 6);
+        assert_eq!(offered(tr.on_line(suggestion, 7)), None);
+        // The next turn's is offered again.
+        tr.begin_turn(TurnId::new());
+        tr.on_line(result, 8);
+        assert!(offered(tr.on_line(suggestion, 9)).is_some());
+    }
 
     #[test]
     fn translates_recorded_turn() {
@@ -1912,6 +1975,7 @@ mod tests {
             },
             checkpoints: true,
             app_context: Default::default(),
+            prompt_suggestions: false,
         };
         let a = tool_args(&c);
         assert_eq!(a[0], "--verbose");
@@ -1942,6 +2006,7 @@ mod tests {
             tools: Default::default(),
             checkpoints: true,
             app_context: Default::default(),
+            prompt_suggestions: false,
         };
         let a = args(&c).join(" ");
         assert!(

@@ -50,6 +50,9 @@ pub struct Settings {
     /// T3's `keepAwakeWhileAgentsWork` (on by default): the computer does not sleep while
     /// agents work.
     pub keep_awake_while_agents_work: bool,
+    /// T3's `promptSuggestionsEnabled` (Labs, off by default): Claude Code predicts the next
+    /// message after each turn, offered in the empty composer.
+    pub prompt_suggestions: bool,
     /// T3's Source control writing settings and its Git fetch interval.
     pub source_control: SourceControl,
     /// T3's worktree cleanup rules.
@@ -781,6 +784,7 @@ impl Default for Settings {
             diffs: Diffs::default(),
             confirm_terminal_close: true,
             keep_awake_while_agents_work: true,
+            prompt_suggestions: false,
             source_control: SourceControl::default(),
             worktree_cleanup: WorktreeCleanup::default(),
             browser_artifacts_after_days: None,

@@ -57,8 +57,9 @@ pub use ochre::secret_requests;
 pub use ochre::source_control;
 pub use ochre::thread_mcp;
 pub use ochre::{
-    Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, ProviderStatus,
-    RESUME_PROMPT, RefSelection, SETUP_THREAD_ID, ShelfAction, ThreadSummary, ThreadView, Update,
+    Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, PromptSuggestion,
+    ProviderStatus, RESUME_PROMPT, RefSelection, SETUP_THREAD_ID, ShelfAction, ThreadSummary,
+    ThreadView, Update,
 };
 pub use ochre_core as core;
 pub use ochre_git as git;

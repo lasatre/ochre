@@ -85,6 +85,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             ))
             .child(crate::diagnostics_ui::entry_section(kit)),
         "Notifications" => webhook_section(state, kit),
+        "Labs" => labs_page(state, kit),
         "Providers" => col()
             .w_full()
             .gap(24.0)
@@ -179,7 +180,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 17] = [
+pub(crate) const PAGES: [&str; 18] = [
     "General",
     "Threads",
     "Projects",
@@ -195,6 +196,7 @@ pub(crate) const PAGES: [&str; 17] = [
     "Notifications",
     "Connections",
     "Maintenance",
+    "Labs",
     "Import",
     "About",
 ];
@@ -217,6 +219,7 @@ fn page_label(page: &str) -> String {
         "Notifications" => t!("Notifications"),
         "Connections" => t!("Connections"),
         "Maintenance" => t!("Maintenance"),
+        "Labs" => t!("Labs"),
         "Import" => t!("Import"),
         "About" => t!("About"),
         other => other.to_owned(),
@@ -2202,6 +2205,30 @@ fn artifacts_section(state: &AppState, kit: &Kit) -> El {
                     state.save_settings();
                 }),
             ),
+        )],
+    )
+}
+
+/// T3's Labs page: features still settling in.
+fn labs_page(state: &AppState, kit: &Kit) -> El {
+    let on = state.settings.prompt_suggestions;
+    section(
+        kit,
+        &t!("Beta"),
+        "",
+        vec![settings_row(
+            kit,
+            &t!("Suggest next prompt"),
+            // T3's text without its Codex parts: Ochre has no Codex provider.
+            Some(&t!(
+                "Show a predicted next message in the empty composer after a Claude turn. Tab uses it. Each is an extra cached request on your plan. Claude threads update on restart."
+            )),
+            switch_row(&t!("Suggest next prompt"), on, |state: &mut AppState| {
+                state.settings.prompt_suggestions = !state.settings.prompt_suggestions;
+                state.save_settings();
+            })
+            .build(kit)
+            .key("settings-prompt-suggestions"),
         )],
     )
 }

@@ -2034,6 +2034,7 @@ mod tests {
             tools: Default::default(),
             checkpoints: true,
             app_context: Default::default(),
+            prompt_suggestions: false,
         }
     }
 

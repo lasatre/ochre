@@ -1142,6 +1142,36 @@ async fn questions_are_answered_not_approved() {
 }
 
 #[tokio::test]
+async fn a_predicted_next_message_is_kept_when_the_setting_is_on() {
+    let e = env().await;
+    // Off by default: no flag, no suggestion.
+    let (thread, _) = e.launch("hello").await;
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.ochre.prompt_suggestion(&thread), None);
+
+    let mut settings = e.ochre.settings();
+    settings.prompt_suggestions = true;
+    e.ochre.update_settings(settings).unwrap();
+    let (thread, _) = e.launch("hello").await;
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let mut got = None;
+    for _ in 0..100 {
+        got = e.ochre.prompt_suggestion(&thread);
+        if got.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let suggestion = got.expect("a suggestion");
+    assert_eq!(suggestion.text, "Now add tests for it");
+    let latest = e
+        .ochre
+        .read(|s| s.turns_of(&thread).last().map(|t| t.id.clone()))
+        .expect("a turn");
+    assert_eq!(suggestion.turn_id, latest);
+}
+
+#[tokio::test]
 async fn question_answers_carry_attached_files() {
     use ochre_engine::provider::attachments::AnswerFile;
     let e = env().await;

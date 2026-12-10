@@ -22,6 +22,8 @@
 //!   `{"servers": [{"name", "tools": [{"name", "input", "output", "result", "annotations", "_meta"}],
 //!   "resources": {"ui://...": {contents entry}}, "calls": {"tool": result}}], "rules": [..]}`.
 //!   Every `mcp_call` and `mcp_read_resource` it gets is appended to `<file>.calls.jsonl`.
+//! - `--prompt-suggestions=true`: after every result, sends a `prompt_suggestion` message
+//!   ("Now add tests for it").
 //! - `--version` and `auth status --json` answer for provider checks (`OCHRE_FAKE_CLAUDE_AUTH=out`
 //!   reports signed out).
 //! - anything else: replies `echo: <prompt> [resume-at=<id or none>]`.
@@ -198,6 +200,14 @@ impl Fake {
             "session_id": self.session,
             "modelUsage": { "claude-fake": { "contextWindow": 200000 } },
         }));
+        if std::env::args().any(|a| a == "--prompt-suggestions=true") && error.is_none() {
+            emit(&json!({
+                "type": "prompt_suggestion",
+                "suggestion": "Now add tests for it",
+                "uuid": uuid(),
+                "session_id": self.session,
+            }));
+        }
     }
 
     /// Sends a control request and returns the host's response body, answering anything else

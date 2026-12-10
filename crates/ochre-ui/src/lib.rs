@@ -57,6 +57,7 @@ mod pr_watch_ui;
 mod pressure_notice;
 mod process_monitor_ui;
 mod projects;
+mod prompt_suggestion;
 mod provider_switch;
 mod relationships_ui;
 mod review;

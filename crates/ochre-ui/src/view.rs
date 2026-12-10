@@ -3128,7 +3128,25 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         pane.clone(),
         pane.clone(),
     );
-    let input = TextArea::new(&state.cs().edit)
+    // T3's suggested next prompt: the placeholder, with a Tab key cap that takes it.
+    let suggestion = state
+        .offered_suggestion()
+        .filter(|_| plan.is_none() && state.any_provider_enabled() && state.has_subject());
+    let suggestion_chip = suggestion.is_some().then(|| {
+        let tab_pane = pane.clone();
+        row()
+            .key(state.ckey("use-suggestion"))
+            .role("button")
+            .label(t!("Use suggested prompt"))
+            .help(t!("Use suggested prompt"))
+            .h(24.0)
+            .center_y()
+            .on_press(act(&tab_pane, |state: &mut AppState| {
+                state.accept_suggestion();
+            }))
+            .child(crate::model_picker::kbd(kit, "\u{21e5} Tab"))
+    });
+    let area = TextArea::new(&state.cs().edit)
         .label(t!("Message", context = "noun, label of the message input"))
         .placeholder(if state.pending_approval().is_some() {
             t!("Send feedback to decline this request")
@@ -3138,6 +3156,8 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             t!("Enable a provider in Settings to send a message")
         } else if !state.has_subject() {
             t!("Choose a project above to start a thread")
+        } else if let Some(suggestion) = &suggestion {
+            suggestion.clone()
         } else {
             t!("Ask anything. @ files, $ skills, / commands")
         })
@@ -3159,7 +3179,12 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         })
         .on_key(move |state: &mut AppState, event, tx| {
             state.as_pane(&key_pane, |state| composer_key(state, event, tx))
-        })
+        });
+    let area = match suggestion_chip {
+        Some(chip) => area.trailing(chip),
+        None => area,
+    };
+    let input = area
         .build(&crate::theme::prompt_kit(
             kit,
             &state.settings.appearance.typography,
@@ -3278,6 +3303,13 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
         return true;
     }
     let plain = !(event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
+    // T3: Tab takes the suggested prompt, Esc dismisses it, only while the draft is empty.
+    if plain && matches!(event.key, Key::Tab) && state.accept_suggestion() {
+        return true;
+    }
+    if plain && matches!(event.key, Key::Escape) && state.dismiss_suggestion() {
+        return true;
+    }
     // T3's composer commands (thread.editQueuedMessage, composer.sendAlternate, ...), by
     // the bindings in force.
     if let Some(command) = state.bound_command(event, tx)

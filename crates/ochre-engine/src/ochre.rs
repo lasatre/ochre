@@ -154,6 +154,8 @@ pub enum Update {
     },
     /// Claude Code's commands and skills became known; read them with [`Ochre::catalog`].
     Catalog,
+    /// A thread got a predicted next message; read it with [`Ochre::prompt_suggestion`].
+    PromptSuggestion(ThreadId),
     /// A worktree cleanup sweep finished; read it with [`Ochre::cleanup_report`].
     Cleanup,
     /// The scheduled tasks changed; read them with [`Ochre::scheduled_tasks`].
@@ -391,6 +393,8 @@ struct Inner {
     settings: RwLock<crate::settings::Settings>,
     /// Claude Code's commands and skills, from a probe or the latest session's `init`.
     catalog: Mutex<Option<provider::Catalog>>,
+    /// Claude Code's predicted next messages, newest last; at most [`MAX_PROMPT_SUGGESTIONS`].
+    prompt_suggestions: Mutex<Vec<(ThreadId, PromptSuggestion)>>,
     catalog_probing: std::sync::atomic::AtomicBool,
     /// OpenCode's model display names, once probed.
     /// What each ACP agent's `session/new` offered: its models and session options.
@@ -512,6 +516,7 @@ impl Ochre {
                 provider_status: Mutex::new(HashMap::new()),
                 outputs,
                 catalog: Mutex::new(None),
+                prompt_suggestions: Mutex::new(Vec::new()),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
                 acp_registry: Mutex::new(crate::acp_registry::Source::from_env()),
                 acp_auth: Default::default(),
@@ -1413,6 +1418,9 @@ impl Ochre {
                 },
                 checkpoints: thread.side_chat.is_none(),
                 app_context: self.app_context_for(thread_id),
+                prompt_suggestions: self.settings().prompt_suggestions
+                    && thread.delegated_from.is_none()
+                    && thread.side_chat.is_none(),
             },
             self.inner.outputs.clone(),
         )
@@ -1478,6 +1486,21 @@ impl Ochre {
                 SessionOutput::Catalog(catalog) => {
                     *self.inner.catalog.lock().unwrap_or_else(|e| e.into_inner()) = Some(catalog);
                     let _ = self.inner.updates.send(Update::Catalog);
+                    continue;
+                }
+                SessionOutput::PromptSuggestion { turn_id, text } => {
+                    {
+                        let mut store = self
+                            .inner
+                            .prompt_suggestions
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        store.retain(|(t, _)| *t != thread_id);
+                        store.push((thread_id.clone(), PromptSuggestion { turn_id, text }));
+                        let extra = store.len().saturating_sub(MAX_PROMPT_SUGGESTIONS);
+                        store.drain(..extra);
+                    }
+                    let _ = self.inner.updates.send(Update::PromptSuggestion(thread_id));
                     continue;
                 }
                 SessionOutput::ContextUsage { used, window } => Command::RecordContextUsage {
@@ -2460,6 +2483,18 @@ impl Ochre {
             .map_err(CommandError::Invalid)?;
         self.respond(request_id, RequestDecision::Answer { answers })
             .await
+    }
+
+    /// The next message Claude Code predicted for a thread, with the turn that produced it
+    /// (T3's `promptSuggestion`). Only the latest turn's is worth offering.
+    pub fn prompt_suggestion(&self, thread_id: &ThreadId) -> Option<PromptSuggestion> {
+        self.inner
+            .prompt_suggestions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(t, _)| t == thread_id)
+            .map(|(_, s)| s.clone())
     }
 
     pub async fn rename_thread(&self, thread_id: &ThreadId, title: &str) -> Result<(), OchreError> {
@@ -4437,6 +4472,16 @@ pub fn ready_plan(s: &State, t: &Thread) -> Option<String> {
 pub const SETUP_THREAD_ID: &str = "onboarding-agent-setup";
 
 /// T3's continuation after a usage limit resets.
+/// T3's `MAX_PROMPT_SUGGESTIONS`.
+const MAX_PROMPT_SUGGESTIONS: usize = 256;
+
+/// A predicted next message and the turn it follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptSuggestion {
+    pub turn_id: TurnId,
+    pub text: String,
+}
+
 pub const RESUME_PROMPT: &str = "Continue where you left off.";
 
 /// T3's `SHARED_WORKSPACE_RESTORE_MESSAGE`.

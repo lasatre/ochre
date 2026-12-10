@@ -100,6 +100,9 @@ pub struct SessionConfig {
     pub checkpoints: bool,
     /// What MCP apps told the agent, read when a message is sent (Claude Code).
     pub app_context: AppContext,
+    /// Ask Claude Code for a predicted next message after each turn (T3's Labs setting; never
+    /// for delegated threads or side chats).
+    pub prompt_suggestions: bool,
 }
 
 /// The notes MCP apps left for the agent (`ui/update-model-context`), read by the session each
@@ -218,6 +221,11 @@ pub enum SessionOutput {
     Subagent {
         tool_use_id: String,
         event: SubagentEvent,
+    },
+    /// Claude Code's predicted next message, which arrives after the turn's result.
+    PromptSuggestion {
+        turn_id: TurnId,
+        text: String,
     },
 }
 
@@ -537,6 +545,7 @@ mod checkpoint_tests {
             tools: Default::default(),
             checkpoints,
             app_context: Default::default(),
+            prompt_suggestions: false,
         }
     }
 

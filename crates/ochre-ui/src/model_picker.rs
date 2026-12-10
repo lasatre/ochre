@@ -641,7 +641,7 @@ fn model_row(
         )
 }
 
-fn kbd(kit: &Kit, keys: &str) -> El {
+pub(crate) fn kbd(kit: &Kit, keys: &str) -> El {
     text(keys.to_owned())
         .font(kit.ty.small)
         .color(kit.c.text_muted)
