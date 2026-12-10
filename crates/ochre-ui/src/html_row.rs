@@ -139,6 +139,8 @@ pub(crate) struct HtmlRows {
     #[cfg(debug_assertions)]
     debug_opened: bool,
     #[cfg(debug_assertions)]
+    debug_app_opened: bool,
+    #[cfg(debug_assertions)]
     debug_flipped: bool,
     /// Each row's column (its x and width) and the display scale, as last laid out.
     columns: HashMap<String, ([f32; 2], f32)>,
@@ -449,6 +451,26 @@ impl AppState {
         }
     }
 
+    /// `OCHRE_DEBUG_MCP_APP_DIALOG=<secs>`: opens the first MCP app on screen live once, after
+    /// that many seconds (debug builds; real-window checks have no input to press the button with).
+    #[cfg(debug_assertions)]
+    fn debug_open_mcp_dialog(&mut self) {
+        let Some(after) = std::env::var("OCHRE_DEBUG_MCP_APP_DIALOG")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok())
+        else {
+            return;
+        };
+        if self.html_rows.debug_app_opened || self.clock < after || self.mcp_dialog.is_some() {
+            return;
+        }
+        let Some(app) = self.html_rows.apps.borrow().values().next().cloned() else {
+            return;
+        };
+        self.html_rows.debug_app_opened = true;
+        self.open_mcp_app_dialog(app, None);
+    }
+
     /// Asks for the pictures of the rows on screen at their width in the theme now, and lets go
     /// of decoded pictures nothing shows. Called every frame, cheap while nothing is wanted.
     pub(crate) fn html_rows_tick(&mut self) -> bool {
@@ -466,6 +488,7 @@ impl AppState {
         #[cfg(debug_assertions)]
         {
             self.debug_open_html_dialog();
+            self.debug_open_mcp_dialog();
             self.debug_flip_scheme();
         }
         if wanted.is_empty() {

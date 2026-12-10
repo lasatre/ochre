@@ -16,11 +16,12 @@ Things that need a real account, provider, device or network service. One bullet
 - Deny rules: add a `deny` rule such as `mcp__server` (or any with `*`) in Claude settings; expect app calls to say
   "A Claude deny rule may cover ...". With an unparseable settings file expect "Claude's permission rules could not be read".
   Check that `list_permission_rules` is accepted by the CLI version in use.
-- A real app's behaviour in WebView2: open the app from its row. Expect the host protocol to complete (`ui/initialize`,
-  `tool-input`, `tool-result`), the SDK's `window.parent` checks to pass with the stand-in, CSP `connect-src` to block undeclared
-  hosts, sizes to follow `size-changed`, blob frames to load, and the picture to show the app after a few hundred ms. Try
-  the ext-apps examples (map, chart, PDF viewer) and an app that needs `ui/request-display-mode` fullscreen.
-- Picture quality: the screenshot at HiDPI, a theme change (light/dark) re-rendering the picture, and an app taller than 2000.
+- The `@modelcontextprotocol/ext-apps` SDK in WebView2 (a hand-written fixture speaking the protocol was verified in a real
+  window 2026-12-10: initialize, tool-input, tool-result, size-changed, `tools/call` through the live session, fullscreen
+  refused without a click). Try the SDK's own examples (map, chart, PDF viewer): its `window.parent` checks should pass with the
+  stand-in, CSP `connect-src` should block undeclared hosts, blob frames should load, and an app asking for fullscreen after a
+  real click should get it.
+- Picture quality: a theme change (light/dark) re-rendering the picture, and an app taller than 2000 (the picture itself was seen in a real window at 1.0 scale).
 - Full screen: click inside the app, then trigger the app's own full screen button; expect fullscreen. Without a click expect
   it to stay inline. A tool confirmation should return it to the card first.
 - Links and downloads: a click on an app link should open per the Browser setting; `ui/download-file` should ask, then save to

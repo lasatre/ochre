@@ -30,7 +30,9 @@ const MAX_CONSOLE_TEXT_CHARS: usize = 500;
 
 /// Whether a person is using the page right now: it has the keyboard and a press or key of theirs
 /// is recent. Asked in a world of its own, so the page's scripts cannot change the answer; a
-/// message the page posts by itself, with no one at the page, is told apart this way.
+/// message the page posts by itself, with no one at the page, is told apart this way. A page the
+/// host navigated to counts as activated (a browser-started navigation carries a gesture) for
+/// its first seconds, so nothing counts before the document is 5.5 s old.
 pub async fn user_is_active(link: &Arc<dyn PageLink>) -> bool {
     let Ok(tree) = call(link, "Page.getFrameTree", json!({})).await else {
         return false;
@@ -54,7 +56,7 @@ pub async fn user_is_active(link: &Arc<dyn PageLink>) -> bool {
         link,
         "Runtime.evaluate",
         json!({
-            "expression": "document.hasFocus() && navigator.userActivation.isActive",
+            "expression": "document.hasFocus() && navigator.userActivation.isActive && performance.now() > 5500",
             "contextId": context,
             "returnByValue": true,
         }),

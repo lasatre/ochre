@@ -791,6 +791,8 @@ the dialog says "left its page and was stopped".
 **Also fixed.** The adapter's `init` arm for the slash command and skill catalog was shadowed by the session id arm and
 never ran; it runs now.
 
+**Real-window check (2026-12-10).** Debug hook `OCHRE_DEBUG_MCP_APP_DIALOG=<secs>` opens the first app on screen live after that long. With a throwaway home, a scenario whose resource is a hand-written protocol fixture, a plain `ochre.exe` window and a `PrintWindow` of that process, the real capture made the picture and the live dialog ran the app (tool call through the session worked). It found that a page the host navigates to counts as user-activated for its first seconds (browser-started navigations carry a gesture), so `user_is_active` now also needs the document to be 5.5 s old (`performance.now()`): an app or HTML page cannot open links or ask for full screen on its own at load, and a real click in the first 5.5 s is ignored.
+
 **Testing.** `ochre-fake-claude` plays a scenario (`OCHRE_FAKE_CLAUDE_MCP_APPS=<file>`, format in its header) and
 `mcp-app:<server>/<tool>`; `tests/mcp_apps.rs` covers capture, calls, deny rules, notes, deletion, the whole host protocol
 over a fake page and the picture. The real page (shim, binding, CSP, sizing) is in TESTING-LATER.md.
