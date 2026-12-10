@@ -269,5 +269,5 @@ platform-free part (`ochre-ui` pages and widgets) may depend on `ochre-core`, `o
 holds what is native (`ochre-webview`, `rodio`, toasts, file dialogs, `std::fs` and process use,
 the in-process `Ochre`) behind a `Platform` trait, selected by `cfg(target_arch)`. Dependencies
 that only the shell needs go under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`.
-`ochre-wire` is pure serde so it builds for wasm32 and native alike (a test in the spike crate
-keeps that true). 7.3's `Client` interface is the seam between the two halves.
+`ochre-wire` is pure serde so it builds for wasm32 and native alike (the spike crate depends on it
+to keep that true). 7.3's `Client` interface is the seam between the two halves.
