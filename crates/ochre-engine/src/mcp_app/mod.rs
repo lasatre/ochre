@@ -8,6 +8,7 @@
 //! `provider::claude` and the live view is in `ochre-ui`.
 
 pub mod csp;
+pub mod host;
 
 use serde_json::{Map, Value, json};
 
