@@ -142,6 +142,21 @@ pub struct Project {
     /// An image file the user chose as the project's icon (T3's `faviconPath`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favicon_path: Option<String>,
+    /// Folders added to the project on this machine, besides the repositories found inside its
+    /// folder (T3's `trackedFolders`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracked_folders: Vec<TrackedFolder>,
+}
+
+/// T3's `PROJECT_TRACKED_FOLDERS_MAX`.
+pub const PROJECT_TRACKED_FOLDERS_MAX: usize = 128;
+
+/// A folder someone added to a project (T3's `ProjectTrackedFolder`); removing one never
+/// deletes files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackedFolder {
+    pub path: String,
+    pub name: String,
 }
 
 /// T3's `PROJECT_ICON_COLORS` names, in order.
@@ -174,6 +189,12 @@ pub struct ProjectPatch {
     pub icon: Option<Option<ProjectIcon>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favicon_path: Option<Option<String>>,
+    /// Folders to add (T3's `trackFolders`); one already tracked keeps its place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_folders: Vec<TrackedFolder>,
+    /// Paths to stop tracking (T3's `untrackFolders`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untrack_folders: Vec<String>,
 }
 
 /// T3's `ProjectScriptIcon`.
@@ -794,6 +815,10 @@ pub struct Turn {
     /// Workspace snapshot taken after the turn ended.
     #[serde(default)]
     pub checkpoint_after: Option<CheckpointRef>,
+    /// Snapshots of the thread's other repositories, taken around the turn as the turn's own
+    /// folder is (T3's per-repository checkpoints).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_checkpoints: Vec<FolderCheckpoint>,
     /// The provider's id for the last message of this turn; a rollback resumes there.
     #[serde(default)]
     pub provider_cursor: Option<String>,
@@ -1007,6 +1032,17 @@ pub struct CheckpointRef {
     pub tree: String,
 }
 
+/// The snapshots of one repository around a turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderCheckpoint {
+    /// The repository's folder on disk.
+    pub folder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<CheckpointRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<CheckpointRef>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CheckpointPhase {
@@ -1015,9 +1051,38 @@ pub enum CheckpointPhase {
 }
 
 /// A git worktree created for a thread.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeRef {
     pub path: String,
     pub branch: String,
     pub base_ref: String,
+    /// The thread's folder when its project spans several repositories (T3's task folder); `path`
+    /// is then where the project folder sits inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_folder: Option<TaskFolder>,
+}
+
+/// T3's `TaskFolder`: the folder a worktree thread of a multi-repository project works in, the
+/// project folder and each chosen repository at the same relative places, every repository on
+/// the thread's branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskFolder {
+    pub root: String,
+    /// The project folder this was laid out from.
+    pub project_root: String,
+    /// The folder `root` stands in for: a path below it sits at the same place below `root`.
+    pub anchor: String,
+    /// False when the project folder is not a repository: `WorktreeRef::path` then links to its
+    /// files.
+    pub project_is_worktree: bool,
+    pub repositories: Vec<TaskFolderRepository>,
+}
+
+/// A tracked repository's own worktree inside a thread's task folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskFolderRepository {
+    /// The tracked folder's path, as the project stores it.
+    pub repository_path: String,
+    pub worktree_path: String,
+    pub name: String,
 }

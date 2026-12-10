@@ -178,6 +178,12 @@ pub enum Command {
         thread_id: ThreadId,
         worktree: Option<WorktreeRef>,
     },
+    /// A repository was added to the thread's task folder, or its checkouts changed (T3's
+    /// `addTaskFolderRepository`). Allowed while a turn runs: the next session start reaches it.
+    SetTaskFolder {
+        thread_id: ThreadId,
+        task_folder: TaskFolder,
+    },
     /// Pin, settle or snooze a thread (T3's sidebar shelves).
     /// Moves a thread to the project rooted at the folder it already works in, so its folder
     /// never changes (T3's `thread.project.adopt-folder`): the thread then works in the project
@@ -273,6 +279,13 @@ pub enum Command {
     RecordCheckpoint {
         turn_id: TurnId,
         phase: CheckpointPhase,
+        checkpoint: CheckpointRef,
+    },
+    /// A snapshot of one of the thread's other repositories.
+    RecordFolderCheckpoint {
+        turn_id: TurnId,
+        phase: CheckpointPhase,
+        folder: String,
         checkpoint: CheckpointRef,
     },
     RecordTurnCursor {

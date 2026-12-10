@@ -1263,3 +1263,128 @@ pub fn is_linked_worktree_of(repo: &Path, path: &Path) -> Result<bool, WorktreeE
 pub fn same_folder(a: &Path, b: &Path) -> bool {
     same_dir(a, b)
 }
+
+// ---- Worktrees at a chosen path (a multi-repository thread folder) ---------------------------
+
+/// The names of the repository's local branches.
+pub fn local_branch_names(repo: &Path) -> Result<Vec<String>, WorktreeError> {
+    Ok(local_branches(repo)?)
+}
+
+/// Whether `ref_name` resolves to a commit in `repo`.
+pub fn ref_has_commit(repo: &Path, ref_name: &str) -> bool {
+    has_commit(repo, ref_name).unwrap_or(false)
+}
+
+/// `git worktree add` at exactly `path`: a new branch `branch` started at `start`, or, with no
+/// `start`, the existing branch `branch`. The caller makes `path`'s parent.
+pub fn add_worktree_at(
+    repo: &Path,
+    path: &Path,
+    branch: &str,
+    start: Option<&str>,
+) -> Result<(), WorktreeError> {
+    refuse_option_like_branch(branch)?;
+    let mut add = os_args(&["worktree", "add"]);
+    match start {
+        Some(start) => {
+            refuse_option_like_base(start)?;
+            add.extend(os_args(&["-b", branch, "--"]));
+            add.push(OsString::from(path.as_os_str()));
+            add.push(OsString::from(start));
+        }
+        None => {
+            add.push(OsString::from("--"));
+            add.push(OsString::from(path.as_os_str()));
+            add.push(OsString::from(branch));
+        }
+    }
+    let added = git(repo, &add, &[], None, true)?;
+    if added.code != 0 {
+        return Err(git_failure("git worktree add", &added));
+    }
+    Ok(())
+}
+
+/// Force-deletes the local branch `branch`.
+pub fn delete_local_branch(repo: &Path, branch: &str) -> Result<(), WorktreeError> {
+    let out = git(
+        repo,
+        &os_args(&["branch", "-D", "--", branch]),
+        &[],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Err(git_failure("git branch -D", &out));
+    }
+    Ok(())
+}
+
+/// Forgets worktrees whose folders are gone.
+pub fn prune_worktrees(repo: &Path) -> Result<(), WorktreeError> {
+    git(repo, &os_args(&["worktree", "prune"]), &[], None, true)?;
+    Ok(())
+}
+
+/// Renames the local branch `old` to `new` in the repository `repo` (every worktree sees it).
+pub fn rename_branch_in(repo: &Path, old: &str, new: &str) -> Result<(), WorktreeError> {
+    refuse_option_like_branch(new)?;
+    let out = git(
+        repo,
+        &os_args(&["branch", "-m", "--", old, new]),
+        &[],
+        None,
+        true,
+    )?;
+    if out.code == 0 {
+        return Ok(());
+    }
+    if !ref_exists(repo, &format!("refs/heads/{old}"))?
+        && ref_exists(repo, &format!("refs/heads/{new}"))?
+    {
+        return Ok(());
+    }
+    Err(git_failure("git branch -m", &out))
+}
+
+/// Where a repository's thread branch starts: `base_branch` when the repository has it, else its
+/// own default branch (T3's `repositoryStart`); with `from_origin` the remote commit of either.
+/// Returns the ref to start at and the base name to record.
+pub fn start_point(
+    repo: &Path,
+    from_origin: bool,
+    base_branch: Option<&str>,
+) -> Result<(String, String), WorktreeError> {
+    let wanted = base_branch
+        .map(|b| {
+            let b = b.strip_prefix("refs/heads/").unwrap_or(b);
+            b.strip_prefix("origin/").unwrap_or(b)
+        })
+        .filter(|b| !b.is_empty() && *b != "HEAD");
+    let chosen = wanted
+        .filter(|w| {
+            has_commit(repo, &format!("refs/heads/{w}")).unwrap_or(false)
+                || has_commit(repo, &format!("refs/remotes/origin/{w}")).unwrap_or(false)
+        })
+        .map(str::to_owned);
+    let default = match chosen {
+        Some(c) => Some(c),
+        None => default_base(repo).ok(),
+    };
+    let mut base = "HEAD".to_owned();
+    if let Some(d) = default {
+        if has_commit(repo, &format!("refs/heads/{d}")).unwrap_or(false) {
+            base = d;
+        } else if has_commit(repo, &format!("refs/remotes/origin/{d}")).unwrap_or(false) {
+            base = format!("origin/{d}");
+        }
+    }
+    if from_origin
+        && base != "HEAD"
+        && let Some(remote) = fetch_worktree_base(repo, &base)?
+    {
+        return Ok((remote, base));
+    }
+    Ok((base.clone(), base))
+}

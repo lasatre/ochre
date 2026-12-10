@@ -75,7 +75,7 @@ pub(crate) enum Target {
 #[derive(Clone)]
 pub(crate) enum Glyph {
     Icon(&'static Icon),
-    Project(Project),
+    Project(Box<Project>),
     Theme(Color, Color),
 }
 
@@ -363,7 +363,7 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
             Some(
                 row_of(
                     non_empty_title(summary),
-                    Glyph::Project(project.clone()),
+                    Glyph::Project(Box::new(project.clone())),
                     Target::Thread(summary.thread.id.clone()),
                 )
                 .detail(project.name.clone())
@@ -421,7 +421,7 @@ pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
             };
             row_of(
                 project.name.clone(),
-                Glyph::Project(project.clone()),
+                Glyph::Project(Box::new(project.clone())),
                 Target::Project(project.id.clone()),
             )
             .detail(detail)
@@ -481,7 +481,7 @@ fn draft_project_rows(state: &AppState) -> Vec<Row> {
         .map(|project| {
             row_of(
                 project.name.clone(),
-                Glyph::Project(project.clone()),
+                Glyph::Project(Box::new(project.clone())),
                 Target::MoveDraft(project.id.clone()),
             )
             .detail(if state.draft_project.as_ref() == Some(&project.id) {
@@ -1308,6 +1308,7 @@ mod tests {
             archived_at: None,
             icon: None,
             favicon_path: None,
+            tracked_folders: Default::default(),
         }
     }
 

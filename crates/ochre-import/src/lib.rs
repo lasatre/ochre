@@ -208,6 +208,7 @@ impl Import<'_> {
                 archived_at: archived_at.as_deref().and_then(parse_millis),
                 icon: icon.and_then(|j| serde_json::from_str(&j).ok()),
                 favicon_path: favicon_path.filter(|p| !p.trim().is_empty()),
+                tracked_folders: Default::default(),
             });
             self.stats().projects_imported += 1;
         }
@@ -549,6 +550,7 @@ impl Import<'_> {
                 provider: None,
                 provider_instance: None,
                 selection: None,
+                folder_checkpoints: Default::default(),
             });
             self.stats().turns_imported += 1;
         }

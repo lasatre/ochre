@@ -44,6 +44,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     archived_at: None,
                     icon: None,
                     favicon_path: None,
+                    tracked_folders: Vec::new(),
                 },
             });
         }
@@ -85,6 +86,47 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 if p.favicon_path.as_ref().is_some_and(|s| s.len() > 1024) {
                     return Err(CommandError::Invalid("The icon path is too long.".into()));
                 }
+            }
+            if !patch.untrack_folders.is_empty() {
+                p.tracked_folders.retain(|f| {
+                    !patch
+                        .untrack_folders
+                        .iter()
+                        .any(|path| same_path(&f.path, path))
+                });
+            }
+            for folder in &patch.track_folders {
+                let path = folder.path.trim();
+                if path.is_empty() {
+                    return Err(CommandError::Invalid("A folder path is required.".into()));
+                }
+                if same_path(path, &p.root) {
+                    return Err(CommandError::Invalid(
+                        "The project folder is already part of the project.".into(),
+                    ));
+                }
+                if p.tracked_folders.iter().any(|f| same_path(&f.path, path)) {
+                    continue;
+                }
+                let name: String = folder.name.trim().chars().take(128).collect();
+                let name = if name.is_empty() {
+                    path.trim_end_matches(['/', '\\'])
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or(path)
+                        .to_owned()
+                } else {
+                    name
+                };
+                p.tracked_folders.push(TrackedFolder {
+                    path: path.to_owned(),
+                    name,
+                });
+            }
+            if p.tracked_folders.len() > PROJECT_TRACKED_FOLDERS_MAX {
+                return Err(CommandError::Invalid(format!(
+                    "A project tracks at most {PROJECT_TRACKED_FOLDERS_MAX} folders."
+                )));
             }
             d.events.push(Event::ProjectUpdated { project: p });
         }
@@ -299,6 +341,19 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 });
             }
         }
+        Command::SetTaskFolder {
+            thread_id,
+            task_folder,
+        } => {
+            let mut t = thread(state, thread_id)?.clone();
+            let Some(w) = t.worktree.as_mut() else {
+                return Err(CommandError::Invalid("the thread has no worktree".into()));
+            };
+            if w.task_folder.as_ref() != Some(task_folder) {
+                w.task_folder = Some(task_folder.clone());
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
         Command::AdoptThreadFolder {
             thread_id,
             project_id,
@@ -405,6 +460,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider: Some(parent.provider),
                     provider_instance: parent.provider_instance.clone(),
                     selection: None,
+                    folder_checkpoints: Default::default(),
                 },
             });
             if !prompt.trim().is_empty() {
@@ -642,6 +698,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         schema: output_schema.clone(),
                         ..Default::default()
                     },
+                    folder_checkpoints: Default::default(),
                 },
             });
             d.events.extend(handoff);
@@ -1569,6 +1626,38 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             match phase {
                 CheckpointPhase::Before => turn.checkpoint_before = Some(checkpoint.clone()),
                 CheckpointPhase::After => turn.checkpoint_after = Some(checkpoint.clone()),
+            }
+            d.events.push(Event::TurnUpserted { turn });
+        }
+        Command::RecordFolderCheckpoint {
+            turn_id,
+            phase,
+            folder,
+            checkpoint,
+        } => {
+            let mut turn = turn(state, turn_id)?.clone();
+            let at = match turn
+                .folder_checkpoints
+                .iter()
+                .position(|c| &c.folder == folder)
+            {
+                Some(at) => at,
+                None => {
+                    turn.folder_checkpoints.push(FolderCheckpoint {
+                        folder: folder.clone(),
+                        before: None,
+                        after: None,
+                    });
+                    turn.folder_checkpoints.len() - 1
+                }
+            };
+            match phase {
+                CheckpointPhase::Before => {
+                    turn.folder_checkpoints[at].before = Some(checkpoint.clone())
+                }
+                CheckpointPhase::After => {
+                    turn.folder_checkpoints[at].after = Some(checkpoint.clone())
+                }
             }
             d.events.push(Event::TurnUpserted { turn });
         }

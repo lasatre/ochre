@@ -42,6 +42,7 @@ pub mod scm_text;
 pub mod secrets;
 pub mod settings;
 pub mod store;
+pub mod task_folders;
 pub mod terminal_links;
 pub mod terminals;
 pub mod textgen;
@@ -54,6 +55,7 @@ pub mod trace_diagnostics;
 pub mod triage;
 pub mod usage;
 pub mod workspace;
+pub mod workspace_folders;
 
 pub use ochre::acp_auth;
 pub use ochre::acp_registry;

@@ -1957,6 +1957,7 @@ impl Ochre {
                 path: folder.to_string_lossy().into_owned(),
                 branch: String::new(),
                 base_ref: String::new(),
+                task_folder: Default::default(),
             }),
             (None, None) => None,
             (Some(w), None) => Some(self.create_worktree(&args.project_id, w).await?),
@@ -2198,6 +2199,7 @@ impl Ochre {
                         .map(|w| w.base_ref.clone())
                         .or(base)
                         .unwrap_or_default(),
+                    task_folder: Default::default(),
                 });
                 self.dispatch(Command::SetThreadWorktree {
                     thread_id: t.clone(),
@@ -2311,6 +2313,7 @@ impl Ochre {
                     path,
                     branch,
                     base_ref,
+                    task_folder: Default::default(),
                 })
             })
             .await
@@ -2347,6 +2350,7 @@ impl Ochre {
             path: created.path.to_string_lossy().into_owned(),
             branch: created.branch,
             base_ref: created.base_ref,
+            task_folder: Default::default(),
         })
     }
 

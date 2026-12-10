@@ -819,6 +819,7 @@ fn history_of(
                     provider: None,
                     provider_instance: None,
                     selection: None,
+                    folder_checkpoints: Default::default(),
                 });
                 turns.len() - 1
             }
@@ -938,6 +939,7 @@ impl Ochre {
                         path,
                         branch: branch.unwrap_or_default(),
                         base_ref: base_ref.clone(),
+                        task_folder: Default::default(),
                     });
                     let (t, tu, it) = history_of(&thread, project_id, model, worktree);
                     threads.push(t);

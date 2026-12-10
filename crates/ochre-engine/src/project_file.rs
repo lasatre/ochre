@@ -45,7 +45,45 @@ pub enum ProjectFile {
         /// T3's `iconPath`: the project's icon, inside the project.
         #[serde(skip_serializing_if = "Option::is_none")]
         icon_path: Option<String>,
+        /// T3's `ignoreRepositories`: repositories inside the project folder left out of the
+        /// project, as paths relative to it.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        ignore_repositories: Vec<String>,
+        /// T3's `worktreeLayout`: commands that lay out and take down a worktree thread's folder.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worktree_layout: Option<WorktreeLayout>,
     },
+}
+
+/// T3's `worktreeLayout`: shell commands the project owner wrote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeLayout {
+    pub create: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<String>,
+}
+
+impl ProjectFile {
+    /// The file's `worktreeLayout`, when it is valid and declares one.
+    pub fn layout(&self) -> Option<&WorktreeLayout> {
+        match self {
+            ProjectFile::Valid {
+                worktree_layout, ..
+            } => worktree_layout.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The file's `ignoreRepositories`, empty for a missing or invalid file.
+    pub fn ignored_repositories(&self) -> &[String] {
+        match self {
+            ProjectFile::Valid {
+                ignore_repositories,
+                ..
+            } => ignore_repositories,
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -55,6 +93,10 @@ struct File {
     scripts: Vec<FileScript>,
     #[serde(default)]
     icon_path: Option<String>,
+    #[serde(default)]
+    ignore_repositories: Vec<String>,
+    #[serde(default)]
+    worktree_layout: Option<WorktreeLayout>,
 }
 
 /// Reads `<root>/t3.json`, accepting comments and trailing commas as T3's lenient parser does.
@@ -72,6 +114,11 @@ pub fn parse(text: &str) -> ProjectFile {
     // T3's `T3_PROJECT_FILE_MAX_SCRIPTS` and `T3_PROJECT_FILE_PATH_MAX_LENGTH`.
     let valid = file.scripts.len() <= 50
         && file.icon_path.as_ref().is_none_or(|p| p.len() <= 512)
+        && file.worktree_layout.as_ref().is_none_or(|l| {
+            // T3's `T3_PROJECT_FILE_COMMAND_MAX_LENGTH`.
+            let ok = |c: &str| !c.trim().is_empty() && c.trim().len() <= 4096;
+            ok(&l.create) && l.remove.as_deref().is_none_or(ok)
+        })
         && file.scripts.iter().all(|s| {
             !s.name.trim().is_empty()
                 && !s.command.trim().is_empty()
@@ -82,6 +129,11 @@ pub fn parse(text: &str) -> ProjectFile {
     }
     ProjectFile::Valid {
         icon_path: file.icon_path.filter(|p| !p.trim().is_empty()),
+        ignore_repositories: file.ignore_repositories,
+        worktree_layout: file.worktree_layout.map(|l| WorktreeLayout {
+            create: l.create.trim().to_owned(),
+            remove: l.remove.map(|r| r.trim().to_owned()),
+        }),
         scripts: file
             .scripts
             .into_iter()
@@ -96,7 +148,7 @@ pub fn parse(text: &str) -> ProjectFile {
 }
 
 /// Drops `//` and `/* */` comments and commas before `}` or `]`, outside strings.
-fn strip_lenient(text: &str) -> String {
+pub(crate) fn strip_lenient(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
@@ -170,6 +222,8 @@ mod tests {
             parse(text),
             ProjectFile::Valid {
                 icon_path: Some("public/logo.svg".into()),
+                ignore_repositories: vec![],
+                worktree_layout: None,
                 scripts: vec![
                     FileScript {
                         name: "Test".into(),
@@ -207,5 +261,22 @@ mod tests {
         );
         let dir = tempfile::tempdir().expect("dir");
         assert_eq!(read(dir.path()), ProjectFile::Missing);
+    }
+
+    #[test]
+    fn repositories_and_the_worktree_layout_are_read() {
+        let file = parse(
+            r#"{ "ignoreRepositories": ["vendor/big"],
+                 "worktreeLayout": { "create": " ./new.sh ", "remove": "./rm.sh", } }"#,
+        );
+        assert_eq!(file.ignored_repositories(), ["vendor/big"]);
+        let layout = file.layout().expect("layout");
+        assert_eq!(layout.create, "./new.sh");
+        assert_eq!(layout.remove.as_deref(), Some("./rm.sh"));
+        assert_eq!(
+            parse(r#"{"worktreeLayout":{"create":" "}}"#),
+            ProjectFile::Invalid
+        );
+        assert!(parse("{}").layout().is_none());
     }
 }

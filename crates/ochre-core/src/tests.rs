@@ -433,6 +433,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
         archived_at: None,
         icon: None,
         favicon_path: None,
+        tracked_folders: Default::default(),
     };
     let thread = ThreadId::new();
     let turn = TurnId::new();
@@ -493,6 +494,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             provider: None,
             provider_instance: None,
             selection: None,
+            folder_checkpoints: Default::default(),
         }],
         items: vec![Item {
             id: ItemId::new(),
@@ -809,6 +811,7 @@ fn worktree_branch_follows_renames_and_needs_a_worktree() {
                 path: "C:/wt/a".into(),
                 branch: "ochre/1a2b3c4d".into(),
                 base_ref: "main".into(),
+                task_folder: Default::default(),
             }),
             model_options: Default::default(),
             delegated_from: None,
@@ -834,6 +837,7 @@ fn a_thread_moves_between_worktrees_only_when_idle() {
         path: "C:/wt/fix".into(),
         branch: "fix".into(),
         base_ref: "main".into(),
+        task_folder: Default::default(),
     };
     let set = |w: Option<WorktreeRef>| Command::SetThreadWorktree {
         thread_id: t.clone(),
@@ -863,6 +867,7 @@ fn adopting_a_folder_moves_the_thread_without_changing_its_cwd() {
                 path: folder.into(),
                 branch: String::new(),
                 base_ref: String::new(),
+                task_folder: Default::default(),
             }),
         },
     );

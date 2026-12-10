@@ -181,6 +181,7 @@ fn an_old_event_log_replays_and_its_threads_can_switch() {
             archived_at: None,
             icon: None,
             favicon_path: None,
+            tracked_folders: Default::default(),
         },
     );
     for line in old {

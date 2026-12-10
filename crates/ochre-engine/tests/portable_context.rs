@@ -442,6 +442,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         provider: None,
         provider_instance: None,
         selection: None,
+        folder_checkpoints: Default::default(),
     };
     let (user_id, reply_id) = (ItemId::new(), ItemId::new());
     let item = |id: &ItemId, kind| Item {
