@@ -1020,14 +1020,14 @@ conclusion, output and annotations when a log is missing, re-runs by run (`rerun
 run's failed jobs, else one job at a time; a re-run clears `checks_pending` on the thread's watches (T3's `checks-reopen`).
 
 Not ported:
-- `write_pull_request_guides` and `read_pull_request_guide` (review guides: need a reading agent and the PR page; Phase 6 guides).
+- Review guide tools: ported 2026-12-10 (see "Pull request page, second pass").
 - `pull_request_create` `private` (GitHub has none; fails with T3's message, nothing pushed) and the push-hooks approval
   question (Ochre has no hook-approval state; the push runs the repository's own git hooks as `git push` does).
 - T3's viewer-permission pre-checks (`ACTION_ACCESS_REFUSALS`) and merge capabilities per host: GitHub's own refusal text is
   returned instead. The `removeAgentCreditsOnMerge` merge-message rewrite (a T3 setting Ochre lacks).
 - Reviewer candidate matching: `request_reviewers` sends logins and `org/team` slugs straight to GitHub and maps its refusal
   to "No reviewer named X can be requested on this PR."
-- Stack rebase and `update-branch` (they are page actions, not tools), revert, delete-branch, approve-workflows.
+- Revert (a page action T3 has; not ported). Stack rebase, `update-branch`, delete-branch and approve-workflows are page actions, not tools.
 - `conversation.truncated` for comments (T3 caps the activity read; Ochre reads up to 500 per list and does not say when it
   stopped), response caching and ETag revalidation, request batching and GitHub quota tracking.
 - Check de-duplication across workflows (the check-runs API already answers the latest run per name), `description` on checks,
@@ -1066,16 +1066,47 @@ draft thread there; "Resolve conflicts" does that with T3's prompt in the compos
 git actions, linked rows); Ctrl-click always goes external.
 
 Not ported, with reasons.
-- Review guides (the Guide tab; needs a reading agent and its own page: Phase 6 guides) - only the tab slot is left out.
-- Stack header/menu ("Merge stack", "Rebase stack"): the merge-stack call exists in `pr_page_merge(.., stack)` and the engine reads
-  stacks, but the page has no stack header yet; T3's rebase (`githubStackRebase.ts`) is GraphQL-heavy and untestable without GitHub.
-- Hover speed actions on list rows (merge/close), the stats batching and optimistic overrides, response caching, the
-  `Replay`/multi-environment/server and Host (non-GitHub) pickers: single environment, GitHub only (ADR-001).
-- Title/description editing, reactions, the reviewer and label pickers, "Allow edits from maintainers", revert, the Ask/Explain/
-  Fix-in-a-thread handoffs, "Add to chat"/"Add to agent" on comments, the checks popover and file tree filters (hide tests,
-  cut-line notes), "Load more files" for a diff past 10 pages (the page says the rest is not shown), the `#diff-` anchor reveal.
-- The Author and Label pickers list values from the rows read (type `author:` or `label:` for others; T3 also searches the host).
-- Review composer is a dialog, not T3's popover; the Views and Filters menus are Ochre's menus (checkmarks, not radios).
-- The Preview browser's link handler (T3's `DesktopWebLinkCoordinator`) does not route PR links.
+- The stats batching and optimistic overrides, response caching, the `Replay`/multi-environment/server and Host (non-GitHub)
+  pickers: single environment, GitHub only (ADR-001). The quick actions show on row hover only (T3 also shows them while Shift
+  is held); "close by dragging across rows" (T3's sweep) is not ported (far more machinery than a click per row).
+- Revert, the checks popover and the file tree filters (hide tests, cut-line notes), "Add to chat"/"Add to agent" on a comment
+  or a diff selection (the `pr_handoff::add_selection` prompt exists; the UI entry does not), task-list toggling in a
+  description, reaction names/tooltips, reactions on reviews and on timeline rows (only the description and conversation comments).
+- The Author and Label filter pickers list values from the rows read; the Author menu's "Search people..." asks the host. The
+  reviewer picker lists collaborators (no search box inside a menu: rune's Menu has none) and does not offer teams.
+- The Views and Filters menus are Ochre's menus (checkmarks, not radios). State and Involvement are in Filters as in T3 and also
+  always shown as two quiet dropdowns beside the page title: T3 shows those only once the list is scrolled (its condensed topbar);
+  rune gives scroll offsets only to `Live` values, which cannot switch interactive elements, so Ochre shows them always.
 - A thread's "pull-requests" surface (the list of linked items); linked rows open the PR directly.
+- Preview browser: a link a page opens in a new window routes pull request links to the page; plain top-level navigations stay
+  in the tab (T3's coordinator also catches those).
 
+## Pull request page, second pass (2026-12-10): guides, stacks, editing
+
+Review guides (`ochre-engine/src/review_guide.rs` pure: T3's stored shape, prompt, output schema, clean-up against the real diff,
+excerpt lines read from the PR diff; `review_guide_ops.rs`: the run). A run fetches `refs/pull/N/head` and the base into a scratch
+worktree under `<home>/review-guide-scratch` (hooks off, removed afterwards with its private ref), reads the change with
+`git diff --unified=0`, runs Claude Code with `Read,Grep,Glob` and `Bash(git diff|log|show:*)` only (`--permission-mode dontAsk`,
+`textgen::generate_reading`) and stores `<home>/review-guides/<host>/<owner>/<repo>/<n>.json`. Running/Failed are in memory like T3's.
+Stale = the stored head differs from the PR's. Only Claude Code can write guides (an ACP text generator cannot investigate a
+checkout; T3's refusal is kept: "Review guides need a coding agent that can read the checkout..."); the model is Settings > Commits &
+pull requests > Review guides (a Claude model, else the writer model when it is Claude, else Sonnet). Tools `write_pull_request_guides`
+(1-20 PRs) and `read_pull_request_guide`, CLI `ochre pr guide-write|guide`. UI `pr_guide.rs`: rail, stops, attention, excerpts,
+lettered notes, files (open in Code), questions that open a thread with the stop in the prompt, Finish review opens the composer.
+Not ported: commenting on excerpt lines, the persisted tour position (in memory), per-project guide settings (global only).
+
+Stacks: the header's stack button, menu (layers, Merge stack, Auto-merge stack, Cancel stack auto-merge, Rebase stack) and a
+confirmation dialog listing the layers (`pr_stack.rs`). T3's rebase is a git cascade, not GraphQL: `ochre-git` `cascade_rebase`
+replays each open layer onto the rebased one below in a scratch clone and pushes with `--force-with-lease`; `Gh::rebase_stack`
+adds T3's checks (pinned heads, top layer, the `PullRequestBranchAccess` GraphQL permission check). Errors are T3's, including
+"The stack changed at PR #N after K layers. Earlier updates remain on GitHub." (a failed lease). The clone uses the project's remote
+URL, so the user's own git credentials push (T3 injects a token header). Layer titles are the head branch (the stacks endpoint
+read here has no title).
+
+Handoffs (`pr_handoff.rs`, `pr_handoffs.rs`): Ask a question, Explain, Fix findings in a thread (worktree checkout + prompt), Fix in
+a thread on one review thread, Resolve conflicts. T3 attaches the context as composer chips; Ochre puts the same words in the
+composer text.
+
+Editing (`pr_edit.rs`): title and description in place, "+" pickers for reviewers and labels, Allow edits from maintainers. Also:
+reactions (`pr_reactions.rs`, REST per subject), row quick actions, "Load more files" (diff cursor), `#diff-<sha256 of path>`
+anchors scroll to the file, composer as a popover on the Review button, `ochre-fake-gh` learned all of it.

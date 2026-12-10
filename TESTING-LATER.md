@@ -173,3 +173,26 @@ Use a scratch repository you own and a thread on it; `ochre pr ...` works from t
   `#issuecomment-` or `/files` link opens Timeline / Code; Ctrl-click opens the browser; a commit link of the thread's repository opens
   its diff. Turned off, every link opens the browser.
 
+## Review guides, stacks and the page's second pass (needs real Claude Code and GitHub)
+
+- Guides: turn on Settings > Commits & pull requests > Review guides, open a PR with a real checkout of its repository and press Write
+  guide. Expect "Reading the change..." for minutes, a toast when it ends away from the tab, and stops whose excerpts sit inside real
+  hunks. A real `claude` must accept `--tools Read,Grep,Glob,Bash --allowedTools ... --permission-mode dontAsk --setting-sources ""`
+  together with `--json-schema` and `-p`; if it refuses a flag the run fails with "The review guide could not be written: ..." and
+  the Failed state shows it. Check that a push to the PR makes the guide read "Written before the latest push." and Rewrite works,
+  that a fork PR guide fetches `refs/pull/N/head`, and that no scratch worktree or `refs/ochre/review-guide/*` ref is left behind.
+- Guides from an agent: `write_pull_request_guides` with two PRs, then `read_pull_request_guide` while running and after.
+- Stack rebase: needs a real stacked PR chain (GitHub stacks API). "Rebase stack" pushes with `--force-with-lease` through your own
+  git credentials: confirm the push works for an https remote with the credential manager and an ssh remote, that a fork layer is
+  refused unless "Allow edits from maintainers" is on, that a conflict names the layer ("PR #N conflicts with the layer below it ...")
+  and that nothing half-pushed is left beyond the layers already reported. Merge stack / Auto-merge stack / Cancel stack auto-merge
+  share the engine path tested earlier; check the dialog text lists the right layers on a three-layer stack with one merged layer.
+- Quick actions: hover a row and Merge / Close / Ready for review / Reopen on real PRs (Merge on a stacked PR must say to open it).
+- Reactions: add and withdraw each of the eight on the description and a comment; counts and your own highlight must match github.com.
+- Author search: "Search people..." in Filters > Author against a large organisation (GraphQL `assignableUsers`).
+- `#diff-` links: a github.com `/files#diff-<hash>R12` link opens Code and scrolls to the file; check a renamed file and a path with
+  spaces. Timeline anchors (`#issuecomment-`, `#discussion_r`) open the tab but do not scroll to the comment yet.
+- Preview browser: a link that opens in a new window in a page shown in the Preview tab and names a PR of an open project must open
+  the PR page, not a new tab (needs a real web view).
+- Composer popover: Review button on the Code tab opens it under the button; Escape and an outside press close it; the draft survives.
+
