@@ -787,6 +787,28 @@ impl Gh {
             .collect())
     }
 
+    /// People who can be assigned in the repository whose name matches `query` (the author
+    /// picker's host search; T3 asks the host for authors the rows do not show).
+    pub fn author_candidates(
+        &self,
+        host: &str,
+        repo: &str,
+        query: &str,
+    ) -> Result<Vec<String>, String> {
+        let (owner, name) = split_repo(repo);
+        let data = self.graphql(
+            host,
+            "query PullRequestAuthors($owner: String!, $name: String!, $query: String!) { repository(owner: $owner, name: $name) { assignableUsers(first: 25, query: $query) { nodes { login } } } }",
+            json!({ "owner": owner, "name": name, "query": query }),
+        )?;
+        Ok(data["repository"]["assignableUsers"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|u| u["login"].as_str().map(str::to_owned))
+            .collect())
+    }
+
     /// "Allow edits from maintainers".
     pub fn set_maintainer_edits(
         &self,

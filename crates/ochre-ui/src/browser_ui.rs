@@ -1043,6 +1043,13 @@ impl AppState {
             }
             return;
         }
+        // T3's `DesktopWebLinkCoordinator`: a link the page opens in a new window that names a
+        // pull request opens its page, not another tab.
+        if let ViewEvent::NewWindow(url) = &event
+            && self.open_pull_request_link(url, tx)
+        {
+            return;
+        }
         if let Some(combo) = self.apply_event(tab, event) {
             self.forwarded_key(&combo, tx);
         }

@@ -749,6 +749,18 @@ fn graphql(call: &Call) -> Value {
             let id = pull(&state, number).map(|p| format!("PR_{}", p["number"]));
             json!({ "repository": { "pullRequest": id.map(|id| json!({ "id": id })) } })
         }
+        "PullRequestAuthors" => {
+            let q = vars["query"].as_str().unwrap_or_default().to_lowercase();
+            let users: Vec<Value> = state["known_users"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![json!("ada"), json!("grace"), json!("tester")])
+                .into_iter()
+                .filter(|u| u.as_str().is_some_and(|u| u.to_lowercase().contains(&q)))
+                .map(|u| json!({ "login": u }))
+                .collect();
+            json!({ "repository": { "assignableUsers": { "nodes": users } } })
+        }
         "PullRequestBranchAccess" => {
             let pr = pull(&state, number).map(|p| {
                 json!({

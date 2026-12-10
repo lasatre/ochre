@@ -638,7 +638,24 @@ pub(crate) fn code_tab(
                 .shrink()
                 .min_w(0.0)
                 .min_h(0.0)
-                .child(diff_view),
+                .child(diff_view)
+                .children(view.diff.data.as_ref().filter(|d| d.more).map(|_| {
+                    let k = key.to_owned();
+                    let loading = view.diff_more_loading;
+                    row().w_full().py(10.0).center().child(
+                        Button::new(if loading {
+                            t!("Loading more files...")
+                        } else {
+                            t!("Load more files")
+                        })
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .disabled(loading)
+                        .on_press(move |state: &mut AppState| state.load_more_pr_diff(&k))
+                        .build(kit)
+                        .key("pr-load-more-files"),
+                    )
+                })),
         )
 }
 

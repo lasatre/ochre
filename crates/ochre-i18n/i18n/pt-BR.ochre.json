@@ -471,5 +471,7 @@
   "44f0a0878591a819": "Solicitar revisores",
   "60d19f004e2eef22": "Editar rótulos",
   "3aa4fa77beb04e1c": "Nenhuma pessoa correspondente",
-  "644e14e2993b3f6a": "Mantenedores podem fazer push nesta branch. Se o seu fork tiver workflows, isso também pode dar acesso aos segredos deles."
+  "644e14e2993b3f6a": "Mantenedores podem fazer push nesta branch. Se o seu fork tiver workflows, isso também pode dar acesso aos segredos deles.",
+  "9c66dcf6e5607e4f": "Pesquisar pessoas…",
+  "c1f4237a1a587e78": "Autor"
 }

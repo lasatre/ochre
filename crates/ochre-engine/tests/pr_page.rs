@@ -453,3 +453,42 @@ async fn titles_bodies_labels_reviewers_and_maintainer_edits_change_the_pull_req
     let people = e.ochre.pr_page_reviewer_candidates(&r).await.unwrap();
     assert!(people.contains(&"grace".to_owned()));
 }
+
+#[tokio::test]
+async fn a_diff_past_ten_pages_continues_from_its_cursor() {
+    let mut a = pull(1, "Huge");
+    a["files"] = json!(
+        (0..1005)
+            .map(|i| json!({
+                "filename": format!("f{i}.txt"), "status": "added", "additions": 1, "deletions": 0,
+                "patch": "@@ -0,0 +1 @@\n+x",
+            }))
+            .collect::<Vec<_>>()
+    );
+    let e = env(json!([a])).await;
+    let mut state = e.state();
+    state["diff_too_large"] = json!(true);
+    std::fs::write(e.repo.join(".git/ochre-fake-gh.json"), state.to_string()).unwrap();
+    let r = e.page_ref(1);
+    let first = e.ochre.pr_page_diff(&r).await.unwrap();
+    assert!(first.more);
+    assert_eq!(first.patch.matches("diff --git").count(), 1000);
+    let rest = e
+        .ochre
+        .pr_page_diff_from(&r, first.next_cursor.clone())
+        .await
+        .unwrap();
+    assert!(!rest.more);
+    assert_eq!(rest.patch.matches("diff --git").count(), 5);
+}
+
+#[tokio::test]
+async fn the_author_picker_searches_the_host() {
+    let e = env(json!([pull(1, "A")])).await;
+    let found = e
+        .ochre
+        .pr_page_author_search("github.com", None, "gra")
+        .await
+        .unwrap();
+    assert_eq!(found, ["grace"]);
+}

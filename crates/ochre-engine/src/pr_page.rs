@@ -1173,6 +1173,17 @@ fn link_tab(url: &str) -> (LinkTab, Option<String>) {
     }
 }
 
+/// GitHub's file anchor: `diff-` and the SHA-256 of the path, in hex.
+pub fn diff_anchor(path: &str) -> String {
+    format!("diff-{}", crate::acp_registry::sha256_hex(path.as_bytes()))
+}
+
+/// Whether a link's fragment (`#diff-<hash>`, `#diff-<hash>R12`) names `path`.
+pub fn anchor_names_file(url: &str, path: &str) -> bool {
+    url.split_once('#')
+        .is_some_and(|(_, frag)| frag.starts_with(&diff_anchor(path)))
+}
+
 /// T3's `resolveChangeRequestLinkTarget`: the project whose repository holds the pull request
 /// (`lend_host_project` also lends any project on its host, for a link opened inside a panel).
 pub fn resolve_link(
@@ -1243,6 +1254,20 @@ pub fn new_keys(entries: &[ListEntry], known: &HashSet<String>) -> Vec<String> {
 #[expect(clippy::unwrap_used, reason = "tests")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_diff_fragment_names_the_file_it_hashes() {
+        let url = format!(
+            "https://github.com/o/r/pull/1/files#{}R12",
+            diff_anchor("src/a.rs")
+        );
+        assert!(anchor_names_file(&url, "src/a.rs"));
+        assert!(!anchor_names_file(&url, "src/b.rs"));
+        assert!(!anchor_names_file(
+            "https://github.com/o/r/pull/1",
+            "src/a.rs"
+        ));
+    }
 
     fn entry(number: u64) -> ListEntry {
         ListEntry {

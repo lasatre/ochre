@@ -101,6 +101,10 @@ pub(crate) struct DetailView {
     /// A stack action waiting for its confirmation.
     pub(crate) stack_confirm: Option<crate::pr_stack::StackAct>,
     pub(crate) edit: crate::pr_edit::EditUi,
+    /// "Load more files" is waiting for the host.
+    pub(crate) diff_more_loading: bool,
+    /// A link's `#diff-` fragment waiting for the diff, to scroll to its file.
+    pub(crate) reveal: Option<String>,
 }
 
 pub(crate) const MERGE_LABELS: [(&str, Msg); 3] = [
@@ -395,6 +399,30 @@ impl AppState {
         });
     }
 
+    /// "Load more files": the next pages of a diff the first read stopped short of.
+    pub(crate) fn load_more_pr_diff(&mut self, key: &str) {
+        let Some(target) = self.pr_target(key) else {
+            return;
+        };
+        let Some(view) = self.pr_view_mut(key) else {
+            return;
+        };
+        let Some(cursor) = view.diff.data.as_ref().and_then(|d| d.next_cursor.clone()) else {
+            return;
+        };
+        if view.diff_more_loading {
+            return;
+        }
+        view.diff_more_loading = true;
+        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        self.spawn_message(async move {
+            Incoming::Pr(Box::new(Reply::DiffMore {
+                key: k,
+                result: ochre.pr_page_diff_from(&target, Some(cursor)).await,
+            }))
+        });
+    }
+
     pub(crate) fn select_pr_tab(&mut self, key: &str, tab: DetailTab) {
         if let Some(view) = self.pr_view_mut(key) {
             view.tab = tab;
@@ -426,6 +454,27 @@ impl AppState {
             Reply::Diff { key, result } => {
                 if let Some(view) = self.pr_view_mut(&key) {
                     view.diff.answer(result);
+                }
+                self.pr_load_diff_state(&key);
+            }
+            Reply::Quick {
+                key,
+                action,
+                result,
+            } => self.pr_quick_reply(key, action, result),
+            Reply::Authors { seq, result } => self.pr_authors_reply(seq, result),
+            Reply::DiffMore { key, result } => {
+                if let Some(view) = self.pr_view_mut(&key) {
+                    view.diff_more_loading = false;
+                    match (result, view.diff.data.as_mut()) {
+                        (Ok(more), Some(have)) => {
+                            have.patch.push_str(&more.patch);
+                            have.more = more.more;
+                            have.next_cursor = more.next_cursor;
+                        }
+                        (Err(error), _) => view.diff.error = Some(error),
+                        _ => {}
+                    }
                 }
                 self.pr_load_diff_state(&key);
             }
@@ -613,6 +662,31 @@ impl AppState {
             }
         }
         self.pr_guide_tick(clock, tx);
+        // A link's file anchor: once the diff is parsed, show that file.
+        for view in self.pr.details.values_mut() {
+            let Some(url) = view.reveal.clone() else {
+                continue;
+            };
+            if !url.contains("#diff-") {
+                view.reveal = None;
+                continue;
+            }
+            if view.tab != DetailTab::Code || view.diff.data.is_none() {
+                continue;
+            }
+            let found = view
+                .code
+                .view
+                .files()
+                .iter()
+                .position(|f| ochre_engine::pr_page::anchor_names_file(&url, f.path()));
+            view.reveal = None;
+            if let Some(i) = found {
+                view.code.selected_file = Some(i);
+                view.code.view.scroll_to_file(i, tx);
+                changed = true;
+            }
+        }
         changed
     }
 
@@ -698,7 +772,7 @@ pub(crate) enum PrRun {
     },
 }
 
-fn success_label(action: &str) -> String {
+pub(crate) fn success_label(action: &str) -> String {
     match action {
         "merge" => t!("Merge requested"),
         "ready" => t!("Marked ready for review"),
@@ -723,7 +797,7 @@ fn success_label(action: &str) -> String {
     }
 }
 
-fn failure_label(action: &str) -> String {
+pub(crate) fn failure_label(action: &str) -> String {
     match action {
         "merge" => t!(
             "Could not merge this {term, select, mr {merge request} cr {change request} other {pull request}}",

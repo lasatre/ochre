@@ -471,5 +471,7 @@
   "44f0a0878591a819": "Solicitar revisores",
   "60d19f004e2eef22": "Editar etiquetas",
   "3aa4fa77beb04e1c": "Ninguna persona coincide",
-  "644e14e2993b3f6a": "Los mantenedores pueden hacer push a esta rama. Si tu fork tiene workflows, esto también puede dar acceso a sus secretos."
+  "644e14e2993b3f6a": "Los mantenedores pueden hacer push a esta rama. Si tu fork tiene workflows, esto también puede dar acceso a sus secretos.",
+  "9c66dcf6e5607e4f": "Buscar personas…",
+  "c1f4237a1a587e78": "Autor"
 }

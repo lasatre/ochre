@@ -101,6 +101,15 @@ impl PageRef {
     }
 }
 
+/// What a list row's hover buttons do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickAction {
+    Close,
+    Merge,
+    Ready,
+    Reopen,
+}
+
 /// The branch actions of the page's detail (T3's `PullRequestAction`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PageAction {
@@ -136,6 +145,8 @@ pub struct PageDiff {
     pub patch: String,
     /// The diff is longer than the pages read.
     pub more: bool,
+    /// Where "Load more files" continues.
+    pub next_cursor: Option<String>,
 }
 
 /// The local branch a pull request is checked out as: its own head branch, or a `pr-N-` name
@@ -369,10 +380,19 @@ impl Ochre {
 
     /// The diff, read page by page up to what the page shows.
     pub async fn pr_page_diff(&self, r: &PageRef) -> Result<PageDiff, String> {
+        self.pr_page_diff_from(r, None).await
+    }
+
+    /// The diff from `cursor` on (T3's "Load more files"): up to [`DIFF_PAGES`] more pages.
+    pub async fn pr_page_diff_from(
+        &self,
+        r: &PageRef,
+        from: Option<String>,
+    ) -> Result<PageDiff, String> {
         let r = r.clone();
         self.page_job(&r.clone(), move |gh| {
             let mut out = PageDiff::default();
-            let mut cursor: Option<String> = None;
+            let mut cursor: Option<String> = from;
             for _ in 0..DIFF_PAGES {
                 let page = gh.pr_diff(&r.host, &r.repository, r.number, cursor.as_deref())?;
                 out.patch.push_str(&page.patch);
@@ -382,6 +402,7 @@ impl Ochre {
                 }
             }
             out.more = cursor.is_some();
+            out.next_cursor = cursor;
             Ok(out)
         })
         .await
@@ -476,6 +497,35 @@ impl Ochre {
                         .map(drop)
                 })
                 .await
+            }
+        }
+    }
+
+    /// A list row's quick action (T3's `PullRequestSpeedActions`): close, reopen and ready
+    /// act at once; merge reads the pull request first for its head and an allowed method.
+    pub async fn pr_page_quick(&self, r: &PageRef, action: QuickAction) -> Result<(), String> {
+        match action {
+            QuickAction::Close => self.pr_page_act(r, PageAction::Close).await,
+            QuickAction::Reopen => self.pr_page_act(r, PageAction::Reopen).await,
+            QuickAction::Ready => self.pr_page_act(r, PageAction::Ready).await,
+            QuickAction::Merge => {
+                let detail = self.pr_page_detail(r).await?;
+                if detail.stack.is_some() {
+                    return Err("Open this pull request to merge its stack.".into());
+                }
+                let m = &detail.merge_methods;
+                let method = [
+                    ("merge", m.merge),
+                    ("squash", m.squash),
+                    ("rebase", m.rebase),
+                ]
+                .into_iter()
+                .find_map(|(name, ok)| ok.then_some(name))
+                .ok_or("No merge method is available for this repository.")?;
+                let head = detail
+                    .head_sha
+                    .ok_or("This host did not report the pull request's head commit.")?;
+                self.pr_page_merge(r, &head, method, false, false).await
             }
         }
     }
@@ -652,6 +702,33 @@ impl Ochre {
         )
         .await
         .map(drop)
+    }
+
+    /// The author picker's host search: people of the first project's repository on `host`
+    /// whose login or name matches `text`.
+    pub async fn pr_page_author_search(
+        &self,
+        host: &str,
+        project_id: Option<&str>,
+        text: &str,
+    ) -> Result<Vec<String>, String> {
+        let projects = self.pr_page_projects();
+        let project = projects
+            .iter()
+            .find(|p| {
+                p.host.eq_ignore_ascii_case(host)
+                    && project_id.is_none_or(|id| p.project_id.as_str() == id)
+            })
+            .ok_or("No project on this host can search it.")?;
+        let (gh, host, repo, text) = (
+            self.page_gh(project.root.clone()),
+            project.host.clone(),
+            project.repository.clone(),
+            text.to_owned(),
+        );
+        tokio::task::spawn_blocking(move || gh.author_candidates(&host, &repo, &text))
+            .await
+            .map_err(blocking_error)?
     }
 
     /// The repository's labels.

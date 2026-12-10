@@ -471,5 +471,7 @@
   "44f0a0878591a819": "Demander des relecteurs",
   "60d19f004e2eef22": "Modifier les étiquettes",
   "3aa4fa77beb04e1c": "Aucune personne correspondante",
-  "644e14e2993b3f6a": "Les mainteneurs peuvent pousser sur cette branche. Si ton fork a des workflows, cela peut aussi donner accès à ses secrets."
+  "644e14e2993b3f6a": "Les mainteneurs peuvent pousser sur cette branche. Si ton fork a des workflows, cela peut aussi donner accès à ses secrets.",
+  "9c66dcf6e5607e4f": "Rechercher des personnes…",
+  "c1f4237a1a587e78": "Auteur"
 }

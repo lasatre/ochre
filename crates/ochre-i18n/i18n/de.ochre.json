@@ -471,5 +471,7 @@
   "44f0a0878591a819": "Reviewer anfragen",
   "60d19f004e2eef22": "Labels bearbeiten",
   "3aa4fa77beb04e1c": "Keine passenden Personen",
-  "644e14e2993b3f6a": "Maintainer können in diesen Branch pushen. Hat dein Fork Workflows, kann das auch Zugriff auf deren Secrets geben."
+  "644e14e2993b3f6a": "Maintainer können in diesen Branch pushen. Hat dein Fork Workflows, kann das auch Zugriff auf deren Secrets geben.",
+  "9c66dcf6e5607e4f": "Personen suchen…",
+  "c1f4237a1a587e78": "Autor"
 }

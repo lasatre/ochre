@@ -83,6 +83,19 @@ pub(crate) enum Reply {
         key: String,
         result: Result<ochre_engine::pr_page_ops::PageDiff, String>,
     },
+    Quick {
+        key: String,
+        action: &'static str,
+        result: Result<(), String>,
+    },
+    Authors {
+        seq: u64,
+        result: Result<Vec<String>, String>,
+    },
+    DiffMore {
+        key: String,
+        result: Result<ochre_engine::pr_page_ops::PageDiff, String>,
+    },
     Viewed {
         key: String,
         result: Result<BTreeMap<String, String>, String>,
@@ -143,6 +156,11 @@ pub(crate) struct PrPage {
     pub(crate) tabs: Vec<PageRef>,
     pub(crate) active: Option<usize>,
     pub(crate) details: BTreeMap<String, Box<crate::pr_detail::DetailView>>,
+    /// The author picker's host search, while its dialog is open.
+    /// The row the pointer is over, and the one whose quick action runs.
+    pub(crate) hovered: Option<String>,
+    pub(crate) quick_pending: Option<String>,
+    pub(crate) author_search: Option<Box<crate::pr_filters::AuthorSearch>>,
 }
 
 impl PrPage {
@@ -339,7 +357,9 @@ impl AppState {
         if !self.pr.open {
             return false;
         }
+        let authors = self.author_search_tick(clock, tx);
         match self.pr.q_at {
+            _ if authors => true,
             Some(at) if clock - at >= SEARCH_DEBOUNCE => {
                 self.pr.q_at = None;
                 self.submit_pr_query();
@@ -861,9 +881,12 @@ fn list_body(state: &AppState, kit: &Kit) -> El {
             block = block.child(group_header(group, kit));
         }
         for entry in &group.entries {
+            let key = entry_key(entry);
             block = block.child(row_view(
                 entry,
-                selected.as_deref() == Some(entry_key(entry).as_str()),
+                selected.as_deref() == Some(key.as_str()),
+                state.pr.hovered.as_deref() == Some(key.as_str()),
+                state.pr.quick_pending.as_deref() == Some(key.as_str()),
                 &prefs.q.clone().unwrap_or_default(),
                 now,
                 kit,
@@ -1064,7 +1087,15 @@ pub(crate) fn label_chip(label: &pr_page::Label, kit: &Kit) -> El {
         )
 }
 
-fn row_view(entry: &ListEntry, selected: bool, query: &str, now: i64, kit: &Kit) -> El {
+fn row_view(
+    entry: &ListEntry,
+    selected: bool,
+    hovered: bool,
+    busy: bool,
+    query: &str,
+    now: i64,
+    kit: &Kit,
+) -> El {
     let target = PageRef {
         project_id: ochre_core::ProjectId::from(entry.project_id.as_str()),
         host: entry.host.clone(),
@@ -1117,7 +1148,21 @@ fn row_view(entry: &ListEntry, selected: bool, query: &str, now: i64, kit: &Kit)
     }
     let updated = crate::diff_sources::relative_time(&entry.updated_at, now);
     let label = format!("#{} {}", entry.number, entry.title);
+    let key = entry_key(entry);
+    let quick = (hovered || busy)
+        .then(|| quick_actions(entry, &target, busy, kit))
+        .flatten();
     row()
+        .on_hover_change({
+            let key = key.clone();
+            move |state: &mut AppState, on: bool, _: &mut Tx| {
+                if on {
+                    state.pr.hovered = Some(key.clone());
+                } else if state.pr.hovered.as_deref() == Some(key.as_str()) {
+                    state.pr.hovered = None;
+                }
+            }
+        })
         .key(format!("pr-row-{}", entry_key(entry)))
         .role("button")
         .label(label)
@@ -1183,6 +1228,109 @@ fn row_view(entry: &ListEntry, selected: bool, query: &str, now: i64, kit: &Kit)
                         .child(text(updated).font(kit.ty.small).color(kit.c.text_faint)),
                 ),
         )
+        .children(quick)
+}
+
+/// T3's `pullRequestQuickActions`: close and merge an open one, close and mark ready a draft,
+/// reopen a closed one, nothing for a merged one.
+fn quick_actions(entry: &ListEntry, target: &PageRef, busy: bool, kit: &Kit) -> Option<El> {
+    use ochre_engine::pr_page_ops::QuickAction as Q;
+    let actions: &[Q] = match (entry.state, entry.is_draft) {
+        (PrState::Merged, _) => return None,
+        (PrState::Closed, _) => &[Q::Reopen],
+        (PrState::Open, true) => &[Q::Close, Q::Ready],
+        (PrState::Open, false) => &[Q::Close, Q::Merge],
+    };
+    let mut group = row().gap(4.0).center_y().shrink();
+    for action in actions {
+        let (name, label, tone, icon) = match action {
+            Q::Close => (
+                "close",
+                t!("Close", context = "verb, close a pull request"),
+                crate::pr_detail::Tone::Danger,
+                &icons::GIT_PR_CLOSED,
+            ),
+            Q::Merge => (
+                "merge",
+                t!("Merge", context = "verb, merge a pull request"),
+                crate::pr_detail::Tone::Outline,
+                &icons::GIT_MERGE,
+            ),
+            Q::Ready => (
+                "ready",
+                t!("Ready for review"),
+                crate::pr_detail::Tone::Outline,
+                &icons::GIT_PR,
+            ),
+            Q::Reopen => (
+                "reopen",
+                t!("Reopen"),
+                crate::pr_detail::Tone::Outline,
+                &icons::GIT_PR,
+            ),
+        };
+        let (t, a) = (target.clone(), *action);
+        let mut b = crate::pr_detail::xs_button(
+            format!("pr-quick-{name}-{}", t.number),
+            Some(icon),
+            label,
+            tone,
+            kit,
+        );
+        if !busy {
+            b = b.on_press(move |state: &mut AppState| state.pr_quick(&t, a, name));
+        }
+        group = group.child(b);
+    }
+    Some(group)
+}
+
+impl AppState {
+    fn pr_quick(
+        &mut self,
+        target: &PageRef,
+        action: ochre_engine::pr_page_ops::QuickAction,
+        name: &'static str,
+    ) {
+        if self.pr.quick_pending.is_some() {
+            return;
+        }
+        self.pr.quick_pending = Some(format!(
+            "{}:{}#{}",
+            target.host, target.repository, target.number
+        ));
+        let (ochre, target) = (self.ochre.clone(), target.clone());
+        self.spawn_message(async move {
+            Incoming::Pr(Box::new(Reply::Quick {
+                key: target.key(),
+                action: name,
+                result: ochre.pr_page_quick(&target, action).await,
+            }))
+        });
+    }
+
+    pub(crate) fn pr_quick_reply(
+        &mut self,
+        key: String,
+        action: &'static str,
+        result: Result<(), String>,
+    ) {
+        self.pr.quick_pending = None;
+        let none = ochre_engine::source_control::Cta::None;
+        match result {
+            Ok(()) => self.toast(crate::pr_detail::success_label(action), None, false, none),
+            Err(error) => self.toast(
+                crate::pr_detail::failure_label(action),
+                Some(error),
+                true,
+                none,
+            ),
+        }
+        self.load_pr_list();
+        if self.pr.details.contains_key(&key) {
+            self.refresh_pr_detail(&key);
+        }
+    }
 }
 
 // ---- Links (T3's `openPullRequestLink.ts`) ----
@@ -1259,7 +1407,9 @@ impl AppState {
             let key = page_ref.key();
             self.pr_panel_refs.insert(key.clone(), page_ref);
             let known = self.pr.details.contains_key(&key);
-            self.pr.details.entry(key.clone()).or_default().tab = tab;
+            let view = self.pr.details.entry(key.clone()).or_default();
+            view.tab = tab;
+            view.reveal = target.reveal.clone();
             if !known {
                 self.refresh_pr_detail(&key);
             }
@@ -1279,5 +1429,15 @@ impl AppState {
             },
             tab,
         );
+        let key = PageRef {
+            project_id: ochre_core::ProjectId::from(target.project_id.as_str()),
+            host: target.host.clone(),
+            repository: target.repository.clone(),
+            number: target.number,
+        }
+        .key();
+        if let Some(view) = self.pr_view_mut(&key) {
+            view.reveal = target.reveal.clone();
+        }
     }
 }

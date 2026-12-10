@@ -272,6 +272,16 @@ pub(crate) fn filters_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) 
             break;
         }
     }
+    author_entries.push(MenuEntry::item(
+        MenuItem::new(t!("Search people…"))
+            .key("pr-author-search")
+            .icon(&icons::SEARCH)
+            .on_select_tx(|state: &mut AppState, tx: &mut Tx| {
+                state.pr.menu = Dropdown::None;
+                state.pr.author_search = Some(Box::default());
+                tx.focus("pr-author-query", true);
+            }),
+    ));
     let mut label_entries = vec![];
     let mut label_names: Vec<String> = prefs.labels.clone();
     for l in &labels {
@@ -674,6 +684,7 @@ fn name_error(error: &ViewNameError) -> String {
 
 /// The save and rename dialog (T3's `SavedViewsMenu` dialog).
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    author_dialog(state, kit, overlays);
     let Some(editor) = &state.pr.views.editor else {
         return;
     };
@@ -748,4 +759,146 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .child(actions)
         .build(kit, overlays);
     let _ = (Color::TRANSPARENT, el());
+}
+
+/// The author picker's host search (T3 asks the host for authors the rows do not show).
+#[derive(Default)]
+pub(crate) struct AuthorSearch {
+    pub(crate) query: TextEdit,
+    at: Option<f64>,
+    seq: u64,
+    results: Vec<String>,
+    loading: bool,
+    error: Option<String>,
+}
+
+impl AppState {
+    pub(crate) fn author_search_tick(&mut self, clock: f64, tx: &mut rune::Tx) -> bool {
+        let Some(search) = self.pr.author_search.as_mut() else {
+            return false;
+        };
+        let Some(at) = search.at else {
+            return false;
+        };
+        if clock - at < 0.3 {
+            tx.wake_at(at + 0.3);
+            return false;
+        }
+        search.at = None;
+        let text = search.query.text.trim().to_owned();
+        if text.is_empty() {
+            search.results.clear();
+            search.loading = false;
+            return true;
+        }
+        search.seq += 1;
+        search.loading = true;
+        let (seq, ochre) = (search.seq, self.ochre.clone());
+        let host = self
+            .pr
+            .list
+            .as_ref()
+            .and_then(|l| l.hosts.first().cloned())
+            .unwrap_or_else(|| "github.com".to_owned());
+        let project = self.pr_prefs().project_id.clone();
+        self.spawn_message(async move {
+            crate::app::Incoming::Pr(Box::new(crate::pr_page::Reply::Authors {
+                seq,
+                result: ochre
+                    .pr_page_author_search(&host, project.as_deref(), &text)
+                    .await,
+            }))
+        });
+        true
+    }
+
+    pub(crate) fn pr_authors_reply(&mut self, seq: u64, result: Result<Vec<String>, String>) {
+        let Some(search) = self.pr.author_search.as_mut() else {
+            return;
+        };
+        if seq != search.seq {
+            return;
+        }
+        search.loading = false;
+        match result {
+            Ok(found) => {
+                search.results = found;
+                search.error = None;
+            }
+            Err(e) => search.error = Some(e),
+        }
+    }
+}
+
+pub(crate) fn author_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(search) = &state.pr.author_search else {
+        return;
+    };
+    let mut body = col().w_full().px(16.0).pb(8.0).gap(6.0).child(
+        TextInput::new(&search.query)
+            .label(t!("Search people…"))
+            .placeholder(t!("Search people…"))
+            .width(None)
+            .on_edit(|state: &mut AppState| {
+                &mut state
+                    .pr
+                    .author_search
+                    .get_or_insert_with(Box::default)
+                    .query
+            })
+            .on_change(|state: &mut AppState, _| {
+                let clock = state.clock;
+                if let Some(s) = state.pr.author_search.as_mut() {
+                    s.at = Some(clock);
+                }
+            })
+            .build(kit)
+            .key("pr-author-query"),
+    );
+    if let Some(error) = &search.error {
+        body = body.child(
+            text(error.clone())
+                .font(kit.ty.small)
+                .color(kit.c.danger.fg)
+                .wrap(),
+        );
+    } else if search.results.is_empty() && !search.query.text.trim().is_empty() && !search.loading {
+        body = body.child(
+            text(t!("No matching people"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
+    for login in &search.results {
+        let l = login.clone();
+        body = body.child(
+            row()
+                .key(format!("pr-author-result-{login}"))
+                .role("button")
+                .label(login.clone())
+                .focusable(true)
+                .w_full()
+                .px(10.0)
+                .py(7.0)
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| {
+                    let login = l.clone();
+                    state.pr.author_search = None;
+                    state.update_pr_prefs(|p| p.author = Some(login));
+                })
+                .child(
+                    text(login.clone())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_base),
+                ),
+        );
+    }
+    Dialog::new("pr-author-dialog", t!("Author"))
+        .width(380.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.pr.author_search = None)
+        .child(body)
+        .build(kit, overlays);
 }
