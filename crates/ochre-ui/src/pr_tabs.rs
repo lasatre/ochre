@@ -416,7 +416,14 @@ fn card(inner: Vec<El>, key: String, kit: &Kit) -> El {
         .children(inner)
 }
 
-fn remark_card(remark: &Remark, kit: &Kit) -> El {
+fn remark_card(
+    state: &AppState,
+    view: &DetailView,
+    key: &str,
+    remark: &Remark,
+    overlays: &mut Vec<El>,
+    kit: &Kit,
+) -> El {
     let login = actor_name(remark.author.as_deref());
     let mut inner = vec![comment_head(
         &login,
@@ -429,6 +436,16 @@ fn remark_card(remark: &Remark, kit: &Kit) -> El {
     )];
     if let Some(body) = visible_body(&remark.body) {
         inner.push(markdown(&body, kit));
+    }
+    if remark.id.starts_with("comment:") || remark.id.starts_with("review-comment:") {
+        inner.extend(crate::pr_reactions::bar(
+            state,
+            view,
+            key,
+            &remark.id,
+            Some(overlays),
+            kit,
+        ));
     }
     card(inner, format!("pr-comment-{}", remark.id), kit)
 }
@@ -517,6 +534,18 @@ fn thread_card(thread: &ReviewThread, key: &str, view: &DetailView, kit: &Kit) -
         .build(kit)
         .key(format!("pr-resolve-{}", thread.id)),
     );
+    if !resolved {
+        // T3's per-finding "Fix in a thread": the branch in a worktree, this thread quoted.
+        let (kf, idf) = (key.to_owned(), thread.id.clone());
+        actions = actions.child(
+            Button::new(t!("Fix in a thread"))
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |state: &mut AppState| state.pr_fix_thread(&kf, &idf))
+                .build(kit)
+                .key(format!("pr-fix-{}", thread.id)),
+        );
+    }
     inner.push(actions);
     if let Some(edit) = replying {
         let empty = edit.text.trim().is_empty();
@@ -766,7 +795,7 @@ fn comments_section(
             }
             for item in all {
                 body = body.child(match item {
-                    Item::Comment(r) => remark_card(r, kit),
+                    Item::Comment(r) => remark_card(state, view, key, r, overlays, kit),
                     Item::Thread(t) => thread_card(t, key, view, kit),
                 });
             }
@@ -821,6 +850,18 @@ pub(crate) fn summary(
         markdown(&description, kit)
     };
     let desc = crate::pr_edit::description_view(view, detail, key, desc, kit);
+    let desc = col()
+        .w_full()
+        .gap(8.0)
+        .child(desc)
+        .children(crate::pr_reactions::bar(
+            state,
+            view,
+            key,
+            crate::pr_reactions::DESCRIPTION,
+            Some(overlays),
+            kit,
+        ));
     col()
         .key("pr-summary")
         .w_full()

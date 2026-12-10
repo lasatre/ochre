@@ -371,6 +371,34 @@ fn rest(call: &Call) -> Value {
     if path.contains("/rules/branches/") {
         return json!([]);
     }
+    if path.contains("/reactions") {
+        // Reactions are kept by the endpoint they were made on, with the id GitHub would give.
+        let (base, tail) = path.split_once("/reactions").unwrap_or((path, ""));
+        let mut state = state;
+        let mut list = state["reactions"][base]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if method == "POST" {
+            let id = list
+                .iter()
+                .filter_map(|r| r["id"].as_u64())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            list.push(
+                json!({ "id": id, "content": call.body["content"], "user": { "login": "tester" } }),
+            );
+        } else if method == "DELETE" {
+            let id: u64 = tail.trim_start_matches('/').parse().unwrap_or(0);
+            list.retain(|r| r["id"] != id);
+        } else {
+            return Value::Array(list);
+        }
+        state["reactions"][base] = Value::Array(list);
+        save(&state);
+        return json!({});
+    }
     if path.ends_with("/requested_reviewers") && method == "DELETE" {
         let number = number_after(path, "/pulls/").unwrap_or(1);
         let gone: Vec<String> = call.body["reviewers"]

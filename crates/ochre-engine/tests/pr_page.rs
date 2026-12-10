@@ -492,3 +492,42 @@ async fn the_author_picker_searches_the_host() {
         .unwrap();
     assert_eq!(found, ["grace"]);
 }
+
+#[tokio::test]
+async fn reactions_are_read_added_and_withdrawn() {
+    let e = env(json!([pull(1, "A")])).await;
+    let r = e.page_ref(1);
+    let none = e.ochre.pr_page_reactions(&r, vec![None]).await.unwrap();
+    assert!(none[0].1.is_empty());
+    e.ochre
+        .pr_page_react(&r, None, "heart", true)
+        .await
+        .unwrap();
+    e.ochre
+        .pr_page_react(&r, Some("comment:7".into()), "+1", true)
+        .await
+        .unwrap();
+    let read = e
+        .ochre
+        .pr_page_reactions(&r, vec![None, Some("comment:7".into())])
+        .await
+        .unwrap();
+    assert_eq!(
+        (read[0].1[0].content.as_str(), read[0].1[0].count),
+        ("heart", 1)
+    );
+    assert!(read[0].1[0].mine.is_some());
+    assert_eq!(read[1].1[0].content, "+1");
+    e.ochre
+        .pr_page_react(&r, None, "heart", false)
+        .await
+        .unwrap();
+    let after = e.ochre.pr_page_reactions(&r, vec![None]).await.unwrap();
+    assert!(after[0].1.is_empty());
+    assert!(
+        e.ochre
+            .pr_page_react(&r, Some("review:3".into()), "eyes", true)
+            .await
+            .is_err()
+    );
+}

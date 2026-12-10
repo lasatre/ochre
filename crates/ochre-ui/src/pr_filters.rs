@@ -148,27 +148,37 @@ pub(crate) fn sort_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> 
     menu.build(kit, overlays)
 }
 
+fn radio_items<T: Copy + PartialEq + 'static>(
+    key: &str,
+    options: &[(T, String)],
+    current: T,
+    apply: impl Fn(&mut ListPrefs, T) + Clone + 'static,
+) -> Vec<MenuItem> {
+    options
+        .iter()
+        .enumerate()
+        .map(|(i, (value, label))| {
+            let (value, apply) = (*value, apply.clone());
+            MenuItem::new(label.clone())
+                .key(format!("{key}-{i}"))
+                .checked(value == current)
+                .on_select(move |state: &mut AppState| {
+                    state.pr.menu = Dropdown::None;
+                    state.update_pr_prefs(|p| apply(p, value));
+                })
+        })
+        .collect()
+}
+
 fn radio<T: Copy + PartialEq + 'static>(
     key: &str,
     options: &[(T, String)],
     current: T,
     apply: impl Fn(&mut ListPrefs, T) + Clone + 'static,
 ) -> Vec<MenuEntry> {
-    options
-        .iter()
-        .enumerate()
-        .map(|(i, (value, label))| {
-            let (value, apply) = (*value, apply.clone());
-            MenuEntry::item(
-                MenuItem::new(label.clone())
-                    .key(format!("{key}-{i}"))
-                    .checked(value == current)
-                    .on_select(move |state: &mut AppState| {
-                        state.pr.menu = Dropdown::None;
-                        state.update_pr_prefs(|p| apply(p, value));
-                    }),
-            )
-        })
+    radio_items(key, options, current, apply)
+        .into_iter()
+        .map(MenuEntry::item)
         .collect()
 }
 
@@ -901,4 +911,85 @@ pub(crate) fn author_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .on_close(|state: &mut AppState| state.pr.author_search = None)
         .child(body)
         .build(kit, overlays);
+}
+
+/// T3's `PullRequestCompactFilterMenu`: the state or involvement as a quiet dropdown in the
+/// page header, so the two main filters are one press away without opening Filters.
+pub(crate) fn header_tabs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec<El> {
+    let prefs = state.pr_prefs().clone();
+    let states: Vec<(ListState, String)> = STATES.iter().map(|(v, m)| (*v, m.text())).collect();
+    let involvements: Vec<(Involvement, String)> =
+        INVOLVEMENTS.iter().map(|(v, m)| (*v, m.text())).collect();
+    let current = |label: String| {
+        row()
+            .gap(4.0)
+            .center_y()
+            .child(text(label).font(kit.ty.small).color(kit.c.text_muted))
+            .child(glyph(&icons::CHEVRON_DOWN, 11.0, kit.c.icon_faint))
+    };
+    let state_label = states
+        .iter()
+        .find(|(v, _)| *v == prefs.state)
+        .map(|(_, l)| l.clone())
+        .unwrap_or_default();
+    let involvement_label = involvements
+        .iter()
+        .find(|(v, _)| *v == prefs.involvement)
+        .map(|(_, l)| l.clone())
+        .unwrap_or_default();
+    let mk = |key: &'static str,
+              label_text: String,
+              a11y: String,
+              which: Dropdown,
+              shown: String,
+              entries: Vec<MenuItem>,
+              overlays: &mut Vec<El>| {
+        let _ = label_text;
+        let mut menu = Menu::new(key)
+            .label(a11y.clone())
+            .trigger(
+                el().key(format!("{key}-trigger"))
+                    .role("button")
+                    .label(a11y)
+                    .focusable(true)
+                    .h(26.0)
+                    .px(8.0)
+                    .center_y()
+                    .radius(kit.radius.md)
+                    .hover(kit.c.hover)
+                    .child(current(shown))
+                    .on_press(move |state: &mut AppState| open_dropdown(state, which)),
+            )
+            .open(state.pr.menu == which)
+            .on_close(close);
+        for entry in entries {
+            menu = menu.item(entry);
+        }
+        menu.build(kit, overlays)
+    };
+    vec![
+        mk(
+            "pr-state-tabs",
+            String::new(),
+            t!("Filter by state"),
+            Dropdown::StateTabs,
+            state_label,
+            radio_items("pr-tab-state", &states, prefs.state, |p, v| p.state = v),
+            overlays,
+        ),
+        mk(
+            "pr-involvement-tabs",
+            String::new(),
+            t!("Filter by involvement"),
+            Dropdown::InvolvementTabs,
+            involvement_label,
+            radio_items(
+                "pr-tab-involvement",
+                &involvements,
+                prefs.involvement,
+                |p, v| p.involvement = v,
+            ),
+            overlays,
+        ),
+    ]
 }

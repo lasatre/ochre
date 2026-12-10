@@ -731,6 +731,52 @@ impl Ochre {
             .map_err(blocking_error)?
     }
 
+    /// The reactions on the description (`None`) and each named comment.
+    pub async fn pr_page_reactions(
+        &self,
+        r: &PageRef,
+        subjects: Vec<Option<String>>,
+    ) -> Result<Vec<(Option<String>, Vec<crate::github_pr::Reaction>)>, String> {
+        let r = r.clone();
+        self.page_job(&r.clone(), move |gh| {
+            let viewer = gh.login(&r.host)?;
+            subjects
+                .into_iter()
+                .map(|s| {
+                    let found =
+                        gh.reactions(&r.host, &r.repository, r.number, s.as_deref(), &viewer);
+                    // A comment that cannot be read reads as having none.
+                    Ok((s, found.unwrap_or_default()))
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Reacts to the description (`None`) or a comment, or withdraws the reaction.
+    pub async fn pr_page_react(
+        &self,
+        r: &PageRef,
+        subject: Option<String>,
+        content: &str,
+        on: bool,
+    ) -> Result<(), String> {
+        let (r, content) = (r.clone(), content.to_owned());
+        self.page_job(&r.clone(), move |gh| {
+            let viewer = gh.login(&r.host)?;
+            gh.set_reaction(
+                &r.host,
+                &r.repository,
+                r.number,
+                subject.as_deref(),
+                &content,
+                on,
+                &viewer,
+            )
+        })
+        .await
+    }
+
     /// The repository's labels.
     pub async fn pr_page_repo_labels(
         &self,

@@ -105,6 +105,7 @@ pub(crate) struct DetailView {
     pub(crate) diff_more_loading: bool,
     /// A link's `#diff-` fragment waiting for the diff, to scroll to its file.
     pub(crate) reveal: Option<String>,
+    pub(crate) reactions: crate::pr_reactions::Reactions,
 }
 
 pub(crate) const MERGE_LABELS: [(&str, Msg); 3] = [
@@ -450,6 +451,7 @@ impl AppState {
                 if let Some(view) = self.pr_view_mut(&key) {
                     view.activity.answer(result);
                 }
+                self.load_pr_reactions(&key);
             }
             Reply::Diff { key, result } => {
                 if let Some(view) = self.pr_view_mut(&key) {
@@ -462,6 +464,8 @@ impl AppState {
                 action,
                 result,
             } => self.pr_quick_reply(key, action, result),
+            Reply::Reactions { key, result } => self.pr_reactions_reply(&key, result),
+            Reply::Reacted { key, result } => self.pr_reacted_reply(&key, result),
             Reply::Authors { seq, result } => self.pr_authors_reply(seq, result),
             Reply::DiffMore { key, result } => {
                 if let Some(view) = self.pr_view_mut(&key) {

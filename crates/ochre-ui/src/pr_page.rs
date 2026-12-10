@@ -48,6 +48,8 @@ pub(crate) enum Dropdown {
     Stack,
     Labels,
     Reviewers,
+    StateTabs,
+    InvolvementTabs,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +84,14 @@ pub(crate) enum Reply {
     Diff {
         key: String,
         result: Result<ochre_engine::pr_page_ops::PageDiff, String>,
+    },
+    Reactions {
+        key: String,
+        result: Result<crate::pr_reactions::Found, String>,
+    },
+    Reacted {
+        key: String,
+        result: Result<(), String>,
     },
     Quick {
         key: String,
@@ -159,6 +169,8 @@ pub(crate) struct PrPage {
     /// The author picker's host search, while its dialog is open.
     /// The row the pointer is over, and the one whose quick action runs.
     pub(crate) hovered: Option<String>,
+    /// The subject whose reaction picker is open.
+    pub(crate) react_menu: Option<String>,
     pub(crate) quick_pending: Option<String>,
     pub(crate) author_search: Option<Box<crate::pr_filters::AuthorSearch>>,
 }
@@ -554,12 +566,11 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         .min_w(0.0)
         .h_full()
         .fill(kit.c.bg_base)
-        .child(header(state, kit))
+        .child(header(state, kit, overlays))
         .child(body)
 }
 
-fn header(state: &AppState, kit: &Kit) -> El {
-    let _ = state;
+fn header(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     row()
         .w_full()
         .h(48.0)
@@ -574,6 +585,7 @@ fn header(state: &AppState, kit: &Kit) -> El {
                 .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
+        .children(crate::pr_filters::header_tabs(state, kit, overlays))
         .child(el().grow(1.0))
         .child(icon_button(
             "pr-close",

@@ -809,6 +809,73 @@ impl Gh {
             .collect())
     }
 
+    /// The reactions on the pull request's description (`subject` `None`) or on a comment
+    /// (`comment:<id>` or `review-comment:<id>`), grouped by emoji in GitHub's order; `mine` is
+    /// the id of the viewer's own reaction of that kind.
+    pub fn reactions(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        subject: Option<&str>,
+        viewer: &str,
+    ) -> Result<Vec<Reaction>, String> {
+        let path = reaction_path(repo, number, subject)?;
+        let list = self.api(host, &[&format!("{path}?per_page=100")])?;
+        let mut out: Vec<Reaction> = REACTION_ORDER
+            .iter()
+            .map(|c| Reaction {
+                content: (*c).to_owned(),
+                count: 0,
+                mine: None,
+            })
+            .collect();
+        for r in list.as_array().into_iter().flatten() {
+            let Some(content) = r["content"].as_str() else {
+                continue;
+            };
+            if let Some(slot) = out.iter_mut().find(|x| x.content == content) {
+                slot.count += 1;
+                if r["user"]["login"]
+                    .as_str()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(viewer))
+                {
+                    slot.mine = r["id"].as_u64();
+                }
+            }
+        }
+        out.retain(|r| r.count > 0);
+        Ok(out)
+    }
+
+    /// Adds the viewer's reaction, or withdraws it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_reaction(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        subject: Option<&str>,
+        content: &str,
+        on: bool,
+        viewer: &str,
+    ) -> Result<(), String> {
+        let path = reaction_path(repo, number, subject)?;
+        if on {
+            return self
+                .api_json(host, "POST", &path, &json!({ "content": content }))
+                .map(drop);
+        }
+        let mine = self
+            .reactions(host, repo, number, subject, viewer)?
+            .into_iter()
+            .find(|r| r.content == content)
+            .and_then(|r| r.mine)
+            .ok_or("You have not reacted with that.")?;
+        self.api_json(host, "DELETE", &format!("{path}/{mine}"), &Value::Null)
+            .map(drop)
+    }
+
     /// "Allow edits from maintainers".
     pub fn set_maintainer_edits(
         &self,
@@ -1508,6 +1575,35 @@ impl Gh {
         )?;
         parse_pr(&v).ok_or_else(|| "GitHub returned no pull request.".to_owned())
     }
+}
+
+/// GitHub's reaction kinds in the order its picker lists them.
+pub const REACTION_ORDER: [&str; 8] = [
+    "+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes",
+];
+
+/// One kind of reaction on a subject.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub content: String,
+    pub count: u64,
+    /// The id of the viewer's own, when they reacted.
+    pub mine: Option<u64>,
+}
+
+fn reaction_path(repo: &str, number: u64, subject: Option<&str>) -> Result<String, String> {
+    Ok(match subject {
+        None => format!("repos/{repo}/issues/{number}/reactions"),
+        Some(s) => match s.split_once(':') {
+            Some(("comment", id)) if id.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("repos/{repo}/issues/comments/{id}/reactions")
+            }
+            Some(("review-comment", id)) if id.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("repos/{repo}/pulls/comments/{id}/reactions")
+            }
+            _ => return Err("This cannot be reacted to.".into()),
+        },
+    })
 }
 
 /// When a remark was made, as T3's ISO text.

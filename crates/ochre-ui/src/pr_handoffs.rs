@@ -128,6 +128,30 @@ impl AppState {
         }
     }
 
+    /// "Fix in a thread" on one review thread.
+    pub(crate) fn pr_fix_thread(&mut self, key: &str, thread_id: &str) {
+        let Some(pr) = self.handoff_pr(key) else {
+            return;
+        };
+        let Some(prompt) = self
+            .pr
+            .details
+            .get(key)
+            .and_then(|v| v.activity.data.as_deref())
+            .and_then(|a| a.threads.iter().find(|t| t.id == thread_id))
+            .map(|t| {
+                ochre_engine::pr_handoff::fix_finding(
+                    &pr,
+                    &ochre_engine::pr_handoff::Finding::Thread(t),
+                    false,
+                )
+            })
+        else {
+            return;
+        };
+        self.pr_checkout(key, CheckoutMode::Worktree, Some(prompt));
+    }
+
     /// "Fix findings in a thread": the branch in a worktree, with every open finding in the
     /// composer.
     pub(crate) fn pr_fix_findings(&mut self, key: &str) {
