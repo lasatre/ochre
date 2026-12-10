@@ -465,5 +465,11 @@
   "b6dbaae33043e81f": "Pilha #{number}",
   "6b9bbf1761a61b2f": "Mesclar a pilha ({count})",
   "237a8925b718da1a": "Mesclar a pilha automaticamente ({count})",
-  "f66faa83ea09d5d2": "Cancelar a mesclagem automática da pilha"
+  "f66faa83ea09d5d2": "Cancelar a mesclagem automática da pilha",
+  "815bd941d2a06a5f": "Não foi possível atualizar os revisores",
+  "04058c22f84834b5": "Não foi possível atualizar os rótulos",
+  "44f0a0878591a819": "Solicitar revisores",
+  "60d19f004e2eef22": "Editar rótulos",
+  "3aa4fa77beb04e1c": "Nenhuma pessoa correspondente",
+  "644e14e2993b3f6a": "Mantenedores podem fazer push nesta branch. Se o seu fork tiver workflows, isso também pode dar acesso aos segredos deles."
 }

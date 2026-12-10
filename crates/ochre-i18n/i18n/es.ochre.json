@@ -465,5 +465,11 @@
   "b6dbaae33043e81f": "Pila #{number}",
   "6b9bbf1761a61b2f": "Fusionar la pila ({count})",
   "237a8925b718da1a": "Fusionar la pila automáticamente ({count})",
-  "f66faa83ea09d5d2": "Cancelar la fusión automática de la pila"
+  "f66faa83ea09d5d2": "Cancelar la fusión automática de la pila",
+  "815bd941d2a06a5f": "No se pudieron actualizar los revisores",
+  "04058c22f84834b5": "No se pudieron actualizar las etiquetas",
+  "44f0a0878591a819": "Solicitar revisores",
+  "60d19f004e2eef22": "Editar etiquetas",
+  "3aa4fa77beb04e1c": "Ninguna persona coincide",
+  "644e14e2993b3f6a": "Los mantenedores pueden hacer push a esta rama. Si tu fork tiene workflows, esto también puede dar acceso a sus secretos."
 }

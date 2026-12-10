@@ -654,6 +654,67 @@ impl Ochre {
         .map(drop)
     }
 
+    /// The repository's labels.
+    pub async fn pr_page_repo_labels(
+        &self,
+        r: &PageRef,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        let r = r.clone();
+        self.page_job(&r.clone(), move |gh| gh.repo_labels(&r.host, &r.repository))
+            .await
+    }
+
+    /// People a review can be requested from.
+    pub async fn pr_page_reviewer_candidates(&self, r: &PageRef) -> Result<Vec<String>, String> {
+        let r = r.clone();
+        self.page_job(&r.clone(), move |gh| {
+            gh.reviewer_candidates(&r.host, &r.repository)
+        })
+        .await
+    }
+
+    /// Requests reviews from `add` and withdraws them from `remove`.
+    pub async fn pr_page_set_reviewers(
+        &self,
+        r: &PageRef,
+        add: Vec<String>,
+        remove: Vec<String>,
+    ) -> Result<(), String> {
+        let scope = self.page_scope(r)?;
+        if !add.is_empty() {
+            self.pr_update(
+                &scope,
+                &Self::page_target(r),
+                &UpdateArgs {
+                    request_reviewers: Some(add),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        if !remove.is_empty() {
+            let r = r.clone();
+            self.page_job(&r.clone(), move |gh| {
+                gh.remove_reviewers(&r.host, &r.repository, r.number, &remove)
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// "Allow edits from maintainers".
+    pub async fn pr_page_set_maintainer_edits(
+        &self,
+        r: &PageRef,
+        allow: bool,
+    ) -> Result<(), String> {
+        let r = r.clone();
+        self.page_job(&r.clone(), move |gh| {
+            gh.set_maintainer_edits(&r.host, &r.repository, r.number, allow)
+        })
+        .await
+    }
+
     /// T3's `preparePullRequestThread`: the pull request's head as a local branch, either in a
     /// worktree of its own or in the project's checkout.
     pub async fn pr_page_checkout(

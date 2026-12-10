@@ -415,3 +415,41 @@ async fn a_stack_that_changed_or_cannot_be_written_is_refused() {
     );
     assert_eq!(head_of(&e.bare, "one"), one, "nothing was pushed");
 }
+
+#[tokio::test]
+async fn titles_bodies_labels_reviewers_and_maintainer_edits_change_the_pull_request() {
+    let mut a = pull(1, "Add feature");
+    a["labels"] = json!([{ "name": "bug", "color": "d73a4a" }]);
+    a["requested_reviewers"] = json!([{ "login": "ada" }]);
+    let e = env(json!([a])).await;
+    let r = e.page_ref(1);
+    e.ochre
+        .pr_page_edit(&r, Some("New title".into()), Some("New body".into()))
+        .await
+        .unwrap();
+    e.ochre
+        .pr_page_set_labels(&r, vec!["enhancement".into()], vec!["bug".into()])
+        .await
+        .unwrap();
+    e.ochre
+        .pr_page_set_reviewers(&r, vec!["grace".into()], vec!["ada".into()])
+        .await
+        .unwrap();
+    e.ochre
+        .pr_page_set_maintainer_edits(&r, true)
+        .await
+        .unwrap();
+    let state = e.state();
+    let p = &state["pulls"][0];
+    assert_eq!(
+        (p["title"].clone(), p["body"].clone()),
+        (json!("New title"), json!("New body"))
+    );
+    assert_eq!(p["labels"], json!([{ "name": "enhancement" }]));
+    assert_eq!(p["requested_reviewers"], json!([{ "login": "grace" }]));
+    assert_eq!(p["maintainer_can_modify"], true);
+    let labels = e.ochre.pr_page_repo_labels(&r).await.unwrap();
+    assert_eq!(labels[0].0, "bug");
+    let people = e.ochre.pr_page_reviewer_candidates(&r).await.unwrap();
+    assert!(people.contains(&"grace".to_owned()));
+}

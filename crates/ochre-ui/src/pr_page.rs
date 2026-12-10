@@ -46,6 +46,8 @@ pub(crate) enum Dropdown {
     BaseUpdate,
     CommentFilter,
     Stack,
+    Labels,
+    Reviewers,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,6 +102,19 @@ pub(crate) enum Reply {
     Guide {
         key: String,
         result: Result<Box<ochre_engine::review_guide::GuideResult>, String>,
+    },
+    Edited {
+        key: String,
+        what: &'static str,
+        result: Result<(), String>,
+    },
+    RepoLabels {
+        key: String,
+        result: Result<Vec<(String, Option<String>)>, String>,
+    },
+    People {
+        key: String,
+        result: Result<Vec<String>, String>,
     },
     GuideStarted {
         key: String,

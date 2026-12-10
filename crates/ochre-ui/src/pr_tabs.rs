@@ -118,7 +118,7 @@ fn verdict_label(verdict: &str) -> String {
     }
 }
 
-fn reviewers_row(detail: &Detail, activity: Option<&Activity>, kit: &Kit) -> El {
+fn reviewers_row(detail: &Detail, activity: Option<&Activity>, plus: Option<El>, kit: &Kit) -> El {
     let mut people: Vec<(String, Option<&str>)> = vec![];
     for a in &detail.reviewers {
         people.push((a.login.clone(), verdict_of(activity, &a.login)));
@@ -169,17 +169,26 @@ fn reviewers_row(detail: &Detail, activity: Option<&Activity>, kit: &Kit) -> El 
         }
         faces
     };
+    let body = row().gap(8.0).center_y().wrap().child(body).children(plus);
     meta_row(&icons::MESSAGES_SQUARE, jsx!("Reviewers"), body, kit)
 }
 
-fn labels_row(detail: &Detail, kit: &Kit) -> Option<El> {
-    if detail.labels.is_empty() {
+fn labels_row(detail: &Detail, plus: Option<El>, kit: &Kit) -> Option<El> {
+    if detail.labels.is_empty() && plus.is_none() {
         return None;
     }
     let mut chips = row().gap(4.0).center_y().wrap();
+    if detail.labels.is_empty() {
+        chips = chips.child(
+            text(jsx!("None", context = "no labels"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
     for label in &detail.labels {
         chips = chips.child(crate::pr_page::label_chip(label, kit));
     }
+    chips = chips.children(plus);
     Some(meta_row(&icons::PIN, jsx!("Labels"), chips, kit))
 }
 
@@ -795,11 +804,14 @@ pub(crate) fn summary(
     overlays: &mut Vec<El>,
 ) -> El {
     let activity = view.activity.data.as_deref();
-    let mut meta = col()
-        .w_full()
-        .gap(8.0)
-        .child(reviewers_row(detail, activity, kit));
-    if let Some(labels) = labels_row(detail, kit) {
+    let reviewer_plus = crate::pr_edit::picker(state, view, detail, key, false, kit, overlays);
+    let label_plus = crate::pr_edit::picker(state, view, detail, key, true, kit, overlays);
+    let mut meta =
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(reviewers_row(detail, activity, reviewer_plus, kit));
+    if let Some(labels) = labels_row(detail, label_plus, kit) {
         meta = meta.child(labels);
     }
     let description = visible_body(&detail.body).unwrap_or_default();
@@ -808,6 +820,7 @@ pub(crate) fn summary(
     } else {
         markdown(&description, kit)
     };
+    let desc = crate::pr_edit::description_view(view, detail, key, desc, kit);
     col()
         .key("pr-summary")
         .w_full()

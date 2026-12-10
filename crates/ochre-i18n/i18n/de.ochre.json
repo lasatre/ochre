@@ -465,5 +465,11 @@
   "b6dbaae33043e81f": "Stapel #{number}",
   "6b9bbf1761a61b2f": "Stapel mergen ({count})",
   "237a8925b718da1a": "Stapel automatisch mergen ({count})",
-  "f66faa83ea09d5d2": "Automatisches Mergen des Stapels abbrechen"
+  "f66faa83ea09d5d2": "Automatisches Mergen des Stapels abbrechen",
+  "815bd941d2a06a5f": "Die Reviewer konnten nicht aktualisiert werden",
+  "04058c22f84834b5": "Die Labels konnten nicht aktualisiert werden",
+  "44f0a0878591a819": "Reviewer anfragen",
+  "60d19f004e2eef22": "Labels bearbeiten",
+  "3aa4fa77beb04e1c": "Keine passenden Personen",
+  "644e14e2993b3f6a": "Maintainer können in diesen Branch pushen. Hat dein Fork Workflows, kann das auch Zugriff auf deren Secrets geben."
 }

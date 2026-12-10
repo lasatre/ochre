@@ -465,5 +465,11 @@
   "b6dbaae33043e81f": "Stapel #{number}",
   "6b9bbf1761a61b2f": "Slå ihop stapeln ({count})",
   "237a8925b718da1a": "Slå ihop stapeln automatiskt ({count})",
-  "f66faa83ea09d5d2": "Avbryt automatisk sammanslagning av stapeln"
+  "f66faa83ea09d5d2": "Avbryt automatisk sammanslagning av stapeln",
+  "815bd941d2a06a5f": "Det gick inte att uppdatera granskarna",
+  "04058c22f84834b5": "Det gick inte att uppdatera etiketterna",
+  "44f0a0878591a819": "Begär granskare",
+  "60d19f004e2eef22": "Redigera etiketter",
+  "3aa4fa77beb04e1c": "Inga matchande personer",
+  "644e14e2993b3f6a": "Underhållare kan pusha till den här grenen. Om din fork har workflows kan det även ge åtkomst till dess hemligheter."
 }

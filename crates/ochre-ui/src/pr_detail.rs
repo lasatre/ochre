@@ -100,6 +100,7 @@ pub(crate) struct DetailView {
     pub(crate) handoff_prompt: Option<String>,
     /// A stack action waiting for its confirmation.
     pub(crate) stack_confirm: Option<crate::pr_stack::StackAct>,
+    pub(crate) edit: crate::pr_edit::EditUi,
 }
 
 pub(crate) const MERGE_LABELS: [(&str, Msg); 3] = [
@@ -441,6 +442,9 @@ impl AppState {
                 result,
             } => self.pr_acted(&key, action, result),
             Reply::Checkout { key, mode, result } => self.pr_checked_out(&key, mode, result),
+            Reply::Edited { .. } | Reply::RepoLabels { .. } | Reply::People { .. } => {
+                self.pr_edit_reply(reply)
+            }
             other => self.pr_guide_reply(other),
         }
     }
@@ -961,6 +965,7 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
         key,
         state.settings.source_control.review_guides_enabled,
         kit,
+        overlays,
     );
     let content = match view.tab {
         DetailTab::Summary => crate::pr_tabs::summary(state, view, detail, key, kit, overlays),
@@ -968,7 +973,6 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
         DetailTab::Timeline => crate::pr_tabs::timeline(state, view, detail, key, kit),
         DetailTab::Code => crate::pr_code::code_tab(state, view, detail, key, kit, overlays),
     };
-    crate::pr_code::composer_dialog(state, view, detail, key, kit, overlays);
     crate::pr_stack::dialog(state, view, detail, key, kit, overlays);
     let mut body = col()
         .key(format!("pr-detail-{key}"))
@@ -1029,7 +1033,14 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
     body.child(tabs).child(content)
 }
 
-fn tab_bar(view: &DetailView, detail: &Detail, key: &str, guides: bool, kit: &Kit) -> El {
+fn tab_bar(
+    view: &DetailView,
+    detail: &Detail,
+    key: &str,
+    guides: bool,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) -> El {
     // T3 shows the Guide tab only while review guides are on.
     let tabs: Vec<(DetailTab, &Msg)> = TABS
         .iter()
@@ -1170,7 +1181,7 @@ fn tab_bar(view: &DetailView, detail: &Detail, key: &str, guides: bool, kit: &Ki
         }
         DetailTab::Guide => {}
         DetailTab::Code => {
-            bar = crate::pr_code::tab_bar_extras(bar, view, detail, key, kit);
+            bar = crate::pr_code::tab_bar_extras(bar, view, detail, key, kit, overlays);
         }
     }
     bar
@@ -1388,16 +1399,7 @@ fn header(
             detail.mergeability,
             16.0,
         ))
-        .child(
-            text(format!("#{} {}", detail.number, detail.title))
-                .key("pr-detail-title")
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base)
-                .truncate()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0),
-        )
+        .child(crate::pr_edit::title_view(view, detail, key, kit))
         .child(actions);
 
     // -- Meta: author and update time, then the branches and the size.
@@ -1708,6 +1710,11 @@ fn actions_menu(
     menu = crate::pr_handoffs::add_items(
         menu,
         view,
+        detail,
+        &state
+            .pr_target_pub(key)
+            .map(|t| t.repository)
+            .unwrap_or_default(),
         key,
         state.settings.source_control.review_guides_enabled,
         state.pr_target_has_project(key),

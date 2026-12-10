@@ -371,6 +371,38 @@ fn rest(call: &Call) -> Value {
     if path.contains("/rules/branches/") {
         return json!([]);
     }
+    if path.ends_with("/requested_reviewers") && method == "DELETE" {
+        let number = number_after(path, "/pulls/").unwrap_or(1);
+        let gone: Vec<String> = call.body["reviewers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let mut state = state;
+        if let Some(p) = pull_mut(&mut state, number) {
+            let mut list = p["requested_reviewers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            list.retain(|r| !gone.iter().any(|g| r["login"] == g.as_str()));
+            p["requested_reviewers"] = Value::Array(list);
+        }
+        save(&state);
+        return json!({});
+    }
+    if path.ends_with("/labels") && !path.contains("/issues/") && method == "GET" {
+        return state["labels"].clone().as_array().map_or_else(
+            || json!([{ "name": "bug", "color": "d73a4a" }, { "name": "enhancement", "color": "a2eeef" }]),
+            |_| state["labels"].clone(),
+        );
+    }
+    if path.ends_with("/collaborators") && method == "GET" {
+        return state["known_users"].as_array().map_or_else(
+            || json!([{ "login": "ada" }, { "login": "grace" }, { "login": "tester" }]),
+            |users| Value::Array(users.iter().map(|u| json!({ "login": u })).collect()),
+        );
+    }
     if path.ends_with("/requested_reviewers") && method == "POST" {
         let number = number_after(path, "/pulls/").unwrap_or(1);
         let known = state["known_users"].clone();
@@ -490,7 +522,7 @@ fn rest(call: &Call) -> Value {
             let Some(p) = pull_mut(&mut state, number) else {
                 refuse(404, "Not Found");
             };
-            for key in ["title", "body", "state"] {
+            for key in ["title", "body", "state", "maintainer_can_modify"] {
                 if !call.body[key].is_null() {
                     p[key] = call.body[key].clone();
                 }

@@ -465,5 +465,11 @@
   "b6dbaae33043e81f": "Pile #{number}",
   "6b9bbf1761a61b2f": "Fusionner la pile ({count})",
   "237a8925b718da1a": "Fusionner la pile automatiquement ({count})",
-  "f66faa83ea09d5d2": "Annuler la fusion automatique de la pile"
+  "f66faa83ea09d5d2": "Annuler la fusion automatique de la pile",
+  "815bd941d2a06a5f": "Impossible de mettre à jour les relecteurs",
+  "04058c22f84834b5": "Impossible de mettre à jour les étiquettes",
+  "44f0a0878591a819": "Demander des relecteurs",
+  "60d19f004e2eef22": "Modifier les étiquettes",
+  "3aa4fa77beb04e1c": "Aucune personne correspondante",
+  "644e14e2993b3f6a": "Les mainteneurs peuvent pousser sur cette branche. Si ton fork a des workflows, cela peut aussi donner accès à ses secrets."
 }

@@ -16,6 +16,8 @@ use crate::pr_page::Dropdown;
 pub(crate) fn add_items(
     mut menu: Menu,
     view: &DetailView,
+    detail: &Detail,
+    repository: &str,
     key: &str,
     guides: bool,
     can_check_out: bool,
@@ -86,7 +88,31 @@ pub(crate) fn add_items(
             }),
         );
     }
-    menu.separator()
+    menu = menu.separator();
+    // T3's "Allow edits from maintainers": the author of a pull request from a fork.
+    let from_fork = detail
+        .head_repository
+        .as_deref()
+        .is_some_and(|h| !h.eq_ignore_ascii_case(repository));
+    if detail.state == ochre_engine::github::PrState::Open && detail.permissions.author && from_fork
+    {
+        let (k, on) = (key.to_owned(), detail.maintainer_can_modify);
+        menu = menu
+            .item(
+                MenuItem::new(t!("Allow edits from maintainers"))
+                    .key("pr-act-maintainer-edits")
+                    .checked(on)
+                    .description(t!(
+                        "Maintainers can push to this branch. If your fork has workflows, this can also give access to its secrets."
+                    ))
+                    .on_select(move |state: &mut AppState| {
+                        state.pr.menu = Dropdown::None;
+                        state.set_maintainer_edits(&k, !on);
+                    }),
+            )
+            .separator();
+    }
+    menu
 }
 
 impl AppState {

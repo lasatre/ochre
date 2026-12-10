@@ -60,6 +60,7 @@ mod palette;
 mod plan_card;
 mod pr_code;
 mod pr_detail;
+mod pr_edit;
 mod pr_filters;
 mod pr_guide;
 mod pr_handoffs;

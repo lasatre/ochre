@@ -741,6 +741,69 @@ impl Gh {
         })
     }
 
+    /// Withdraws review requests from logins.
+    pub fn remove_reviewers(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        logins: &[String],
+    ) -> Result<(), String> {
+        self.api_json(
+            host,
+            "DELETE",
+            &format!("repos/{repo}/pulls/{number}/requested_reviewers"),
+            &json!({ "reviewers": logins, "team_reviewers": [] }),
+        )
+        .map(drop)
+    }
+
+    /// The repository's labels, for the label picker.
+    pub fn repo_labels(
+        &self,
+        host: &str,
+        repo: &str,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        let v = self.api(host, &[&format!("repos/{repo}/labels?per_page=100")])?;
+        Ok(v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| {
+                Some((
+                    l["name"].as_str()?.to_owned(),
+                    l["color"].as_str().map(str::to_owned),
+                ))
+            })
+            .collect())
+    }
+
+    /// People a review can be requested from, for the reviewer picker.
+    pub fn reviewer_candidates(&self, host: &str, repo: &str) -> Result<Vec<String>, String> {
+        let v = self.api(host, &[&format!("repos/{repo}/collaborators?per_page=100")])?;
+        Ok(v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|u| u["login"].as_str().map(str::to_owned))
+            .collect())
+    }
+
+    /// "Allow edits from maintainers".
+    pub fn set_maintainer_edits(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        allow: bool,
+    ) -> Result<(), String> {
+        self.api_json(
+            host,
+            "PATCH",
+            &format!("repos/{repo}/pulls/{number}"),
+            &json!({ "maintainer_can_modify": allow }),
+        )
+        .map(drop)
+    }
+
     pub(crate) fn node_id(&self, host: &str, repo: &str, number: u64) -> Result<String, String> {
         let (owner, name) = split_repo(repo);
         let data = self.graphql(

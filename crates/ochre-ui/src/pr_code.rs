@@ -11,7 +11,7 @@ use ochre_i18n::{jsx, t};
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::diff::{self, Annotation, DiffMode, DiffState, DiffView, LineRange, LineRef, Side};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Kit, ScrollBar as _, SegmentedControl, TextArea,
+    Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, SegmentedControl, TextArea,
 };
 
 use crate::app::{AppState, Incoming};
@@ -368,6 +368,7 @@ pub(crate) fn tab_bar_extras(
     detail: &Detail,
     key: &str,
     kit: &Kit,
+    overlays: &mut Vec<El>,
 ) -> El {
     let key_open = key.to_owned();
     let pending = view.code.drafts.len();
@@ -419,6 +420,7 @@ pub(crate) fn tab_bar_extras(
         })
         .build(kit)
         .key("pr-review-open");
+    let review = composer_popover(view, detail, key, kit, overlays, review);
     bar.child(el().grow(1.0)).child(layout).child(review)
 }
 
@@ -832,19 +834,16 @@ fn draft_card(view: &DetailView, key: &str, kit: &Kit) -> El {
 }
 
 /// The comment and review composer (T3's `PullRequestComposer`, a dialog here).
-pub(crate) fn composer_dialog(
-    state: &AppState,
+/// T3's composer popover, anchored to the Review button: Comment and Review in one surface.
+fn composer_popover(
     view: &DetailView,
     detail: &Detail,
     key: &str,
     kit: &Kit,
     overlays: &mut Vec<El>,
-) {
-    let _ = state;
+    trigger: El,
+) -> El {
     let composer = &view.composer;
-    if !composer.open {
-        return;
-    }
     let pending_comments = view.code.drafts.len();
     let can_verdict = !detail.permissions.author;
     let (k_mode, k_close) = (key.to_owned(), key.to_owned());
@@ -880,31 +879,33 @@ pub(crate) fn composer_dialog(
         ComposerMode::Comment => comment_form(view, detail, key, kit),
         ComposerMode::Review => review_form(view, can_verdict, key, kit),
     };
-    Dialog::new(
-        "pr-composer",
-        t!(
+    // T3's popover is 520 points wide; the kit's default clamps at 320.
+    let mut wide = kit.clone();
+    wide.metrics.popover = Some(rune_kit::PopoverMetrics {
+        min_width: 520.0,
+        max_width: 520.0,
+    });
+    rune_kit::Popover::new("pr-composer")
+        .label(t!(
             "{term, select, mr {Merge request} cr {Change request} other {Pull request}} composer",
             term = "other"
-        ),
-    )
-    .width(520.0)
-    .fit()
-    .open(true)
-    .on_close(move |state: &mut AppState| {
-        if let Some(v) = state.pr_view_mut(&k_close) {
-            v.composer.open = false;
-        }
-    })
-    .child(
-        col()
-            .w_full()
-            .px(16.0)
-            .pb(12.0)
-            .gap(10.0)
-            .child(row().w_full().gap(8.0).center_y().child(mode_control))
-            .child(body),
-    )
-    .build(kit, overlays);
+        ))
+        .trigger(trigger)
+        .placement(rune_kit::Placement::BottomEnd)
+        .open(composer.open)
+        .on_close(move |state: &mut AppState| {
+            if let Some(v) = state.pr_view_mut(&k_close) {
+                v.composer.open = false;
+            }
+        })
+        .child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .child(row().w_full().gap(8.0).center_y().child(mode_control))
+                .child(body),
+        )
+        .build(&wide, overlays)
 }
 
 fn comment_form(view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El {
