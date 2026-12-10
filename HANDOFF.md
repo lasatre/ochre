@@ -871,3 +871,71 @@ background even if the user is busy elsewhere).
 - `tool_search`: thread agents only; T3's scoring (name 100 / part 3 / description 1), 10 results, schemas under 8,000
   bytes. Ochre lists every tool up front, so it only finds and describes tools and loads nothing.
 - Skipped: `t3_feedback` (T3 analytics).
+
+## Small batch 1 (2026-12-10, branch `feat/small-batch-1`)
+
+Four T3 features: branch naming settings and title instructions, "Open in" editors, thread notifications, `/goal`.
+Settings stay UI-only (ADR-007), so none of the new settings has an MCP or CLI route; T3 has none either
+(`t3_environment_preferences_update` does not carry them).
+
+**Branch naming and title instructions.** `branch_naming_mode` (`static` | `semantic` | `custom`), `branch_name_prefix`
+(default `ochre`; T3 uses `t3`), `branch_name_instructions` and `thread_title_instructions` are settings and
+`ProjectOverrides`, edited on Settings > Worktrees ("Branches") and Settings > General, with the usual project scope and
+reset. `ochre_git::format_generated_branch_name` is T3's `formatGeneratedBranchName`; `create_worktree_with_prefix` gives a
+static-mode worktree `<prefix>/<8 hex>` at once (T3 does the same in `ThreadLaunchService`), `rename_branch_exact` is
+custom mode (the name is taken as given and fails when taken). `textgen::branch_name_prompt(message, mode, instructions)` and
+the two title prompts follow `textGenerationPrompts.ts`; title instructions are appended as "Title instructions from the
+user:" and replace the 3-8 word rule. Not ported: the commit-writing `policy.branchInstructions` T3 appends in non-custom
+modes (Ochre's source-control instructions do not feed branch names); semantic mode shows its hint as the row's
+description instead of a second status line.
+
+**Open in (`crates/ochre-engine/src/editors.rs`, `crates/ochre-ui/src/open_in.rs`).** T3's catalog and
+`resolveEditorCommand`: PATH with PATHEXT, Zed stable over preview/nightly, Kiro's `ide` only for the router, the Windows
+install-folder fallbacks (`%LOCALAPPDATA%\Programs`, Program Files, JetBrains Toolbox scripts and numbered scripts), the 60 s
+cache (stale answer returned at once, refresh off-thread, started when the engine opens), per-editor arguments (`--goto`,
+`--new-window` for folders, JetBrains `--line/--column` with the project root, Zed's collision rule), cmd-shim unsafe-argument
+rejection, Explorer reveal (`/select` verbatim when Windows has its stock folder verb, else T3's PowerShell script) and
+PowerShell `Invoke-Item` to open a folder. The picker is in the thread details card ("Open in editor" block, movable and
+switchable like the others) and the file viewer header (compact); picking an editor only sets the favorite
+(`last_editor` in settings, T3's `t3code:last-editor`); the button opens; Ctrl+O opens the thread's folder in the favorite.
+`Ochre::open_in_editor`, `ochre open [thread] [path] [--editor id] [--line n] [--column n] [--reveal]` (no thread lists the
+editors), MCP `open_in_editor` (confined to the thread's folder) and `editors_list`. Editors break away from Ochre's job
+object (`process.rs` now allows breakaway; provider children do not ask for it) so they outlive it. "Opened in {editor}" is a
+toast (T3 announces it for screen readers only). Not ported: macOS/Linux discovery (macOS bundles, Linux `zeditor`, the
+Cursor and OpenZFS `--version` probes, WSL, remote editor links over SSH, graphical session discovery) because Ochre is
+Windows-only; the file manager's "unavailable until a path read settles" state; the shortcut label on the favorite.
+
+**Thread notifications (`thread_notify.rs`, `notify_ui.rs`).** `NotificationMode` (off by default) and
+`in_app_notifications` are settings, edited at the top of Settings > Notifications. The gate (`Gate`) is T3's
+`createThreadNotificationGate` as pure logic with its tests; the grace is driven by a clock passed in, `Gate::due` and
+`next_due` replace its timers. `see()` reads a thread (pending request, usage limit, failed turn, completed turn; children
+are not listed so never notify). Mapping choices: "background wake" is a turn a pull request watch started
+(`Turn::notification`), "stopped" is an interrupted last turn, "snoozed" follows `Shelf::sleeping` and T3's rule for
+completions during a snooze. The UI looks at every thread once at startup (so history is never announced), then at the
+threads each committed batch touches; a lagged update stream re-observes everything with the grace timers paused (T3's
+reconnect). Sounds: T3's two mp3s (`crates/ochre-ui/assets/sounds`, copied from `apps/web/src/assets`; T3 records no
+separate origin for them, so they are covered by its MIT licence in `T3-LICENSE.txt`) play through `rodio` on their own
+thread, one slot per kind. Windows toasts use `tauri-winrt-notification` with Ochre's AppUserModelID `lasatre.Ochre` when
+the installer's Start-menu shortcut exists and PowerShell's id otherwise (dev); a click sends `Incoming::OpenThread` to the UI
+loop through the same sender and waker `spawn_message` uses, which focuses the window and opens the thread. The taskbar count
+is rune's own `WindowHandle::set_taskbar` badge (an overlay icon with the count and "9+"), so ADR-021 needed no change and
+`ochre-webview` gained no unsafe code; its disc is rune's Windows 11 red, not T3's `#e5484d`. Cleared on focus and when its
+thread opens. Not ported: the toast `tag` replacing an earlier toast of the same thread (the WinRT wrapper has no tag for
+plain toasts; `notification_tag` is kept and logged), closing toasts that left Notification Center, and the browser
+permission flow. Headless checks must not pop real toasts: in debug builds `OCHRE_NOTIFY_LOG=<file>` writes sounds, toasts
+and badge counts as JSON lines instead (`OCHRE_NOTIFY_CLICK=1` also fires the click).
+
+**`/goal` (Claude Code).** `ochre_core::goal` has `parse_goal_command`, `goal_command_stops_active_run` and
+`ProviderGoal` (stored as `Thread::goal`, set by `Command::RecordProviderGoal`, dropped by `/clear`). The Claude translator
+follows T3's `nextClaudeGoal`: "Goal set: ", "Goal active: <objective> (not yet evaluated | N turns)", "Goal cleared: ",
+"No goal set", "Goal cleared after an unrecoverable error (", Stop hook feedback "[objective]: reason" counted as a check
+with its reason, completion when a turn ends after the goal was checked with no subagent running; the CLI's "Goal set" and
+"Goal cleared" confirmations stay out of the chat; a goal command is one text block. `Ochre::steer` and
+`send_queued_now` stop running work first when the command sets or replaces a goal or ends an active one, and never steer a
+goal into the turn; Claude's pause and resume are refused with T3's message. The banner above the composer (`goal_ui.rs`)
+has T3's titles, the check count, the objective on hover and Resume/Clear; the sidebar says "Goal" for work a goal drives.
+The fake Claude answers `/goal <objective>` (an objective containing `unmet` fails its Stop hook once), `/goal` and
+`/goal clear`. Not ported: Codex and OpenCode goals (Codex is deferred; OpenCode's goals are native RPC in T3, not ACP),
+Codex's token and time counters, pause and resume (Claude has none), and the "slash commands wait until the turn ends"
+exemption, since Ochre has no such rule.
+

@@ -63,3 +63,43 @@ Things that need a real account, provider, device or network service. One bullet
 - `thread_fork` `merge_back`: fork a real thread, work in the fork, `merge_back` into the parent, then message the parent;
   the reply should show it knows what the fork did (the context block is sent as a message prefix).
 - `tool_search` from a real agent (Claude Code defers MCP tools): the agent finds `thread_*` tools by name or purpose.
+
+## Small batch 1 (2026-12-10)
+
+### Open in (needs real editors installed)
+- Details card: with VS Code, Cursor or Zed installed, open a thread, click "Open in {editor}". Expect the editor to open
+  the thread's folder in a new window (VS Code and Cursor get `--new-window`), a toast "Opened in {editor}", and the editor
+  to stay open after Ochre quits.
+- The chevron lists the installed editors with the favorite checked; picking another changes the button's label without
+  opening anything; restart Ochre and expect the same favorite. With none installed expect "No installed editors found" and a
+  dimmed button.
+- Ctrl+O (with a thread open) opens the same editor. In the file viewer, the icon button opens that file (VS Code: at the
+  file; JetBrains: in the thread's project) and with File Manager chosen shows it selected in Explorer.
+- JetBrains IDEs: with `idea` only reachable through Toolbox scripts or `C:\Program Files\JetBrains\...`, expect it to
+  appear in the list. With both Zed Preview and Zed stable installed, expect stable to open.
+- File Manager: with a replacement file manager (Files, Directory Opus) expect reveal to use it (PowerShell path); with stock
+  Explorer expect `/select` to highlight the file.
+
+### Thread notifications (needs the real desktop session)
+- Settings > Notifications: choose "Notifications with sound" and turn on "In-app notifications". Run two threads; while one
+  finishes in the background expect T3's sound and, with Ochre focused on the other, a toast "Thread completed" with
+  "Open thread". Click it and expect the thread to open and the toast to go.
+- Minimize or switch away, let a thread finish or ask for approval: expect a Windows toast ("Thread completed" or "Approval
+  needed", body the thread title), the sound, and a red count on the taskbar button ("9+" above nine). Click the toast:
+  Ochre comes forward on that thread. Focusing the window clears the count.
+- With the MSI installed the toast should carry Ochre's name and icon; from a dev build it says "Windows PowerShell".
+- Do Not Disturb or Focus Assist: expect no toast, but sound and badge still work. Snooze a thread and let it finish:
+  expect nothing. Stop a running turn: expect nothing.
+- Sound with no output device, or a busy exclusive-mode device: expect silence without errors.
+
+### `/goal` (needs the real Claude Code CLI)
+- In a Claude thread send `/goal <criteria>`. Expect no "Goal set: ..." chat message, the banner "Goal set" or "Pursuing
+  goal" with the objective, and the agent to keep working. If the CLI under `-p --output-format stream-json` does not print
+  its synthetic "Goal set: " reply, the banner never appears: capture the stream and compare with `next_goal`.
+- After an unmet check expect the banner to count "1 check" with the reason in the hover text; if the agent's work after a
+  Stop hook feedback is missing from the chat, the CLI sends its `result` before continuing: the translator drops items that
+  arrive with no turn open.
+- When the goal is met expect "Goal complete". `/goal` shows it, `/goal clear` removes it (banner gone), Clear on the
+  banner does the same. `/goal pause` should be refused with "Claude goals cannot be paused or resumed...".
+- Send `/goal <new>` while the agent works: expect the turn to stop and the new goal to start (not to steer into it).
+

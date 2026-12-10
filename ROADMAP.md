@@ -138,6 +138,10 @@ Small features a later look at T3 turned up.
 | Suggested next prompt (Settings → Labs): `--prompt-suggestions=true`, the prediction as the empty composer's placeholder with a Tab key cap, Tab takes it, Esc dismisses it for that turn | S | ✅ done 2026-12-10 (whether the real CLI sends it in stream-json input mode is in TESTING-LATER; Codex not applicable) |
 | Background activity profiles (Balanced / Performance / Battery saver, Advanced dialog) that drive the Git fetch and a provider health timer, paused by host lock, battery, Battery saver and a background window; provider update checks with "Update available", "Update now" and "Update all" for Claude Code | M | ✅ done 2026-12-10 (real battery, lock and the real update are in TESTING-LATER; other providers' updates and package managers not ported, see HANDOFF) |
 | Outside-agent tools: `mark_unread` and "Completed" sidebar status, a thread settling itself at turn end, `thread_fork` with `source_point` and `merge_back` / `status`, `output_schema` with `submit_output` on `delegate_task` / `thread_send` / `thread_launch`, `tool_search` | M | ✅ done 2026-12-10 (`t3_feedback` skipped, see HANDOFF) |
+| Branch naming settings (static prefix, semantic, custom) and thread title instructions, per project | S | ✅ done 2026-12-10 |
+| "Open in" editor picker, Ctrl+O (`editor.openFavorite`), `ochre open`, `open_in_editor` / `editors_list` MCP tools | M | ✅ done 2026-12-10 (spawning real editors is in TESTING-LATER) |
+| Thread notifications: sounds, in-app toasts, Windows toasts, taskbar badge | M | ✅ done 2026-12-10 (real toasts, sound and badge are in TESTING-LATER) |
+| `/goal` for Claude Code | M | ✅ done 2026-12-10 (the real CLI's goal output is in TESTING-LATER; OpenCode and Codex goals not ported, see HANDOFF) |
 
 ## Phase 7: remote control (last, once the core is ready; ADR-020)
 
