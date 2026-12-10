@@ -87,7 +87,10 @@ pub(crate) fn agent_state(enabled: bool, report: Option<Report>) -> AgentState {
 
 /// The agents Welcome sets up in a terminal.
 fn installable(target: &Target) -> bool {
-    *target == Target::Builtin(ProviderKind::ClaudeCode)
+    matches!(
+        target,
+        Target::Builtin(ProviderKind::ClaudeCode | ProviderKind::Codex)
+    )
 }
 
 #[derive(Clone, Debug)]

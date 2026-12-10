@@ -67,6 +67,10 @@ fn install_command(kind: ProviderKind, os: Os) -> Option<&'static str> {
     match (kind, os) {
         (ProviderKind::ClaudeCode, Os::Windows) => Some("irm https://claude.ai/install.ps1 | iex"),
         (ProviderKind::ClaudeCode, _) => Some("curl -fsSL https://claude.ai/install.sh | bash"),
+        (ProviderKind::Codex, Os::Windows) => {
+            Some("irm https://chatgpt.com/codex/install.ps1 | iex")
+        }
+        (ProviderKind::Codex, _) => Some("curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
         _ => None,
     }
 }
@@ -84,6 +88,7 @@ fn login_command(kind: ProviderKind, binary: Option<&Path>, os: Os) -> Option<St
     };
     match kind {
         ProviderKind::ClaudeCode => Some(t!("{binary} auth login", binary = binary("claude"))),
+        ProviderKind::Codex => Some(t!("{binary} login", binary = binary("codex"))),
         _ => None,
     }
 }

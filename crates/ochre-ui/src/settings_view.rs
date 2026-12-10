@@ -1288,6 +1288,10 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 &t!("One KEY=VALUE per line; CLAUDE_CONFIG_DIR picks another Claude account."),
                 r"CLAUDE_CONFIG_DIR=C:\Users\me\.claude-work",
             ),
+            ProviderKind::Codex => (
+                &t!("One KEY=VALUE per line; CODEX_HOME picks another Codex account."),
+                r"CODEX_HOME=C:\Users\me\.codex-work",
+            ),
             _ => (
                 &t!("One KEY=VALUE per line, passed to the CLI."),
                 "KEY=value",
@@ -1428,6 +1432,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                     matches!(
                         kind,
                         ProviderKind::ClaudeCode
+                            | ProviderKind::Codex
                             | ProviderKind::Kiro
                             | ProviderKind::Grok
                             | ProviderKind::Fx

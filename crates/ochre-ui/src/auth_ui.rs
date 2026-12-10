@@ -488,6 +488,7 @@ impl AppState {
     pub(crate) fn refresh_all_auth(&mut self) {
         for kind in [
             ProviderKind::ClaudeCode,
+            ProviderKind::Codex,
             ProviderKind::Antigravity,
             ProviderKind::Kiro,
             ProviderKind::Grok,
