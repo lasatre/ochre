@@ -648,7 +648,7 @@ and logs" (`browser_artifacts_after_days`, hourly sweep). Profiles are folders `
   items and Appearance a flat radio list (native menus have no inline buttons); Download reveals the saved folder
   rather than re-downloading; the tab strip has no per-surface duplicate; the work log's page icon only shows for
   origins whose favicon was fetched in this run; HTML visual replies and MCP Apps (Phase 6 "Needs the webview":
-  the webview now exists; HTML visual replies are in step 1 below, MCP Apps are not built); terminal links across wrapped lines (the grid has no wrap flag),
+  both are built, see below); terminal links across wrapped lines (the grid has no wrap flag),
   T3's compiler-format refinements (`.NET :line N`, pdb frames, Maven `:[l,c]`), paths relative to a terminal's
   own cwd (the workspace folder is used), the 250 ms hover delay.
 
@@ -742,3 +742,56 @@ capture view), `OCHRE_DEBUG_HTML_DIALOG=<zoom%>` (opens the first page on screen
 - The dialog's page scrolls inside the card rather than the card scrolling (a native view cannot sit in a scroll area), and
   the card has no shadow. T3's `onFullscreenChange` pin (for its virtualized rows) has nothing to do here.
 - A language or font change does not reach an open page.
+
+## MCP Apps (Phase 6, 2026-12-10)
+T3's MCP Apps for Claude Code. Commits: `mcp_app` helpers, host state machine, control requests and capture, driver
+and picture, UI.
+
+**Where it lives.** `ochre-engine` `mcp_app/`: `mod.rs` (reference, `resourceUri`, visibility, Claude tool names, result
+shapes, the forgery guard `without_forged_app`, the stored document), `csp.rs` (domain rules, policy, injected `<meta>`),
+`host.rs` (sans-IO `makeMcpAppHost`: every message checked, requests handed back as `Effect::Ask`), `claude.rs` (`mcp_status`
+parsing, `find_tool` refusing ambiguous prefixes, deny-rule check `rules_may_cover_mcp_tools`, `tool_for_apps`, `capture`),
+`context.rs` (`ui/update-model-context` notes: in memory plus `<home>/mcp-app-context/<thread>.json`), `driver.rs` (runs a
+host in a `Capturer`; `Interaction` is what asks a person), `facade.rs` (`Ochre::mcp_app_*`, `mcp_app_snapshot`). Claude
+adapter: `SessionInput::Control` sends a control request and `control_response` is matched by id; `init`'s `capabilities`
+are kept; a finished `mcp__` call (not Ochre's own server) is held as `Action::CaptureApp` and reported once the document
+was read (20 s limit, else the plain row). The item's output is `{"ochreMcpApp": ref, "result": mcp result}` (T3's
+`t3McpApp`); `app_from_tool_call` accepts it only for the item's own server and tool. `ochre-ui` `mcp_app_ui.rs` (row helpers,
+dialog, confirmations).
+
+**How the page talks to the host.** The app is the top document of a sandboxed view, so a script added to every new
+document makes `window.parent` a stand-in whose `postMessage` calls a CDP binding (`Runtime.addBinding` `ochreIpc`); the
+host replies with `window.__ochreDeliver(msg)`, which dispatches a `message` event whose `source` is the stand-in (the SDK
+checks it). Both are removed when the capture ends because the view is shared. A main-frame navigation is held (204) and
+the dialog says "left its page and was stopped".
+
+**Differences from T3.**
+- The timeline shows a picture (as HTML replies do, see above); the live app is in the dialog only. The picture waits for
+  the host protocol, then for the app's first `size-changed` (350 ms quiet, 2.5 s at most) and clamps it to 80..2000.
+  Nothing that needs a person is done for a picture (writes, messages, links, downloads are refused).
+- "Inline" display mode is the dialog's card; "fullscreen" fills the window under a header with "Exit full screen"
+  (Escape also leaves it). Full screen needs someone using the page (`navigator.userActivation` in an isolated world), no
+  question waiting and no open request on the thread; T3's "no input elsewhere in the last 5 s" has no equivalent because
+  the page only has the keyboard when Ochre does not.
+- Links need a click in the app (same check); a link goes through the link rules. Downloads are saved to Downloads under
+  a free name (T3 offers a browser download), after "Save {names} from {server}?".
+- The document has the page origin `http://ochre-page.localhost` (T3's iframe is opaque), so T3's cookie bootstrap and
+  MessageChannel document binding are not needed; storage the app writes is shared with other previews in the capture profile.
+- Model context notes: kept in memory and a file per thread; a note is dropped when its item no longer exists (T3 also
+  clears on a fresh-context run and keeps fork lineage). Sent once per change, as quoted blocks ahead of a turn or steer, not
+  to a slash command.
+- Titles of tools (`annotations.title`) are not reported by Claude, so confirmations name the tool by its own name.
+- A third-party frame an app declares in `frameDomains` could call the binding if it guessed its name; it can only speak
+  as the app.
+- The dialog has no shortcut forwarding (HTML replies forward T3's shortcut commands); Escape and Close leave it.
+- Codex and ACP agents: not applicable (Codex is deferred; T3's ACP path has no MCP Apps). Non-Claude threads give
+  "This thread's provider cannot run MCP app requests."
+- An agent-reachable tool for any of this: none, as T3 has none.
+
+**Also fixed.** The adapter's `init` arm for the slash command and skill catalog was shadowed by the session id arm and
+never ran; it runs now.
+
+**Testing.** `ochre-fake-claude` plays a scenario (`OCHRE_FAKE_CLAUDE_MCP_APPS=<file>`, format in its header) and
+`mcp-app:<server>/<tool>`; `tests/mcp_apps.rs` covers capture, calls, deny rules, notes, deletion, the whole host protocol
+over a fake page and the picture. The real page (shim, binding, CSP, sizing) is in TESTING-LATER.md.
+
