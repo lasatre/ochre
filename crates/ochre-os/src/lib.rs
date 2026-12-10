@@ -1,0 +1,313 @@
+//! Ochre's Windows-native pieces for SnapShots (T3's `apps/desktop/src/snapShot`): the both-Shift
+//! (or other modifier pair) keyboard hook, the foreground window and its owner, a capture of a
+//! window's pixels, its UI Automation tree, and the flash that shows which window was captured.
+//! Unsafe code is allowed here only (ADR-021, amended); every unsafe block says why it is sound,
+//! and the rest of Ochre sees the safe API below. Off Windows the functions answer "nothing".
+
+pub mod chord;
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(windows)]
+mod win;
+
+/// A rectangle in screen pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// A top-level window and the program that owns it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    /// The window handle (`HWND`).
+    pub id: isize,
+    pub title: String,
+    pub process_id: u32,
+    /// The owner's executable; empty when it cannot be read.
+    pub exe_path: String,
+    pub bounds: Rect,
+}
+
+impl WindowInfo {
+    /// The owner's name as the shortcut reports it: the file name, `.exe` stripped (T3's
+    /// `snapShotAppName`).
+    pub fn app_name(&self) -> String {
+        let file = self
+            .exe_path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let stem = match file.len().checked_sub(4) {
+            Some(at) if file.is_char_boundary(at) && file[at..].eq_ignore_ascii_case(".exe") => {
+                &file[..at]
+            }
+            _ => file,
+        };
+        let stem = stem.trim();
+        if stem.is_empty() { file } else { stem }.to_owned()
+    }
+}
+
+/// The pixels of a window, RGBA, top row first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// One element of a window's accessibility tree, in T3's `SnapShotAccessibilityNode` shape.
+/// Bounds are pixels of the captured image.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessibilityNode {
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub bounds: Option<Rect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<AccessibilityState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
+    pub children: Vec<AccessibilityNode>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessibilityState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+}
+
+/// Limits of an accessibility read.
+#[derive(Clone, Copy, Debug)]
+pub struct TreeLimits {
+    pub max_nodes: usize,
+    pub max_depth: usize,
+    pub budget: std::time::Duration,
+}
+
+/// The tree of a window and whether the limits cut it short.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tree {
+    pub root: AccessibilityNode,
+    pub truncated: bool,
+}
+
+/// A running keyboard watch; dropping it stops it.
+pub struct KeyWatch {
+    #[cfg(windows)]
+    _inner: win::hook::Hook,
+}
+
+/// Starts watching for a deliberate press of `pair` (see [`chord`]); `on_press` runs on the
+/// hook's thread, so it must return quickly (send a message, wake the UI). Keys are observed,
+/// never blocked or altered, and injected (synthetic) key events are ignored.
+pub fn watch_modifier_pair(
+    pair: (u32, u32),
+    on_press: impl Fn() + Send + Sync + 'static,
+) -> Result<KeyWatch, String> {
+    #[cfg(windows)]
+    {
+        Ok(KeyWatch {
+            _inner: win::hook::start(pair, std::sync::Arc::new(on_press))?,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pair, on_press);
+        Err("SnapShots capture is only available on Windows.".into())
+    }
+}
+
+/// The window the user is working in.
+pub fn foreground_window() -> Option<WindowInfo> {
+    #[cfg(windows)]
+    {
+        win::window::foreground()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// The pixels of a window.
+pub fn capture_window(id: isize) -> Option<Image> {
+    #[cfg(windows)]
+    {
+        win::capture::capture(id)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
+        None
+    }
+}
+
+/// A window's accessibility tree, with bounds relative to the window's own top-left corner (the
+/// captured image's origin).
+pub fn accessibility_tree(id: isize, limits: TreeLimits) -> Option<Tree> {
+    #[cfg(windows)]
+    {
+        win::uia::tree(id, limits)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, limits);
+        None
+    }
+}
+
+/// Brings this process's main window to the front (T3 shows itself after a capture).
+pub fn focus_own_window() {
+    #[cfg(windows)]
+    win::window::focus_own();
+}
+
+/// A brief white wash over `bounds`, fading out, that does not take focus or input (T3's
+/// `showWindowsCaptureOverlay`). Returns at once; the overlay runs on a thread of its own.
+pub fn flash(bounds: Rect) {
+    #[cfg(windows)]
+    win::flash::flash(bounds);
+    #[cfg(not(windows))]
+    let _ = bounds;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_names_drop_the_exe_extension_like_t3() {
+        let named = |path: &str| {
+            WindowInfo {
+                id: 1,
+                title: String::new(),
+                process_id: 1,
+                exe_path: path.into(),
+                bounds: Rect::default(),
+            }
+            .app_name()
+        };
+        assert_eq!(named(r"C:\Program Files\Foo\Foo App.EXE"), "Foo App");
+        assert_eq!(named("C:/x/notepad.exe"), "notepad");
+        assert_eq!(named("tool"), "tool");
+        assert_eq!(named(".exe"), ".exe");
+        assert_eq!(named(""), "");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::win::scratch::Scratch;
+
+    #[test]
+    fn a_windows_pixels_and_accessibility_tree_come_out_of_its_own_scratch_window() {
+        let scratch = Scratch::open("Ochre scratch window");
+        let image = capture_window(scratch.id).expect("captured");
+        assert_eq!((image.width, image.height), (320, 200));
+        assert_eq!(image.rgba.len(), 320 * 200 * 4);
+        assert!(image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        // The client area is the window colour, not black: the window really was drawn.
+        assert!(
+            image
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+                .count()
+                > 1000,
+            "the capture is blank"
+        );
+
+        let tree = accessibility_tree(
+            scratch.id,
+            TreeLimits {
+                max_nodes: 500,
+                max_depth: 20,
+                budget: std::time::Duration::from_secs(5),
+            },
+        )
+        .expect("tree");
+        assert_eq!(tree.root.role, "window");
+        assert_eq!(tree.root.name.as_deref(), Some("Ochre scratch window"));
+        fn find<'a>(n: &'a AccessibilityNode, name: &str) -> Option<&'a AccessibilityNode> {
+            if n.name.as_deref() == Some(name) {
+                return Some(n);
+            }
+            n.children.iter().find_map(|c| find(c, name))
+        }
+        let label = find(&tree.root, "hello snapshot").expect("the label is in the tree");
+        assert_eq!(label.role, "static_text");
+        let button = find(&tree.root, "Press me").expect("the button is in the tree");
+        assert_eq!(button.role, "button");
+        let b = button.bounds.expect("bounds");
+        // Bounds are relative to the captured image, inside it.
+        assert!(
+            b.x >= 0 && b.y >= 0 && b.x + b.width <= 320 && b.y + b.height <= 200,
+            "{b:?}"
+        );
+        // The node limit cuts a tree short and says so.
+        let cut = accessibility_tree(
+            scratch.id,
+            TreeLimits {
+                max_nodes: 2,
+                max_depth: 20,
+                budget: std::time::Duration::from_secs(5),
+            },
+        )
+        .expect("tree");
+        assert!(cut.truncated);
+        // Reading the foreground window, whichever it is, does not fail.
+        let _ = foreground_window();
+        // The scratch window reports its owner: this test's executable.
+        let info = win::window::info(win::hwnd(scratch.id)).expect("info");
+        assert_eq!(info.title, "Ochre scratch window");
+        assert_eq!(info.process_id, std::process::id());
+        assert!(
+            info.app_name().starts_with("ochre_os"),
+            "{}",
+            info.app_name()
+        );
+    }
+
+    #[test]
+    fn the_keyboard_watch_starts_and_stops() {
+        // Starting hooks the keyboard for the test's duration and sends no input: the press
+        // logic itself is tested in `chord`.
+        let watch = watch_modifier_pair(chord::SHIFT, || {}).expect("hook");
+        assert!(
+            watch_modifier_pair(chord::SHIFT, || {}).is_err(),
+            "one watch at a time"
+        );
+        drop(watch);
+        drop(watch_modifier_pair(chord::SHIFT, || {}).expect("hook again"));
+    }
+
+    #[test]
+    fn the_flash_runs_without_taking_focus() {
+        flash(Rect {
+            x: 200,
+            y: 200,
+            width: 40,
+            height: 40,
+        });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}

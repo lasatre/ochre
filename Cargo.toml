@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video"]
+members = ["crates/ochre-i18n", "crates/ochre-core", "crates/ochre-engine", "crates/ochre-mcp", "crates/ochre", "crates/ochre-ui", "crates/ochre-git", "crates/ochre-terminal", "crates/ochre-import", "crates/ochre-webview", "crates/ochre-video", "crates/ochre-os"]
 
 [workspace.package]
 version = "0.1.0"

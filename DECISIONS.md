@@ -200,6 +200,14 @@ Amendment (2026-12-04): `unsafe` is allowed in exactly two crates, `ochre-webvie
 COM and the DevTools Protocol) and `ochre-video` (the Media Foundation H.264 encoder behind browser
 recordings). Each keeps it behind a safe API, with the same `[lints]` and a `// SAFETY:` comment on every
 block. Every other crate forbids it.
+Amendment (2026-12-10): a third crate, `ochre-os`, may use `unsafe`: SnapShots (T3's both-Shift
+capture) needs a low-level keyboard hook, the foreground window, `PrintWindow` and UI Automation,
+which are Win32 and COM calls. It is a new small crate rather than more code in `ochre-webview`
+(which is about WebView2) so each unsafe crate keeps one job. Same rules as the others: its own
+`[lints]`, `unsafe_op_in_unsafe_fn` denied, a `// SAFETY:` comment on every block, a safe API
+(`watch_modifier_pair`, `foreground_window`, `capture_window`, `accessibility_tree`, `flash`).
+The hook only observes keys and ignores injected ones; deciding when a press counts is pure code
+(`chord`) with its own tests. Off Windows the crate answers "nothing".
 Consequences: A protocol call that the browser rejects loses its error text (WebView2 reports only
 an HRESULT). Protocol sessions of a page are the browser's own, so emulation lasts as long as the
 view. Tests use the fake view's scripted protocol.
