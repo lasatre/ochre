@@ -51,7 +51,7 @@ id_type!(RequestId);
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderKind {
     ClaudeCode,
-    /// Not supported yet; kept so stored threads keep decoding.
+    /// OpenAI's Codex over `codex app-server`.
     Codex,
     /// OpenCode over the Agent Client Protocol (`opencode acp`).
     OpenCode,
@@ -70,8 +70,9 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     /// Providers Ochre can run today, in picker order.
-    pub const SUPPORTED: [ProviderKind; 6] = [
+    pub const SUPPORTED: [ProviderKind; 7] = [
         ProviderKind::ClaudeCode,
+        ProviderKind::Codex,
         ProviderKind::OpenCode,
         ProviderKind::Antigravity,
         ProviderKind::Kiro,
@@ -83,7 +84,7 @@ impl ProviderKind {
     /// `canForkThread` and `providerCanRollbackConversation`); the others take the kept
     /// conversation again as a handoff. Kept in step with the adapters' `Capabilities.rollback`.
     pub fn can_rewind(self) -> bool {
-        self == ProviderKind::ClaudeCode
+        matches!(self, ProviderKind::ClaudeCode | ProviderKind::Codex)
     }
 
     pub fn label(self) -> &'static str {

@@ -276,7 +276,8 @@ fn a_switch_is_refused_while_a_turn_runs_with_t3s_message() {
 #[test]
 fn a_provider_that_cannot_start_is_not_a_target() {
     let s = setup();
-    for provider in [ProviderKind::Codex, ProviderKind::Acp] {
+    {
+        let provider = ProviderKind::Acp;
         let e = refused(
             &s,
             Command::SwitchProvider {

@@ -1,0 +1,938 @@
+//! The Codex adapter end to end: the real facade, store and worker against `ochre-fake-codex`,
+//! which speaks `codex app-server`'s JSON-RPC (see the fake's header for its scripted prompts).
+//! Nothing here has run against a real Codex; TESTING-LATER.md lists what to try with one.
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+use ochre_core::*;
+use ochre_engine::{Config, LaunchThread, Ochre};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const WAIT: Duration = Duration::from_secs(30);
+
+struct Env {
+    ochre: Ochre,
+    project: ProjectId,
+    repo: PathBuf,
+    scratch: tempfile::TempDir,
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+fn git(repo: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(repo)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+async fn env_with(extra: &[(&str, &str)]) -> Env {
+    let home = tempfile::tempdir().unwrap();
+    let repo_dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let repo = repo_dir.path().to_path_buf();
+    git(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("readme.txt"), "hi\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        opencode_binary: None,
+        gh_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let mut settings = ochre.settings();
+    let mut p = settings.provider(ProviderKind::Codex);
+    p.enabled = true;
+    p.binary = Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-codex")));
+    p.env.insert(
+        "OCHRE_FAKE_CODEX_LOG".into(),
+        scratch.path().join("log.jsonl").display().to_string(),
+    );
+    p.env.insert(
+        "OCHRE_FAKE_CODEX_STATE".into(),
+        scratch.path().join("state.json").display().to_string(),
+    );
+    for (k, v) in extra {
+        p.env.insert((*k).into(), (*v).into());
+    }
+    settings.providers.insert(ProviderKind::Codex, p);
+    ochre.update_settings(settings).unwrap();
+    let project = ochre
+        .create_project("", repo.to_str().unwrap())
+        .await
+        .unwrap();
+    Env {
+        ochre,
+        project,
+        repo,
+        scratch,
+        _dirs: (home, repo_dir),
+    }
+}
+
+async fn env() -> Env {
+    env_with(&[]).await
+}
+
+impl Env {
+    fn request(&self, mode: PermissionMode, prompt: &str) -> LaunchThread {
+        LaunchThread {
+            project_id: self.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::Codex,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: mode,
+            prompt: Some(prompt.into()),
+            delegated_from: None,
+        }
+    }
+
+    async fn launch(&self, prompt: &str) -> (ThreadId, ThreadActivity) {
+        self.launch_in(PermissionMode::Supervised, prompt).await
+    }
+
+    async fn launch_in(&self, mode: PermissionMode, prompt: &str) -> (ThreadId, ThreadActivity) {
+        let (thread, _) = self
+            .ochre
+            .launch_thread(self.request(mode, prompt))
+            .await
+            .unwrap();
+        let activity = self.ochre.wait(&thread, WAIT).await.unwrap();
+        (thread, activity)
+    }
+
+    async fn send(&self, thread: &ThreadId, prompt: &str) -> ThreadActivity {
+        self.ochre.send(thread, prompt).await.unwrap();
+        self.ochre.wait(thread, WAIT).await.unwrap()
+    }
+
+    fn texts(&self, thread: &ThreadId) -> Vec<String> {
+        self.ochre.read(|s| {
+            s.items_of(thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::AssistantText { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn last_text(&self, thread: &ThreadId) -> String {
+        self.texts(thread).pop().unwrap_or_default()
+    }
+
+    fn last_turn(&self, thread: &ThreadId) -> Turn {
+        self.ochre
+            .read_thread(thread)
+            .unwrap()
+            .turns
+            .last()
+            .cloned()
+            .unwrap()
+    }
+
+    fn tools(&self, thread: &ThreadId) -> Vec<(String, serde_json::Value, Option<String>, bool)> {
+        self.ochre.read(|s| {
+            s.items_of(thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::ToolCall {
+                        name,
+                        input,
+                        output,
+                        is_error,
+                        ..
+                    } => Some((name.clone(), input.clone(), output.clone(), *is_error)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn goal(&self, thread: &ThreadId) -> Option<ProviderGoal> {
+        self.ochre.read(|s| s.threads[thread].goal.clone())
+    }
+
+    /// The requests the fake logged (what Ochre sent), as `(method, params)`.
+    fn sent(&self) -> Vec<(String, serde_json::Value)> {
+        std::fs::read_to_string(self.scratch.path().join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| Some((v["method"].as_str()?.to_owned(), v["params"].clone())))
+            .collect()
+    }
+
+    async fn until_running(&self, thread: &ThreadId) {
+        let mut rx = self.ochre.subscribe();
+        while self.last_turn(thread).status != TurnStatus::Running {
+            tokio::time::timeout(WAIT, rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        // The fake has the turn once its prompt is logged.
+        for _ in 0..200 {
+            if self.sent().iter().any(|(m, _)| m == "turn/start") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    async fn until(&self, what: &str, mut done: impl FnMut(&Env) -> bool) {
+        for _ in 0..400 {
+            if done(self) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+}
+
+#[tokio::test]
+async fn a_turn_streams_records_the_thread_and_carries_the_threads_settings() {
+    let e = env().await;
+    let (thread, activity) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            model: Some("gpt-fake-mini".into()),
+            model_options: [
+                ("reasoningEffort".to_owned(), "high".to_owned()),
+                ("serviceTier".to_owned(), "fast".to_owned()),
+            ]
+            .into(),
+            ..e.request(PermissionMode::Supervised, "hi")
+        })
+        .await
+        .unwrap();
+    let _ = activity;
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(
+        e.last_text(&thread),
+        "echo: hi [model=gpt-fake-mini effort=high tier=fast mode=default approval=untrusted sandbox=readOnly]"
+    );
+    let view = e.ochre.read_thread(&thread).unwrap();
+    assert_eq!(
+        view.summary.thread.provider_session_id.as_deref(),
+        Some("thr-1")
+    );
+    assert_eq!(view.turns[0].status, TurnStatus::Completed);
+    assert_eq!(view.turns[0].provider_cursor.as_deref(), Some("turn-1"));
+    let context = view.summary.thread.context.unwrap();
+    assert_eq!((context.used, context.window), (1000, Some(400_000)));
+    // The handshake opens the way T3's client does.
+    let sent = e.sent();
+    let init = &sent.iter().find(|(m, _)| m == "initialize").unwrap().1;
+    assert_eq!(init["capabilities"]["experimentalApi"], true);
+    assert_eq!(init["clientInfo"]["name"], "Ochre");
+    let start = &sent.iter().find(|(m, _)| m == "thread/start").unwrap().1;
+    assert_eq!(start["config"]["tools.update_plan.enabled"], true);
+    assert_eq!(start["config"]["model_reasoning_effort"], "high");
+    assert_eq!(
+        start["config"][format!(
+            "shell_environment_policy.set.{}",
+            ochre_engine::port_scanner::AGENT_THREAD_ENV
+        )],
+        thread.as_str()
+    );
+    // The same session takes the next turn, and the other permission modes map to T3's policies.
+    assert_eq!(e.send(&thread, "again").await, ThreadActivity::Idle);
+    assert!(e.last_text(&thread).starts_with("echo: again"));
+    assert_eq!(
+        e.sent().iter().filter(|(m, _)| m == "thread/start").count(),
+        1
+    );
+    let (plan, _) = e.launch_in(PermissionMode::Plan, "p").await;
+    assert!(
+        e.last_text(&plan)
+            .contains("mode=plan approval=untrusted sandbox=readOnly")
+    );
+    let (edits, _) = e.launch_in(PermissionMode::AcceptEdits, "p").await;
+    assert!(
+        e.last_text(&edits)
+            .contains("approval=on-request sandbox=workspaceWrite")
+    );
+    let (full, _) = e.launch_in(PermissionMode::FullAccess, "p").await;
+    assert!(
+        e.last_text(&full)
+            .contains("approval=granular sandbox=dangerFullAccess")
+    );
+}
+
+#[tokio::test]
+async fn the_model_picker_lists_the_app_servers_models_and_their_options() {
+    let e = env().await;
+    let _ = e.ochre.models(ProviderKind::Codex);
+    let mut models = vec![];
+    for _ in 0..200 {
+        models = e.ochre.models(ProviderKind::Codex);
+        if !models.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        models
+            .iter()
+            .map(|m| (m.slug.as_str(), m.default))
+            .collect::<Vec<_>>(),
+        [("gpt-fake", true), ("gpt-fake-mini", false)]
+    );
+    assert_eq!(models[0].name, "GPT Fake");
+    let options: Vec<_> = models[0]
+        .options
+        .iter()
+        .map(|o| (o.id.as_str(), o.role.as_deref()))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            ("reasoningEffort", Some("reasoning")),
+            ("serviceTier", None)
+        ]
+    );
+    assert_eq!(
+        models[1].options.len(),
+        1,
+        "the mini model has no service tier"
+    );
+}
+
+#[tokio::test]
+async fn a_command_asks_first_and_runs_on_approval_or_is_declined() {
+    let e = env().await;
+    let (thread, activity) = e.launch("cmd:cargo test").await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+        panic!("{:?}", request.kind);
+    };
+    assert_eq!(tool_name, "Bash");
+    assert_eq!(input["command"], "cargo test");
+    assert!(input["prompt"].as_str().unwrap().starts_with("cargo test"));
+    // The command's row is there while it waits, without output.
+    assert_eq!(e.tools(&thread)[0].2, None);
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    let tools = e.tools(&thread);
+    assert_eq!(tools.len(), 1);
+    assert_eq!(
+        (tools[0].0.as_str(), tools[0].2.as_deref(), tools[0].3),
+        ("Bash", Some("ran\n"), false)
+    );
+    assert_eq!(e.last_text(&thread), "done");
+
+    e.ochre.send(&thread, "cmd:rm -rf x").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Deny { message: None })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let declined = e.tools(&thread).pop().unwrap();
+    assert_eq!(
+        (declined.2.as_deref(), declined.3),
+        (Some("Declined."), true)
+    );
+    assert_eq!(e.last_text(&thread), "the command was declined");
+}
+
+#[tokio::test]
+async fn full_access_runs_commands_without_asking() {
+    let e = env().await;
+    let (thread, activity) = e.launch_in(PermissionMode::FullAccess, "cmd:ls").await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    assert!(e.ochre.pending_requests(Some(&thread)).is_empty());
+    assert_eq!(e.tools(&thread)[0].2.as_deref(), Some("ran\n"));
+}
+
+#[tokio::test]
+async fn a_file_change_waits_for_approval_and_lands_in_the_workspace_and_the_turn_diff() {
+    let e = env().await;
+    let (thread, activity) = e.launch("write:new.txt=hello\\n").await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+        panic!("{:?}", request.kind);
+    };
+    assert_eq!(
+        (tool_name.as_str(), input["file_path"].as_str()),
+        ("Edit", Some("new.txt"))
+    );
+    assert!(!e.repo.join("new.txt").exists());
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(
+        std::fs::read_to_string(e.repo.join("new.txt")).unwrap(),
+        "hello\n"
+    );
+    let tools = e.tools(&thread);
+    assert_eq!(
+        (tools[0].0.as_str(), tools[0].2.as_deref()),
+        ("Edit", Some("add new.txt"))
+    );
+    // The turn's snapshots capture what Codex changed, as for any provider.
+    let turn = loop {
+        let turn = e.last_turn(&thread);
+        if turn.checkpoint_after.is_some() {
+            break turn;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let files = e.ochre.diff(&thread, Some(&turn.id), false).await.unwrap();
+    assert_eq!(
+        files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+        ["new.txt"]
+    );
+}
+
+#[tokio::test]
+async fn permission_requests_are_granted_for_the_turn_or_refused() {
+    let e = env().await;
+    let (thread, _) = e.launch("perm").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+        panic!("{:?}", request.kind);
+    };
+    assert_eq!(tool_name, "Permissions");
+    assert!(
+        input["permissions"]
+            .as_str()
+            .unwrap()
+            .contains("write C:\\data\\out")
+    );
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "permissions granted scope=turn");
+    e.ochre.send(&thread, "perm").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Deny { message: None })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "permissions refused scope=turn");
+}
+
+#[tokio::test]
+async fn questions_are_answered_by_their_text() {
+    let e = env().await;
+    let (thread, activity) = e.launch("ask").await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let RequestKind::Questions { questions } = &request.kind else {
+        panic!("{:?}", request.kind);
+    };
+    assert_eq!(
+        questions
+            .iter()
+            .map(|q| (q.header.as_str(), q.question.as_str(), q.options.len()))
+            .collect::<Vec<_>>(),
+        [("Color", "Which color?", 2), ("Name", "What name?", 0)]
+    );
+    let answers = [
+        ("Which color?".to_owned(), "Blue".to_owned()),
+        ("What name?".to_owned(), "Ada".to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    e.ochre
+        .respond(&request.id, RequestDecision::Answer { answers })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "color=Blue name=Ada");
+}
+
+#[tokio::test]
+async fn an_mcp_elicitation_is_an_approval_and_full_access_answers_it_itself() {
+    let e = env().await;
+    let (thread, _) = e.launch("elicit").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+        panic!("{:?}", request.kind);
+    };
+    assert_eq!(tool_name, "mcp:docs");
+    assert_eq!(
+        input["message"],
+        "Allow the docs server to read your notes?"
+    );
+    e.ochre
+        .respond(&request.id, RequestDecision::Allow)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "elicitation accept");
+    e.ochre.send(&thread, "elicit").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::Deny { message: None })
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert_eq!(e.last_text(&thread), "elicitation decline");
+    let (full, activity) = e.launch_in(PermissionMode::FullAccess, "elicit").await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    assert_eq!(e.last_text(&full), "elicitation accept");
+}
+
+#[tokio::test]
+async fn reasoning_plans_web_searches_and_failures_become_timeline_rows() {
+    let e = env().await;
+    let (thread, _) = e.launch("reason").await;
+    let reasoning = e.ochre.read(|s| {
+        s.items_of(&thread)
+            .filter_map(|i| match &i.kind {
+                ItemKind::Reasoning { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(reasoning, ["Checking the files"]);
+    e.send(&thread, "plan").await;
+    let (plan_tools, proposed) = e.ochre.read(|s| {
+        (
+            s.items_of(&thread)
+                .filter(
+                    |i| matches!(&i.kind, ItemKind::ToolCall { name, .. } if name == "update_plan"),
+                )
+                .count(),
+            s.items_of(&thread)
+                .filter_map(|i| match &i.kind {
+                    ItemKind::ProposedPlan { markdown } => Some(markdown.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(plan_tools, 1);
+    assert_eq!(proposed, ["1. Read\n2. Write\n"]);
+    e.send(&thread, "search").await;
+    let search = e.tools(&thread).pop().unwrap();
+    assert_eq!(
+        (
+            search.0.as_str(),
+            search.1["query"].as_str(),
+            search.2.as_deref()
+        ),
+        ("WebSearch", Some("rust news"), Some("rust news"))
+    );
+    e.send(&thread, "fail").await;
+    assert_eq!(
+        e.last_turn(&thread).status,
+        TurnStatus::Failed {
+            message: "the model failed".into()
+        }
+    );
+    // The session goes on after a failed turn.
+    e.send(&thread, "after").await;
+    assert!(e.last_text(&thread).starts_with("echo: after"));
+}
+
+#[tokio::test]
+async fn interrupt_stops_a_running_turn_and_steer_joins_it() {
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(e.request(PermissionMode::Supervised, "hang"))
+        .await
+        .unwrap();
+    e.until_running(&thread).await;
+    e.ochre.interrupt(&thread).await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(e.last_turn(&thread).status, TurnStatus::Interrupted);
+    e.until("the interrupt", |e| {
+        e.sent().iter().any(|(m, _)| m == "turn/interrupt")
+    })
+    .await;
+    let sent = e.sent();
+    let interrupt = &sent.iter().find(|(m, _)| m == "turn/interrupt").unwrap().1;
+    assert_eq!(interrupt["turnId"], "turn-1");
+
+    e.ochre.send(&thread, "hang").await.unwrap();
+    e.until("the second hang", |e| {
+        e.sent().iter().filter(|(m, _)| m == "turn/start").count() == 2
+    })
+    .await;
+    e.ochre.steer(&thread, "go left").await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(e.last_text(&thread), "steered: go left");
+    let sent = e.sent();
+    let steer = &sent.iter().find(|(m, _)| m == "turn/steer").unwrap().1;
+    assert_eq!(steer["expectedTurnId"], "turn-2");
+}
+
+#[tokio::test]
+async fn a_usage_limit_stops_the_turn_with_its_reset_and_live_windows_reach_the_usage_page() {
+    let e = env().await;
+    let (thread, _) = e.launch("limit").await;
+    let turn = e.last_turn(&thread);
+    assert_eq!(
+        turn.status,
+        TurnStatus::Failed {
+            message: "Codex usage limit reached. Send the message again once the limit resets."
+                .into()
+        }
+    );
+    let limit = e
+        .ochre
+        .read(|s| s.threads[&thread].usage_limit.clone())
+        .unwrap();
+    assert_eq!(limit.label, "Codex");
+    assert!(limit.reset_at.is_some());
+    // The rate-limit notifications fill the Codex windows of the Usage page.
+    let windows = |e: &Env| {
+        let limits = e.ochre.usage_limits();
+        let codex = limits
+            .get(&ochre_engine::usage::Provider::Codex)
+            .unwrap()
+            .clone();
+        (
+            codex.plan,
+            codex
+                .windows
+                .iter()
+                .map(|w| (w.label.clone(), w.used_percent as i64))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (plan, now) = windows(&e);
+    assert_eq!(plan.as_deref(), Some("plus"));
+    assert_eq!(
+        now,
+        [("Session".to_owned(), 100), ("Weekly".to_owned(), 40)]
+    );
+    e.send(&thread, "hi").await;
+    e.until("the new windows", |e| windows(e).1[0].1 == 15)
+        .await;
+}
+
+#[tokio::test]
+async fn goals_are_set_shown_paused_resumed_and_cleared_through_the_app_server() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    assert_eq!(e.send(&thread, "/goal").await, ThreadActivity::Idle);
+    assert_eq!(e.last_text(&thread), "No goal is set.");
+    // Setting a goal clears, sets paused, starts a turn and activates the goal; the fake then
+    // starts the goal's next turn itself, which completes it, inside the same Ochre turn.
+    e.ochre
+        .send(&thread, "/goal ship the release")
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert!(
+        e.last_text(&thread)
+            .starts_with("goal turn: ship the release")
+    );
+    let goal = e.goal(&thread).unwrap();
+    assert_eq!(
+        (goal.objective.as_str(), goal.status),
+        ("ship the release", GoalStatus::Complete)
+    );
+    let sent = e.sent();
+    let sets: Vec<_> = sent
+        .iter()
+        .filter(|(m, _)| m == "thread/goal/set")
+        .map(|(_, p)| p.clone())
+        .collect();
+    assert_eq!(sets[0]["status"], "paused");
+    assert_eq!(sets[0]["objective"], "ship the release");
+    assert_eq!(sets.last().unwrap()["status"], "active");
+    let turn_start = sent.iter().rev().find(|(m, _)| m == "turn/start").unwrap();
+    assert!(
+        turn_start.1["input"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Do not call create_goal")
+    );
+
+    e.send(&thread, "/goal").await;
+    assert_eq!(e.last_text(&thread), "Goal complete: ship the release");
+    e.send(&thread, "/goal pause").await;
+    assert_eq!(e.goal(&thread).unwrap().status, GoalStatus::Paused);
+    e.send(&thread, "/goal clear").await;
+    assert!(e.goal(&thread).is_none());
+    e.send(&thread, "/goal clear").await;
+    assert_eq!(e.last_text(&thread), "No goal is set.");
+    // An objective over T3's limit is refused before anything changes.
+    let long = format!("/goal {}", "x".repeat(4_001));
+    e.ochre.send(&thread, &long).await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let TurnStatus::Failed { message } = e.last_turn(&thread).status else {
+        panic!("{:?}", e.last_turn(&thread).status);
+    };
+    assert!(
+        message.starts_with("The goal objective is 4001 characters; Codex supports at most 4000.")
+    );
+}
+
+#[tokio::test]
+async fn a_rolled_back_thread_resumes_at_the_kept_turn_and_a_fork_starts_there() {
+    let e = env().await;
+    let (thread, _) = e.launch("one").await;
+    e.send(&thread, "two").await;
+    e.send(&thread, "three").await;
+    let turns = e.ochre.read_thread(&thread).unwrap().turns;
+    assert_eq!(
+        turns
+            .iter()
+            .map(|t| t.provider_cursor.clone().unwrap())
+            .collect::<Vec<_>>(),
+        ["turn-1", "turn-2", "turn-3"]
+    );
+    e.ochre
+        .rollback(&thread, &turns[1].id, false)
+        .await
+        .unwrap();
+    assert_eq!(e.ochre.read_thread(&thread).unwrap().turns.len(), 1);
+    e.send(&thread, "after").await;
+    assert!(e.last_text(&thread).starts_with("echo: after"));
+    let sent = e.sent();
+    let resume = &sent.iter().find(|(m, _)| m == "thread/resume").unwrap().1;
+    assert_eq!(resume["threadId"], "thr-1");
+    // Turns two and three went: the oldest of them is where the thread was reverted to.
+    let revert = &sent.iter().find(|(m, _)| m == "thread/revert").unwrap().1;
+    assert_eq!(revert["beforeTurnId"], "turn-2");
+
+    // A fork carries the turns up to the one it starts at.
+    let first = e.ochre.read_thread(&thread).unwrap().turns[0].id.clone();
+    let fork = e.ochre.fork_thread(&thread, &first, "Fork").await.unwrap();
+    e.send(&fork, "forked").await;
+    let sent = e.sent();
+    let fork_request = &sent.iter().find(|(m, _)| m == "thread/fork").unwrap().1;
+    assert_eq!(fork_request["threadId"], "thr-1");
+    assert_eq!(fork_request["lastTurnId"], "turn-1");
+    assert!(e.last_text(&fork).starts_with("echo: forked"));
+}
+
+#[tokio::test]
+async fn a_thread_that_cannot_be_resumed_starts_fresh_with_a_new_session_row() {
+    let e = env().await;
+    let (thread, _) = e.launch("one").await;
+    e.send(&thread, "two").await;
+    let two = e.ochre.read_thread(&thread).unwrap().turns[1].id.clone();
+    // The saved thread goes missing: the next process cannot resume it.
+    let mut settings = e.ochre.settings();
+    let mut p = settings.provider(ProviderKind::Codex);
+    p.env
+        .insert("OCHRE_FAKE_CODEX_NO_RESUME".into(), "1".into());
+    settings.providers.insert(ProviderKind::Codex, p);
+    e.ochre.update_settings(settings).unwrap();
+    e.ochre.rollback(&thread, &two, false).await.unwrap();
+    e.ochre.send(&thread, "again").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let TurnStatus::Failed { message } = e.last_turn(&thread).status else {
+        panic!("{:?}", e.last_turn(&thread).status);
+    };
+    assert!(
+        message.starts_with(
+            "Codex could not resume this conversation (no rollout found for thread id)."
+        ),
+        "{message}"
+    );
+    // The next message starts a new thread, and the conversation so far goes with it.
+    let mut settings = e.ochre.settings();
+    let mut p = settings.provider(ProviderKind::Codex);
+    p.env.remove("OCHRE_FAKE_CODEX_NO_RESUME");
+    settings.providers.insert(ProviderKind::Codex, p);
+    e.ochre.update_settings(settings).unwrap();
+    e.send(&thread, "once more").await;
+    assert!(
+        e.last_text(&thread).contains("once more"),
+        "{}",
+        e.last_text(&thread)
+    );
+    assert_eq!(
+        e.ochre
+            .read_thread(&thread)
+            .unwrap()
+            .summary
+            .thread
+            .provider_session_id
+            .as_deref(),
+        Some("thr-2")
+    );
+}
+
+#[tokio::test]
+async fn compact_runs_as_a_compaction_row() {
+    let e = env().await;
+    let (thread, _) = e.launch("hi").await;
+    assert_eq!(e.send(&thread, "/compact").await, ThreadActivity::Idle);
+    let rows = e.ochre.read(|s| {
+        s.items_of(&thread)
+            .filter_map(|i| match &i.kind {
+                ItemKind::Compaction {
+                    before,
+                    after,
+                    running,
+                    ..
+                } => Some((*before, *after, *running)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    // Running first, then done with the size after it (the next token count).
+    assert_eq!(
+        rows.last().unwrap(),
+        &(Some(1000), Some(1200), false),
+        "{rows:?}"
+    );
+    assert!(e.sent().iter().any(|(m, _)| m == "thread/compact/start"));
+}
+
+#[tokio::test]
+async fn the_sign_in_check_reads_the_apps_account_and_names_codex_home() {
+    let signed_out = env_with(&[("OCHRE_FAKE_CODEX_AUTH", "out")]).await;
+    let status = signed_out
+        .ochre
+        .provider_status(ProviderKind::Codex, true)
+        .await;
+    assert!(status.installed && status.needs_sign_in, "{status:?}");
+    assert_eq!(
+        status.message.as_deref(),
+        Some("Codex CLI is not authenticated. Run `codex login` and try again.")
+    );
+    assert_eq!(status.version.as_deref(), Some("codex-cli 0.0.0-fake"));
+    let mut settings = signed_out.ochre.settings();
+    let mut p = settings.provider(ProviderKind::Codex);
+    p.env.insert("CODEX_HOME".into(), "C:\\codex-work".into());
+    settings.providers.insert(ProviderKind::Codex, p);
+    signed_out.ochre.update_settings(settings).unwrap();
+    let status = signed_out
+        .ochre
+        .provider_status(ProviderKind::Codex, true)
+        .await;
+    assert_eq!(
+        status.message.as_deref(),
+        Some(
+            "Codex CLI is not authenticated. Run `codex login` with CODEX_HOME set to \"C:\\\\codex-work\" and try again."
+        )
+    );
+    let signed_in = env().await;
+    let status = signed_in
+        .ochre
+        .provider_status(ProviderKind::Codex, true)
+        .await;
+    assert!(status.installed && !status.needs_sign_in, "{status:?}");
+}
+
+fn app_scenario(dir: &Path) -> PathBuf {
+    let file = dir.join("apps.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({ "servers": [{
+            "name": "docs",
+            "tools": [
+                { "name": "card", "output": "A card", "_meta": { "ui": { "resourceUri": "ui://docs/card" } } },
+                { "name": "refresh", "_meta": { "ui": { "visibility": ["model"] } } },
+                { "name": "poll", "_meta": { "ui": { "visibility": ["model", "app"] } },
+                  "annotations": { "readOnlyHint": true } },
+            ],
+            "resources": { "ui://docs/card": { "uri": "ui://docs/card", "mimeType": "text/html;profile=mcp-app", "text": "<p>card</p>" } },
+            "calls": { "poll": { "content": [{ "type": "text", "text": "polled" }], "structuredContent": { "n": 1 } } },
+        }] })
+        .to_string(),
+    )
+    .unwrap();
+    file
+}
+
+#[tokio::test]
+async fn an_mcp_tool_with_an_app_gets_its_document_and_the_app_can_call_its_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let scenario = app_scenario(dir.path());
+    let e = env_with(&[("OCHRE_FAKE_CODEX_MCP_APPS", scenario.to_str().unwrap())]).await;
+    let (thread, _) = e.launch("mcp:docs/card").await;
+    let item = e.ochre.read(|s| {
+        s.items_of(&thread)
+            .find(|i| matches!(&i.kind, ItemKind::ToolCall { name, .. } if name == "docs.card"))
+            .map(|i| i.id.clone())
+    });
+    let item = item.unwrap();
+    // The document is read after the call finishes; the item is then replaced with its app.
+    e.until("the app", |e| e.ochre.mcp_app_call(&item).is_some())
+        .await;
+    let app = e.ochre.mcp_app_call(&item).unwrap();
+    assert_eq!(
+        (
+            app.reference.server.as_str(),
+            app.reference.resource_uri.as_str()
+        ),
+        ("docs", "ui://docs/card")
+    );
+    let file = e.ochre.mcp_app_file(&app.reference.attachment_id).unwrap();
+    assert!(
+        std::fs::read_to_string(file)
+            .unwrap()
+            .ends_with("<p>card</p>")
+    );
+    // The app asks about and calls tools of its own server through the session.
+    let hidden = e
+        .ochre
+        .mcp_app_tool_info(&thread, &item, "refresh")
+        .await
+        .unwrap();
+    assert!(!hidden.callable);
+    let poll = e
+        .ochre
+        .mcp_app_tool_info(&thread, &item, "poll")
+        .await
+        .unwrap();
+    assert!(poll.callable && poll.read_only);
+    let result = e
+        .ochre
+        .mcp_app_call_tool(&thread, &item, "poll", &serde_json::Map::new())
+        .await
+        .unwrap();
+    assert_eq!(result["structuredContent"], serde_json::json!({ "n": 1 }));
+    assert!(matches!(
+        e.ochre
+            .mcp_app_call_tool(&thread, &item, "refresh", &serde_json::Map::new())
+            .await,
+        Err(ochre_engine::mcp_app::McpAppError::ToolNotCallable)
+    ));
+    let read = e
+        .ochre
+        .mcp_app_read_resource(&thread, &item, "ui://docs/card")
+        .await
+        .unwrap();
+    assert_eq!(read["contents"][0]["text"], "<p>card</p>");
+}

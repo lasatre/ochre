@@ -1587,6 +1587,8 @@ impl Ochre {
                     && thread.delegated_from.is_none()
                     && thread.side_chat.is_none(),
                 goal: thread.goal.clone(),
+                // The Labs switch comes with the suggested-prompt feature.
+                prompt_suggestions: false,
             },
             self.inner.outputs.clone(),
         )
@@ -1678,6 +1680,12 @@ impl Ochre {
                     thread_id: thread_id.clone(),
                     goal,
                 },
+                SessionOutput::RateLimits(limits) => {
+                    self.note_live_limits(crate::usage::Provider::Codex, limits);
+                    continue;
+                }
+                // The suggested-prompt feature keeps these; it is not part of this build.
+                SessionOutput::PromptSuggestion { .. } => continue,
                 SessionOutput::UsageLimit { reset_at, label } => {
                     let command = Command::RecordUsageLimit {
                         thread_id: thread_id.clone(),
@@ -2764,6 +2772,10 @@ impl Ochre {
             return Ok(None);
         };
         let provider = self.read(|s| s.threads.get(thread_id).map(|t| t.provider));
+        // Codex runs every goal command through its own `thread/goal/*` requests.
+        if provider == Some(ProviderKind::Codex) {
+            return Ok(Some(command));
+        }
         if provider != Some(ProviderKind::ClaudeCode) {
             return Ok(None);
         }
@@ -3131,7 +3143,10 @@ impl Ochre {
         kind: ProviderKind,
         instance: Option<&str>,
     ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
-        provider::acp_profile(kind, PermissionMode::Supervised, &[])?;
+        // Codex's models come from its app-server, the same way an ACP agent's from a session.
+        if kind != ProviderKind::Codex {
+            provider::acp_profile(kind, PermissionMode::Supervised, &[])?;
+        }
         let key = Self::catalog_key(kind, instance);
         let mut known = self
             .inner
@@ -3182,6 +3197,8 @@ impl Ochre {
                 }
                 let catalog = if spec.error.is_some() {
                     None
+                } else if kind == ProviderKind::Codex {
+                    provider::codex_wire::probe_models(&spec.binary, &spec.args, &env, &cwd).await
                 } else {
                     match crate::textgen::probe_acp_models(
                         &spec.binary,
@@ -4839,7 +4856,7 @@ impl Ochre {
         let fallback = match kind {
             ProviderKind::ClaudeCode => self.inner.config.claude_binary.clone(),
             ProviderKind::OpenCode => self.inner.config.opencode_binary.clone(),
-            ProviderKind::Codex => None,
+            ProviderKind::Codex => bin_override("OCHRE_CODEX_BIN"),
             ProviderKind::Kiro => bin_override("OCHRE_KIRO_BIN"),
             ProviderKind::Grok => bin_override("OCHRE_GROK_BIN"),
             ProviderKind::Fx => bin_override("OCHRE_FX_BIN"),

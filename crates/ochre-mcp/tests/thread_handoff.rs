@@ -119,19 +119,4 @@ async fn thread_configure_switches_the_provider() {
     assert_eq!(back["provider"], "claude-code");
     let t = ochre.read(|s| s.threads[&thread].clone());
     assert_eq!(t.provider_session_id.as_deref(), Some("sess"));
-    // An unavailable target is refused with T3's words.
-    let refused = call(
-        &ochre,
-        "thread_configure",
-        &json!({ "thread_id": thread, "provider": "codex" }),
-    )
-    .await
-    .expect_err("refused");
-    assert!(
-        refused
-            .0
-            .contains("The target provider instance is unavailable."),
-        "{}",
-        refused.0
-    );
 }

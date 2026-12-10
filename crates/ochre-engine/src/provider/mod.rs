@@ -7,6 +7,8 @@ pub mod acp_forms;
 pub mod antigravity_outcome;
 pub mod attachments;
 pub mod claude;
+pub mod codex;
+pub mod codex_wire;
 
 use ochre_core::{
     CheckpointPhase, CheckpointRef, Item, ItemId, PermissionMode, ProviderKind, Request,
@@ -59,15 +61,7 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
             steer: true,
             ..acp::CAPABILITIES
         },
-        ProviderKind::Codex => Capabilities {
-            permission_modes: &[PermissionMode::Supervised],
-            interrupt: false,
-            resume: false,
-            rollback: false,
-            steer: false,
-            inline_context: true,
-            injects_history: false,
-        },
+        ProviderKind::Codex => codex::CAPABILITIES,
     }
 }
 
@@ -110,6 +104,9 @@ pub struct SessionConfig {
     pub prompt_suggestions: bool,
     /// The goal the thread was pursuing when this session starts (T3's `/goal`).
     pub goal: Option<ochre_core::ProviderGoal>,
+    /// Ask the provider for the next prompt the user will probably send once a turn is done
+    /// (T3's "Suggest next prompt"; Codex's `thread/sample`).
+    pub prompt_suggestions: bool,
 }
 
 /// The notes MCP apps left for the agent (`ui/update-model-context`), read by the session each
@@ -218,6 +215,14 @@ pub enum SessionOutput {
     CacheTtl(u64),
     /// The provider's goal changed (`None`: it has none now).
     Goal(Option<ochre_core::ProviderGoal>),
+    /// The provider's live subscription limit windows (Codex's `account/rateLimits/updated`),
+    /// for the Usage page.
+    RateLimits(crate::usage::limits::Limits),
+    /// The next prompt the user will probably send, after a finished turn.
+    PromptSuggestion {
+        turn_id: TurnId,
+        text: String,
+    },
     /// The provider's usage limit stopped the turn.
     UsageLimit {
         reset_at: Option<ochre_core::Millis>,
@@ -338,7 +343,7 @@ pub fn spawn_with(
             profile.custom_models = extras.custom_models;
             Ok(acp::spawn(config, profile, out))
         }
-        ProviderKind::Codex => Err("Codex is not supported yet in Ochre.".into()),
+        ProviderKind::Codex => Ok(codex::spawn(config, out)),
     }
 }
 
@@ -453,6 +458,10 @@ pub async fn sign_in_check(
     binary: &std::path::Path,
     env: &[(String, String)],
 ) -> Option<String> {
+    // Codex says it in its account: the app-server answers `account/read`.
+    if kind == ProviderKind::Codex {
+        return codex_wire::sign_in_check(binary, env).await;
+    }
     let args: &[&str] = match kind {
         ProviderKind::ClaudeCode => &["auth", "status", "--json"],
         ProviderKind::Kiro => &["whoami", "--format", "json"],
@@ -589,6 +598,7 @@ mod checkpoint_tests {
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
+            prompt_suggestions: false,
         }
     }
 

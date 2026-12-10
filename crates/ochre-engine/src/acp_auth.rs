@@ -139,6 +139,7 @@ fn builtin_login(kind: ProviderKind) -> Option<(&'static str, Vec<&'static str>)
         ProviderKind::Grok => Some(("Sign in with grok login", vec!["login"])),
         ProviderKind::Fx => Some(("Sign in with fx login", vec!["login"])),
         ProviderKind::ClaudeCode => Some(("Sign in with claude auth login", vec!["auth", "login"])),
+        ProviderKind::Codex => Some(("Sign in with codex login", vec!["login"])),
         _ => None,
     }
 }

@@ -1887,8 +1887,7 @@ fn switch_provider(
             "A provider's subagent keeps the provider it started with.".into(),
         ));
     }
-    let available = !matches!(to.provider, ProviderKind::Codex)
-        && !(to.provider == ProviderKind::Acp && to.instance.is_none());
+    let available = !(to.provider == ProviderKind::Acp && to.instance.is_none());
     match handoff::decide_transition(current, target, false, available) {
         handoff::Transition::Reject => {
             return Err(CommandError::Invalid(

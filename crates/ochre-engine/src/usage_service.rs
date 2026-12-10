@@ -227,6 +227,18 @@ impl Ochre {
             .clone()
     }
 
+    /// A running session reported its provider's limit windows (Codex's rate-limit updates):
+    /// they replace the last read, which is at most five minutes old.
+    pub(crate) fn note_live_limits(&self, provider: Provider, limits: Limits) {
+        self.inner
+            .usage_limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .limits
+            .insert(provider, limits);
+        let _ = self.inner.updates.send(Update::UsageLimits);
+    }
+
     /// Reads the allowed agents' limits (`manual`: now; else at most every five minutes).
     pub async fn refresh_usage_limits(&self, manual: bool) {
         let now = crate::provider::now_ms();

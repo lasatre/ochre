@@ -12,6 +12,7 @@ use super::Ochre;
 use crate::html_render::snapshot::{self, Snapshot, SnapshotKey};
 use crate::html_render::theme::Theme;
 use crate::mcp_app::claude::{self, ToolInfo};
+use crate::mcp_app::codex;
 use crate::mcp_app::context::{MAX_BYTES, Note};
 use crate::mcp_app::csp::COLOR_SCHEME_KEY;
 use crate::mcp_app::driver::{AppRun, Facts, Frame, Picture, arguments_of, drive};
@@ -76,17 +77,24 @@ impl Ochre {
         })))
     }
 
-    /// The thread's running Claude Code, for an app that belongs to it.
+    /// The thread's running Claude Code or Codex, for an app that belongs to it.
     fn mcp_app_control(
         &self,
         thread: &ThreadId,
         item: &ItemId,
-    ) -> Result<(Reference, tokio::sync::mpsc::UnboundedSender<SessionInput>), McpAppError> {
+    ) -> Result<
+        (
+            Reference,
+            ProviderKind,
+            tokio::sync::mpsc::UnboundedSender<SessionInput>,
+        ),
+        McpAppError,
+    > {
         let call = self.mcp_app_call(item).ok_or(McpAppError::NotAnApp)?;
         let provider = self
             .read(|s| s.threads.get(thread).map(|t| t.provider))
             .ok_or(McpAppError::NotAnApp)?;
-        if provider != ProviderKind::ClaudeCode {
+        if !matches!(provider, ProviderKind::ClaudeCode | ProviderKind::Codex) {
             return Err(McpAppError::ProviderUnsupported);
         }
         let control = self
@@ -98,7 +106,7 @@ impl Ochre {
             .filter(|tx| !tx.is_closed())
             .cloned()
             .ok_or(McpAppError::SessionStopped)?;
-        Ok((call.reference, control))
+        Ok((call.reference, provider, control))
     }
 
     pub async fn mcp_app_tool_info(
@@ -107,10 +115,12 @@ impl Ochre {
         item: &ItemId,
         name: &str,
     ) -> Result<ToolInfo, McpAppError> {
-        let (app, control) = self.mcp_app_control(thread, item)?;
-        claude::tool_info(&control, &app.server, name)
-            .await
-            .map_err(failed)
+        let (app, provider, control) = self.mcp_app_control(thread, item)?;
+        match provider {
+            ProviderKind::Codex => codex::tool_info(&control, &app.server, name).await,
+            _ => claude::tool_info(&control, &app.server, name).await,
+        }
+        .map_err(failed)
     }
 
     /// An app calls a tool of its server. The caller asks the person first when
@@ -122,10 +132,12 @@ impl Ochre {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpAppError> {
-        let (app, control) = self.mcp_app_control(thread, item)?;
-        claude::call_tool(&control, &app.server, name, arguments)
-            .await
-            .map_err(failed)
+        let (app, provider, control) = self.mcp_app_control(thread, item)?;
+        match provider {
+            ProviderKind::Codex => codex::call_tool(&control, &app.server, name, arguments).await,
+            _ => claude::call_tool(&control, &app.server, name, arguments).await,
+        }
+        .map_err(failed)
     }
 
     pub async fn mcp_app_read_resource(
@@ -134,10 +146,12 @@ impl Ochre {
         item: &ItemId,
         uri: &str,
     ) -> Result<Value, McpAppError> {
-        let (app, control) = self.mcp_app_control(thread, item)?;
-        claude::read_resource(&control, &app.server, uri)
-            .await
-            .map_err(failed)
+        let (app, provider, control) = self.mcp_app_control(thread, item)?;
+        match provider {
+            ProviderKind::Codex => codex::read_resource(&control, &app.server, uri).await,
+            _ => claude::read_resource(&control, &app.server, uri).await,
+        }
+        .map_err(failed)
     }
 
     /// An app sets what it tells the agent on its next message (empty text clears it). The note

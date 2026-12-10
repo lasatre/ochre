@@ -13,8 +13,8 @@ use super::document::{
 use crate::settings::{ProviderSettings, Settings};
 
 /// Each driver a policy may name, with the label users see (T3's `knownDriverLabels`).
-/// Cursor, Pi, Muse and Codex are T3 drivers Ochre has no adapter for; they parse so a T3
-/// policy validates.
+/// Cursor, Pi and Muse are T3 drivers Ochre has no adapter for; they parse so a T3 policy
+/// validates.
 pub const KNOWN_DRIVERS: [(&str, &str); 11] = [
     ("codex", "Codex"),
     ("claudeAgent", "Claude"),

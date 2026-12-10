@@ -8,6 +8,7 @@
 //! `provider::claude` and the live view is in `ochre-ui`.
 
 pub mod claude;
+pub mod codex;
 pub mod context;
 pub mod csp;
 pub mod driver;

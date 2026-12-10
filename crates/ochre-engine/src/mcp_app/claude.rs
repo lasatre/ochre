@@ -419,7 +419,11 @@ pub async fn capture(
 
 /// Writes a document next to the thread's other attachments; a failed write leaves nothing
 /// behind that thread deletion could not find.
-async fn store(attachments: &Path, reference: &Reference, html: &str) -> std::io::Result<()> {
+pub(super) async fn store(
+    attachments: &Path,
+    reference: &Reference,
+    html: &str,
+) -> std::io::Result<()> {
     let file = crate::html_render::page_path(attachments, &reference.attachment_id)
         .ok_or_else(|| std::io::Error::other("the document has no valid name"))?;
     let (dir, html) = (attachments.to_owned(), html.to_owned());
