@@ -29,6 +29,8 @@ pub(crate) enum Tab {
     Browser(String),
     /// A pull request of the open thread (T3's `pull-request` surface), by `PageRef::key`.
     PullRequest(String),
+    /// An issue of the open thread (T3's `issue` surface), by `issue_page::key_of_ref`.
+    Issue(String),
 }
 
 impl Tab {
@@ -40,6 +42,7 @@ impl Tab {
             Tab::Side(id) => format!("side:{id}"),
             Tab::Browser(id) => format!("browser:{id}"),
             Tab::PullRequest(key) => format!("pr:{key}"),
+            Tab::Issue(key) => format!("issue:{key}"),
         }
     }
 
@@ -51,6 +54,15 @@ impl Tab {
             Tab::Side(_) => crate::side_chat_ui::DEFAULT_TITLE.text(),
             Tab::Browser(_) => t!("Browser"),
             Tab::PullRequest(key) => format!("#{}", key.rsplit('#').next().unwrap_or(key)),
+            // The key's parts: tracker, host, scope, issue key, project.
+            Tab::Issue(key) => {
+                let parts: Vec<&str> = key.split('\u{1}').collect();
+                match (parts.first(), parts.get(3)) {
+                    (Some(&"github"), Some(k)) => format!("#{k}"),
+                    (_, Some(k)) => (*k).to_owned(),
+                    _ => t!("Issue"),
+                }
+            }
         }
     }
 }
@@ -386,7 +398,7 @@ impl AppState {
                 self.close_side_tab(id.clone());
             }
             Tab::Browser(id) => self.close_browser_tab(id),
-            Tab::PullRequest(_) => {}
+            Tab::PullRequest(_) | Tab::Issue(_) => {}
         }
         if self.files.active >= index && self.files.active > 0 {
             self.files.active -= 1;
@@ -617,6 +629,7 @@ impl AppState {
                 }
                 Tab::Browser(id) => self.reopen_browser_tab(&id, tx),
                 Tab::PullRequest(key) => self.show_tab(Tab::PullRequest(key)),
+                Tab::Issue(key) => self.show_tab(Tab::Issue(key)),
             }
             break;
         }
@@ -724,6 +737,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             Tab::Side(_) => &icons::MESSAGES_SQUARE,
             Tab::Browser(_) => &icons::GLOBE,
             Tab::PullRequest(_) => &icons::GIT_PR,
+            Tab::Issue(_) => &icons::CIRCLE_DOT,
         };
         let favicon = match tab {
             Tab::Browser(browser) => state.browser_favicon_el(browser),
@@ -866,6 +880,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::Side(id)) => crate::side_chat_ui::pane(state, id, kit),
         Some(Tab::Browser(id)) => crate::browser_view::surface(state, id, kit, overlays),
         Some(Tab::PullRequest(key)) => crate::pr_detail::detail_body(state, key, kit, overlays),
+        Some(Tab::Issue(key)) => crate::issue_detail::detail_body(state, key, true, kit, overlays),
         None => el(),
     };
     col()

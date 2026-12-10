@@ -60,7 +60,14 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             "environment" => crate::branches::details_workspace(state, kit),
             "openIn" => crate::open_in::details_row(state, kit),
             "scripts" => crate::actions::details_row(state, kit),
-            "branch" => crate::branches::details_branch(state, kit),
+            "branch" => {
+                let branch = crate::branches::details_branch(state, kit);
+                let issues = crate::issue_detail::linked_rows(state, kit);
+                match (branch, issues) {
+                    (Some(b), Some(i)) => Some(col().w_full().child(b).child(i)),
+                    (b, i) => b.or(i),
+                }
+            }
             "git" => crate::git_actions::details_rows(state, kit),
             "usage" => limits_block(state, thread, kit),
             "relationships" => crate::relationships_ui::block(state, thread, kit),

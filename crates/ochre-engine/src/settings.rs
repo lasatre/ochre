@@ -141,6 +141,8 @@ pub struct Settings {
     pub pull_request_links_open_in_app: bool,
     /// The pull request page's list controls and saved views, kept per device.
     pub pull_requests: PullRequestPagePrefs,
+    /// The issues page's list controls and saved views, kept per device.
+    pub issues: IssuePagePrefs,
 }
 
 /// What the pull request page remembers (T3 keeps these in the browser's local storage).
@@ -149,6 +151,14 @@ pub struct Settings {
 pub struct PullRequestPagePrefs {
     pub list: crate::pr_page::ListPrefs,
     pub views: Vec<crate::pr_page::SavedView>,
+}
+
+/// What the issues page remembers (T3 keeps these in the browser's local storage).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IssuePagePrefs {
+    pub list: crate::issues::prefs::ListPrefs,
+    pub views: Vec<crate::issues::prefs::SavedView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -900,6 +910,7 @@ impl Default for Settings {
             timestamp_format: "locale".to_owned(),
             pull_request_links_open_in_app: true,
             pull_requests: PullRequestPagePrefs::default(),
+            issues: IssuePagePrefs::default(),
         }
     }
 }

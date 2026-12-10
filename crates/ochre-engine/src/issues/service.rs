@@ -897,6 +897,53 @@ impl Ctx {
         vouched.then_some((GITHUB, host, scope, key, None))
     }
 
+    /// T3's client-side `resolveIssueLinkTarget`: where an issue link opens in the app, decided
+    /// without asking a tracker. A git host's link needs a project on its host (read-only when
+    /// no project's own scope matches); a Linear or Jira link needs a project bound to its
+    /// team or project. `None` leaves the link to the browser.
+    pub fn link_target(&self, url: &str, preferred: Option<&ProjectId>) -> Option<Resolved> {
+        let (tracker, host, scope, key, _) = self.parse_url(url)?;
+        let supported = self.bound(None, &[]);
+        let on_tracker: Vec<&Bound> = supported
+            .iter()
+            .filter(|b| b.tracker == tracker && b.host == host)
+            .collect();
+        let scope_lc = scope.to_lowercase();
+        let pick = |list: Vec<&Bound>| {
+            list.iter()
+                .find(|b| Some(&b.project.id) == preferred)
+                .or(list.first())
+                .map(|b| (*b).clone())
+        };
+        let own = pick(
+            on_tracker
+                .iter()
+                .copied()
+                .filter(|b| b.scope.to_lowercase() == scope_lc)
+                .collect(),
+        );
+        let (served, writable) = match own {
+            Some(b) => (b, true),
+            // Another repository on a git host is lent a project on the host; a standalone
+            // tracker's team must be bound.
+            None if tracker == GITHUB => {
+                let mut b = pick(on_tracker.clone())?;
+                b.scope = scope.clone();
+                (b, false)
+            }
+            None => return None,
+        };
+        Some(Resolved {
+            project_id: served.project.id,
+            tracker: tracker.to_owned(),
+            host: served.host,
+            scope: served.scope,
+            key,
+            writable,
+            issue: None,
+        })
+    }
+
     /// Resolves an issue URL through a matching project, preferring `preferred`; other scopes
     /// are read-only.
     pub fn resolve_url(

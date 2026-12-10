@@ -11,6 +11,7 @@ pub mod connections;
 pub mod github;
 pub mod jira;
 pub mod linear;
+pub mod prefs;
 pub mod service;
 pub mod store;
 

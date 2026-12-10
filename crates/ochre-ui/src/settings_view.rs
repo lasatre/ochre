@@ -18,6 +18,13 @@ use ochre_i18n::{jsx, t};
 
 const PAGE_WIDTH: f32 = 640.0;
 
+impl AppState {
+    /// Settings is on its Source control page.
+    pub(crate) fn on_source_control_page(&self) -> bool {
+        PAGES.get(self.settings_page) == Some(&"Source control")
+    }
+}
+
 pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     MANAGED.with(|m| *m.borrow_mut() = Some(state.ochre.managed_policy().clone()));
     let diagnostics_shown =
@@ -60,7 +67,13 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "Keybindings" => crate::keybindings_ui::page(state, kit),
         "SnapShots" => crate::snap_shot_ui::page(state, kit),
         "Diffs" => diffs_section(state, kit),
-        "Source control" => source_control_section(state, kit, overlays),
+        "Source control" => col()
+            .w_full()
+            .gap(24.0)
+            .child(source_control_section(state, kit, overlays))
+            .children(crate::issue_settings::issue_trackers_section(
+                state, kit, overlays,
+            )),
         "Worktrees" => worktrees_page(state, kit),
         "Tools" => crate::tools_ui::tools_page(state, kit, section, plain_row),
         "Browser" => crate::browser_settings::page(state, kit, overlays),

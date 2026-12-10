@@ -147,6 +147,11 @@ impl Ochre {
             .await
     }
 
+    /// Where an issue link opens in the app, decided without asking a tracker.
+    pub fn issue_link_target(&self, url: &str, preferred: Option<&ProjectId>) -> Option<Resolved> {
+        self.issue_ctx().link_target(url, preferred)
+    }
+
     // --- Thread links (T3's `ThreadIssueService`) ---------------------------------------------
 
     pub fn thread_issues(&self, thread: &ThreadId) -> Result<Vec<IssueLink>, OchreError> {

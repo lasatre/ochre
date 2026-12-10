@@ -27,7 +27,7 @@ pub(crate) const LINES: [(&str, Msg); 4] = [
 /// An item's forms: (form id, label), the first the default.
 type Forms = &'static [(&'static str, Msg)];
 
-pub(crate) const ITEMS: [(&str, Msg, Forms); 10] = [
+pub(crate) const ITEMS: [(&str, Msg, Forms); 11] = [
     (
         "title",
         msg!("Thread title"),
@@ -54,6 +54,7 @@ pub(crate) const ITEMS: [(&str, Msg, Forms); 10] = [
     ),
     ("terminals", msg!("Running terminals"), &[]),
     ("pullRequest", msg!("Pull request"), &[]),
+    ("issues", msg!("Linked issues"), &[]),
     ("agents", msg!("Provider"), &[]),
     ("subagents", msg!("Running subagents"), &[]),
     (
@@ -121,7 +122,14 @@ fn default_lines() -> [Vec<&'static str>; 4] {
     [
         vec!["projectIcon", "projectName", "spacer", "time"],
         vec!["title"],
-        vec!["spacer", "terminals", "subagents", "pullRequest", "agents"],
+        vec![
+            "spacer",
+            "terminals",
+            "subagents",
+            "pullRequest",
+            "issues",
+            "agents",
+        ],
         vec!["branch:wide"],
     ]
 }
@@ -297,6 +305,7 @@ pub(crate) struct RowParts {
     pub(crate) pull_request: Option<El>,
     pub(crate) subagents: Option<El>,
     pub(crate) terminals: Option<El>,
+    pub(crate) issues: Option<El>,
     pub(crate) branch: Option<(El, El)>,
     /// Ochre's "+12 −3" for the last run's changes, which follows the bottom line.
     pub(crate) changes: Option<El>,
@@ -312,6 +321,7 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
         time,
         agents,
         pull_request,
+        issues,
         subagents,
         terminals,
         branch,
@@ -323,12 +333,15 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
     let mut time = Some(time);
     let mut agents = Some(agents);
     let mut pull_request = pull_request;
+    let mut issues = issues;
     let mut subagents = subagents;
     let mut terminals = terminals;
     let mut branch = branch;
     let mut changes = changes;
-    let has = |e: &Entry, pr: bool, sub: bool, term: bool, br: bool| match e.id.as_str() {
+    let has = |e: &Entry, pr: bool, iss: bool, sub: bool, term: bool, br: bool| match e.id.as_str()
+    {
         "pullRequest" => pr,
+        "issues" => iss,
         "subagents" => sub,
         "terminals" => term,
         "branch" => br,
@@ -341,6 +354,7 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
                 has(
                     e,
                     pull_request.is_some(),
+                    issues.is_some(),
                     subagents.is_some(),
                     terminals.is_some(),
                     branch.is_some(),
@@ -372,6 +386,7 @@ pub(crate) fn compose(l: &Layout, parts: RowParts) -> Vec<El> {
                 "time" => time.take(),
                 "agents" => agents.take(),
                 "pullRequest" => pull_request.take(),
+                "issues" => issues.take(),
                 "subagents" => subagents.take(),
                 "terminals" => terminals.take(),
                 "branch" => branch
@@ -765,7 +780,7 @@ mod tests {
         // The top line's lone spacer and the bottom line's leading one are stray.
         assert_eq!(
             ids(&two.lines[2]),
-            ["terminals", "subagents", "pullRequest", "agents"]
+            ["terminals", "subagents", "pullRequest", "issues", "agents"]
         );
         // Terminals hidden from every line: the one-line row has none either.
         let mut hidden = d.clone();

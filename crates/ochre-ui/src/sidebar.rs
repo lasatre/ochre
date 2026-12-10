@@ -821,6 +821,17 @@ fn footer(state: &AppState, look: &Look) -> El {
             )
             .key("open-pull-requests"),
         )
+        .child(
+            side_button(
+                &icons::CIRCLE_DOT,
+                &t!("Issues"),
+                32.0,
+                16.0,
+                side,
+                |state, _| state.toggle_issues_page(),
+            )
+            .key("open-issues"),
+        )
         .children(crate::shelf::notice(state, look))
 }
 
@@ -1501,6 +1512,8 @@ fn thread_row(
                 })
                 .child(glyph(icon, 12.0, color))
         });
+        let issues_el =
+            crate::issue_detail::sidebar_badge(state, &summary.thread, look.secondary_label, kit);
         let changes = diff.map(|(added, removed)| {
             row()
                 .gap(6.0)
@@ -1601,6 +1614,7 @@ fn thread_row(
             },
             agents: provider(),
             pull_request: pr_el,
+            issues: issues_el,
             subagents,
             terminals,
             branch,

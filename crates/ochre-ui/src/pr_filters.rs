@@ -61,7 +61,7 @@ const CHECKS: [(Option<ChecksFilter>, Msg); 3] = [
     ),
 ];
 
-fn trigger(
+pub(crate) fn trigger(
     key: &'static str,
     icon: Option<&'static rune::Icon>,
     label: String,

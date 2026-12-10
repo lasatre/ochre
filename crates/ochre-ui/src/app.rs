@@ -149,6 +149,8 @@ pub(crate) enum Incoming {
     },
     /// A pull request page read finished.
     Pr(Box<crate::pr_page::Reply>),
+    /// An issue page, detail or settings read finished.
+    Issue(Box<crate::issue_page::Reply>),
     /// A usage summary answered (the `seq` of its request).
     Usage {
         seq: u64,
@@ -604,6 +606,8 @@ pub(crate) struct AppState {
     /// The pull request page (and the pull requests open in a thread's panel).
     pub(crate) pr: Box<crate::pr_page::PrPage>,
     pub(crate) pr_panel_refs: BTreeMap<String, ochre_engine::pr_page_ops::PageRef>,
+    /// The issues page, the issues open in a thread's panel and the tracker settings.
+    pub(crate) issues: Box<crate::issue_page::IssuePage>,
     /// Maintenance's Diagnostics sub-page.
     pub(crate) diagnostics: Box<crate::diagnostics_ui::DiagnosticsPage>,
     /// The thread details card's Machine load block.
@@ -872,6 +876,7 @@ impl AppState {
             usage_page: Default::default(),
             pr: Default::default(),
             pr_panel_refs: Default::default(),
+            issues: Default::default(),
             diagnostics: Default::default(),
             machine_load: Default::default(),
             servers: Default::default(),
@@ -994,6 +999,9 @@ impl AppState {
         changed |= self.pressure_notice_tick(tx);
         changed |= self.pr_page_tick(clock, tx);
         changed |= self.pr_detail_tick(clock, tx);
+        changed |= self.issue_page_tick(clock, tx);
+        self.issue_linked_tick(clock, tx);
+        self.issue_settings_tick();
         self.background_tick(tx);
         changed |= self.repos_tick(tx);
         if let Some(at) = self.git_tick() {
@@ -1210,6 +1218,10 @@ impl AppState {
                 }
                 Incoming::Pr(reply) => {
                     self.pr_reply(*reply);
+                    changed = true;
+                }
+                Incoming::Issue(reply) => {
+                    self.issue_reply(*reply);
                     changed = true;
                 }
                 Incoming::AcpRemoved => {
@@ -1823,6 +1835,7 @@ impl AppState {
     fn show_thread(&mut self, thread_id: ThreadId, tx: &mut Tx) {
         self.find = None;
         self.close_pr_page();
+        self.close_issues_page();
         // Picking a thread navigates to it, as in T3, even from the settings page.
         self.settings_open = false;
         self.keep_multi();
@@ -1886,6 +1899,7 @@ impl AppState {
     fn show_draft(&mut self, project_id: ProjectId) {
         self.settings_open = false;
         self.close_pr_page();
+        self.close_issues_page();
         self.keep_multi();
         self.selected = None;
         self.thread = None;
@@ -3326,6 +3340,7 @@ impl AppState {
     pub(crate) fn open_settings(&mut self) {
         self.close_usage();
         self.close_pr_page();
+        self.close_issues_page();
         self.settings_open = true;
         self.refresh_database_storage();
         self.refresh_all_auth();
@@ -4326,6 +4341,7 @@ impl AppState {
             PaletteAction::ToggleSettings => self.toggle_settings(),
             PaletteAction::OpenUsage => self.open_usage(),
             PaletteAction::OpenPullRequests => self.open_pull_requests(),
+            PaletteAction::OpenIssues => self.open_issues(),
             PaletteAction::ToggleThemeEditor => self.toggle_theme_editor(),
             PaletteAction::ArchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
@@ -4375,7 +4391,10 @@ impl AppState {
         if !self.palette_open && !self.cs().picker.open && self.usage_key(event, typing) {
             return true;
         }
-        if !self.palette_open && !self.cs().picker.open && self.pr_key(event, typing) {
+        if !self.palette_open
+            && !self.cs().picker.open
+            && (self.pr_key(event, typing) || self.issues_key(event, typing))
+        {
             return true;
         }
         // T3's digit keys pick the open question's options while nothing has focus.

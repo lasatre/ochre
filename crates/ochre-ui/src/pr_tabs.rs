@@ -53,19 +53,19 @@ pub(crate) fn avatar(login: &str, size: f32, kit: &Kit) -> El {
         .child(text(initial).font(kit.ty.small).color(kit.c.text_base))
 }
 
-fn actor_name(actor: Option<&str>) -> String {
+pub(crate) fn actor_name(actor: Option<&str>) -> String {
     actor.unwrap_or("ghost").to_owned()
 }
 
-fn rel(iso: &str) -> String {
+pub(crate) fn rel(iso: &str) -> String {
     crate::diff_sources::relative_time(iso, crate::app::now_ms())
 }
 
-fn rel_ms(ms: i64) -> String {
+pub(crate) fn rel_ms(ms: i64) -> String {
     crate::diff_sources::relative_ms(ms, crate::app::now_ms())
 }
 
-fn section(title: String, key: &str, actions: Option<El>, body: El, kit: &Kit) -> El {
+pub(crate) fn section(title: String, key: &str, actions: Option<El>, body: El, kit: &Kit) -> El {
     let mut head = row().w_full().gap(8.0).center_y().child(
         text(title)
             .font(kit.ty.small_medium)
@@ -85,7 +85,7 @@ fn section(title: String, key: &str, actions: Option<El>, body: El, kit: &Kit) -
         .child(body)
 }
 
-fn meta_row(icon: &'static rune::Icon, label: String, body: El, kit: &Kit) -> El {
+pub(crate) fn meta_row(icon: &'static rune::Icon, label: String, body: El, kit: &Kit) -> El {
     row()
         .w_full()
         .gap(10.0)
@@ -386,7 +386,7 @@ fn review_badge(state: &str, kit: &Kit) -> Option<El> {
     )
 }
 
-fn comment_head(login: &str, at: String, badge: Option<El>, kit: &Kit) -> El {
+pub(crate) fn comment_head(login: &str, at: String, badge: Option<El>, kit: &Kit) -> El {
     let mut head = row()
         .w_full()
         .gap(8.0)
@@ -404,7 +404,7 @@ fn comment_head(login: &str, at: String, badge: Option<El>, kit: &Kit) -> El {
         .child(text(at).font(kit.ty.small).color(kit.c.text_faint))
 }
 
-fn card(inner: Vec<El>, key: String, kit: &Kit) -> El {
+pub(crate) fn card(inner: Vec<El>, key: String, kit: &Kit) -> El {
     col()
         .key(key)
         .w_full()

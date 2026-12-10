@@ -72,6 +72,9 @@ impl AppState {
         if !force_system && self.open_pull_request_link(url, tx) {
             return;
         }
+        if !force_system && self.open_issue_link(url, tx) {
+            return;
+        }
         if self.link_goes_to_app(url, force_system) {
             self.open_in_browser_tab(url.trim(), tx);
             return;
