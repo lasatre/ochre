@@ -85,9 +85,13 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "project_create",
-            "Add a project for a folder on this machine.",
+            "Add a project for a folder on this machine. Repositories inside the folder are found on their own, one level down (and one more inside folders that are not repositories); `tracked_folders` adds folders outside it that the project also works in (at most 128 per project, per machine). A project's t3.json `ignoreRepositories` leaves repositories out.",
             false,
-            json!({ "root": { "type": "string", "description": "Absolute folder path" }, "name": { "type": "string" } }),
+            json!({
+                "root": { "type": "string", "description": "Absolute folder path" },
+                "name": { "type": "string" },
+                "tracked_folders": { "type": "array", "items": { "type": "object", "properties": { "path": { "type": "string", "description": "Absolute folder path" }, "name": { "type": "string" } }, "required": ["path"] } }
+            }),
             &["root"],
         ),
         tool(
@@ -117,7 +121,9 @@ fn core_definitions() -> Vec<Value> {
                 "pinned": { "type": "boolean" },
                 "archived": { "type": "boolean" },
                 "icon": { "type": ["object", "null"] },
-                "favicon_path": { "type": ["string", "null"] }
+                "favicon_path": { "type": ["string", "null"] },
+                "track_folders": { "type": "array", "items": { "type": "object", "properties": { "path": { "type": "string", "description": "Absolute folder path" }, "name": { "type": "string" } }, "required": ["path"] }, "description": "Folders outside the project's folder to add to it on this machine (up to 128). Removing one never deletes files." },
+                "untrack_folders": { "type": "array", "items": { "type": "string" }, "description": "Paths of added folders to stop tracking." }
             }),
             &["project_id"],
         ),
@@ -251,6 +257,7 @@ fn core_definitions() -> Vec<Value> {
                 "base_ref": { "type": "string", "description": "With worktree: ref to branch from (default: current branch)" },
                 "start_from_origin": { "type": "boolean", "description": "With worktree: fetch the base branch's remote and start from it" },
                 "worktree_path": { "type": "string", "description": "With worktree: work in this existing worktree of the project instead of creating one" },
+                "repositories": { "type": "array", "items": { "type": "string" }, "description": "With worktree, for a project that spans several repositories: the tracked Git folders (absolute paths) to give a worktree on the new branch. Default: all of them, or none when there are more than 8. A project's own worktreeLayout commands (t3.json) run only as a person approved them, and for an agent only from Full access." },
                 "branch": { "type": "string", "description": "With worktree: branch name (default: a temporary ochre/<hex>)" },
                 "permission_mode": { "type": "string", "enum": ["supervised", "accept-edits", "full-access", "plan"], "description": "Defaults to the user's default; prefer supervised" },
                 "output_schema": output_schema_property("As in `thread_send`. Needs `prompt`."),
@@ -577,7 +584,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "project_read",
-            "Read one project: its folder and saved actions.",
+            "Read one project: its folder, saved actions, and the repositories it spans (`folders`: found inside its folder or added, with name, path, state git|plain|missing) and the `worktreeLayout` commands its t3.json declares with whether a person approved each (agents never approve; approving is in Settings).",
             true,
             json!({ "project_id": { "type": "string" } }),
             &["project_id"],
@@ -591,7 +598,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "worktree_status",
-            "Report a thread's worktree: attached or not, path, branch, project root, and the `start_from_origin` default for new worktrees.",
+            "Report a thread's worktree: attached or not, path, branch, project root, and the `start_from_origin` default for new worktrees. For a project that spans several repositories also its `repositories` (each worktree on the thread's branch) and the thread's `folders` it reaches.",
             true,
             json!({ "thread_id": thread }),
             &["thread_id"],
@@ -898,6 +905,24 @@ const ENVIRONMENT_WRITES: [&str; 11] = [
     "agent_sessions_import",
 ];
 
+/// `[{path, name?}]` as the project tools take added folders.
+fn tracked_folders_arg(value: &Value) -> Result<Vec<ochre_core::TrackedFolder>, ToolError> {
+    let Some(list) = value.as_array() else {
+        return Ok(Vec::new());
+    };
+    list.iter()
+        .map(|f| {
+            Ok(ochre_core::TrackedFolder {
+                path: f["path"]
+                    .as_str()
+                    .ok_or_else(|| ToolError("each folder needs a `path`".into()))?
+                    .to_owned(),
+                name: f["name"].as_str().unwrap_or("").to_owned(),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn schema_of(name: &str) -> Option<Value> {
     static DEFS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     DEFS.get_or_init(definitions)
@@ -1057,6 +1082,8 @@ pub async fn call_as(
     // A thread it starts runs within its own mode: an explicit broader one is refused, the
     // default one steps down.
     if name == "thread_launch" {
+        // The project's own layout commands run for an agent's worktree only from Full access.
+        args["requested_by"] = json!(me);
         match args.get("permission_mode").filter(|v| !v.is_null()) {
             Some(v) => {
                 let wanted: PermissionMode = serde_json::from_value(v.clone())
@@ -1748,9 +1775,13 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             })
         }
         "project_create" => {
+            let tracked = tracked_folders_arg(&args["tracked_folders"])?;
             let id = ochre
                 .create_project(args["name"].as_str().unwrap_or(""), str_arg(args, "root")?)
                 .await?;
+            if !tracked.is_empty() {
+                ochre.track_folders(&id, tracked).await?;
+            }
             json!({ "project_id": id })
         }
         "project_new" => json!({ "project_id": ochre.new_project(str_arg(args, "name")?).await? }),
@@ -1777,6 +1808,21 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             }
             if let Some(path) = args.get("favicon_path") {
                 patch.favicon_path = Some(path.as_str().map(str::to_owned));
+            }
+            let untrack: Vec<String> = args["untrack_folders"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let track = tracked_folders_arg(&args["track_folders"])?;
+            if !untrack.is_empty() {
+                ochre.untrack_folders(&project_id, untrack).await?;
+            }
+            if !track.is_empty() {
+                ochre.track_folders(&project_id, track).await?;
             }
             ochre.update_project(&project_id, patch).await?;
             json!({ "project": ochre.read(|s| s.projects.get(&project_id).cloned()) })
@@ -2046,6 +2092,12 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         branch: args["branch"].as_str().map(str::to_owned),
                         start_from_origin: args["start_from_origin"].as_bool().unwrap_or(false),
                         path: args["worktree_path"].as_str().map(str::to_owned),
+                        repositories: args["repositories"].as_array().map(|list| {
+                            list.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        }),
+                        requested_by: args["requested_by"].as_str().map(ThreadId::from),
                     });
             let (thread_id, turn_id) = match args.get("output_schema").filter(|v| v.is_object()) {
                 Some(schema) => {
@@ -2586,7 +2638,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let project = ochre
                 .read(|s| s.projects.get(&project_id).cloned())
                 .ok_or_else(|| ToolError("The project was not found.".into()))?;
-            json!({ "project": project })
+            let folders = ochre.project_folders(&project_id)?;
+            let layout = ochre.layout_commands(&project_id)?;
+            json!({ "project": project, "folders": folders, "worktree_layout": layout })
         }
         "project_delete" => {
             let project_id: ProjectId = str_arg(args, "project_id")?.into();
@@ -2634,6 +2688,8 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 "branch": worktree.as_ref().map(|w| w.branch.clone()),
                 "project_root": root,
                 "default_start_from_origin": ochre.settings_for(&project_id).new_worktrees_start_from_origin,
+                "repositories": worktree.as_ref().and_then(|w| w.task_folder.as_ref()).map(|f| f.repositories.clone()),
+                "folders": ochre.thread_folders(&thread).folders,
             })
         }
         "queue" => {

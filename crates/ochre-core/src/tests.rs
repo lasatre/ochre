@@ -1656,3 +1656,126 @@ fn event_logs_without_side_chats_replay_and_the_lineage_roundtrips() {
     let lineage: SideChat = serde_json::from_value(minimal).unwrap();
     assert!(!lineage.context_pending && lineage.source_turn_id.is_none());
 }
+
+#[test]
+fn a_project_tracks_added_folders_up_to_a_limit_and_never_its_own_folder() {
+    let (mut s, t) = setup();
+    let project = s.threads[&t].project_id.clone();
+    let track = |folders: Vec<TrackedFolder>, untrack: Vec<String>| Command::UpdateProject {
+        project_id: project.clone(),
+        patch: ProjectPatch {
+            track_folders: folders,
+            untrack_folders: untrack,
+            ..Default::default()
+        },
+    };
+    let folder = |path: &str, name: &str| TrackedFolder {
+        path: path.into(),
+        name: name.into(),
+    };
+    run(&mut s, track(vec![folder("C:\\other\\lib", "")], vec![]));
+    assert_eq!(s.projects[&project].tracked_folders[0].name, "lib");
+    // One already tracked keeps its place, whatever the case of its path.
+    run(
+        &mut s,
+        track(vec![folder("c:/other/lib/", "renamed")], vec![]),
+    );
+    assert_eq!(s.projects[&project].tracked_folders.len(), 1);
+    assert_eq!(s.projects[&project].tracked_folders[0].name, "lib");
+    assert!(decide(&s, &track(vec![folder("C:\\code\\app", "")], vec![]), 1).is_err());
+    let many: Vec<_> = (0..PROJECT_TRACKED_FOLDERS_MAX)
+        .map(|i| folder(&format!("C:\\more\\f{i}"), ""))
+        .collect();
+    assert!(decide(&s, &track(many, vec![]), 1).is_err(), "129 folders");
+    run(&mut s, track(vec![], vec!["C:/other/lib".into()]));
+    assert!(s.projects[&project].tracked_folders.is_empty());
+}
+
+#[test]
+fn a_task_folder_grows_while_a_turn_runs_and_each_repository_keeps_its_own_snapshots() {
+    let (mut s, t) = setup();
+    let folder = |names: &[&str]| TaskFolder {
+        root: "C:/wt/root".into(),
+        project_root: "C:/code/app".into(),
+        anchor: "C:/code".into(),
+        project_is_worktree: false,
+        repositories: names
+            .iter()
+            .map(|n| TaskFolderRepository {
+                repository_path: format!("C:/code/{n}"),
+                worktree_path: format!("C:/wt/root/{n}"),
+                name: (*n).into(),
+            })
+            .collect(),
+    };
+    let wt = WorktreeRef {
+        path: "C:/wt/root/app".into(),
+        branch: "fix".into(),
+        base_ref: "HEAD".into(),
+        task_folder: Some(folder(&["api"])),
+    };
+    run(
+        &mut s,
+        Command::SetThreadWorktree {
+            thread_id: t.clone(),
+            worktree: Some(wt),
+        },
+    );
+    let (turn, _) = send(&mut s, &t);
+    // Adding a repository is allowed while the turn runs, unlike moving to another worktree.
+    run(
+        &mut s,
+        Command::SetTaskFolder {
+            thread_id: t.clone(),
+            task_folder: folder(&["api", "web"]),
+        },
+    );
+    let worktree = s.threads[&t].worktree.clone().unwrap();
+    assert_eq!(worktree.task_folder.unwrap().repositories.len(), 2);
+    let checkpoint = |name: &str| CheckpointRef {
+        ref_name: name.into(),
+        commit: "c".into(),
+        tree: "t".into(),
+    };
+    for (phase, name) in [
+        (CheckpointPhase::Before, "b"),
+        (CheckpointPhase::After, "a"),
+    ] {
+        for folder in ["C:/wt/root/api", "C:/wt/root/web"] {
+            run(
+                &mut s,
+                Command::RecordFolderCheckpoint {
+                    turn_id: turn.clone(),
+                    phase,
+                    folder: folder.into(),
+                    checkpoint: checkpoint(&format!("{name}-{folder}")),
+                },
+            );
+        }
+    }
+    let recorded = &s.turns[&turn].folder_checkpoints;
+    assert_eq!(recorded.len(), 2);
+    assert!(
+        recorded
+            .iter()
+            .all(|c| c.before.is_some() && c.after.is_some())
+    );
+    assert!(
+        s.turns[&turn].checkpoint_before.is_none(),
+        "the folder has none of its own"
+    );
+    // A thread without a worktree has no task folder to grow.
+    let (mut plain, pt) = setup();
+    assert!(
+        decide(
+            &plain,
+            &Command::SetTaskFolder {
+                thread_id: pt.clone(),
+                task_folder: folder(&["api"])
+            },
+            1
+        )
+        .is_err()
+    );
+    let _ = &mut plain;
+}

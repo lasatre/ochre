@@ -692,12 +692,16 @@ impl Ochre {
                 branch: None,
                 start_from_origin: *start_from_origin,
                 path: None,
+                repositories: Default::default(),
+                requested_by: Default::default(),
             }),
             Workspace::ExistingWorktree { path } => Some(NewWorktree {
                 base_ref: None,
                 branch: None,
                 start_from_origin: false,
                 path: Some(path.clone()),
+                repositories: Default::default(),
+                requested_by: Default::default(),
             }),
         };
         // A worktree in a folder that is no repository runs in the folder (T3).

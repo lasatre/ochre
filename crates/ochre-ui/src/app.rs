@@ -2837,6 +2837,8 @@ impl AppState {
                 branch: None,
                 start_from_origin: self.draft_start_from_origin,
                 path: None,
+                repositories: Default::default(),
+                requested_by: Default::default(),
             })
         } else {
             self.draft_worktree_path

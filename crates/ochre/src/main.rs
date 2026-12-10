@@ -577,10 +577,15 @@ enum ProjectCmd {
         #[arg(long)]
         parent: Option<String>,
     },
+    /// Add a project for a folder. Repositories inside it are found on their own; --track adds
+    /// folders outside it that the project also works in (repeat for more).
+    #[command(alias = "add")]
     Create {
         root: String,
         #[arg(long, default_value = "")]
         name: String,
+        #[arg(long = "track")]
+        track: Vec<String>,
     },
     /// The project's actions and what its t3.json offers.
     Scripts {
@@ -619,6 +624,12 @@ enum ProjectCmd {
         /// {"kind":"lucide","name":"rocket","color":"red"}, or null for the automatic icon.
         #[arg(long)]
         icon: Option<String>,
+        /// A folder outside the project's folder that the project also works in (repeat).
+        #[arg(long = "track")]
+        track: Vec<String>,
+        /// A tracked folder to stop tracking; the files stay (repeat).
+        #[arg(long = "untrack")]
+        untrack: Vec<String>,
         /// An image file to use as the icon; an empty value clears it.
         #[arg(long)]
         favicon_path: Option<String>,
@@ -1166,8 +1177,20 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             archived,
             icon,
             favicon_path,
+            track,
+            untrack,
         }) => {
             let mut args = json!({ "project_id": project });
+            if !track.is_empty() {
+                args["track_folders"] = tracked_folders(&track)?;
+            }
+            if !untrack.is_empty() {
+                let absolute: Vec<_> = untrack
+                    .iter()
+                    .map(|f| std::path::absolute(f).map(|p| p.to_string_lossy().into_owned()))
+                    .collect::<Result<_, _>>()?;
+                args["untrack_folders"] = json!(absolute);
+            }
             if let Some(name) = name {
                 args["name"] = json!(name);
             }
@@ -1185,10 +1208,14 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             }
             (call("project_update", args).await?, None)
         }
-        Cmd::Project(ProjectCmd::Create { root, name }) => {
+        Cmd::Project(ProjectCmd::Create { root, name, track }) => {
             let root = std::path::absolute(&root).with_context(|| root.clone())?;
             (
-                call("project_create", json!({ "root": root, "name": name })).await?,
+                call(
+                    "project_create",
+                    json!({ "root": root, "name": name, "tracked_folders": tracked_folders(&track)? }),
+                )
+                .await?,
                 None,
             )
         }
@@ -2042,6 +2069,19 @@ fn print_scan(scan: &Value) {
     if scan["truncated"].as_bool().unwrap_or(false) {
         println!("(Stopped early: there are more sessions than a scan reads.)");
     }
+}
+
+/// `--track` folders as the project tools take them: absolute paths, named by their folder.
+fn tracked_folders(folders: &[String]) -> anyhow::Result<serde_json::Value> {
+    let mut out = Vec::new();
+    for folder in folders {
+        if folder.trim().is_empty() {
+            anyhow::bail!("--track folder path cannot be empty.");
+        }
+        let path = std::path::absolute(folder).with_context(|| folder.clone())?;
+        out.push(json!({ "path": path.to_string_lossy() }));
+    }
+    Ok(json!(out))
 }
 
 #[cfg(test)]

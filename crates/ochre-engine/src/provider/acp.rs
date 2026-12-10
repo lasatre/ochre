@@ -1774,6 +1774,9 @@ async fn run(
                     checkpoint,
                 });
             }
+            config
+                .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::Before, &send)
+                .await;
             // ACP gets text only: attachments arrive as their saved paths.
             let text = super::attachments::expand(&text, &config.attachments, false).text;
             if tr.profile.flavor == Flavor::Kimi {
@@ -1939,11 +1942,14 @@ async fn run(
                                     config.checkpoint(&thread_id, &turn_id, CheckpointPhase::After).await
                                 {
                                     send(SessionOutput::Checkpoint {
-                                        turn_id,
+                                        turn_id: turn_id.clone(),
                                         phase: CheckpointPhase::After,
                                         checkpoint,
                                     });
                                 }
+                                config
+                                    .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::After, &send)
+                                    .await;
                             }
                             Action::Out(o) => send(o),
                             Action::Write(v) => {
@@ -2036,6 +2042,8 @@ mod tests {
             app_context: Default::default(),
             prompt_suggestions: false,
             goal: None,
+            extra_roots: Default::default(),
+            folders: Default::default(),
         }
     }
 

@@ -66,6 +66,7 @@ pub use ochre::antigravity;
 pub use ochre::cleanup;
 pub use ochre::delegation;
 pub use ochre::pr_page_ops;
+pub use ochre::multi_repo;
 pub use ochre::pr_watch;
 pub use ochre::pull_requests;
 pub use ochre::scheduled_tasks;

@@ -98,6 +98,11 @@ pub struct SessionConfig {
     /// Snapshot the folder around each turn. A side chat shares its parent's folder, so a
     /// snapshot would capture the parent's edits (T3 takes none).
     pub checkpoints: bool,
+    /// The thread's other repositories (T3's `WorkspaceFolders.forThread`): snapshot around each
+    /// turn as `cwd` is, so a turn's changes and a rewind are per repository.
+    pub folders: Vec<PathBuf>,
+    /// Folders outside `cwd` the agent is granted (Claude Code's `--add-dir`).
+    pub extra_roots: Vec<PathBuf>,
     /// What MCP apps told the agent, read when a message is sent (Claude Code).
     pub app_context: AppContext,
     /// Ask Claude Code for a predicted next message after each turn (T3's Labs setting; never
@@ -138,6 +143,30 @@ impl SessionConfig {
             return None;
         }
         crate::checkpoints::capture(&self.cwd, thread, turn, phase).await
+    }
+
+    /// The same snapshot of each of the thread's other repositories, sent as output.
+    pub async fn folder_checkpoints(
+        &self,
+        thread: &ThreadId,
+        turn: &TurnId,
+        phase: CheckpointPhase,
+        send: &(dyn Fn(SessionOutput) + Sync),
+    ) {
+        if !self.checkpoints {
+            return;
+        }
+        for folder in &self.folders {
+            if let Some(checkpoint) = crate::checkpoints::capture(folder, thread, turn, phase).await
+            {
+                send(SessionOutput::FolderCheckpoint {
+                    turn_id: turn.clone(),
+                    phase,
+                    folder: folder.to_string_lossy().into_owned(),
+                    checkpoint,
+                });
+            }
+        }
     }
 }
 
@@ -210,6 +239,13 @@ pub enum SessionOutput {
     Checkpoint {
         turn_id: TurnId,
         phase: CheckpointPhase,
+        checkpoint: CheckpointRef,
+    },
+    /// A snapshot of one of the thread's other repositories.
+    FolderCheckpoint {
+        turn_id: TurnId,
+        phase: CheckpointPhase,
+        folder: String,
         checkpoint: CheckpointRef,
     },
     /// The provider's id for the turn's last message; sent before `TurnFinished`.
@@ -551,6 +587,8 @@ mod checkpoint_tests {
             app_context: Default::default(),
             prompt_suggestions: false,
             goal: None,
+            extra_roots: Default::default(),
+            folders: Default::default(),
         }
     }
 

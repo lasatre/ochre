@@ -214,6 +214,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     d.effects.push(Effect::RemoveWorktree {
                         repo: root.clone(),
                         path: w.path.clone(),
+                        task_folder: w.task_folder.clone(),
                     });
                 }
                 d.events.push(Event::ThreadDeleted {

@@ -436,6 +436,9 @@ pub enum Effect {
     RemoveWorktree {
         repo: String,
         path: String,
+        /// The thread's folder when its project spans several repositories: every worktree in it
+        /// is removed the same way.
+        task_folder: Option<TaskFolder>,
     },
     /// Removes the thread's hidden checkpoint refs from the project's repository.
     DeleteCheckpoints {

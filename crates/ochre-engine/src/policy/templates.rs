@@ -91,7 +91,7 @@ fn policies() -> Vec<Policy> {
         toggle("WebhookTasks", "Allow webhook tasks", "Disabled stops scheduled tasks from using webhook triggers. Existing webhook tasks are kept but do not run.", true),
         toggle("BrowserCookieImport", "Allow importing browser cookies", "Disabled stops users from importing cookies from another browser into Ochre's browser. Ochre has no cookie import yet, so it is accepted and has no effect.", true),
         toggle("PreviewTunnel", "Allow the preview tunnel", "Disabled stops other devices from opening this machine's local servers through Ochre.", false),
-        toggle("WorktreeLayoutCommands", "Allow project worktree layout commands", "Disabled stops Ochre from running the worktreeLayout commands a project's file declares. Ochre has no worktree layout commands yet, so it is accepted and has no effect.", true),
+        toggle("WorktreeLayoutCommands", "Allow project worktree layout commands", "Disabled stops Ochre from running the worktreeLayout commands a project's file declares, even ones a person approved. A worktree thread then cannot be created in a project that declares them.", true),
         toggle("Telemetry", "Allow usage data", "Disabled stops product usage data. Ochre sends none, so it is accepted and has no effect.", true),
         Policy {
             id: "AllowedDrivers",

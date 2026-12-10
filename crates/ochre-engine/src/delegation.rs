@@ -201,6 +201,8 @@ impl Ochre {
                 branch: None,
                 start_from_origin: false,
                 path: None,
+                repositories: None,
+                requested_by: Some(parent.id.clone()),
             })
         } else {
             parent.worktree.as_ref().map(|w| NewWorktree {
@@ -208,6 +210,8 @@ impl Ochre {
                 branch: None,
                 start_from_origin: false,
                 path: Some(w.path.clone()),
+                repositories: Default::default(),
+                requested_by: Default::default(),
             })
         };
         let mut title = child_title(args.title.as_deref(), &args.task);

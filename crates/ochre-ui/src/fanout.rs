@@ -502,6 +502,8 @@ impl AppState {
             branch: None,
             start_from_origin: self.draft_start_from_origin,
             path: None,
+            repositories: Default::default(),
+            requested_by: Default::default(),
         };
         let mut blocked = Vec::new();
         for (index, target) in targets.into_iter().enumerate() {

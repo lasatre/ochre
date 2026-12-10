@@ -57,6 +57,9 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
     if config.permission_mode == PermissionMode::FullAccess {
         a.push("--allow-dangerously-skip-permissions".into());
     }
+    for root in &config.extra_roots {
+        a.extend(["--add-dir".into(), root.to_string_lossy().into_owned()]);
+    }
     if let Some(model) = &config.model {
         a.extend(["--model".into(), model.clone()]);
     }
@@ -1484,6 +1487,11 @@ async fn run(
                     checkpoint,
                 });
             }
+            if proc.is_some() {
+                config
+                    .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::Before, &send)
+                    .await;
+            }
             if let Some(p) = proc.as_mut() {
                 tr.begin_turn(turn_id.clone());
                 tr.continuation(text.starts_with(crate::RESUME_PROMPT));
@@ -1607,8 +1615,11 @@ async fn run(
                                 if let Some(checkpoint) =
                                     config.checkpoint(&thread_id, &turn_id, CheckpointPhase::After).await
                                 {
-                                    send(SessionOutput::Checkpoint { turn_id, phase: CheckpointPhase::After, checkpoint });
+                                    send(SessionOutput::Checkpoint { turn_id: turn_id.clone(), phase: CheckpointPhase::After, checkpoint });
                                 }
+                                config
+                                    .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::After, &send)
+                                    .await;
                             }
                             Action::Out(o) => send(o),
                             Action::Write(v) => {
@@ -2277,6 +2288,8 @@ mod tests {
             app_context: Default::default(),
             prompt_suggestions: false,
             goal: None,
+            extra_roots: Default::default(),
+            folders: Default::default(),
         };
         let a = tool_args(&c);
         assert_eq!(a[0], "--verbose");
@@ -2309,6 +2322,8 @@ mod tests {
             app_context: Default::default(),
             prompt_suggestions: false,
             goal: None,
+            extra_roots: Default::default(),
+            folders: Default::default(),
         };
         let a = args(&c).join(" ");
         assert!(

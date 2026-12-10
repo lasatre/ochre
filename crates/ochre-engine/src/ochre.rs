@@ -37,6 +37,8 @@ pub mod keybinding_service;
 mod mcp_app_facade;
 #[path = "pr_page_ops.rs"]
 pub mod pr_page_ops;
+#[path = "multi_repo.rs"]
+pub mod multi_repo;
 #[path = "pr_watch.rs"]
 pub mod pr_watch;
 #[path = "pull_requests.rs"]
@@ -313,6 +315,14 @@ pub struct NewWorktree {
     /// Its branch is kept as it is.
     #[serde(default)]
     pub path: Option<String>,
+    /// For a project that spans several repositories: the folders to give a worktree (T3's
+    /// `repositories`). `None` takes every tracked repository up to eight, and none beyond.
+    #[serde(default)]
+    pub repositories: Option<Vec<String>>,
+    /// The agent thread that asked for this worktree: the project's own layout commands run for
+    /// it only from Full access.
+    #[serde(default)]
+    pub requested_by: Option<ThreadId>,
 }
 
 /// Arguments of [`Ochre::launch_thread`].
@@ -1347,7 +1357,50 @@ impl Ochre {
                     self.inner.terminals.close_thread(&thread_id, gone);
                 }
             }
-            Effect::RemoveWorktree { repo, path } => {
+            Effect::RemoveWorktree {
+                repo,
+                path,
+                task_folder: Some(folder),
+            } => {
+                // Every worktree of the folder goes unless it holds uncommitted work; the
+                // project's own command runs first when approved.
+                if !self.is_managed_worktree(std::path::Path::new(&folder.root)) {
+                    tracing::info!(root = %folder.root, "kept a task folder outside the worktrees folder");
+                    return;
+                }
+                let project = self.project_of_folder(std::path::Path::new(&repo));
+                let gate = project.map(|p| self.layout_gate(&p, None));
+                let _ = path;
+                tokio::task::spawn_blocking(move || {
+                    let Some(gate) = gate else {
+                        return;
+                    };
+                    let inspect =
+                        |checkout: &crate::task_folders::Checkout| crate::task_folders::Verdict {
+                            keep: ochre_git::cleanup::local_changes_reason(
+                                &checkout.worktree_path,
+                                ochre_git::cleanup::KeepWhen::UncommittedChanges,
+                            ),
+                            force: false,
+                        };
+                    let removal = crate::task_folders::remove(
+                        &folder,
+                        &crate::task_folders::RemoveOptions {
+                            force: false,
+                            delete_branch: None,
+                            keep_branch_in: &Default::default(),
+                            gate: &gate,
+                            inspect: Some(&inspect),
+                            laid_out: true,
+                            forget: true,
+                        },
+                    );
+                    for (path, reason) in removal.kept {
+                        tracing::warn!(path = %path.display(), %reason, "kept a task folder's worktree");
+                    }
+                });
+            }
+            Effect::RemoveWorktree { repo, path, .. } => {
                 // As T3's cleanup: only worktrees inside Ochre's worktrees folder (a thread can
                 // reuse one the user made by hand).
                 let managed = [
@@ -1382,7 +1435,23 @@ impl Ochre {
                     crate::html_render::delete_thread_pages(&attachments, &thread);
                 });
                 self.inner.mcp_app_context.remove_thread(thread_id.as_str());
-                tokio::spawn(crate::checkpoints::delete(root, thread_id));
+                // A multi-repository thread snapshotted each of the project's repositories.
+                let added = self.read(|s| {
+                    s.projects
+                        .values()
+                        .find(|p| ochre_core::same_path(&p.root, &root))
+                        .map(|p| p.tracked_folders.clone())
+                        .unwrap_or_default()
+                });
+                let mut roots = vec![root.clone()];
+                roots.extend(
+                    crate::workspace_folders::project_folders(&root, &added)
+                        .into_iter()
+                        .map(|(f, _)| f.path),
+                );
+                for root in roots {
+                    tokio::spawn(crate::checkpoints::delete(root, thread_id.clone()));
+                }
             }
         }
     }
@@ -1399,7 +1468,7 @@ impl Ochre {
             })
             .ok_or_else(|| format!("thread {thread_id} is gone"))?;
         // T3 recreates a worktree whose folder is gone before the turn starts.
-        if !std::path::Path::new(&root).is_dir() {
+        if !std::path::Path::new(&root).is_dir() || self.task_folder_incomplete(thread_id) {
             self.restore_worktree(thread_id)?;
         }
         if let Some(denial) = self
@@ -1468,6 +1537,7 @@ impl Ochre {
             env.extend(provider::opencode_permission_env(permission_mode));
         }
         env.extend(provider::acp_env(thread.provider));
+        let thread_folders = self.thread_folders(thread_id);
         env.push((
             crate::port_scanner::AGENT_THREAD_ENV.to_owned(),
             thread_id.as_str().to_owned(),
@@ -1505,6 +1575,13 @@ impl Ochre {
                     tools
                 },
                 checkpoints: thread.side_chat.is_none(),
+                folders: thread_folders
+                    .folders
+                    .iter()
+                    .filter(|f| f.is_git_repository)
+                    .map(|f| f.path.clone().into())
+                    .collect(),
+                extra_roots: thread_folders.extra_roots.iter().map(Into::into).collect(),
                 app_context: self.app_context_for(thread_id),
                 prompt_suggestions: self.settings().prompt_suggestions
                     && thread.delegated_from.is_none()
@@ -1681,6 +1758,17 @@ impl Ochre {
                 } => Command::RecordCheckpoint {
                     turn_id,
                     phase,
+                    checkpoint,
+                },
+                SessionOutput::FolderCheckpoint {
+                    turn_id,
+                    phase,
+                    folder,
+                    checkpoint,
+                } => Command::RecordFolderCheckpoint {
+                    turn_id,
+                    phase,
+                    folder,
                     checkpoint,
                 },
                 SessionOutput::TurnCursor { turn_id, cursor } => {
@@ -2065,7 +2153,25 @@ impl Ochre {
         };
         let wanted =
             ochre_git::format_generated_branch_name(&fragment, mode, &naming.branch_name_prefix);
+        let task_folder = self.read(|s| {
+            s.threads
+                .get(thread_id)
+                .and_then(|t| t.worktree.as_ref())
+                .and_then(|w| Some((w.task_folder.clone()?, w.branch.clone())))
+        });
         let renamed = tokio::task::spawn_blocking(move || {
+            if let Some((folder, old)) = task_folder {
+                return crate::task_folders::rename_branch(
+                    &folder,
+                    &old,
+                    &wanted,
+                    mode == ochre_git::BranchNamingMode::Custom,
+                )
+                .map_err(|e| ochre_git::WorktreeError::InvalidRef {
+                    name: wanted.clone(),
+                    reason: e,
+                });
+            }
             if mode == ochre_git::BranchNamingMode::Custom {
                 ochre_git::rename_branch_exact(&cwd, &wanted)
             } else {
@@ -2295,6 +2401,20 @@ impl Ochre {
             .settings()
             .worktrees_dir
             .unwrap_or_else(|| self.inner.config.home.join("worktrees"));
+        if let Some(path) = &w.path {
+            // A task folder's project folder is no worktree of the project; the thread that owns
+            // it hands its record on.
+            let owned = self.read(|s| {
+                s.threads
+                    .values()
+                    .filter_map(|t| t.worktree.as_ref())
+                    .find(|x| x.task_folder.is_some() && ochre_core::same_path(&x.path, path))
+                    .cloned()
+            });
+            if let Some(owned) = owned {
+                return Ok(owned);
+            }
+        }
         if let Some(path) = w.path {
             return tokio::task::spawn_blocking(move || {
                 let repo = std::path::Path::new(&repo);
@@ -2319,6 +2439,9 @@ impl Ochre {
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))?
             .map_err(Into::into);
+        }
+        if let Some(created) = self.create_task_folder(project_id, &w).await? {
+            return Ok(created);
         }
         let naming = self.settings_for(project_id);
         let static_prefix = (naming.branch_naming_mode == ochre_git::BranchNamingMode::Static)
@@ -3843,13 +3966,27 @@ impl Ochre {
         turn_id: Option<&TurnId>,
         ignore_whitespace: bool,
     ) -> Result<Vec<ochre_git::FileDiff>, OchreError> {
+        self.diff_in(thread_id, turn_id, ignore_whitespace, None)
+            .await
+    }
+
+    /// [`Self::diff`] for one of the thread's repositories (T3's per-repository turn diffs);
+    /// `None`, or the folder the thread works in, is that folder.
+    pub async fn diff_in(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&TurnId>,
+        ignore_whitespace: bool,
+        repository: Option<&str>,
+    ) -> Result<Vec<ochre_git::FileDiff>, OchreError> {
+        let repository = self.repository_choice(thread_id, repository)?;
         let (root, from, to) = self.read(|s| {
             let t = s
                 .threads
                 .get(thread_id)
                 .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
             let _ = t;
-            let root = s.thread_cwd(thread_id).unwrap_or_default();
+            let cwd = s.thread_cwd(thread_id).unwrap_or_default();
             let turns: Vec<&Turn> = match turn_id {
                 Some(id) => s.turns_of(thread_id).filter(|t| &t.id == id).collect(),
                 None => s.turns_of(thread_id).collect(),
@@ -3860,9 +3997,25 @@ impl Ochre {
                     turn_id.map(|t| t.as_str()).unwrap_or("")
                 )));
             }
-            let from = turns.iter().find_map(|t| t.checkpoint_before.clone());
-            let to = turns.last().and_then(|t| t.checkpoint_after.clone());
-            Ok((root, from, to))
+            let at = |t: &&Turn, phase: CheckpointPhase| -> Option<CheckpointRef> {
+                match &repository {
+                    None => match phase {
+                        CheckpointPhase::Before => t.checkpoint_before.clone(),
+                        CheckpointPhase::After => t.checkpoint_after.clone(),
+                    },
+                    Some(folder) => t
+                        .folder_checkpoints
+                        .iter()
+                        .find(|c| ochre_core::same_path(&c.folder, folder))
+                        .and_then(|c| match phase {
+                            CheckpointPhase::Before => c.before.clone(),
+                            CheckpointPhase::After => c.after.clone(),
+                        }),
+                }
+            };
+            let from = turns.iter().find_map(|t| at(t, CheckpointPhase::Before));
+            let to = turns.last().and_then(|t| at(t, CheckpointPhase::After));
+            Ok((repository.clone().unwrap_or(cwd), from, to))
         })?;
         let Some(from) = from else {
             return Ok(vec![]);
@@ -3882,6 +4035,58 @@ impl Ochre {
         result.map_err(|e| CommandError::Invalid(e.to_string()).into())
     }
 
+    /// The repositories of a thread whose changes can be reviewed one at a time: the folder it
+    /// works in when that is a repository, then its other repositories (T3's repository picker).
+    pub fn thread_repositories(&self, thread_id: &ThreadId) -> Vec<multi_repo::ThreadFolder> {
+        let Some(cwd) = self.read(|s| s.thread_cwd(thread_id)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let others = self.thread_folders(thread_id).folders;
+        if ochre_git::is_repo(std::path::Path::new(&cwd))
+            && !others.iter().any(|f| ochre_core::same_path(&f.path, &cwd))
+        {
+            out.push(multi_repo::ThreadFolder {
+                name: std::path::Path::new(&cwd)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| cwd.clone()),
+                path: cwd.clone(),
+                is_git_repository: true,
+                repository_path: None,
+            });
+        }
+        out.extend(others.into_iter().filter(|f| f.is_git_repository));
+        out
+    }
+
+    /// `repository` as one of the thread's other repositories, or `None` for the folder it works
+    /// in. Refuses a folder the thread does not reach.
+    pub(crate) fn repository_choice(
+        &self,
+        thread_id: &ThreadId,
+        repository: Option<&str>,
+    ) -> Result<Option<String>, OchreError> {
+        let Some(repository) = repository else {
+            return Ok(None);
+        };
+        let cwd = self.read(|s| s.thread_cwd(thread_id)).unwrap_or_default();
+        if ochre_core::same_path(repository, &cwd) {
+            return Ok(None);
+        }
+        self.thread_folders(thread_id)
+            .folders
+            .into_iter()
+            .find(|f| ochre_core::same_path(&f.path, repository))
+            .map(|f| Some(f.path))
+            .ok_or_else(|| {
+                CommandError::Invalid(format!(
+                    "\"{repository}\" is not one of this thread's repositories."
+                ))
+                .into()
+            })
+    }
+
     /// T3's git diff sources for the folder a thread works in (its worktree, else the project):
     /// Changes against the base branch, Uncommitted, or one commit.
     pub async fn review_diff(
@@ -3890,7 +4095,19 @@ impl Ochre {
         source: ochre_git::ReviewSource,
         ignore_whitespace: bool,
     ) -> Result<ochre_git::ReviewDiff, OchreError> {
-        let cwd = self.review_cwd(thread_id)?;
+        self.review_diff_in(thread_id, source, ignore_whitespace, None)
+            .await
+    }
+
+    /// [`Self::review_diff`] for one of the thread's repositories.
+    pub async fn review_diff_in(
+        &self,
+        thread_id: &ThreadId,
+        source: ochre_git::ReviewSource,
+        ignore_whitespace: bool,
+        repository: Option<&str>,
+    ) -> Result<ochre_git::ReviewDiff, OchreError> {
+        let cwd = self.review_cwd_in(thread_id, repository)?;
         tokio::task::spawn_blocking(move || {
             ochre_git::review_diff(&cwd, &source, ignore_whitespace)
                 .map_err(|e| CommandError::Invalid(e.to_string()).into())
@@ -3905,13 +4122,34 @@ impl Ochre {
         thread_id: &ThreadId,
         base: Option<String>,
     ) -> Result<ochre_git::ReviewCommits, OchreError> {
-        let cwd = self.review_cwd(thread_id)?;
+        self.review_commits_in(thread_id, base, None).await
+    }
+
+    /// [`Self::review_commits`] for one of the thread's repositories.
+    pub async fn review_commits_in(
+        &self,
+        thread_id: &ThreadId,
+        base: Option<String>,
+        repository: Option<&str>,
+    ) -> Result<ochre_git::ReviewCommits, OchreError> {
+        let cwd = self.review_cwd_in(thread_id, repository)?;
         tokio::task::spawn_blocking(move || {
             ochre_git::review_commits(&cwd, base.as_deref())
                 .map_err(|e| CommandError::Invalid(e.to_string()).into())
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?
+    }
+
+    fn review_cwd_in(
+        &self,
+        thread_id: &ThreadId,
+        repository: Option<&str>,
+    ) -> Result<std::path::PathBuf, OchreError> {
+        match self.repository_choice(thread_id, repository)? {
+            Some(folder) => Ok(folder.into()),
+            None => self.review_cwd(thread_id),
+        }
     }
 
     fn review_cwd(&self, thread_id: &ThreadId) -> Result<std::path::PathBuf, OchreError> {
@@ -3955,7 +4193,7 @@ impl Ochre {
         let root = self
             .read(|s| s.thread_cwd(thread_id))
             .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
-        if !std::path::Path::new(&root).is_dir()
+        if (!std::path::Path::new(&root).is_dir() || self.task_folder_incomplete(thread_id))
             && let Err(error) = self.restore_worktree(thread_id)
         {
             tracing::warn!(%error, "failed to recreate missing worktree");
@@ -4250,45 +4488,84 @@ impl Ochre {
         turn_id: &TurnId,
         restore_files: bool,
     ) -> Result<(), OchreError> {
+        self.rollback_report(thread_id, turn_id, restore_files)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::rollback`], saying which repositories kept their current contents because no
+    /// snapshot from before the turn exists for them (T3's `rollbackUnrestored`). Plain-folder
+    /// files outside repositories are never restored.
+    pub async fn rollback_report(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+        restore_files: bool,
+    ) -> Result<multi_repo::RewindReport, OchreError> {
         let command = Command::RollbackThread {
             thread_id: thread_id.clone(),
             turn_id: turn_id.clone(),
         };
         if !restore_files {
             self.read(|s| -> Result<(), CommandError> { decide(s, &command, 0).map(|_| ()) })?;
-            return self.dispatch(command).await;
+            self.dispatch(command).await?;
+            return Ok(Default::default());
         }
         if !self.restore_isolated(thread_id) {
             return Err(CommandError::Invalid(SHARED_WORKSPACE_RESTORE.into()).into());
         }
-        let (root, checkpoint) = self.read(|s| -> Result<_, CommandError> {
+        let repositories = self.thread_repositories(thread_id);
+        let (restores, unrestored) = self.read(|s| -> Result<_, CommandError> {
             let t = s
                 .threads
                 .get(thread_id)
                 .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
             decide(s, &command, 0)?;
-            let checkpoint = s
-                .turns
-                .get(turn_id)
-                .and_then(|t| t.checkpoint_before.clone())
-                .ok_or_else(|| {
-                    CommandError::Invalid(
-                        "this turn has no checkpoint to restore (not a git repository?)".into(),
-                    )
-                })?;
-            let root = s.thread_cwd(&t.id).unwrap_or_default();
-            Ok((root, checkpoint))
+            let turn = s.turns.get(turn_id);
+            let cwd = s.thread_cwd(&t.id).unwrap_or_default();
+            let mut restores: Vec<(String, CheckpointRef)> = Vec::new();
+            let mut unrestored: Vec<String> = Vec::new();
+            if let Some(c) = turn.and_then(|t| t.checkpoint_before.clone()) {
+                restores.push((cwd.clone(), c));
+            }
+            for repository in &repositories {
+                if ochre_core::same_path(&repository.path, &cwd) {
+                    if turn.is_none_or(|t| t.checkpoint_before.is_none()) {
+                        unrestored.push(repository.name.clone());
+                    }
+                    continue;
+                }
+                match turn.and_then(|t| {
+                    t.folder_checkpoints
+                        .iter()
+                        .find(|c| ochre_core::same_path(&c.folder, &repository.path))
+                        .and_then(|c| c.before.clone())
+                }) {
+                    Some(c) => restores.push((repository.path.clone(), c)),
+                    None => unrestored.push(repository.name.clone()),
+                }
+            }
+            if restores.is_empty() {
+                return Err(CommandError::Invalid(
+                    "this turn has no checkpoint to restore (not a git repository?)".into(),
+                ));
+            }
+            Ok((restores, unrestored))
         })?;
         tokio::task::spawn_blocking(move || {
-            ochre_git::restore(
-                std::path::Path::new(&root),
-                &crate::checkpoints::to_git(&checkpoint),
-            )
+            for (root, checkpoint) in restores {
+                ochre_git::restore(
+                    std::path::Path::new(&root),
+                    &crate::checkpoints::to_git(&checkpoint),
+                )
+                .map_err(|e| CommandError::Invalid(format!("restoring files failed: {e}")))?;
+            }
+            Ok::<_, CommandError>(())
         })
         .await
-        .map_err(|e| std::io::Error::other(e.to_string()))?
-        .map_err(|e| CommandError::Invalid(format!("restoring files failed: {e}")))?;
-        self.dispatch(command).await
+        .map_err(|e| std::io::Error::other(e.to_string()))??;
+        self.dispatch(command).await?;
+        Ok(multi_repo::RewindReport { unrestored })
     }
 
     /// Starts a new thread whose history is a copy of `source` up to and including `up_to`, and

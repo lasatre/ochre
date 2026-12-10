@@ -94,6 +94,8 @@ struct Candidate {
     thread_ids: Vec<ThreadId>,
     /// A No project thread's own folder, directly in the scratch root.
     scratch: bool,
+    /// The thread's folder when its project spans several repositories.
+    task_folder: Option<ochre_core::TaskFolder>,
 }
 
 fn sentence(text: &str) -> String {
@@ -126,7 +128,7 @@ impl Ochre {
         dirs
     }
 
-    fn is_managed_worktree(&self, path: &Path) -> bool {
+    pub(crate) fn is_managed_worktree(&self, path: &Path) -> bool {
         self.managed_worktree_dirs()
             .iter()
             .any(|dir| is_inside(path, dir))
@@ -255,6 +257,7 @@ impl Ochre {
                     thread_ids: group.iter().map(|t| t.id.clone()).collect(),
                     scratch: d.worktree.branch.is_empty()
                         && in_scratch_root(&scratch_root, &d.worktree.path),
+                    task_folder: d.worktree.task_folder.clone(),
                 });
             }
             let mut keys: Vec<_> = groups.keys().cloned().collect();
@@ -271,7 +274,7 @@ impl Ochre {
                 let Some(w) = thread.worktree.clone() else {
                     continue;
                 };
-                let (path, branch) = (w.path, w.branch);
+                let (path, branch, task_folder) = (w.path, w.branch, w.task_folder);
                 out.push(Candidate {
                     path: path.clone(),
                     thread: thread.clone(),
@@ -283,6 +286,7 @@ impl Ochre {
                     project: s.projects.get(&thread.project_id).cloned(),
                     thread_ids: group.iter().map(|t| t.id.clone()).collect(),
                     scratch: branch.is_empty() && in_scratch_root(&scratch_root, &path),
+                    task_folder,
                 });
             }
             out
@@ -423,6 +427,14 @@ impl Ochre {
             }
             return self.remove_scratch_folder(c, rules, &removal, &entry);
         }
+        if let Some(folder) = &c.task_folder {
+            // A task folder spans several repositories: the time rules apply to it as a whole,
+            // and every checkout is looked at for work before it goes.
+            if !eligible {
+                return keep(&not_due);
+            }
+            return self.remove_task_folder_for_cleanup(c, rules, folder, &removal, &entry);
+        }
         // Only the Git rules can make a worktree that is not yet due eligible.
         if !eligible && !unchanged_applies && !rules.on_merge {
             return keep(&not_due);
@@ -550,6 +562,60 @@ impl Ochre {
                 Some(entry(CleanupOutcome::Removed, &removal, Some(bytes)))
             }
             Err(e) => Some(entry(CleanupOutcome::Failed, &e, None)),
+        }
+    }
+
+    /// Removes a task folder when no checkout of it holds work worth keeping; what is kept stays,
+    /// with the reason, and the project's own `remove` command runs first when it may.
+    fn remove_task_folder_for_cleanup(
+        &self,
+        c: &Candidate,
+        rules: &WorktreeCleanup,
+        folder: &ochre_core::TaskFolder,
+        removal: &str,
+        entry: &dyn Fn(CleanupOutcome, &str, Option<u64>) -> CleanupEntry,
+    ) -> Option<CleanupEntry> {
+        let keep_when = rules.keep_when;
+        let bytes: u64 = folder
+            .repositories
+            .iter()
+            .map(|r| git::folder_size(Path::new(&r.worktree_path)))
+            .sum();
+        let inspect = |checkout: &crate::task_folders::Checkout| {
+            let keep = git::local_changes_reason(&checkout.worktree_path, keep_when);
+            crate::task_folders::Verdict {
+                keep,
+                force: keep_when == KeepWhen::TrackedChanges,
+            }
+        };
+        // New activity since the checks above cancels the removal.
+        if self.has_terminal(&c.thread_ids) {
+            return Some(entry(CleanupOutcome::Kept, "open terminal", None));
+        }
+        let gate = self.layout_gate(&c.thread.project_id, None);
+        let kept_branches = std::collections::HashSet::new();
+        let removed = crate::task_folders::remove(
+            folder,
+            &crate::task_folders::RemoveOptions {
+                force: false,
+                delete_branch: None,
+                keep_branch_in: &kept_branches,
+                gate: &gate,
+                inspect: Some(&inspect),
+                laid_out: true,
+                forget: true,
+            },
+        );
+        match removed.kept.first() {
+            None => {
+                tracing::info!(path = %c.path, "worktree cleanup removed a task folder");
+                Some(entry(CleanupOutcome::Removed, removal, Some(bytes)))
+            }
+            Some((path, reason)) => Some(entry(
+                CleanupOutcome::Kept,
+                &format!("{} {reason}", path.display()),
+                None,
+            )),
         }
     }
 
@@ -799,6 +865,9 @@ impl Ochre {
             return Ok(());
         };
         let path = Path::new(&w.path);
+        if let Some(folder) = &w.task_folder {
+            return self.restore_task_folder(thread_id, &project, &w, folder);
+        }
         // A No project thread whose folder cleanup removed gets it back, empty.
         if w.branch.is_empty() {
             if !path.exists() && in_scratch_root(&self.real_scratch_root(), &w.path) {
