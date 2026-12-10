@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(windows)]
 mod win;
 
+/// A window of the test's own to capture (feature `scratch`).
+#[cfg(all(windows, any(test, feature = "scratch")))]
+pub use win::scratch;
+
 /// A rectangle in screen pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
@@ -141,6 +145,19 @@ pub fn foreground_window() -> Option<WindowInfo> {
     }
     #[cfg(not(windows))]
     {
+        None
+    }
+}
+
+/// What is known of a window by handle.
+pub fn window_info(id: isize) -> Option<WindowInfo> {
+    #[cfg(windows)]
+    {
+        win::window::info(win::hwnd(id))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = id;
         None
     }
 }

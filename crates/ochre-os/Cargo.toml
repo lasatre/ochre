@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "Ochre's Windows-native pieces for SnapShots: the both-Shift keyboard hook, foreground window lookup, window capture, UI Automation and the capture flash, behind a safe API"
 
+[features]
+# A window of its own for tests that capture something (never a user's window).
+scratch = []
+
 [dependencies]
 serde.workspace = true
 

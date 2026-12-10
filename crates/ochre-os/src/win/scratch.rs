@@ -21,15 +21,15 @@ unsafe extern "system" fn procedure(
     unsafe { DefWindowProcW(window, msg, wparam, lparam) }
 }
 
-pub(crate) struct Scratch {
-    pub(crate) id: isize,
+pub struct Scratch {
+    pub id: isize,
     thread: u32,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Scratch {
     /// A 320x200 window titled `title` with a text label and a button.
-    pub(crate) fn open(title: &str) -> Scratch {
+    pub fn open(title: &str) -> Scratch {
         let title = wide(title);
         let (tx, rx) = std::sync::mpsc::channel();
         let join = std::thread::spawn(move || {
