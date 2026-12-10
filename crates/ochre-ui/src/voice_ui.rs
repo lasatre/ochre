@@ -48,6 +48,8 @@ pub(crate) enum Target {
     PrComment(String),
     /// A pull request's review summary (T3's `PullRequestReviewForm`).
     PrReview(String),
+    /// A line comment draft in a pull request's diff (T3's `PullRequestReviewAnnotation`).
+    PrLine(String),
     /// An issue's comment box (T3's `IssueCommentComposer`), by the issue's key.
     IssueComment(String),
     /// The Voice page's "Test model": the words appear in its box and go nowhere else.
@@ -272,6 +274,18 @@ impl AppState {
                 .details
                 .contains_key(k)
                 .then(|| format!("pr-review:{k}")),
+            Target::PrLine(k) => self
+                .pr
+                .details
+                .get(k)
+                .and_then(|v| v.code.open.as_ref())
+                .map(|o| {
+                    format!(
+                        "pr-line:{k}:{}:{}",
+                        o.range.file,
+                        crate::pr_code::line_number(&o.range).0
+                    )
+                }),
             Target::IssueComment(k) => self
                 .issues
                 .details
@@ -298,6 +312,10 @@ impl AppState {
             Target::Review => self.review_draft.as_ref().map(|d| snapshot(&d.edit)),
             Target::PrComment(k) => self.pr_view_mut(k).map(|v| snapshot(&v.composer.comment)),
             Target::PrReview(k) => self.pr_view_mut(k).map(|v| snapshot(&v.composer.summary)),
+            Target::PrLine(k) => self
+                .pr_view_mut(k)
+                .and_then(|v| v.code.open.as_ref())
+                .map(|o| snapshot(&o.edit)),
             Target::IssueComment(k) => self.issue_view_mut(k).map(|v| snapshot(&v.comment)),
             Target::ModelTest => Some(DraftSnapshot {
                 owner,
@@ -354,6 +372,12 @@ impl AppState {
                     place(&mut v.composer.summary);
                 }
                 tx.focus("pr-review-summary", false);
+            }
+            Target::PrLine(k) => {
+                if let Some(open) = self.pr_view_mut(k).and_then(|v| v.code.open.as_mut()) {
+                    place(&mut open.edit);
+                }
+                tx.focus("pr-draft-input", false);
             }
             Target::IssueComment(k) => {
                 if let Some(v) = self.issue_view_mut(k) {
@@ -822,12 +846,24 @@ impl AppState {
             Some("pr-review-summary") if self.open_pr_composer().is_some() => {
                 Target::PrReview(self.open_pr_composer().unwrap_or_default())
             }
+            Some("pr-draft-input") if self.open_pr_line_draft().is_some() => {
+                Target::PrLine(self.open_pr_line_draft().unwrap_or_default())
+            }
             Some("issue-comment-input") if self.shown_issue().is_some() => {
                 Target::IssueComment(self.shown_issue().unwrap_or_default())
             }
             Some(key) => Target::Composer(crate::composer::pane_of_focus(key)),
             None => Target::Composer(None),
         }
+    }
+
+    /// The pull request whose diff has a line comment draft open.
+    fn open_pr_line_draft(&self) -> Option<String> {
+        self.pr
+            .details
+            .iter()
+            .find(|(_, v)| v.code.open.is_some())
+            .map(|(k, _)| k.clone())
     }
 
     /// The pull request whose comment and review composer is open.

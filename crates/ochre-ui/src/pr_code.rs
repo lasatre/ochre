@@ -89,7 +89,7 @@ fn layout_mode(state: &AppState) -> DiffMode {
     }
 }
 
-fn line_number(range: &LineRange) -> (u32, Option<u32>, Side) {
+pub(crate) fn line_number(range: &LineRange) -> (u32, Option<u32>, Side) {
     let (a, b) = (range.start, range.end);
     let side = b.side;
     let (lo, hi) = (a.line.min(b.line), a.line.max(b.line));
@@ -714,7 +714,7 @@ fn annotation_card(state: &AppState, key: &str, id: &str, kit: &Kit) -> El {
         return el();
     };
     if id == "draft" {
-        return draft_card(view, key, kit);
+        return draft_card(state, view, key, kit);
     }
     let Some(d) = view.code.drafts.iter().find(|d| d.id == id) else {
         return el();
@@ -765,7 +765,7 @@ fn annotation_card(state: &AppState, key: &str, id: &str, kit: &Kit) -> El {
         )
 }
 
-fn draft_card(view: &DetailView, key: &str, kit: &Kit) -> El {
+fn draft_card(state: &AppState, view: &DetailView, key: &str, kit: &Kit) -> El {
     let Some(open) = &view.code.open else {
         return el();
     };
@@ -828,6 +828,11 @@ fn draft_card(view: &DetailView, key: &str, kit: &Kit) -> El {
                 .w_full()
                 .gap(4.0)
                 .center_y()
+                .children(crate::voice_pill::controls(
+                    state,
+                    kit,
+                    &crate::voice_ui::Target::PrLine(key.to_owned()),
+                ))
                 .child(
                     text("⌘/Ctrl Enter to add")
                         .font(kit.ty.small)

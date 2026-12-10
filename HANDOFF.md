@@ -1367,7 +1367,7 @@ Ported from T3's `apps/server/src/workflows`, `skills/t3-workflows`, `docs/user/
 
 ## Dictation in the pull request and issue composers (2026-12-10)
 
-The microphone and recording pill sit in the pull request comment box, the review summary box and the issue comment box (T3's `PullRequestCommentForm`, `PullRequestReviewForm`, `IssueCommentComposer`), as `voice_ui::Target::{PrComment, PrReview, IssueComment}`; `composer.dictation` follows the focused box. Gap, not done: T3's `PullRequestReviewAnnotation` also dictates into a line comment draft in the PR diff; Ochre's PR line drafts have no mic yet (small, the same pattern).
+The microphone and recording pill sit in the pull request comment box, the review summary box and the issue comment box (T3's `PullRequestCommentForm`, `PullRequestReviewForm`, `IssueCommentComposer`), as `voice_ui::Target::{PrComment, PrReview, IssueComment}`; `composer.dictation` follows the focused box. The PR diff's line comment draft (T3's `PullRequestReviewAnnotation`) has the same mic (`Target::PrLine`); `dev/ui-scripts/pr-line-voice.json` drives it against the fake gh (`OCHRE_VOICE_FAKE=1`, voice destination Local, a PR #1 in `o/r`; x/y taps are tuned to `--size 1400x900`). The recording capsule overlaps the "Enter to add" hint while recording, as in the review draft.
 
 ## Remote control (Phase 7, branch `feat/remote`, stacked on `feat/workflows`, 2026-12-10)
 
