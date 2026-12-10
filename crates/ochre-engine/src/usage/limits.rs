@@ -547,6 +547,8 @@ pub fn read(provider: Provider, claude_dir: Option<&Path>, now: i64) -> Limits {
         Provider::Codex => codex(now),
         Provider::Grok => grok(now),
         Provider::Opencode => opencode_go(now),
+        // Pi holds no subscription of its own: its providers set the limits.
+        Provider::Pi => unsupported(None),
     }
 }
 

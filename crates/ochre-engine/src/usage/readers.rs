@@ -12,6 +12,8 @@ use super::{Provider, Record, Speed, Totals};
 pub struct ParserState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<CodexState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi: Option<PiState>,
 }
 
 fn count(v: &Value) -> u64 {
@@ -40,6 +42,7 @@ pub fn marker(provider: Provider) -> &'static [&'static [u8]] {
         ],
         Provider::Grok => &[b"\"turn_completed\""],
         Provider::Opencode => &[],
+        Provider::Pi => &[b"\"usage\"", b"\"session\""],
     }
 }
 
@@ -71,6 +74,7 @@ pub fn parse_line(
         ),
         Provider::Grok => grok(&v, out),
         Provider::Opencode => {}
+        Provider::Pi => pi(state.pi.get_or_insert_with(Default::default), &v, out),
     }
 }
 
@@ -147,6 +151,83 @@ fn claude(v: &Value, out: &mut Vec<Record>) {
             dedupe: key.as_ref().map(|k| format!("{k}:advisor:{i}")),
         });
     }
+}
+
+/// What a Pi session file's header said.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PiState {
+    session: String,
+}
+
+/// Pi (T3's `provider-pi/usage.ts`): the assistant messages and the `usage`, `compaction` and
+/// `branch_summary` entries of a session file. Pi's input and cache counters are already
+/// disjoint. Entries that name no model are tools and summaries.
+fn pi(s: &mut PiState, v: &Value, out: &mut Vec<Record>) {
+    let kind = v["type"].as_str().unwrap_or_default();
+    if kind == "session" {
+        if let Some(id) = v["id"].as_str().filter(|i| !i.is_empty()) {
+            s.session = id.to_owned();
+        }
+        return;
+    }
+    let (Some(id), Some(ts)) = (
+        v["id"].as_str().filter(|i| !i.is_empty()),
+        timestamp(&v["timestamp"]),
+    ) else {
+        return;
+    };
+    let source = match kind {
+        "message" => &v["message"],
+        "usage" | "compaction" | "branch_summary" => v,
+        _ => return,
+    };
+    let (usage, with_model) = match (kind, source["role"].as_str()) {
+        ("message", Some("assistant")) => (&source["usage"], true),
+        ("message", Some("toolResult")) => (&source["usage"], false),
+        ("message", _) => return,
+        ("usage", _) => (&source["usage"], true),
+        _ => (&source["usage"], false),
+    };
+    if !usage.is_object() {
+        return;
+    }
+    let named = |k: &str| source[k].as_str().filter(|n| !n.is_empty());
+    let (model, rate_model) = match (with_model, named("provider"), named("model")) {
+        (true, Some(provider), Some(model)) => {
+            let rate = named("responseModel").unwrap_or(model);
+            (format!("{provider}/{rate}"), Some(rate.to_owned()))
+        }
+        (true, _, _) => return,
+        _ => ("Tools/summaries".to_owned(), None),
+    };
+    let output = count(&usage["output"]);
+    let totals = Totals {
+        uncached_input: count(&usage["input"]),
+        cached_input: count(&usage["cacheRead"]),
+        cache_creation: count(&usage["cacheWrite"]),
+        output,
+        reasoning: count(&usage["reasoning"]).min(output),
+    };
+    let cost = usage["cost"]["total"]
+        .as_f64()
+        .filter(|c| c.is_finite() && *c > 0.0);
+    if totals.sum() == 0 && cost.is_none() {
+        return;
+    }
+    out.push(Record {
+        provider: Provider::Pi,
+        ts,
+        // Forks keep ids and timestamps, so the key adds the model.
+        dedupe: Some(serde_json::json!(["pi", id, v["timestamp"], model]).to_string()),
+        model,
+        rate_model,
+        session: s.session.clone(),
+        totals,
+        cache_1h: 0,
+        reported_cost: cost,
+        speed: Speed::Standard,
+        model_calls: 1,
+    });
 }
 
 /// Codex's token counters.

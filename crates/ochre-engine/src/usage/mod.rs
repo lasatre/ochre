@@ -25,14 +25,16 @@ pub enum Provider {
     Claude,
     Grok,
     Opencode,
+    Pi,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 4] = [
+    pub const ALL: [Provider; 5] = [
         Provider::Codex,
         Provider::Claude,
         Provider::Grok,
         Provider::Opencode,
+        Provider::Pi,
     ];
 
     pub fn label(self) -> &'static str {
@@ -41,6 +43,7 @@ impl Provider {
             Provider::Claude => "Claude Code",
             Provider::Grok => "Grok Build",
             Provider::Opencode => "OpenCode",
+            Provider::Pi => "Pi",
         }
     }
 
@@ -51,6 +54,7 @@ impl Provider {
             Provider::Claude => Some("#d97757"),
             Provider::Grok => Some("#a3a3a3"),
             Provider::Opencode => Some("#5b9bbd"),
+            Provider::Pi => Some("#4d9f8a"),
         }
     }
 
@@ -60,6 +64,7 @@ impl Provider {
             Provider::Claude => "claude",
             Provider::Grok => "grok",
             Provider::Opencode => "opencode",
+            Provider::Pi => "pi",
         }
     }
 
@@ -72,7 +77,7 @@ impl Provider {
         match self {
             Provider::Claude | Provider::Grok => "Session history and sign-in",
             Provider::Opencode => "Usage database and Go key",
-            Provider::Codex => "Session history",
+            Provider::Codex | Provider::Pi => "Session history",
         }
     }
 }
@@ -202,6 +207,12 @@ pub fn roots(claude_env: &BTreeMap<String, String>) -> Vec<Root> {
                 .join("sessions"),
         },
     ];
+    // Pi's own session folder, where `PI_CODING_AGENT_SESSION_DIR` or `PI_CODING_AGENT_DIR` move it
+    // (T3's `resolvePiSessionsDir`); sessions Ochre launched with a `--session-dir` are not found.
+    out.push(Root {
+        provider: Provider::Pi,
+        dir: crate::provider::pi_wire::sessions_dir(&[], None),
+    });
     match std::env::var("OPENCODE_DATA_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
