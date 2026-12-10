@@ -236,3 +236,38 @@ Each drive pays the load of the bundle (tens of milliseconds in release). Script
 Node built-ins (`node:fs`, `node:crypto`), only relative files in the workflows folder; T3 allows
 the former. `store.transaction` is undone by a log rather than isolated. A signal's value is
 checked against a wait's schema when the run reads it, not when it is sent.
+
+## ADR-031: The browser client builds `ochre-ui` for wasm32; the crate split it needs
+Status: accepted (2026-12-10); implements ADR-020's browser client
+Context: Phase 7.4 serves a rune build of the UI to a browser or phone. Nobody had checked that
+rune's web target, rune-kit and Ochre's own pure crates build for `wasm32-unknown-unknown`.
+Decision: Spike (2026-12-10, `crates/ochre-web-spike`, a workspace member left out of
+`default-members`; `cargo build -p ochre-web-spike --lib --target wasm32-unknown-unknown`).
+- rune at rev 95ec635 builds for the browser: `cdylib` plus `#[wasm_bindgen(start)] rune::run`, the
+  `wasm32-unknown-unknown` target from rustup, `wasm-bindgen-cli` at the version in `Cargo.lock`
+  (0.2.130 now; `cargo install wasm-bindgen-cli --version <lock> --locked`). `native-file-dialog`
+  must be off: the workspace's `rune` entry turns it on, so the web crate names rune itself.
+- `rune-kit` with `markdown`, `mermaid` and `math` builds and links (math runs a bundled
+  `ratex-math.wasm` in a Web Worker in the browser; rune-kit already carries the wasm-bindgen glue).
+- `image` (png, jpeg, gif, webp, ico, bmp), `resvg` (no default features) and `pulldown-cmark`
+  build for wasm32. `ochre-i18n` builds as is (icu_* are pure Rust; `sys-locale` compiles and finds
+  no locale on wasm32-unknown-unknown, so the browser client must pass `navigator.language`
+  instead of calling the OS lookup). `ochre-core` builds once `uuid` gets its `js` feature on
+  wasm32 (no OS random source); that is a target-only dependency in `ochre-core`.
+- Release size, with the workspace's thin-LTO release profile and no `wasm-opt`: 13.0 MB raw, 5.2 MB
+  gzipped for the spike (rune with its embedded fonts, kit Markdown with Mermaid and math, the
+  icu data of `ochre-i18n` is not yet linked in by the spike). `web-build.sh` sets `opt-level=s` and
+  can run `wasm-opt -Oz`, which should bring it down; to be measured on the real client.
+- `ochre-engine` does not build for wasm32 and should not be made to: `ring` (through `ureq`),
+  `rusqlite` bundled C, `portable-pty`, `win32job` and the Windows pieces all need an OS.
+- Not run: a browser needs WebGPU or WebGL2, and none was driven here (TESTING-LATER).
+Consequences: The web client is `ochre-ui` split into a platform-free part and a shell. The
+platform-free part (`ochre-ui` pages and widgets) may depend on `ochre-core`, `ochre-i18n`,
+`ochre-wire`, rune and rune-kit, and on nothing from the engine; what it needs from the engine
+(`ThreadSummary`, `ThreadView`, file and diff DTOs, terminal frames, settings types) moves to
+`ochre-wire` as serde types, with the engine re-exporting them so nothing else changes. The shell
+holds what is native (`ochre-webview`, `rodio`, toasts, file dialogs, `std::fs` and process use,
+the in-process `Ochre`) behind a `Platform` trait, selected by `cfg(target_arch)`. Dependencies
+that only the shell needs go under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`.
+`ochre-wire` is pure serde so it builds for wasm32 and native alike (a test in the spike crate
+keeps that true). 7.3's `Client` interface is the seam between the two halves.

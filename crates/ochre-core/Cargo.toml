@@ -12,5 +12,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 
+# Browsers have no OS random source; uuid asks the page for one (ADR-031).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { version = "1", features = ["js"] }
+
 [lints]
 workspace = true
