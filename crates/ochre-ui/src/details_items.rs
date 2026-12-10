@@ -11,8 +11,9 @@ use crate::app::AppState;
 use crate::icons;
 
 /// (item id, label, shown by default), in T3's menu order: the items Ochre's card has.
-pub(crate) const ITEMS: [(&str, Msg, bool); 10] = [
+pub(crate) const ITEMS: [(&str, Msg, bool); 11] = [
     ("environment", msg!("Environment and worktree"), true),
+    ("openIn", msg!("Open in editor"), true),
     ("scripts", msg!("Project scripts"), true),
     ("branch", msg!("Branch and pull request"), true),
     ("gitActions", msg!("Git actions"), true),
@@ -46,8 +47,9 @@ pub(crate) const ITEMS: [(&str, Msg, bool); 10] = [
 ];
 
 /// The card's blocks in T3's default order, with their item and group.
-const BLOCKS: [(&str, &str, &str); 9] = [
+const BLOCKS: [(&str, &str, &str); 10] = [
     ("environment", "environment", "workspace"),
+    ("openIn", "openIn", "workspace"),
     ("scripts", "scripts", "workspace"),
     ("branch", "branch", "versionControl"),
     ("git", "gitActions", "versionControl"),
@@ -342,6 +344,7 @@ mod tests {
             ordered(&a),
             [
                 "environment",
+                "openIn",
                 "scripts",
                 "branch",
                 "git",
@@ -357,6 +360,7 @@ mod tests {
             ordered(&a),
             [
                 "environment",
+                "openIn",
                 "scripts",
                 "context",
                 "machineLoad",

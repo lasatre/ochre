@@ -68,6 +68,23 @@ enum Cmd {
         #[arg(long)]
         home: Option<std::path::PathBuf>,
     },
+    /// Open a thread's folder, or a file in it, in a code editor (the Open in button); with no
+    /// thread, list the installed editors.
+    Open {
+        thread: Option<String>,
+        /// A file or folder inside the thread's folder.
+        path: Option<String>,
+        /// An editor id from the list; the favorite when omitted.
+        #[arg(long)]
+        editor: Option<String>,
+        #[arg(long)]
+        line: Option<u32>,
+        #[arg(long)]
+        column: Option<u32>,
+        /// With the file manager: show the file in its folder.
+        #[arg(long)]
+        reveal: bool,
+    },
     /// Print the MCP endpoint URL and bearer token, starting the owner if needed.
     Endpoint,
     /// Import projects and threads from T3 Code (reads a copy of its database).
@@ -780,6 +797,25 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
     let (value, wait) = match cmd {
         Cmd::Endpoint => (
             json!({ "url": endpoint.url(), "token": endpoint.token, "pid": endpoint.pid }),
+            None,
+        ),
+        Cmd::Open {
+            thread: None, ..
+        } => (call("editors_list", json!({})).await?, None),
+        Cmd::Open {
+            thread: Some(thread),
+            path,
+            editor,
+            line,
+            column,
+            reveal,
+        } => (
+            call(
+                "open_in_editor",
+                json!({ "thread_id": thread, "path": path, "editor": editor, "line": line,
+                        "column": column, "reveal": reveal }),
+            )
+            .await?,
             None,
         ),
         Cmd::ImportT3 { path } => (call("import_t3", json!({ "path": path })).await?, None),

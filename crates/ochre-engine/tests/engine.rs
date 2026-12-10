@@ -4857,3 +4857,33 @@ fn reference_with(heights: &[(u32, u32)], height: u32) -> ochre_engine::html_ren
         heights: Some(heights.to_vec()),
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_in_an_editor_stays_inside_the_threads_folder() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let outside = e
+        .ochre
+        .open_thread_in_editor(
+            &thread,
+            Some("../elsewhere.txt"),
+            Some("vscode"),
+            None,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(outside.contains("outside the thread's folder"), "{outside}");
+    let absolute = std::env::temp_dir().join("elsewhere.txt");
+    assert!(
+        e.ochre
+            .open_thread_in_editor(&thread, absolute.to_str(), Some("vscode"), None, false)
+            .is_err()
+    );
+    let unknown = e
+        .ochre
+        .open_thread_in_editor(&thread, Some("readme.txt"), Some("nano"), None, false)
+        .unwrap_err()
+        .to_string();
+    assert!(unknown.contains("unknown editor"), "{unknown}");
+}

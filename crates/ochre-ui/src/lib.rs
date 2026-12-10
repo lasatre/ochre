@@ -52,6 +52,7 @@ mod machine_load;
 mod mcp_app_ui;
 mod md;
 mod model_picker;
+mod open_in;
 mod palette;
 mod plan_card;
 mod pr_watch_ui;

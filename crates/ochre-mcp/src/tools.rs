@@ -168,6 +168,27 @@ fn core_definitions() -> Vec<Value> {
             &["thread_id", "script_id"],
         ),
         tool(
+            "editors_list",
+            "The code editors installed on this computer that `open_in_editor` can use (Cursor, VS Code, Zed, JetBrains IDEs, the file manager, ...), and the favorite it uses when no `editor` is given.",
+            true,
+            json!({}),
+            &[],
+        ),
+        tool(
+            "open_in_editor",
+            "Open a thread's folder, or a file inside it, in a code editor on this computer (the Open in button). `path` is relative to the thread's folder; `line` and `column` position a file. `editor` is an id from `editors_list`; the favorite when omitted. With the file manager, `reveal` shows a file in its folder.",
+            false,
+            json!({
+                "thread_id": thread,
+                "path": { "type": "string", "description": "File or folder inside the thread's folder; the folder itself when omitted" },
+                "editor": { "type": "string" },
+                "line": { "type": "integer", "minimum": 1 },
+                "column": { "type": "integer", "minimum": 1 },
+                "reveal": { "type": "boolean", "default": false }
+            }),
+            &["thread_id"],
+        ),
+        tool(
             "project_new",
             "Start a new Git repository from a name (in Ochre's projects folder) and add it as a project.",
             false,
@@ -1792,6 +1813,40 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                     .unwrap_or_default()
             });
             json!({ "scripts": saved })
+        }
+        "editors_list" => {
+            let (available, preferred) = ochre.editors();
+            let editors: Vec<Value> = available
+                .iter()
+                .filter_map(|id| ochre_engine::editors::find(id))
+                .map(|e| {
+                    json!({
+                        "id": e.id,
+                        "label": if e.id == ochre_engine::editors::FILE_MANAGER {
+                            ochre_engine::editors::file_manager_name()
+                        } else {
+                            e.label
+                        },
+                    })
+                })
+                .collect();
+            json!({ "editors": editors, "preferred": preferred })
+        }
+        "open_in_editor" => {
+            let thread = ThreadId::from(str_arg(args, "thread_id")?);
+            let number = |key: &str| args[key].as_u64().and_then(|n| u32::try_from(n).ok());
+            let position = ochre_engine::editors::Position {
+                line: number("line"),
+                column: number("column"),
+            };
+            let (editor, target) = ochre.open_thread_in_editor(
+                &thread,
+                args["path"].as_str(),
+                args["editor"].as_str(),
+                Some(position),
+                args["reveal"].as_bool().unwrap_or(false),
+            )?;
+            json!({ "opened": target, "editor": editor })
         }
         "thread_run_script" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();

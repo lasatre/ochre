@@ -200,6 +200,7 @@ impl AppState {
             }
             "terminal.previous" => self.cycle_terminal(false, tx),
             "terminal.next" => self.cycle_terminal(true, tx),
+            "editor.openFavorite" => return self.open_favorite_editor(),
             "rightPanel.toggle" => self.toggle_right_panel(),
             "threadPanel.toggle" => self.toggle_thread_details(),
             "rightPanel.new" => {

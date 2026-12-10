@@ -487,6 +487,8 @@ impl Ochre {
     }
 
     pub async fn with_store(config: Config, store: Store) -> Result<Self, OchreError> {
+        // The "Open in" menu reads this cache without waiting; start it looking now.
+        let _ = crate::editors::available_cached();
         store.clear_outbox()?;
         store.compact()?;
         let state = store.load()?;
@@ -4738,6 +4740,89 @@ impl Ochre {
             .unwrap_or_else(|e| e.into_inner())
             .insert(ProviderKind::Antigravity, status.clone());
         status
+    }
+
+    /// The installed editors (found at most once a minute, off this thread) and the one "Open in"
+    /// would use: the last one picked if it is still installed, else the first.
+    pub fn editors(&self) -> (Vec<&'static str>, Option<&'static str>) {
+        let available = crate::editors::available_blocking();
+        let preferred =
+            crate::editors::preferred(self.settings().last_editor.as_deref(), &available);
+        (available, preferred)
+    }
+
+    /// Opens `request` in `editor` (the preferred one when `None`) and remembers the pick, as
+    /// T3's Open in picker does. Returns the editor used.
+    pub fn open_in_editor(
+        &self,
+        editor: Option<&str>,
+        request: &crate::editors::OpenRequest,
+    ) -> Result<&'static str, OchreError> {
+        let id = match editor {
+            Some(id) => crate::editors::find(id)
+                .map(|e| e.id)
+                .ok_or_else(|| CommandError::Invalid(format!("unknown editor `{id}`")))?,
+            None => self
+                .editors()
+                .1
+                .ok_or_else(|| CommandError::Invalid("no installed editors found".into()))?,
+        };
+        crate::editors::open(id, request).map_err(|e| CommandError::Invalid(e.to_string()))?;
+        if self.settings().last_editor.as_deref() != Some(id) {
+            let mut settings = self.settings();
+            settings.last_editor = Some(id.to_owned());
+            self.update_settings(settings)?;
+        }
+        Ok(id)
+    }
+
+    /// Opens a thread's folder, or a file inside it (`path`, relative or absolute), in an editor.
+    /// A path outside the folder is refused: agents reach this through MCP.
+    pub fn open_thread_in_editor(
+        &self,
+        thread_id: &ThreadId,
+        path: Option<&str>,
+        editor: Option<&str>,
+        position: Option<crate::editors::Position>,
+        reveal: bool,
+    ) -> Result<(&'static str, String), OchreError> {
+        let folder = self
+            .read(|s| s.thread_cwd(thread_id))
+            .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        let root = std::path::PathBuf::from(&folder);
+        let target = match path.map(str::trim).filter(|p| !p.is_empty()) {
+            None => root.clone(),
+            Some(p) => {
+                let joined = root.join(p);
+                let mut clean = std::path::PathBuf::new();
+                for part in joined.components() {
+                    match part {
+                        std::path::Component::ParentDir => {
+                            clean.pop();
+                        }
+                        std::path::Component::CurDir => {}
+                        other => clean.push(other),
+                    }
+                }
+                if !clean.starts_with(&root) {
+                    return Err(CommandError::Invalid(format!(
+                        "{p} is outside the thread's folder"
+                    ))
+                    .into());
+                }
+                clean
+            }
+        };
+        let target = target.to_string_lossy().into_owned();
+        let request = crate::editors::OpenRequest {
+            target: target.clone(),
+            // A path given here is exact; only a position may follow it.
+            position: Some(position.unwrap_or_default()),
+            project_root: Some(folder),
+            reveal,
+        };
+        let used = self.open_in_editor(editor, &request)?;
+        Ok((used, target))
     }
 
     /// The settings as one project sees them, its overrides applied.

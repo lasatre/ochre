@@ -58,6 +58,7 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
     let block = |id: &str| -> Option<El> {
         match id {
             "environment" => crate::branches::details_workspace(state, kit),
+            "openIn" => crate::open_in::details_row(state, kit),
             "scripts" => crate::actions::details_row(state, kit),
             "branch" => crate::branches::details_branch(state, kit),
             "git" => crate::git_actions::details_rows(state, kit),

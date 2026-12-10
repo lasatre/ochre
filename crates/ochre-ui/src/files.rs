@@ -1162,6 +1162,9 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         );
     }
     let mut header = subheader(kit).child(crumbs);
+    if let Some(root) = state.workspace_root() {
+        header = header.child(crate::open_in::file_picker(state, kit, root.join(path)));
+    }
     let markdown = is_markdown(path);
     if let FileLoad::Text(file) = &view.load {
         let p = path.to_owned();

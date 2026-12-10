@@ -6,6 +6,7 @@ pub mod background;
 pub mod browser_profile;
 pub mod checkpoints;
 pub mod doctor;
+pub mod editors;
 pub mod favicon;
 pub mod github;
 pub mod host_power;

@@ -41,6 +41,9 @@ pub struct Settings {
     pub branch_name_instructions: String,
     /// T3's `threadTitleInstructions`: appended to the prompts for new and regenerated titles.
     pub thread_title_instructions: String,
+    /// T3's `t3code:last-editor`: the editor "Open in" and Ctrl+O use (an id of
+    /// `editors::EDITORS`); the first installed one when unset or no longer installed.
+    pub last_editor: Option<String>,
     /// T3's Browser settings page.
     pub browser: BrowserSettings,
     /// T3's "Tool calls in chat".
@@ -816,6 +819,7 @@ impl Default for Settings {
             branch_name_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
             branch_name_instructions: String::new(),
             thread_title_instructions: String::new(),
+            last_editor: None,
             browser: BrowserSettings::default(),
             tool_calls: ToolCalls::ShowAll,
             hidden_tools: HiddenTools::default(),

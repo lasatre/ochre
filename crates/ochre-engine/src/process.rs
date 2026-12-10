@@ -14,7 +14,8 @@ pub fn contain_child_processes() {
     #[cfg(windows)]
     {
         let mut limits = win32job::ExtendedLimitInfo::new();
-        limits.limit_kill_on_job_close();
+        // Breakaway is allowed so an editor Ochre opens can outlive it; children do not ask for it.
+        limits.limit_kill_on_job_close().limit_breakaway_ok();
         match win32job::Job::create_with_limit_info(&limits) {
             Ok(job) => match job.assign_current_process() {
                 Ok(()) => {

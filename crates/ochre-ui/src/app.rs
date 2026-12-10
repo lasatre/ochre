@@ -47,6 +47,8 @@ pub(crate) enum Incoming {
         total: usize,
         results: Vec<(ProviderKind, Result<(), String>)>,
     },
+    /// An "Open in" launch finished: the editor used, or why not.
+    EditorOpened(Result<&'static str, String>),
     ImportFinished(String),
     /// A Welcome project scan finished (`seq` drops an answer to an older one).
     WelcomeScan {
@@ -1376,6 +1378,10 @@ impl AppState {
                 Incoming::GitStatus { cwd, status } => {
                     changed = true;
                     self.git_status_loaded(cwd, status);
+                }
+                Incoming::EditorOpened(result) => {
+                    changed = true;
+                    self.editor_opened(result);
                 }
                 Incoming::GitProgress(p) => {
                     changed = true;
