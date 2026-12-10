@@ -461,5 +461,9 @@
   "6216dde2e828fbe0": "Raderna {start}-{end} i {path} finns inte i den inlästa diffen.",
   "0faa2004c97893c8": "En genomgång av diffen och vad som är värt att läsa noga.",
   "7d1390cc266d9279": "Måste vara en kodningsagent: den läser pull requesten i många steg. Av använder skrivmodellen om den är en Claude-modell, annars Claude Sonnet.",
-  "851d16c6be8ab0c1": "Börja med testerna. Hoppa över genererade filer."
+  "851d16c6be8ab0c1": "Börja med testerna. Hoppa över genererade filer.",
+  "b6dbaae33043e81f": "Stapel #{number}",
+  "6b9bbf1761a61b2f": "Slå ihop stapeln ({count})",
+  "237a8925b718da1a": "Slå ihop stapeln automatiskt ({count})",
+  "f66faa83ea09d5d2": "Avbryt automatisk sammanslagning av stapeln"
 }

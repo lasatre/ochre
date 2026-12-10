@@ -45,6 +45,7 @@ pub(crate) enum Dropdown {
     Actions,
     BaseUpdate,
     CommentFilter,
+    Stack,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

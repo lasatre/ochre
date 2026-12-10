@@ -98,6 +98,8 @@ pub(crate) struct DetailView {
     pub(crate) guide_ui: crate::pr_guide::GuideUi,
     /// What the thread a checkout opens starts with.
     pub(crate) handoff_prompt: Option<String>,
+    /// A stack action waiting for its confirmation.
+    pub(crate) stack_confirm: Option<crate::pr_stack::StackAct>,
 }
 
 pub(crate) const MERGE_LABELS: [(&str, Msg); 3] = [
@@ -559,6 +561,20 @@ impl AppState {
                         .pr_page_merge(&target, &head, &method, auto, stack)
                         .await
                 }
+                PrRun::RebaseStack {
+                    number,
+                    stack_number,
+                    pinned,
+                } => {
+                    let top = PageRef {
+                        number,
+                        ..target.clone()
+                    };
+                    ochre
+                        .pr_page_rebase_stack(&top, stack_number, pinned)
+                        .await
+                        .map(drop)
+                }
             };
             Incoming::Pr(Box::new(Reply::Acted {
                 key: key_owned,
@@ -670,6 +686,12 @@ pub(crate) enum PrRun {
         auto: bool,
         stack: bool,
     },
+    /// Rebases every open layer of the stack; `number` is its top layer.
+    RebaseStack {
+        number: u64,
+        stack_number: u64,
+        pinned: Vec<(u64, String)>,
+    },
 }
 
 fn success_label(action: &str) -> String {
@@ -690,6 +712,9 @@ fn success_label(action: &str) -> String {
         "disable-auto-merge" => t!("Auto-merge disabled"),
         "delete-branch" => t!("Branch deleted"),
         "approve-workflows" => t!("Workflows approved"),
+        "stack-merge" => t!("Stack merge request completed"),
+        "stack-auto-merge" => t!("Stack auto-merge enabled"),
+        "stack-rebase" => t!("Stack rebased"),
         _ => t!("Done"),
     }
 }
@@ -715,6 +740,9 @@ fn failure_label(action: &str) -> String {
         "disable-auto-merge" => t!("Could not disable auto-merge"),
         "delete-branch" => t!("Could not delete this branch"),
         "approve-workflows" => t!("Could not approve workflows"),
+        "stack-merge" => t!("Could not merge the stack"),
+        "stack-auto-merge" => t!("Could not enable stack auto-merge"),
+        "stack-rebase" => t!("Could not rebase the stack"),
         _ => t!("The action could not be completed"),
     }
 }
@@ -941,6 +969,7 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
         DetailTab::Code => crate::pr_code::code_tab(state, view, detail, key, kit, overlays),
     };
     crate::pr_code::composer_dialog(state, view, detail, key, kit, overlays);
+    crate::pr_stack::dialog(state, view, detail, key, kit, overlays);
     let mut body = col()
         .key(format!("pr-detail-{key}"))
         .w_full()
@@ -1429,6 +1458,9 @@ fn header(
                         .min_w(0.0),
                 ),
         )
+        .children(crate::pr_stack::control(
+            state, view, detail, key, kit, overlays,
+        ))
         .child(
             row()
                 .gap(8.0)

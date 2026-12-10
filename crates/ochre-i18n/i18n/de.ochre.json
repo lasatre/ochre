@@ -461,5 +461,9 @@
   "6216dde2e828fbe0": "{path}, Zeilen {start}–{end}, sind nicht im geladenen Diff.",
   "0faa2004c97893c8": "Ein Rundgang durch den Diff und das, was man genau lesen sollte.",
   "7d1390cc266d9279": "Muss ein Coding-Agent sein: Er liest den Pull Request in vielen Schritten. Aus verwendet das Schreibmodell, wenn es ein Claude-Modell ist, sonst Claudes Sonnet.",
-  "851d16c6be8ab0c1": "Mit den Tests beginnen. Generierte Dateien überspringen."
+  "851d16c6be8ab0c1": "Mit den Tests beginnen. Generierte Dateien überspringen.",
+  "b6dbaae33043e81f": "Stapel #{number}",
+  "6b9bbf1761a61b2f": "Stapel mergen ({count})",
+  "237a8925b718da1a": "Stapel automatisch mergen ({count})",
+  "f66faa83ea09d5d2": "Automatisches Mergen des Stapels abbrechen"
 }

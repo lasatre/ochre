@@ -461,5 +461,9 @@
   "6216dde2e828fbe0": "Wiersze {start}-{end} pliku {path} nie są w załadowanym diffie.",
   "0faa2004c97893c8": "Przegląd diffa i tego, co warto przeczytać uważnie.",
   "7d1390cc266d9279": "Musi to być agent programistyczny: czyta pull request w wielu krokach. Wyłączone używa modelu piszącego, jeśli to model Claude, w przeciwnym razie Claude Sonnet.",
-  "851d16c6be8ab0c1": "Zacznij od testów. Pomiń pliki generowane."
+  "851d16c6be8ab0c1": "Zacznij od testów. Pomiń pliki generowane.",
+  "b6dbaae33043e81f": "Stos #{number}",
+  "6b9bbf1761a61b2f": "Scal stos ({count})",
+  "237a8925b718da1a": "Scal stos automatycznie ({count})",
+  "f66faa83ea09d5d2": "Anuluj automatyczne scalanie stosu"
 }

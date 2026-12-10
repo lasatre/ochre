@@ -461,5 +461,9 @@
   "6216dde2e828fbe0": "Les lignes {start}-{end} de {path} ne sont pas dans le diff chargé.",
   "0faa2004c97893c8": "Un tour du diff et de ce qu'il faut lire de près.",
   "7d1390cc266d9279": "Doit être un agent de code : il lit la pull request en de nombreuses étapes. Désactivé, il utilise le modèle de rédaction s'il s'agit d'un modèle Claude, sinon Claude Sonnet.",
-  "851d16c6be8ab0c1": "Commencer par les tests. Ignorer les fichiers générés."
+  "851d16c6be8ab0c1": "Commencer par les tests. Ignorer les fichiers générés.",
+  "b6dbaae33043e81f": "Pile #{number}",
+  "6b9bbf1761a61b2f": "Fusionner la pile ({count})",
+  "237a8925b718da1a": "Fusionner la pile automatiquement ({count})",
+  "f66faa83ea09d5d2": "Annuler la fusion automatique de la pile"
 }

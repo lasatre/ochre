@@ -461,5 +461,9 @@
   "6216dde2e828fbe0": "As linhas {start}-{end} de {path} não estão no diff carregado.",
   "0faa2004c97893c8": "Um passeio pelo diff e pelo que vale ler com atenção.",
   "7d1390cc266d9279": "Precisa ser um agente de programação: ele lê o pull request em várias etapas. Desativado usa o modelo de escrita quando é um modelo Claude; caso contrário, o Claude Sonnet.",
-  "851d16c6be8ab0c1": "Comece pelos testes. Ignore os arquivos gerados."
+  "851d16c6be8ab0c1": "Comece pelos testes. Ignore os arquivos gerados.",
+  "b6dbaae33043e81f": "Pilha #{number}",
+  "6b9bbf1761a61b2f": "Mesclar a pilha ({count})",
+  "237a8925b718da1a": "Mesclar a pilha automaticamente ({count})",
+  "f66faa83ea09d5d2": "Cancelar a mesclagem automática da pilha"
 }

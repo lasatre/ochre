@@ -64,6 +64,7 @@ mod pr_filters;
 mod pr_guide;
 mod pr_handoffs;
 mod pr_page;
+mod pr_stack;
 mod pr_tabs;
 mod pr_watch_ui;
 mod pressure_notice;
