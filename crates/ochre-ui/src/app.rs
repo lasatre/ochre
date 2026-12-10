@@ -223,6 +223,8 @@ pub(crate) enum Incoming {
     },
     /// The camera button's screenshot or recording finished.
     BrowserCapture(crate::browser_capture::Done),
+    Repos(crate::repositories_ui::Loaded),
+    RepoAdded(Result<(), String>),
     GitStatus {
         cwd: PathBuf,
         status: ochre_engine::source_control::VcsStatus,
@@ -403,6 +405,9 @@ pub(crate) struct AppState {
     pub(crate) cite_editor: Option<crate::review_ui::CiteEditor>,
     /// T3's git actions control for the open thread's folder.
     pub(crate) git: crate::git_actions::GitPanel,
+    /// Projects that span several repositories: the new worktree's choice, the details card's
+    /// sections, the settings page's folders and the approval of the project's own commands.
+    pub(crate) repos: Box<crate::repositories_ui::RepoUi>,
     /// Toasts in the top-right stack, and the last toast id.
     pub(crate) toasts: Vec<crate::git_actions::ToastItem>,
     /// Thread notifications: what each thread was last seen as and what is on the taskbar.
@@ -707,6 +712,7 @@ impl AppState {
             cite_editor: None,
             file_line_drag: None,
             git: Default::default(),
+            repos: Default::default(),
             toasts: Vec::new(),
             notifier: Box::new(crate::notify_ui::Notifier::new()),
             window_focused: true,
@@ -981,6 +987,7 @@ impl AppState {
         changed |= self.pr_page_tick(clock, tx);
         changed |= self.pr_detail_tick(clock, tx);
         self.background_tick(tx);
+        changed |= self.repos_tick(tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }
@@ -1427,6 +1434,14 @@ impl AppState {
                 Incoming::BrowserCapture(done) => {
                     changed = true;
                     self.capture_done(done);
+                }
+                Incoming::Repos(loaded) => {
+                    changed = true;
+                    self.repos_loaded(loaded);
+                }
+                Incoming::RepoAdded(result) => {
+                    changed = true;
+                    self.add_folder_done(result);
                 }
                 Incoming::GitStatus { cwd, status } => {
                     changed = true;
@@ -2741,6 +2756,10 @@ impl AppState {
             self.open_composer_limits();
             return;
         }
+        // The project's own worktree commands run only as a person approved their exact text.
+        if self.thread.is_none() && self.ask_layout_approval() {
+            return;
+        }
         if self.send_multi(&typed) {
             return;
         }
@@ -2833,12 +2852,18 @@ impl AppState {
             None
         } else if self.draft_worktree {
             Some(ochre_engine::NewWorktree {
-                base_ref: self.draft_base_ref(),
+                // A project folder that is no repository has no branch picker: its base is named
+                // in the repositories control.
+                base_ref: self.draft_base_ref().or_else(|| {
+                    (!self.is_git_folder())
+                        .then(|| self.repos.base_branch_text())
+                        .flatten()
+                }),
                 branch: None,
                 start_from_origin: self.draft_start_from_origin,
                 path: None,
-                repositories: Default::default(),
-                requested_by: Default::default(),
+                repositories: self.repos.launch_repositories(&project_id),
+                requested_by: None,
             })
         } else {
             self.draft_worktree_path
@@ -2905,7 +2930,7 @@ impl AppState {
             thread
                 .turns
                 .iter()
-                .any(|turn| &turn.id == turn_id && turn.checkpoint_before.is_some())
+                .any(|turn| &turn.id == turn_id && turn.has_checkpoint())
                 && self.ochre.restore_isolated(&thread.summary.thread.id)
         })
     }
@@ -2955,13 +2980,23 @@ impl AppState {
         let wake = self.wake.clone();
         let _operation = self.rt.spawn(async move {
             let result = ochre
-                .rollback(&thread_id, &turn_id, restore_files)
+                .rollback_report(&thread_id, &turn_id, restore_files)
                 .await
                 .map_err(|error| error.to_string());
+            let unrestored = result
+                .as_ref()
+                .map(|report| report.unrestored.clone())
+                .unwrap_or_default();
+            let result = result.map(|_| ());
             if sender
                 .send(Incoming::RollbackFinished { turn_id, result })
                 .is_ok()
             {
+                if !unrestored.is_empty() {
+                    let _ = sender.send(Incoming::Repos(
+                        crate::repositories_ui::Loaded::Unrewound(unrestored),
+                    ));
+                }
                 wake();
             }
         });

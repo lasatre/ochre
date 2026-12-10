@@ -1,0 +1,1 @@
+{"events": [{"t":0.3,"type":"key","cmd":true,"name":"n"},{"t":1.5,"type":"mark","name":"strip"},{"t":1.7,"type":"tap","key":"workspace-trigger"},{"t":2.4,"type":"tap","key":"workspace-worktree"},{"t":3.0,"type":"tap","key":"repositories-trigger"},{"t":4.0,"type":"mark","name":"menu"},{"t":4.2,"type":"tap","key":"repository-choice-1"},{"t":4.8,"type":"mark","name":"one"}]}

@@ -4035,6 +4035,41 @@ impl Ochre {
         result.map_err(|e| CommandError::Invalid(e.to_string()).into())
     }
 
+    /// [`Self::diff`] across the folder the thread works in and its other repositories: each
+    /// repository's files are named under the repository (T3 groups a turn's changes by
+    /// repository).
+    pub async fn diff_all(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&TurnId>,
+        ignore_whitespace: bool,
+    ) -> Result<Vec<ochre_git::FileDiff>, OchreError> {
+        let mut files = self
+            .diff_in(thread_id, turn_id, ignore_whitespace, None)
+            .await?;
+        let cwd = self.read(|s| s.thread_cwd(thread_id)).unwrap_or_default();
+        for repository in self
+            .thread_folders(thread_id)
+            .folders
+            .into_iter()
+            .filter(|f| f.is_git_repository && !ochre_core::same_path(&f.path, &cwd))
+        {
+            let more = self
+                .diff_in(
+                    thread_id,
+                    turn_id,
+                    ignore_whitespace,
+                    Some(&repository.path),
+                )
+                .await?;
+            files.extend(more.into_iter().map(|mut f| {
+                f.path = format!("{}/{}", repository.name, f.path);
+                f
+            }));
+        }
+        Ok(files)
+    }
+
     /// The repositories of a thread whose changes can be reviewed one at a time: the folder it
     /// works in when that is a repository, then its other repositories (T3's repository picker).
     pub fn thread_repositories(&self, thread_id: &ThreadId) -> Vec<multi_repo::ThreadFolder> {

@@ -633,6 +633,10 @@ impl AppState {
         if self.in_scratch() {
             return None;
         }
+        // One of the thread's other repositories, while its section is open.
+        if let Some(target) = self.repos.target() {
+            return Some(target);
+        }
         self.workspace_root()
     }
 
@@ -1180,6 +1184,27 @@ fn row_label(t: String, color: Color, kit: &Kit) -> El {
 /// The version control rows under the branch: the branch's pull request, the actions control
 /// and the Changes row; "Initialize Git" outside a repository.
 pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
+    // The folder's own controls give way while one of the other repositories is open, which
+    // the one control follows. A plain folder that holds repositories is not asked to become
+    // one itself.
+    let own = if state.repos.target().is_some() {
+        None
+    } else {
+        rows(state, kit, !state.thread_spans_repositories())
+    };
+    let sections = crate::repositories_ui::details_sections(state, kit);
+    match (own, sections) {
+        (None, None) => None,
+        (own, sections) => Some(col().w_full().children(own).children(sections)),
+    }
+}
+
+/// The git controls of the repository an open section names.
+pub(crate) fn section_rows(state: &AppState, kit: &Kit) -> Option<El> {
+    rows(state, kit, false)
+}
+
+fn rows(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
     state.thread.as_ref()?;
     if state.in_scratch() {
         return None;
@@ -1187,6 +1212,9 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
     let st = state.git.status.as_ref();
     let hover = kit.c.text_base.alpha(0.08);
     if st.is_some_and(|s| !s.is_repo) || !state.is_git_folder() {
+        if !offer_init {
+            return None;
+        }
         return Some(
             panel_row("git-init")
                 .role("button")

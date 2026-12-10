@@ -520,7 +520,8 @@ fn panel_header(
         .min_w(0.0)
         .gap(12.0)
         .center_y()
-        .child(scope_menu(state, panel, kit, overlays));
+        .child(scope_menu(state, panel, kit, overlays))
+        .children(repository_menu(state, panel, kit, overlays));
     if let DiffSource::Commit { sha, .. } = &panel.source {
         left = left.child(
             text(short_sha(sha).to_owned())
@@ -749,6 +750,60 @@ fn menu_trigger(key: &'static str, label: String, a11y: String, secondary: bool,
             14.0,
             kit.c.icon_muted.alpha(0.7),
         ))
+}
+
+/// T3's repository picker of the Diff pane: one of the thread's repositories at a time, shown
+/// for a thread that has several.
+fn repository_menu(
+    state: &AppState,
+    panel: &DiffPanel,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) -> Option<El> {
+    let repositories = state.ochre.thread_repositories(&panel.thread_id);
+    if repositories.len() < 2 && panel.repository.is_none() {
+        return None;
+    }
+    let menus = panel.menus;
+    let current = panel
+        .repository
+        .clone()
+        .or_else(|| repositories.first().map(|r| r.path.clone()))?;
+    let name = repositories
+        .iter()
+        .find(|r| ochre_core::same_path(&r.path, &current))
+        .map_or_else(|| current.clone(), |r| r.name.clone());
+    let mut menu = Menu::new("diff-repository")
+        .label(t!("Repositories"))
+        .trigger(
+            menu_trigger(
+                "diff-repository-trigger",
+                name.clone(),
+                t!("Repository {name}", name = name),
+                true,
+                kit,
+            )
+            .on_press(move |state: &mut AppState| {
+                state.set_diff_menus(DiffMenus {
+                    repository: !menus.repository,
+                    ..DiffMenus::default()
+                })
+            }),
+        )
+        .open(menus.repository)
+        .on_close(|state: &mut AppState| state.set_diff_menus(DiffMenus::default()));
+    for (index, repository) in repositories.iter().enumerate() {
+        let path = repository.path.clone();
+        menu = menu.item(
+            MenuItem::new(repository.name.clone())
+                .key(format!("diff-repository-{index}"))
+                .checked(ochre_core::same_path(&repository.path, &current))
+                .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.set_diff_repository(path.clone(), tx)
+                }),
+        );
+    }
+    Some(menu.build(kit, overlays))
 }
 
 /// T3's scope dropdown: Changes, Uncommitted and Latest turn, then the Turn and Commits

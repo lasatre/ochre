@@ -27,6 +27,9 @@ pub(crate) struct DiffScope {
     pub(crate) thread_id: ThreadId,
     pub(crate) kind: ScopeKind,
     pub(crate) ignore_whitespace: bool,
+    /// One of the thread's repositories (T3's repository picker); `None` is the folder it works
+    /// in, and for a turn every repository the turn changed.
+    pub(crate) repository: Option<String>,
 }
 
 impl DiffScope {
@@ -36,11 +39,18 @@ impl DiffScope {
             thread_id,
             kind: ScopeKind::Turn(turn_id),
             ignore_whitespace: false,
+            repository: None,
         }
     }
 
     pub(crate) fn key(&self) -> String {
         let ws = if self.ignore_whitespace { "w" } else { "" };
+        let ws = format!(
+            "{ws}{}",
+            self.repository
+                .as_deref()
+                .map_or(String::new(), |r| format!("@{r}"))
+        );
         let thread = &self.thread_id;
         match &self.kind {
             ScopeKind::Turn(turn) => format!("turn:{thread}:{turn}:{ws}"),
@@ -113,6 +123,7 @@ pub(crate) struct DiffMenus {
     pub(crate) turns: bool,
     pub(crate) commits: bool,
     pub(crate) base: bool,
+    pub(crate) repository: bool,
 }
 
 pub(crate) struct DiffPanel {
@@ -126,6 +137,8 @@ pub(crate) struct DiffPanel {
     pub(crate) refresh: u64,
     pub(crate) menus: DiffMenus,
     pub(crate) commits: CommitsLoad,
+    /// The repository of the thread this panel reads one at a time.
+    pub(crate) repository: Option<String>,
 }
 
 /// A numbered turn for the Turn submenu: T3's "Turn {n}" and its finish time.
@@ -166,7 +179,18 @@ impl AppState {
             .ochre
             .read(|s| s.thread_cwd(&thread_id))
             .unwrap_or_default();
-        let git = in_git_folder(std::path::Path::new(&cwd));
+        // A thread whose own folder is no repository (a project folder holding repositories)
+        // reads its first repository; the picker changes it.
+        let repository = (!in_git_folder(std::path::Path::new(&cwd)))
+            .then(|| {
+                self.ochre
+                    .thread_repositories(&thread_id)
+                    .into_iter()
+                    .next()
+                    .map(|r| r.path)
+            })
+            .flatten();
+        let git = in_git_folder(std::path::Path::new(repository.as_deref().unwrap_or(&cwd)));
         let mut source = source
             .or_else(|| self.diff_sources.get(&thread_id).cloned())
             .unwrap_or(if git {
@@ -188,7 +212,29 @@ impl AppState {
             refresh: 0,
             menus: DiffMenus::default(),
             commits: CommitsLoad::Idle,
+            repository,
         });
+        self.rebuild_panel_diff(tx);
+        self.load_panel_diff(false);
+        if git {
+            self.load_commits();
+        }
+    }
+
+    /// T3's repository picker: the git sources read this repository of the thread.
+    pub(crate) fn set_diff_repository(&mut self, repository: String, tx: &mut Tx) {
+        let git = in_git_folder(std::path::Path::new(&repository));
+        let Some(panel) = &mut self.diff_panel else {
+            return;
+        };
+        panel.menus = DiffMenus::default();
+        panel.repository = Some(repository);
+        panel.git = git;
+        panel.selected_file = None;
+        panel.commits = CommitsLoad::Idle;
+        if !git && !matches!(panel.source, DiffSource::LatestTurn | DiffSource::Turn(_)) {
+            panel.source = DiffSource::LatestTurn;
+        }
         self.rebuild_panel_diff(tx);
         self.load_panel_diff(false);
         if git {
@@ -311,10 +357,16 @@ impl AppState {
             DiffSource::Turn(turn) => ScopeKind::Turn(turn.clone()),
             DiffSource::LatestTurn => ScopeKind::Turn(self.latest_diff_turn(&panel.thread_id)?.id),
         };
+        // Turn diffs span every repository until one is picked; the git sources read one.
+        let repository = match &kind {
+            ScopeKind::Turn(_) => None,
+            _ => panel.repository.clone(),
+        };
         Some(DiffScope {
             thread_id: panel.thread_id.clone(),
             kind,
             ignore_whitespace,
+            repository,
         })
     }
 
@@ -369,11 +421,7 @@ impl AppState {
         let Some(thread) = &self.thread else {
             return Vec::new();
         };
-        let mut turns: Vec<&Turn> = thread
-            .turns
-            .iter()
-            .filter(|t| t.checkpoint_before.is_some())
-            .collect();
+        let mut turns: Vec<&Turn> = thread.turns.iter().filter(|t| t.has_checkpoint()).collect();
         turns.sort_by_key(|t| t.created_at);
         let mut choices: Vec<TurnChoice> = turns
             .iter()
@@ -455,11 +503,11 @@ impl AppState {
             }
         }
         if let Some(thread) = &self.thread {
-            for turn in thread.turns.iter().filter(|turn| {
-                !turn.status.is_open()
-                    && turn.checkpoint_before.is_some()
-                    && turn.checkpoint_after.is_some()
-            }) {
+            for turn in thread
+                .turns
+                .iter()
+                .filter(|turn| !turn.status.is_open() && turn.has_checkpoints())
+            {
                 if let Some(signature) = turn_signature(turn) {
                     let scope = DiffScope::turn(turn.thread_id.clone(), turn.id.clone());
                     requests.push((scope, signature));
@@ -500,16 +548,35 @@ impl AppState {
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             let result = match (&scope.kind, scope.git()) {
-                (ScopeKind::Turn(turn), _) => ochre
-                    .diff(&scope.thread_id, Some(turn), scope.ignore_whitespace)
-                    .await
-                    .map(|files| LoadedDiff {
-                        files,
-                        base: None,
-                        head: None,
-                    }),
+                (ScopeKind::Turn(turn), _) => match scope.repository.as_deref() {
+                    Some(repository) => {
+                        ochre
+                            .diff_in(
+                                &scope.thread_id,
+                                Some(turn),
+                                scope.ignore_whitespace,
+                                Some(repository),
+                            )
+                            .await
+                    }
+                    None => {
+                        ochre
+                            .diff_all(&scope.thread_id, Some(turn), scope.ignore_whitespace)
+                            .await
+                    }
+                }
+                .map(|files| LoadedDiff {
+                    files,
+                    base: None,
+                    head: None,
+                }),
                 (_, Some(source)) => ochre
-                    .review_diff(&scope.thread_id, source, scope.ignore_whitespace)
+                    .review_diff_in(
+                        &scope.thread_id,
+                        source,
+                        scope.ignore_whitespace,
+                        scope.repository.as_deref(),
+                    )
                     .await
                     .map(|diff| LoadedDiff {
                         files: diff.files,
@@ -575,6 +642,7 @@ impl AppState {
                     thread_id: thread_id.clone(),
                     kind: ScopeKind::Turn(turn_id.clone()),
                     ignore_whitespace,
+                    repository: Default::default(),
                 };
                 self.diffs.remove(&scope.key());
             }
@@ -602,6 +670,7 @@ impl AppState {
         };
         panel.commits = CommitsLoad::Loading(previous);
         let thread_id = panel.thread_id.clone();
+        let repository = panel.repository.clone();
         let base = match self.diff_sources.get(&thread_id) {
             Some(DiffSource::Changes { base }) => base.clone(),
             _ => None,
@@ -609,7 +678,7 @@ impl AppState {
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             let result = ochre
-                .review_commits(&thread_id, base)
+                .review_commits_in(&thread_id, base, repository.as_deref())
                 .await
                 .map_err(|error| error.to_string());
             Incoming::CommitsLoaded { thread_id, result }
@@ -650,13 +719,25 @@ pub(crate) fn short_sha(sha: &str) -> &str {
 }
 
 pub(crate) fn turn_signature(turn: &Turn) -> Option<String> {
-    let before = turn.checkpoint_before.as_ref()?;
-    let after = turn
-        .checkpoint_after
-        .as_ref()
-        .map(|checkpoint| checkpoint.commit.as_str())
-        .unwrap_or("working-tree");
-    Some(format!("{}:{after}", before.commit))
+    let after = |c: &Option<ochre_core::CheckpointRef>| {
+        c.as_ref()
+            .map(|checkpoint| checkpoint.commit.clone())
+            .unwrap_or_else(|| "working-tree".to_owned())
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(before) = &turn.checkpoint_before {
+        parts.push(format!(
+            "{}:{}",
+            before.commit,
+            after(&turn.checkpoint_after)
+        ));
+    }
+    for folder in &turn.folder_checkpoints {
+        if let Some(before) = &folder.before {
+            parts.push(format!("{}:{}", before.commit, after(&folder.after)));
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("+"))
 }
 
 /// T3's `formatRelativeTimeLabel` for commit times: "just now", "5m ago", "3h ago", "2d ago".
@@ -714,6 +795,7 @@ mod tests {
             thread_id: thread.clone(),
             kind: ScopeKind::Changes(None),
             ignore_whitespace: true,
+            repository: Default::default(),
         };
         let b = DiffScope {
             ignore_whitespace: false,

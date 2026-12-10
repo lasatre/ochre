@@ -1267,6 +1267,14 @@ pub(crate) fn projects_page(
                 ),
             ],
         ))
+        .children((!scratch).then(|| {
+            crate::repositories_ui::settings_section(state, kit, project, &section, &row_of)
+        }))
+        .children(if scratch {
+            None
+        } else {
+            crate::repositories_ui::layout_section(state, kit, project, &section, &row_of)
+        })
         .child(section(
             kit,
             &t!("Danger"),

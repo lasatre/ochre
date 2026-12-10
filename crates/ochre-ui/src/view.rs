@@ -306,6 +306,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::repositories_ui::overlay(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::repositories_ui::overlay", true);
+    }
+    {
+        let from = overlays.len();
         crate::actions::overlay(state, &kit, &mut overlays);
         state
             .browser
@@ -1396,11 +1403,11 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             rows.push(TimelineRow::Item(plan.clone()));
         }
     }
-    for turn in thread.turns.iter().filter(|turn| {
-        !turn.status.is_open()
-            && turn.checkpoint_before.is_some()
-            && turn.checkpoint_after.is_some()
-    }) {
+    for turn in thread
+        .turns
+        .iter()
+        .filter(|turn| !turn.status.is_open() && turn.has_checkpoints())
+    {
         let assistant = rows.iter().rposition(|row| {
             matches!(
                 row,

@@ -76,6 +76,7 @@ mod prompt_suggestion;
 mod prompt_link_ui;
 mod provider_switch;
 mod relationships_ui;
+mod repositories_ui;
 mod review;
 mod review_ui;
 mod row_layout;

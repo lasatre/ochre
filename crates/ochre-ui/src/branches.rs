@@ -553,7 +553,10 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
     }
     state.draft_project.as_ref()?;
     let mut strip = row().w_full().px(8.0).gap(4.0).center_y();
-    if state.is_git_folder() {
+    // A plain folder that holds repositories is not asked to become one itself: it keeps the
+    // workspace and repositories controls, without a branch of its own.
+    let folder_is_git = state.is_git_folder();
+    if folder_is_git || state.spans_repositories() {
         if state.multi_models().is_some() {
             strip = strip.child(
                 strip_control(
@@ -589,7 +592,11 @@ pub(crate) fn strip(state: &AppState, kit: &Kit) -> Option<El> {
                         state.branch_picker = None;
                     })
             }))
+            .children(crate::repositories_ui::strip_control(state, kit))
             .child(el().grow(1.0));
+        if !folder_is_git {
+            return Some(strip);
+        }
         let branch = state.branch_label();
         strip = strip.child(
             strip_control(kit, "branch-trigger", branch.clone(), &icons::GIT_BRANCH)
@@ -670,7 +677,7 @@ pub(crate) fn details_branch(state: &AppState, kit: &Kit) -> Option<El> {
 /// One of the card's git blocks for a started thread: the workspace, or the branch.
 fn details_part(state: &AppState, kit: &Kit, workspace_part: bool) -> Option<El> {
     let thread = &state.thread.as_ref()?.summary.thread;
-    if !state.is_git_folder() {
+    if !state.is_git_folder() && !(workspace_part && state.thread_spans_repositories()) {
         return None;
     }
     let worktree = thread.worktree.as_ref();

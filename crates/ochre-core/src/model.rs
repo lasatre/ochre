@@ -777,6 +777,24 @@ pub enum TurnStatus {
     },
 }
 
+impl Turn {
+    /// A snapshot was taken before the turn, of the thread's folder or of one of its other
+    /// repositories.
+    pub fn has_checkpoint(&self) -> bool {
+        self.checkpoint_before.is_some()
+            || self.folder_checkpoints.iter().any(|c| c.before.is_some())
+    }
+
+    /// The turn finished with snapshots to compare, of the folder or of any repository.
+    pub fn has_checkpoints(&self) -> bool {
+        (self.checkpoint_before.is_some() && self.checkpoint_after.is_some())
+            || self
+                .folder_checkpoints
+                .iter()
+                .any(|c| c.before.is_some() && c.after.is_some())
+    }
+}
+
 impl TurnStatus {
     pub fn is_open(&self) -> bool {
         matches!(self, TurnStatus::Queued | TurnStatus::Running)

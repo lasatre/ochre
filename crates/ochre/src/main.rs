@@ -723,6 +723,10 @@ enum ThreadCmd {
         /// With --worktree: work in this existing worktree of the project instead.
         #[arg(long)]
         worktree_path: Option<String>,
+        /// With --worktree, for a project that spans several repositories: a tracked Git
+        /// folder to give a worktree (repeat). Default: all of them, or none above 8.
+        #[arg(long = "repository")]
+        repository: Vec<String>,
         /// Wait until the turn ends or needs a response.
         #[arg(long)]
         wait: bool,
@@ -1612,15 +1616,26 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             branch,
             start_from_origin,
             worktree_path,
+            repository,
             wait,
             timeout,
         }) => {
+            let repositories = (!repository.is_empty()).then(|| {
+                repository
+                    .iter()
+                    .map(|r| {
+                        std::path::absolute(r)
+                            .map_or_else(|_| r.clone(), |p| p.to_string_lossy().into_owned())
+                    })
+                    .collect::<Vec<_>>()
+            });
             let v = call(
                 "thread_launch",
                 json!({ "project_id": project, "scratch": scratch.then_some(true), "prompt": prompt, "title": title, "provider": provider,
                         "provider_instance": instance, "model": model, "permission_mode": permission_mode,
                         "worktree": worktree, "base_ref": base, "branch": branch,
-                        "start_from_origin": start_from_origin, "worktree_path": worktree_path }),
+                        "start_from_origin": start_from_origin, "worktree_path": worktree_path,
+                        "repositories": repositories }),
             )
             .await?;
             let wait = (wait && prompt.is_some()).then(|| (v["thread_id"].clone(), timeout));

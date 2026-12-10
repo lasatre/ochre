@@ -1,0 +1,1 @@
+{"events": [{"t":0.2,"type":"tap","key":"open-settings"},{"t":0.8,"type":"tap","key":"settings-nav-Projects"},{"t":1.5,"type":"tap","key":"settings-project-PROJECT_ID"},{"t":6.0,"type":"mark","name":"page"}]}

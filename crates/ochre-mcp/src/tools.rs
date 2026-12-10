@@ -410,10 +410,11 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_diff",
-            "Files changed in a thread's folder. `source`: `turns` (default; what the agent changed in one turn, `turn_id`, or the whole thread), `changes` (everything on the branch since it left `base` or the automatic base branch, uncommitted work included), `uncommitted` (since HEAD) or `commit` (`sha` against its parent). Set `patch` for unified diffs.",
+            "Files changed in a thread's folder. `source`: `turns` (default; what the agent changed in one turn, `turn_id`, or the whole thread), `changes` (everything on the branch since it left `base` or the automatic base branch, uncommitted work included), `uncommitted` (since HEAD) or `commit` (`sha` against its parent). Set `patch` for unified diffs. For a thread that spans several repositories, `turns` covers every repository (files named under it) unless `repository` names one of the thread's repositories (see `worktree_status`), and the git sources read that repository (the first one by default).",
             true,
             json!({
                 "thread_id": thread,
+                "repository": { "type": "string", "description": "One of the thread's repositories, by path" },
                 "source": { "type": "string", "enum": ["turns", "changes", "uncommitted", "commit"], "default": "turns" },
                 "turn_id": { "type": "string" },
                 "base": { "type": "string", "description": "With `changes`: the branch to compare against" },
@@ -481,7 +482,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_rollback",
-            "Undo a turn and every later one: rewinds the agent's conversation and, with restore_files (default true), the files too, which needs the thread's own worktree that no other thread uses. Ask the user first.",
+            "Undo a turn and every later one: rewinds the agent's conversation and, with restore_files (default true), the files too, which needs the thread's own worktree that no other thread uses. Every repository of a multi-repository thread with a snapshot from before the turn is restored; `unrestored_repositories` names those without one, which keep their contents; plain-folder files outside repositories are never restored. Ask the user first.",
             false,
             json!({
                 "thread_id": thread,
@@ -2384,17 +2385,35 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 }),
                 other => return Err(ToolError(format!("unknown source `{other}`"))),
             };
+            let repository = args["repository"].as_str().map(str::to_owned);
             let (mut files, base) = match source {
                 None => {
                     let turn = args["turn_id"].as_str().map(TurnId::from);
-                    let files = ochre
-                        .diff(&thread, turn.as_ref(), ignore_whitespace)
-                        .await?;
+                    let files = match &repository {
+                        Some(r) => {
+                            ochre
+                                .diff_in(&thread, turn.as_ref(), ignore_whitespace, Some(r))
+                                .await?
+                        }
+                        None => {
+                            ochre
+                                .diff_all(&thread, turn.as_ref(), ignore_whitespace)
+                                .await?
+                        }
+                    };
                     (files, None)
                 }
                 Some(source) => {
+                    // A folder that is no repository reads the first of the thread's.
+                    let repository = repository.or_else(|| {
+                        let cwd = ochre.read(|s| s.thread_cwd(&thread)).unwrap_or_default();
+                        (!ochre_engine::git::is_repo(std::path::Path::new(&cwd)))
+                            .then(|| ochre.thread_repositories(&thread).into_iter().next())
+                            .flatten()
+                            .map(|r| r.path)
+                    });
                     let diff = ochre
-                        .review_diff(&thread, source, ignore_whitespace)
+                        .review_diff_in(&thread, source, ignore_whitespace, repository.as_deref())
                         .await?;
                     (diff.files, diff.base)
                 }
@@ -2472,14 +2491,14 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "repository": repo.name_with_owner, "url": repo.url, "pushed_branch": pushed })
         }
         "thread_rollback" => {
-            ochre
-                .rollback(
+            let report = ochre
+                .rollback_report(
                     &str_arg(args, "thread_id")?.into(),
                     &str_arg(args, "turn_id")?.into(),
                     args["restore_files"].as_bool().unwrap_or(true),
                 )
                 .await?;
-            json!({ "ok": true })
+            json!({ "ok": true, "unrestored_repositories": report.unrestored })
         }
         "thread_fork" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();

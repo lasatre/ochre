@@ -709,6 +709,7 @@ impl Ochre {
         let worktree = worktree.filter(|_| {
             root.as_deref()
                 .is_some_and(|r| ochre_git::is_repo(std::path::Path::new(r)))
+                || self.spans_repositories(&task.project_id)
         });
         let (thread, _) = self
             .launch_thread_in(

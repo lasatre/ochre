@@ -78,6 +78,42 @@ impl Ochre {
         Ok(workspace_folders::list(&root, &added))
     }
 
+    /// Whether the project spans repositories of its own besides its folder (a repository found
+    /// inside it or an added one), or lays its worktree folders out itself: its worktree threads
+    /// are then task folders even when the project folder is no repository.
+    pub fn spans_repositories(&self, project_id: &ProjectId) -> bool {
+        let Ok((_, root, added)) = self.project_roots(project_id) else {
+            return false;
+        };
+        crate::project_file::read(Path::new(&root))
+            .layout()
+            .is_some()
+            || workspace_folders::project_folders(&root, &added)
+                .iter()
+                .any(|(f, _)| is_repository(Path::new(&f.path)))
+    }
+
+    /// The repositories a new worktree thread of the project can take, as the server will plan
+    /// them: tracked Git folders, not submodules, that share a root with the project folder
+    /// (T3's `worktreeRepositoryChoices`). Empty for a project that tracks none.
+    pub fn worktree_repository_choices(&self, project_id: &ProjectId) -> Vec<TrackedFolder> {
+        let Ok((name, root, added)) = self.project_roots(project_id) else {
+            return Vec::new();
+        };
+        match task_folders::plan(project_id, &name, &root, &added, None) {
+            Ok(Some(plan)) => workspace_folders::project_folders(&root, &added)
+                .into_iter()
+                .map(|(f, _)| f)
+                .filter(|f| {
+                    plan.tracked_repositories
+                        .iter()
+                        .any(|t| workspace_folders_same(t, Path::new(&f.path)))
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Finds the repositories under `root` and the folders its `.code-workspace` file lists
     /// (T3's `workspace.scanFolders`).
     pub fn scan_folders(&self, root: &str) -> Result<Scan, OchreError> {
