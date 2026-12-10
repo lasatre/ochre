@@ -69,6 +69,8 @@ mod theme_service;
 pub mod thread_mcp;
 #[path = "usage_service.rs"]
 mod usage_service;
+#[path = "workflows.rs"]
+pub mod workflows;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OchreError {
@@ -175,6 +177,8 @@ pub enum Update {
     Cleanup,
     /// The scheduled tasks changed; read them with [`Ochre::scheduled_tasks`].
     ScheduledTasks,
+    /// A workflow run, question or definition changed; read them with [`Ochre::workflows`].
+    Workflows,
     /// A provider's sign-in changed, or its login terminal printed; read it with
     /// [`Ochre::auth_state`] (the key is [`acp_auth::Target::key`]).
     AcpAuth(String),
@@ -492,6 +496,8 @@ struct Inner {
     browser_history: Mutex<Option<crate::preview::BrowserHistory>>,
     /// Review guide runs in flight or failed, by pull request key.
     guide_runs: Mutex<HashMap<String, crate::review_guide::Run>>,
+    /// T3's workflow engine, once started.
+    workflows: std::sync::OnceLock<ochre_workflows::Engine>,
 }
 
 /// The variant name of a derived `Debug` value, without formatting its fields: the writer
@@ -616,6 +622,7 @@ impl Ochre {
                 ),
                 browser_history: Mutex::new(None),
                 guide_runs: Mutex::new(HashMap::new()),
+                workflows: std::sync::OnceLock::new(),
             }),
         };
         for cmd in recover {
@@ -637,6 +644,7 @@ impl Ochre {
         tokio::spawn(delegation::run(ochre.clone()));
         ochre.start_secret_sweeps();
         ochre.start_scheduled_tasks();
+        ochre.start_workflows();
         ochre.start_pull_request_watches();
         ochre.start_cleanup_schedule();
         ochre.start_settle_schedule();

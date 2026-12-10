@@ -396,6 +396,9 @@ pub struct Thread {
     /// working (T3's `lineage.sideChat`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat: Option<SideChat>,
+    /// A workflow's agent step runs in this thread: hidden from lists, opened from the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowLink>,
     /// Pull requests linked to the thread, watched or not (T3's thread `pullRequests`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<PullRequestLink>,
@@ -524,6 +527,13 @@ pub struct Shelf {
     /// T3's "Auto-settle behavior: Never": a week without activity leaves it where it is.
     #[serde(default)]
     pub never_auto_settle: bool,
+}
+
+/// The workflow run and step an agent thread belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowLink {
+    pub run_id: String,
+    pub step: String,
 }
 
 /// T3's side chat lineage: `{parentThreadId, relationshipToParent: "fork", rootThreadId,

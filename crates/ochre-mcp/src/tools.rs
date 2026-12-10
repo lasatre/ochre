@@ -46,6 +46,7 @@ pub fn definitions() -> Vec<Value> {
     defs.extend(crate::html_tools::definitions());
     defs.extend(crate::pull_request_tools::definitions());
     defs.extend(crate::issue_tools::definitions());
+    defs.extend(crate::workflow_tools::definitions());
     defs
 }
 
@@ -973,6 +974,12 @@ pub async fn call_as(
     if crate::pull_request_tools::NAMES.contains(&name) && !ochre.thread_has_forge(me) {
         return Err(ToolError(format!("unknown tool {name}")));
     }
+    if crate::workflow_tools::NAMES.contains(&name) {
+        // An agent in a thread reaches workflows through `ochre workflow`.
+        return Err(ToolError(
+            "`workflow` is for outside clients; an agent in a thread runs `ochre workflow ...` instead.".into(),
+        ));
+    }
     if crate::html_tools::NAMES.contains(&name) {
         let live = ochre.read(|s| {
             s.threads
@@ -1759,6 +1766,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
     if crate::issue_tools::NAMES.contains(&name) {
         return crate::issue_tools::call(ochre, name, args).await;
     }
+    if crate::workflow_tools::NAMES.contains(&name) {
+        return crate::workflow_tools::call(ochre, args).await;
+    }
     Ok(match name {
         "project_list" => json!({ "projects": ochre.list_projects() }),
         "trace_diagnostics" => serde_json::to_value(ochre.trace_diagnostics().await)?,
@@ -1995,7 +2005,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .is_none_or(|q| t.thread.title.to_lowercase().contains(q))
                 })
                 // Side chats live inside their parent, never in the list (T3's `thread_list`).
-                .filter(|t| t.thread.side_chat.is_none())
+                .filter(|t| t.thread.side_chat.is_none() && t.thread.workflow.is_none())
                 .filter(|t| {
                     args["include_subagents"].as_bool() != Some(false)
                         || t.thread.delegated_from.is_none()

@@ -988,7 +988,7 @@ fn checks_state(checks: &[WatchCheck]) -> Option<&'static str> {
 }
 
 impl Ochre {
-    fn gh_in(&self, cwd: Option<String>) -> Gh {
+    pub(crate) fn gh_in(&self, cwd: Option<String>) -> Gh {
         Gh {
             binary: self.inner.config.gh_binary.clone(),
             cwd: cwd

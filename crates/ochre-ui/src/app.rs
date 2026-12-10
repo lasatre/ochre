@@ -612,6 +612,7 @@ pub(crate) struct AppState {
     pub(crate) pr_panel_refs: BTreeMap<String, ochre_engine::pr_page_ops::PageRef>,
     /// The issues page, the issues open in a thread's panel and the tracker settings.
     pub(crate) issues: Box<crate::issue_page::IssuePage>,
+    pub(crate) workflows: Box<crate::workflows_ui::WorkflowsPage>,
     /// Maintenance's Diagnostics sub-page.
     pub(crate) diagnostics: Box<crate::diagnostics_ui::DiagnosticsPage>,
     /// The thread details card's Machine load block.
@@ -882,6 +883,7 @@ impl AppState {
             pr: Default::default(),
             pr_panel_refs: Default::default(),
             issues: Default::default(),
+            workflows: Default::default(),
             diagnostics: Default::default(),
             machine_load: Default::default(),
             servers: Default::default(),
@@ -1075,6 +1077,10 @@ impl AppState {
                             text: String::new(),
                         });
                     entry.text.push_str(&text);
+                }
+                Incoming::Update(Update::Workflows) => {
+                    self.workflows_refresh();
+                    changed = true;
                 }
                 Incoming::Update(
                     Update::Catalog
@@ -1846,8 +1852,10 @@ impl AppState {
         self.find = None;
         self.close_pr_page();
         self.close_issues_page();
+        self.close_workflows();
         // Picking a thread navigates to it, as in T3, even from the settings page.
         self.settings_open = false;
+        self.workflows.open = false;
         self.keep_multi();
         self.notify_thread_opened(&thread_id);
         self.selected = Some(thread_id);
@@ -1910,6 +1918,7 @@ impl AppState {
         self.settings_open = false;
         self.close_pr_page();
         self.close_issues_page();
+        self.close_workflows();
         self.keep_multi();
         self.selected = None;
         self.thread = None;
@@ -3356,6 +3365,7 @@ impl AppState {
         self.close_usage();
         self.close_pr_page();
         self.close_issues_page();
+        self.close_workflows();
         self.settings_open = true;
         self.refresh_database_storage();
         self.refresh_all_auth();
@@ -4361,6 +4371,7 @@ impl AppState {
             PaletteAction::OpenUsage => self.open_usage(),
             PaletteAction::OpenPullRequests => self.open_pull_requests(),
             PaletteAction::OpenIssues => self.open_issues(),
+            PaletteAction::OpenWorkflows => self.open_workflows(),
             PaletteAction::ToggleThemeEditor => self.toggle_theme_editor(),
             PaletteAction::ArchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {

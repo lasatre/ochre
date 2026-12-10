@@ -35,7 +35,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         && !state.settings_open
         && !state.usage_page.open
         && !state.pr.open
-        && !state.issues.open;
+        && !state.issues.open
+        && !state.workflows.open;
     let mut root = row()
         .key("app-root")
         .w_full()
@@ -66,6 +67,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         root.child(crate::pr_page::page(state, &kit, &mut overlays))
     } else if state.issues.open {
         root.child(crate::issue_page::page(state, &kit, &mut overlays))
+    } else if state.workflows.open {
+        root.child(crate::workflows_ui::page(state, &kit))
     } else if state.settings_open {
         root.child(crate::settings_view::settings_page(
             state,
@@ -81,6 +84,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         && !state.usage_page.open
         && !state.pr.open
         && !state.issues.open
+        && !state.workflows.open
         && !welcome_shown
     {
         if state.right_panel_open() {
@@ -713,6 +717,7 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
             .child(text("/").font(kit.ty.small).color(kit.c.icon_faint));
     }
     header = header
+        .children(crate::workflows_ui::thread_chip(state, kit))
         .child(
             text(title)
                 .font(kit.ty.ui_medium)

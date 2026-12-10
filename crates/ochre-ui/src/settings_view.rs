@@ -230,6 +230,10 @@ pub(crate) const PAGES: [&str; 20] = [
 ];
 
 /// A settings page's name in the active language; the English name is its id.
+pub(crate) fn page_index(name: &str) -> usize {
+    PAGES.iter().position(|p| *p == name).unwrap_or(0)
+}
+
 fn page_label(page: &str) -> String {
     match page {
         "General" => t!("General"),
@@ -2787,28 +2791,25 @@ fn artifacts_section(state: &AppState, kit: &Kit) -> El {
 /// boring sidebar first, then the rows Ochre has of T3's others.
 fn labs_page(state: &AppState, kit: &Kit) -> El {
     let on = state.settings.prompt_suggestions;
-    section(
-        kit,
-        &t!("Beta"),
-        "",
-        vec![
-            boring_sidebar_row(state, kit),
-            settings_row(
-                kit,
-                &t!("Suggest next prompt"),
-                // T3's text without its Codex parts: Ochre has no Codex provider.
-                Some(&t!(
-                    "Show a predicted next message in the empty composer after a Claude turn. Tab uses it. Each is an extra cached request on your plan. Claude threads update on restart."
-                )),
-                switch_row(&t!("Suggest next prompt"), on, |state: &mut AppState| {
-                    state.settings.prompt_suggestions = !state.settings.prompt_suggestions;
-                    state.save_settings();
-                })
-                .build(kit)
-                .key("settings-prompt-suggestions"),
-            ),
-        ],
-    )
+    let mut rows = vec![
+        boring_sidebar_row(state, kit),
+        settings_row(
+            kit,
+            &t!("Suggest next prompt"),
+            // T3's text without its Codex parts: Ochre has no Codex provider.
+            Some(&t!(
+                "Show a predicted next message in the empty composer after a Claude turn. Tab uses it. Each is an extra cached request on your plan. Claude threads update on restart."
+            )),
+            switch_row(&t!("Suggest next prompt"), on, |state: &mut AppState| {
+                state.settings.prompt_suggestions = !state.settings.prompt_suggestions;
+                state.save_settings();
+            })
+            .build(kit)
+            .key("settings-prompt-suggestions"),
+        ),
+    ];
+    rows.extend(crate::workflows_ui::labs_rows(state, kit));
+    section(kit, &t!("Beta"), "", rows)
 }
 
 /// A row that folds the rows after it (T3's `AdvancedSettings` and `FoldedSettingsSection`).

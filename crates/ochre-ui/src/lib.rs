@@ -111,6 +111,7 @@ mod welcome;
 mod welcome_projects;
 mod welcome_terminal;
 mod work_log;
+mod workflows_ui;
 mod workspace_sync;
 
 use anyhow::anyhow;

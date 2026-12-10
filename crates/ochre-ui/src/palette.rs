@@ -43,6 +43,7 @@ pub(crate) enum PaletteAction {
     OpenUsage,
     OpenPullRequests,
     OpenIssues,
+    OpenWorkflows,
     ToggleThemeEditor,
     ArchiveCurrent,
     UnarchiveCurrent,
@@ -311,6 +312,16 @@ fn actions(state: &AppState) -> Vec<Row> {
         )
         .keywords("issues issue tickets bugs tracker linear jira github"),
     );
+    if state.settings.workflows_enabled {
+        list.push(
+            row_of(
+                t!("Open workflows"),
+                Glyph::Icon(&icons::WORKFLOW),
+                Target::Action(PaletteAction::OpenWorkflows),
+            )
+            .keywords("workflows runs automation definitions needs you questions"),
+        );
+    }
     if let Some(project) = current_project(state) {
         list.push(
             row_of(
@@ -1291,6 +1302,7 @@ mod tests {
                 delegated_from: None,
                 provider_subagent: None,
                 side_chat: None,
+                workflow: None,
                 pull_requests: Vec::new(),
                 issues: Vec::new(),
                 archived: false,

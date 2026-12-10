@@ -455,6 +455,9 @@
   const agentImpl = (name, options, attempt) =>
     E.suspend(() => {
       checkOptions(`agent("${name}")`, options, AGENT_OPTIONS);
+      if (options?.environment !== undefined) {
+        throw new Error(`agent("${name}") cannot use \`environment\`: Ochre has no linked environments.`);
+      }
       if (typeof options?.brief !== "string" || options.brief.trim() === "") {
         throw new Error(`agent("${name}") needs a \`brief\`, the task for the agent.`);
       }

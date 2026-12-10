@@ -54,6 +54,10 @@ pub struct Settings {
     /// T3's `boringSidebarEnabled` (off by default): the sidebar groups active threads into
     /// project folders.
     pub boring_sidebar: bool,
+    /// T3's `workflowsEnabled` (Labs, off by default): durable workflow scripts run.
+    pub workflows_enabled: bool,
+    /// T3's `workflowSkippedRunsKept` (500): skipped top-level runs kept per workflow.
+    pub workflow_skipped_runs_kept: u32,
     /// T3's `boringSidebarMultilineRows` (off by default): folder threads on two lines.
     pub boring_sidebar_multiline: bool,
     /// Project folders the boring sidebar has closed (T3's `projectExpandedById`, which
@@ -882,6 +886,8 @@ impl Default for Settings {
             notification_mode: crate::thread_notify::NotificationMode::Off,
             in_app_notifications: false,
             boring_sidebar: false,
+            workflows_enabled: false,
+            workflow_skipped_runs_kept: 500,
             boring_sidebar_multiline: false,
             boring_sidebar_closed: std::collections::BTreeSet::new(),
             last_editor: None,

@@ -143,7 +143,9 @@ const ROW_INSET: f32 = 10.0;
 /// A thread the lists show: delegated tasks' children live under their parent, and side chats
 /// inside it (T3's `isListedThreadLineage`).
 pub(crate) fn listed(summary: &ThreadSummary) -> bool {
-    parent_of(&summary.thread).is_none() && summary.thread.side_chat.is_none()
+    parent_of(&summary.thread).is_none()
+        && summary.thread.side_chat.is_none()
+        && summary.thread.workflow.is_none()
 }
 
 /// The thread a subagent belongs to: a delegated task's, or a provider's own subagent's.

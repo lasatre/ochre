@@ -79,6 +79,7 @@ pub use ochre::scratch;
 pub use ochre::secret_requests;
 pub use ochre::source_control;
 pub use ochre::thread_mcp;
+pub use ochre::workflows;
 pub use ochre::{
     Config, ContextTransfer, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError,
     PromptSuggestion, ProviderStatus, RESUME_PROMPT, RefSelection, SETUP_THREAD_ID, ShelfAction,

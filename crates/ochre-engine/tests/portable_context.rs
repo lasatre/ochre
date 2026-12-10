@@ -417,6 +417,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         delegated_from: None,
         provider_subagent: None,
         side_chat: None,
+        workflow: None,
         pull_requests: Vec::new(),
         issues: Vec::new(),
         archived: false,

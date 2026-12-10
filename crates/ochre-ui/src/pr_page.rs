@@ -238,6 +238,7 @@ impl AppState {
     /// Opens the page with the controls it was left with (T3's `readPullRequestListPreferences`).
     pub(crate) fn open_pull_requests(&mut self) {
         self.close_usage();
+        self.close_workflows();
         self.settings_open = false;
         let prefs = self.settings.pull_requests.list.clone();
         let page = &mut self.pr;

@@ -277,6 +277,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     delegated_from: delegated_from.clone(),
                     provider_subagent: None,
                     side_chat: None,
+                    workflow: None,
                     pull_requests: Vec::new(),
                     issues: Vec::new(),
                     archived: false,
@@ -384,6 +385,11 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 t.worktree = None;
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
+        }
+        Command::LinkThreadWorkflow { thread_id, link } => {
+            let mut t = thread(state, thread_id)?.clone();
+            t.workflow = Some(link.clone());
+            d.events.push(Event::ThreadUpserted { thread: t });
         }
         Command::SetThreadShelf { thread_id, shelf } => {
             let mut t = thread(state, thread_id)?.clone();
@@ -1440,6 +1446,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     delegated_from: None,
                     provider_subagent: None,
                     side_chat: None,
+                    workflow: None,
                     pull_requests: Vec::new(),
                     issues: Vec::new(),
                     archived: false,
@@ -1553,6 +1560,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     tool_overrides: src.tool_overrides.clone(),
                     delegated_from: None,
                     provider_subagent: None,
+                    workflow: None,
                     side_chat: Some(SideChat {
                         parent_thread_id: source.clone(),
                         root_thread_id: side_chat::root_of(state, source),

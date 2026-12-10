@@ -220,6 +220,7 @@ impl AppState {
     /// Opens the page with the controls it was left with (T3's `readIssueListPreferences`).
     pub(crate) fn open_issues(&mut self) {
         self.close_usage();
+        self.close_workflows();
         self.close_pr_page();
         self.settings_open = false;
         let prefs = self.settings.issues.list.clone();

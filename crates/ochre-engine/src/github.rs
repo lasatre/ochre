@@ -126,6 +126,27 @@ impl Gh {
         Ok(out.stdout)
     }
 
+    /// One REST call with form fields, for workflows' issue and pull request steps.
+    pub fn request(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        fields: &[(&str, String)],
+    ) -> Result<Value, String> {
+        let mut args: Vec<String> = vec!["-X".into(), method.into(), path.into()];
+        for (k, v) in fields {
+            args.push(if v == "true" || v == "false" {
+                "-F".into()
+            } else {
+                "-f".into()
+            });
+            args.push(format!("{k}={v}"));
+        }
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.api(host, &refs)
+    }
+
     /// `gh api` on `host`, answering JSON.
     pub(crate) fn api(&self, host: &str, args: &[&str]) -> Result<Value, String> {
         let out = self.run_api(host, args, None)?;

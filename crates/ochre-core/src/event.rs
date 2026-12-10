@@ -196,6 +196,11 @@ pub enum Command {
         thread_id: ThreadId,
         shelf: crate::model::Shelf,
     },
+    /// Marks a thread as a workflow agent step's (hidden from lists).
+    LinkThreadWorkflow {
+        thread_id: ThreadId,
+        link: crate::model::WorkflowLink,
+    },
     SetThreadArchived {
         thread_id: ThreadId,
         archived: bool,

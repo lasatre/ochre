@@ -115,6 +115,9 @@ enum Cmd {
     /// Issues: T3's issue tools (GitHub, Linear, Jira) and a thread's linked issues.
     #[command(subcommand)]
     Issue(IssueCmd),
+    /// Durable workflow runs (Settings > Labs > Workflows).
+    #[command(subcommand)]
+    Workflow(WorkflowCmd),
     /// Inspect the administrator's managed policy.
     #[command(subcommand)]
     Policy(ochre::policy_cli::PolicyCmd),
@@ -294,6 +297,91 @@ enum IssueCmd {
     },
     /// The issues linked to a thread.
     Linked { thread: String },
+}
+
+#[derive(Subcommand)]
+enum WorkflowCmd {
+    /// Start a workflow run and print it.
+    Start {
+        workflow: String,
+        /// The run's payload, as JSON.
+        #[arg(long, default_value = "{}")]
+        input: String,
+        /// Required. Names this run: starting again with the same key is the same run.
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List workflow runs, newest first.
+    List {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        /// The web address of a run's subject, or a thread id.
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One run and its steps.
+    Show {
+        run: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a paused run's failed step again.
+    Resume { run: String },
+    Cancel {
+        run: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// What runs ask a person.
+    Questions {
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer a question or wake a wait: `--run R --wait W`, or `--workflow N --channel C`.
+    Signal {
+        value: String,
+        #[arg(long)]
+        run: Option<String>,
+        #[arg(long)]
+        wait: Option<String>,
+        #[arg(long)]
+        workflow: Option<String>,
+        #[arg(long)]
+        channel: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// End a question unanswered; its run goes on as if it timed out.
+    Withdraw {
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        wait: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// The URL paths that start runs. Each holds its hook's secret; add the server's origin.
+    Hooks {
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(subcommand)]
+    Store(WorkflowStoreCmd),
+}
+
+#[derive(Subcommand)]
+enum WorkflowStoreCmd {
+    List { prefix: Option<String> },
+    Set { key: String, value: String },
+    Delete { key: String },
 }
 
 #[derive(Subcommand)]
@@ -1720,6 +1808,137 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 }
             };
             (v, None)
+        }
+        Cmd::Workflow(cmd) => {
+            let json_arg = |text: &str, what: &str| -> anyhow::Result<Value> {
+                serde_json::from_str(text).map_err(|_| anyhow::anyhow!("{what} is not valid JSON."))
+            };
+            let run_line = |r: &Value| {
+                format!(
+                    "{}  {:<9}  {}  {}  {}",
+                    r["id"].as_str().unwrap_or(""),
+                    r["status"].as_str().unwrap_or(""),
+                    r["workflow"].as_str().unwrap_or(""),
+                    r["title"].as_str().unwrap_or(""),
+                    r["detail"].as_str().unwrap_or("")
+                )
+                .trim_end()
+                .to_owned()
+            };
+            let print_run = |v: &Value| {
+                println!("{}", run_line(&v["run"]));
+                for st in v["steps"].as_array().into_iter().flatten() {
+                    let tries = st["attempts"].as_i64().unwrap_or(0);
+                    println!(
+                        "  {:<9}  {:<5}  {}{}{}",
+                        st["status"].as_str().unwrap_or(""),
+                        st["kind"].as_str().unwrap_or(""),
+                        st["name"].as_str().unwrap_or(""),
+                        if tries > 1 { format!("  ({tries} tries)") } else { String::new() },
+                        st["detail"].as_str().map(|d| format!("  {d}")).unwrap_or_default()
+                    );
+                }
+                if !v["run"]["result"].is_null() {
+                    println!("{}", v["run"]["result"]);
+                }
+            };
+            match cmd {
+                WorkflowCmd::Start { workflow, input, key, json: as_json } => {
+                    if key.trim().is_empty() {
+                        anyhow::bail!("--key cannot be blank.");
+                    }
+                    let v = call(
+                        "workflow",
+                        json!({ "action": "start", "workflow": workflow, "input": json_arg(&input, "--input")?, "idempotencyKey": key }),
+                    )
+                    .await?;
+                    if as_json {
+                        (v, None)
+                    } else {
+                        print_run(&v);
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+                WorkflowCmd::List { status, tag, subject, json: as_json } => {
+                    let v = call("workflow", json!({ "action": "list", "status": status, "tag": tag, "subject": subject })).await?;
+                    if as_json {
+                        (v["runs"].clone(), None)
+                    } else {
+                        for r in v["runs"].as_array().into_iter().flatten() {
+                            println!("{}", run_line(r));
+                        }
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+                WorkflowCmd::Show { run, json: as_json } => {
+                    let v = call("workflow", json!({ "action": "read", "runId": run })).await?;
+                    if as_json {
+                        (v, None)
+                    } else {
+                        print_run(&v);
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+                WorkflowCmd::Resume { run } => (call("workflow", json!({ "action": "resume", "runId": run })).await?, None),
+                WorkflowCmd::Cancel { run, reason } => {
+                    (call("workflow", json!({ "action": "cancel", "runId": run, "reason": reason })).await?, None)
+                }
+                WorkflowCmd::Questions { kind, json: as_json } => {
+                    let v = call("workflow", json!({ "action": "questions", "kind": kind })).await?;
+                    if as_json {
+                        (v["questions"].clone(), None)
+                    } else {
+                        for q in v["questions"].as_array().into_iter().flatten() {
+                            println!(
+                                "{}  {}  {}  [{}]",
+                                q["runId"].as_str().unwrap_or(""),
+                                q["name"].as_str().unwrap_or(""),
+                                q["title"].as_str().unwrap_or(""),
+                                q["choices"].as_array().map(|c| c.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+                            );
+                        }
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+                WorkflowCmd::Signal { value, run, wait, workflow, channel, id } => (
+                    call(
+                        "workflow",
+                        json!({ "action": "signal", "value": json_arg(&value, "The value")?, "runId": run, "wait": wait, "workflow": workflow, "channel": channel, "signalId": id }),
+                    )
+                    .await?,
+                    None,
+                ),
+                WorkflowCmd::Withdraw { run, wait, reason } => (
+                    call("workflow", json!({ "action": "withdraw", "runId": run, "wait": wait, "reason": reason })).await?,
+                    None,
+                ),
+                WorkflowCmd::Hooks { json: as_json } => {
+                    let v = call("workflow", json!({ "action": "hooks" })).await?;
+                    if as_json {
+                        (v["hooks"].clone(), None)
+                    } else {
+                        for h in v["hooks"].as_array().into_iter().flatten() {
+                            println!(
+                                "{}  {}  {}",
+                                h["workflow"].as_str().unwrap_or(""),
+                                h["name"].as_str().unwrap_or(""),
+                                h["path"].as_str().unwrap_or("")
+                            );
+                        }
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+                WorkflowCmd::Store(WorkflowStoreCmd::List { prefix }) => {
+                    (call("workflow", json!({ "action": "store", "key": prefix })).await?, None)
+                }
+                WorkflowCmd::Store(WorkflowStoreCmd::Set { key, value }) => (
+                    call("workflow", json!({ "action": "store_set", "key": key, "value": json_arg(&value, "The value")? })).await?,
+                    None,
+                ),
+                WorkflowCmd::Store(WorkflowStoreCmd::Delete { key }) => {
+                    (call("workflow", json!({ "action": "store_delete", "key": key })).await?, None)
+                }
+            }
         }
         Cmd::Schedule(cmd) => {
             let v = match cmd {

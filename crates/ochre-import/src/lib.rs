@@ -377,6 +377,7 @@ impl Import<'_> {
                 delegated_from: None,
                 provider_subagent: None,
                 side_chat: None,
+                workflow: None,
                 pull_requests: Vec::new(),
                 issues: Vec::new(),
                 archived: archived_at.is_some(),

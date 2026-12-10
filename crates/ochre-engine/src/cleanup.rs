@@ -977,6 +977,7 @@ mod owner_tests {
             tool_overrides: Default::default(),
             delegated_from: None,
             provider_subagent: None,
+            workflow: None,
             side_chat: parent.map(|p| SideChat {
                 parent_thread_id: p.id.clone(),
                 root_thread_id: p.id.clone(),

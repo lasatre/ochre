@@ -10,6 +10,7 @@ pub mod preview_tools;
 pub mod pull_request_tools;
 pub mod tools;
 pub mod webhooks;
+pub mod workflow_tools;
 
 use axum::extract::State as AxState;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -95,6 +96,9 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
                     !tools::THREAD_ONLY.iter().any(|n| d["name"] == *n)
                         && !preview_tools::NAMES.iter().any(|n| d["name"] == *n)
                 });
+            }
+            if matches!(caller, tools::Caller::Thread(_)) {
+                defs.retain(|d| !workflow_tools::NAMES.iter().any(|n| d["name"] == *n));
             }
             if let tools::Caller::Thread(me) = caller
                 && ochre.read(|s| {
@@ -289,6 +293,30 @@ async fn post_hook(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64),
     };
+    // `<workflow>.<hook>` ids are workflow hooks; scheduled tasks' ids have no dot.
+    if let Some(a) = ctx.ochre.workflow_hook(
+        &id,
+        &token,
+        ochre_engine::workflows::HookRequest {
+            method: request.method.clone(),
+            headers: request.headers.clone(),
+            query: uri.query().unwrap_or_default().to_owned(),
+            body: request.body.clone(),
+        },
+    ) {
+        return (
+            StatusCode::from_u16(a.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            [
+                (header::CONTENT_TYPE, "application/json".to_owned()),
+                (
+                    header::HeaderName::from_static("x-ochre-hook-outcome"),
+                    a.outcome.to_owned(),
+                ),
+            ],
+            a.body.to_string(),
+        )
+            .into_response();
+    }
     let answer = ctx.ochre.trigger_webhook(&id, &token, request).await;
     (
         StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),

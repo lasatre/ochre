@@ -4020,6 +4020,7 @@ dependencies = [
  "ochre-terminal",
  "ochre-video",
  "ochre-voice",
+ "ochre-workflows",
  "pulldown-cmark",
  "rusqlite",
  "serde",
