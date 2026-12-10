@@ -816,6 +816,42 @@ pub fn layout_env(
     env
 }
 
+/// `cmd.exe` stops finding programs once PATH passes 2047 characters (`cargo test` adds a build
+/// script's output folders to it). A longer one is cut to its existing folders, each once; if that
+/// is still too long, to the folders that hold a program, and then to the last that fit.
+/// `None` when it is short enough already.
+#[cfg(windows)]
+fn short_path(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    const LIMIT: usize = 2047;
+    if path.len() <= LIMIT {
+        return None;
+    }
+    let holds_program = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|e| {
+                e.path()
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| {
+                        ["exe", "cmd", "bat", "com"].contains(&x.to_lowercase().as_str())
+                    })
+            })
+        })
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut kept: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|p| p.is_dir() && seen.insert(p.to_string_lossy().to_lowercase()))
+        .collect();
+    let length = |dirs: &[PathBuf]| dirs.iter().map(|d| d.as_os_str().len() + 1).sum::<usize>();
+    if length(&kept) > LIMIT {
+        kept.retain(|d| holds_program(d));
+    }
+    while length(&kept) > LIMIT && kept.len() > 1 {
+        kept.remove(0);
+    }
+    std::env::join_paths(kept).ok()
+}
+
 /// Runs `text` in `cwd` through the shell, one at a time per project, within `timeout`.
 fn run_command(
     cwd: &Path,
@@ -836,6 +872,9 @@ fn run_command(
             .args(["/d", "/s", "/c"])
             .raw_arg(format!("\"{text}\""));
         command.creation_flags(0x0800_0000);
+        if let Some(path) = std::env::var_os("PATH").and_then(|p| short_path(&p)) {
+            command.env("PATH", path);
+        }
     }
     #[cfg(not(windows))]
     {
