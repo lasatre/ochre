@@ -342,3 +342,14 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Real Jira site: Site `yourteam.atlassian.net`, the account email and an API token (https://id.atlassian.com/manage-profile/security/api-tokens). Bind a project; list, read (description and comments come back as Markdown), comment, move along a transition, create. On a Service Management project the composer offers "Internal note" / "Reply to customer": check an internal note stays hidden from the portal. A description with attachments or panels must refuse an edit with "Edit it in Jira.".
 - Agents against real trackers: `ochre issue list|read|create|comment|state|link` and an agent calling `link_issue`; the thread's sidebar row shows the "Linked issues" item and the details card lists the issue.
 - Rate limits (GitHub 403, Linear RATELIMITED, Jira 429) should show the tracker's message with the page still usable.
+
+## Voice input
+- Real microphone: Settings > Voice > Record, speak, Play. Expect the bars to move, 10 s stop, playback of your voice. Unplug the microphone mid-recording: "Mic disconnected" capsule.
+- Priority list with a USB or Bluetooth headset: plug in, Refresh; it lands below System default; move it up, it says "In use"; unplug, System default is used.
+- Model download: Settings > Voice > Models > Download on Whisper Small (compact); expect a progress bar, "Verifying download...", then Use model. Cancel mid-way removes the partial file. Repeat with a model already in the Hugging Face cache (no network use) and with Use existing on a downloaded `ggml-*.bin`.
+- Accuracy and speed: dictate English and another language with tiny, small and large-v3-turbo; Translate to English with small; Test model shows the raw words. The ignored test `crates/ochre-voice/tests/local_smoke.rs` does this with synthesized speech.
+- Real cloud keys: OpenAI, xAI, OpenRouter (pick a model from the live catalog); expect text in the composer; a wrong key gives "rejected this API key" with a Settings button. Nothing was sent to the real APIs by the tests.
+- Hotkey feel: Ctrl+Shift+D tap toggles, hold (over 300 ms) records while held in Auto and Hold, Toggle never ends on release; Esc discards; Send while recording sends the transcript.
+- Transcript cleanup with a real model, and the correction cue ("scratch that").
+- GPU: not built in; a build with `--features gpu` needs the Vulkan SDK.
+
