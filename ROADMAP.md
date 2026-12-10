@@ -142,6 +142,8 @@ Small features a later look at T3 turned up.
 | "Open in" editor picker, Ctrl+O (`editor.openFavorite`), `ochre open`, `open_in_editor` / `editors_list` MCP tools | M | ✅ done 2026-12-10 (spawning real editors is in TESTING-LATER) |
 | Thread notifications: sounds, in-app toasts, Windows toasts, taskbar badge | M | ✅ done 2026-12-10 (real toasts, sound and badge are in TESTING-LATER) |
 | `/goal` for Claude Code | M | ✅ done 2026-12-10 (the real CLI's goal output is in TESTING-LATER; OpenCode and Codex goals not ported, see HANDOFF) |
+| Timeline minimap: rail of strips in the timeline's gutter, fisheye, hover card, jumps, turn buttons | M | ✅ done 2026-12-10 (branch `feat/small-batch-3`; hover and wheel feel in TESTING-LATER) |
+| Boring sidebar (Settings → Labs → Beta): project folders, status dot, Show more, two-line rows | M | ✅ done 2026-12-10 (branch `feat/small-batch-3`; "failed" and "unread" dots not ported, see HANDOFF) |
 
 ## Phase 7: remote control (last, once the core is ready; ADR-020)
 

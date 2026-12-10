@@ -939,3 +939,40 @@ The fake Claude answers `/goal <objective>` (an objective containing `unmet` fai
 Codex's token and time counters, pause and resume (Claude has none), and the "slash commands wait until the turn ends"
 exemption, since Ochre has no such rule.
 
+## Small batch 3 (2026-12-10, branch `feat/small-batch-3`, on top of `feat/small-batch-1`)
+
+**Timeline minimap** (`timeline_minimap.rs`; T3 `TimelineMinimap.tsx`, `timelineMinimapItems.ts`, the
+`resolveTimelineMinimap*` helpers). Pure logic with T3's tests ported (items, mark grouping, fisheye,
+turn visibility, current turn, hit strip, 1,500-unit preview clamp, thread autolink "a thread", tight
+lists, footnotes). `view.rs` `timeline_in` wraps the scroller in a box and adds the rail as absolute
+children; the lit turns come from rune's `on_visible_rows` on the virtual list (`AppState::minimap_visible_rows`),
+the jump is `Tx::scroll_key_to(row, 24)`, the wheel is `wheel_scrolls("timeline")`. The main timeline's rect
+now redraws the view when it changes size (the rail is placed by it). Persistent when the lane's left gutter
+is at least 48 px (wide window, no inline details card), else only while hovered or focused.
+
+Not ported:
+- The reply text of a turn still running comes only from its streaming row, and narration folded into a
+  "Worked for" fold or tool group is not read: only reply rows shown in the timeline count (cheap, and
+  T3 shows the last message anyway).
+- Context chips and assistant quotes read as their labels through the timeline's own `inline_refs`, not T3's
+  `assistantCitationsToPlainText`; the thread-autolink rule is kept for `t3-thread://` text although Ochre makes no
+  such links.
+- T3 forwards a wheel through a smoothed glide (`timelineMinimapWheel.ts`); Ochre uses rune's own wheel scroll.
+- Hover on touch/"pointer:fine" media queries, and the tooltips of the two turn buttons use rune's help text.
+
+**Boring sidebar** (`boring_sidebar.rs`, `sidebar.rs`, `settings_view.rs` Labs page, `row_layout::folder_layout`).
+New page Settings → Labs (before About) with T3's Beta section: "Boring sidebar (group by project)" and the nested
+"Two-line folder rows", both device-level, default off (`boring_sidebar`, `boring_sidebar_multiline`). Grouping,
+preview of six, open-thread rule and the folder dot follow T3's logic with its tests. Folder open state is kept in
+`boring_sidebar_closed` (default open); "Show more" state is not kept, as in T3. Active and working threads share the
+folders, sorted by `ThreadSummary.latest_user_message_at` (new engine field: newest non-resumed turn); drag reordering
+and the Working section are off in this mode.
+
+Not ported:
+- Dots "failed" and "unread" (and the ", failed" and ", done" screen-reader suffixes): Ochre does not track when a
+  thread was last opened, so only "needs you" (approval, question, usage limit, side-chat need) and "working" occur.
+  The logic and tests cover all four.
+- The folder's drag-to-composer and the sidebar tree-navigation ids (`data-sidebar-parent`).
+- Folders per project group across environments (Ochre has one environment); the legacy per-cwd expansion keys.
+- `workflowSkippedRunsKept` and the other Labs rows (guest links, linked environments, workflows, simlock,
+  agent feedback) need T3 features Ochre does not have.

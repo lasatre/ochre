@@ -103,3 +103,18 @@ Things that need a real account, provider, device or network service. One bullet
   banner does the same. `/goal pause` should be refused with "Claude goals cannot be paused or resumed...".
 - Send `/goal <new>` while the agent works: expect the turn to stop and the new goal to start (not to steer into it).
 
+### Timeline minimap (needs a real mouse)
+- Open a thread with a dozen messages in a wide window: expect a short rail of strips left of the messages, the strips for
+  the turns on screen brighter. Move the pointer along it: expect the strip under it to lengthen with its neighbours
+  tapering (fisheye) and a card with your message and the reply's first three lines beside it. Click a strip: the message
+  should land about 24 px below the timeline's top. Scroll the chat and watch the lit strips follow without lag.
+- Wheel over the rail should scroll the chat. Tab to the rail, then Up, Down, Home, End and Enter should move and jump.
+- Hover just above or below the rail for the Previous turn and Next turn chevrons; Next should be missing at the end.
+- Narrow the window (or open the details card) so the gutter is under 48 px: the rail should show only while hovered.
+
+### Boring sidebar (needs a real mouse)
+- Settings → Labs: turn on the boring sidebar. Expect project folders; hover a header for the compose button (and the count
+  to hide), click it for a draft in that project; right-click for New thread, Copy path, Pin project, Project settings.
+- Close a folder with threads that work or wait: the dot (blue working, amber needs you) and the count show; restart Ochre
+  and expect the folder still closed. Keep a thread open in a closed folder: it stays listed.
+- With seven or more threads: "Show N more" then "Show less". Turn on Two-line folder rows and compare with Appearance.
