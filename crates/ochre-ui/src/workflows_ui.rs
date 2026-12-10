@@ -839,7 +839,7 @@ fn question_card(state: &AppState, q: &Question, kit: &Kit) -> El {
             Button::new(choice.to_owned())
                 .control_size(ControlSize::Small)
                 .variant(if selected {
-                    ButtonVariant::Neutral
+                    ButtonVariant::Submit
                 } else {
                     ButtonVariant::Outline
                 })
