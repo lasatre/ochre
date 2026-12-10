@@ -89,6 +89,7 @@ async fn say(ochre: &Ochre, thread_id: &ThreadId) {
             scheduled_task_id: None,
             notification: None,
             selection: None,
+            output_schema: None,
         })
         .await
         .unwrap();

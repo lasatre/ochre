@@ -328,7 +328,7 @@ impl Session {
             Update::Themes => self.reread(Reread::Themes).await,
             Update::Keybindings => self.reread(Reread::Keybindings).await,
             // The window's own: links wait for it, not for a remote client.
-            Update::PromptLink => {}
+            Update::PromptLink | Update::PromptSuggestion(_) => {}
         }
     }
 

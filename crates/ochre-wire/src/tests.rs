@@ -48,6 +48,7 @@ fn summary(state: &State, id: &ThreadId) -> ThreadSummary {
         pending_questions: 0,
         plan_ready: false,
         woke_at: None,
+        unread: false,
         latest_user_message_at: None,
     }
 }
