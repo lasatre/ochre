@@ -5,7 +5,7 @@
 use ochre::{desktop, owner};
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
@@ -109,7 +109,7 @@ enum Cmd {
     Environment,
     #[command(subcommand)]
     Schedule(ScheduleCmd),
-    /// Pull requests linked to a thread, and their watches.
+    /// Pull requests: a thread's links and watches, and T3's pull request and CI tools.
     #[command(subcommand)]
     Pr(PrCmd),
     /// Inspect and set the theme in use.
@@ -133,8 +133,67 @@ enum ThemeCmd {
     Show,
 }
 
+/// Which pull request a command acts on: a URL, a repository and number, or the PR of the
+/// thread's branch. Outside a thread, `--thread` or `--project` says which checkout to use.
+#[derive(Args)]
+struct PrTarget {
+    #[arg(long)]
+    thread: Option<String>,
+    #[arg(long)]
+    project: Option<String>,
+    #[arg(long)]
+    url: Option<String>,
+    #[arg(long)]
+    repository: Option<String>,
+    #[arg(long)]
+    number: Option<u64>,
+}
+
+impl PrTarget {
+    fn args(&self) -> Value {
+        let mut v = json!({});
+        for (key, value) in [
+            ("thread_id", &self.thread),
+            ("project_id", &self.project),
+            ("url", &self.url),
+            ("repository", &self.repository),
+        ] {
+            if let Some(value) = value {
+                v[key] = json!(value);
+            }
+        }
+        if let Some(n) = self.number {
+            v["number"] = json!(n);
+        }
+        v
+    }
+}
+
+/// `path:line:text` or `path:start-end:text`, as the review's line comments are given.
+fn line_comment(spec: &str, side: Option<&str>) -> anyhow::Result<Value> {
+    let (path, rest) = spec
+        .split_once(':')
+        .context("a comment is path:line:text")?;
+    let (lines, text) = rest
+        .split_once(':')
+        .context("a comment is path:line:text")?;
+    let (start, end) = match lines.split_once('-') {
+        Some((s, e)) => (Some(s.parse::<u64>()?), e.parse::<u64>()?),
+        None => (None, lines.parse::<u64>()?),
+    };
+    let mut v = json!({ "path": path, "line": end, "body": text });
+    if let Some(start) = start {
+        v["start_line"] = json!(start);
+    }
+    if let Some(side) = side {
+        v["side"] = json!(side);
+    }
+    Ok(v)
+}
+
 #[derive(Subcommand)]
 enum PrCmd {
+    /// The pull requests linked to a thread.
     List {
         thread: String,
     },
@@ -157,6 +216,138 @@ enum PrCmd {
     Unwatch {
         thread: String,
         url: String,
+    },
+    /// The repository's pull requests, recently updated first (`pull_request_list`).
+    Browse {
+        #[arg(long)]
+        thread: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        /// all, open (default), closed or merged.
+        #[arg(long)]
+        state: Option<String>,
+        /// all, reviewing or authored.
+        #[arg(long)]
+        involvement: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        limit: Option<u64>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// A pull request's state and checks, with sections for more (`pull_request_read`).
+    Read {
+        #[command(flatten)]
+        target: PrTarget,
+        /// body, checks, threads, comments or diff (repeatable or comma separated).
+        #[arg(long, value_delimiter = ',')]
+        include: Vec<String>,
+        #[arg(long)]
+        include_resolved: bool,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Push the thread's branch and open its pull request, or answer its open one.
+    Create {
+        thread: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        body: String,
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long)]
+        draft: bool,
+        #[arg(long = "label")]
+        labels: Vec<String>,
+    },
+    /// Edit title, body, labels or reviewers; close, reopen, or mark ready.
+    Update {
+        #[command(flatten)]
+        target: PrTarget,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        /// Mark ready for review.
+        #[arg(long, conflicts_with = "draft")]
+        ready: bool,
+        /// Back to a draft.
+        #[arg(long)]
+        draft: bool,
+        /// open or closed.
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long = "add-label")]
+        add_labels: Vec<String>,
+        #[arg(long = "remove-label")]
+        remove_labels: Vec<String>,
+        #[arg(long = "request-reviewer")]
+        request_reviewers: Vec<String>,
+    },
+    /// Comment on the pull request, or reply to, resolve or reopen a review thread.
+    Respond {
+        #[command(flatten)]
+        target: PrTarget,
+        /// A review thread's id (from `pr read --include threads`).
+        #[arg(long = "review-thread")]
+        review_thread: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long, conflicts_with = "unresolve")]
+        resolve: bool,
+        #[arg(long)]
+        unresolve: bool,
+    },
+    /// Submit a review: comment, approve or request-changes, with line comments.
+    Review {
+        verdict: String,
+        #[command(flatten)]
+        target: PrTarget,
+        /// The head_sha you reviewed; approving needs it.
+        #[arg(long)]
+        head: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        /// path:line:text, or path:start-end:text (repeatable).
+        #[arg(long = "comment")]
+        comments: Vec<String>,
+        /// new (default) or old: which side the comment lines number.
+        #[arg(long)]
+        side: Option<String>,
+    },
+    /// Merge, or merge when checks pass; refuses if the head moved from --head.
+    Merge {
+        #[command(flatten)]
+        target: PrTarget,
+        /// The head_sha you reviewed.
+        #[arg(long)]
+        head: String,
+        /// merge, squash, rebase or fast-forward.
+        #[arg(long)]
+        method: Option<String>,
+        #[arg(long)]
+        auto: bool,
+        /// Merge every open stack layer below it too.
+        #[arg(long)]
+        stack: bool,
+    },
+    /// The tail of the failing checks' logs, or one named check's.
+    Logs {
+        #[command(flatten)]
+        target: PrTarget,
+        #[arg(long)]
+        check: Option<String>,
+        #[arg(long)]
+        tail_lines: Option<u64>,
+    },
+    /// Re-run the failing checks, or one named check.
+    Rerun {
+        #[command(flatten)]
+        target: PrTarget,
+        #[arg(long)]
+        check: Option<String>,
     },
 }
 
@@ -1085,6 +1276,178 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 PrCmd::Unwatch { thread, url } => {
                     call("unwatch_pull_request", json!({ "thread_id": thread, "url": url })).await?
                 }
+                PrCmd::Browse {
+                    thread,
+                    project,
+                    state,
+                    involvement,
+                    query,
+                    limit,
+                    cursor,
+                } => {
+                    call(
+                        "pull_request_list",
+                        json!({
+                            "thread_id": thread, "project_id": project, "state": state,
+                            "involvement": involvement, "query": query, "limit": limit,
+                            "cursor": cursor,
+                        }),
+                    )
+                    .await?
+                }
+                PrCmd::Read {
+                    target,
+                    include,
+                    include_resolved,
+                    cursor,
+                } => {
+                    let mut args = target.args();
+                    if !include.is_empty() {
+                        args["include"] = json!(include);
+                    }
+                    if include_resolved {
+                        args["include_resolved"] = json!(true);
+                    }
+                    if let Some(cursor) = cursor {
+                        args["cursor"] = json!(cursor);
+                    }
+                    call("pull_request_read", args).await?
+                }
+                PrCmd::Create {
+                    thread,
+                    title,
+                    body,
+                    base,
+                    draft,
+                    labels,
+                } => {
+                    let mut args = json!({
+                        "thread_id": thread, "title": title, "body": body, "draft": draft,
+                    });
+                    if let Some(base) = base {
+                        args["base"] = json!(base);
+                    }
+                    if !labels.is_empty() {
+                        args["labels"] = json!(labels);
+                    }
+                    call("pull_request_create", args).await?
+                }
+                PrCmd::Update {
+                    target,
+                    title,
+                    body,
+                    ready,
+                    draft,
+                    state,
+                    add_labels,
+                    remove_labels,
+                    request_reviewers,
+                } => {
+                    let mut args = target.args();
+                    for (key, value) in [("title", title), ("body", body), ("state", state)] {
+                        if let Some(value) = value {
+                            args[key] = json!(value);
+                        }
+                    }
+                    if ready || draft {
+                        args["ready"] = json!(ready);
+                    }
+                    for (key, list) in [
+                        ("add_labels", add_labels),
+                        ("remove_labels", remove_labels),
+                        ("request_reviewers", request_reviewers),
+                    ] {
+                        if !list.is_empty() {
+                            args[key] = json!(list);
+                        }
+                    }
+                    call("pull_request_update", args).await?
+                }
+                PrCmd::Respond {
+                    target,
+                    review_thread,
+                    body,
+                    resolve,
+                    unresolve,
+                } => {
+                    let mut args = target.args();
+                    if let Some(id) = review_thread {
+                        args["review_thread_id"] = json!(id);
+                    }
+                    if let Some(body) = body {
+                        args["body"] = json!(body);
+                    }
+                    if resolve || unresolve {
+                        args["resolved"] = json!(resolve);
+                    }
+                    call("pull_request_respond", args).await?
+                }
+                PrCmd::Review {
+                    verdict,
+                    target,
+                    head,
+                    body,
+                    comments,
+                    side,
+                } => {
+                    let mut args = target.args();
+                    args["verdict"] = json!(verdict);
+                    if let Some(head) = head {
+                        args["expected_head_sha"] = json!(head);
+                    }
+                    if let Some(body) = body {
+                        args["body"] = json!(body);
+                    }
+                    if !comments.is_empty() {
+                        let list = comments
+                            .iter()
+                            .map(|c| line_comment(c, side.as_deref()))
+                            .collect::<anyhow::Result<Vec<_>>>()?;
+                        args["comments"] = json!(list);
+                    }
+                    call("pull_request_review", args).await?
+                }
+                PrCmd::Merge {
+                    target,
+                    head,
+                    method,
+                    auto,
+                    stack,
+                } => {
+                    let mut args = target.args();
+                    args["expected_head_sha"] = json!(head);
+                    if let Some(method) = method {
+                        args["method"] = json!(method);
+                    }
+                    if auto {
+                        args["auto"] = json!(true);
+                    }
+                    if stack {
+                        args["stack"] = json!(true);
+                    }
+                    call("pull_request_merge", args).await?
+                }
+                PrCmd::Logs {
+                    target,
+                    check,
+                    tail_lines,
+                } => {
+                    let mut args = target.args();
+                    if let Some(check) = check {
+                        args["check"] = json!(check);
+                    }
+                    if let Some(n) = tail_lines {
+                        args["tail_lines"] = json!(n);
+                    }
+                    call("ci_logs", args).await?
+                }
+                PrCmd::Rerun { target, check } => {
+                    let mut args = target.args();
+                    if let Some(check) = check {
+                        args["check"] = json!(check);
+                    }
+                    call("ci_rerun", args).await?
+                }
             };
             (v, None)
         }
@@ -1595,5 +1958,41 @@ fn print_scan(scan: &Value) {
     }
     if scan["truncated"].as_bool().unwrap_or(false) {
         println!("(Stopped early: there are more sessions than a scan reads.)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_line_comments_read_as_path_lines_and_text() {
+        let one = line_comment("src/a.rs:12:Why: this?", None).expect("parses");
+        assert_eq!(
+            one,
+            json!({ "path": "src/a.rs", "line": 12, "body": "Why: this?" })
+        );
+        let range = line_comment("a.rs:10-12:text", Some("old")).expect("parses");
+        assert_eq!(
+            range,
+            json!({ "path": "a.rs", "line": 12, "start_line": 10, "side": "old", "body": "text" })
+        );
+        assert!(line_comment("a.rs:x:text", None).is_err());
+        assert!(line_comment("a.rs", None).is_err());
+    }
+
+    #[test]
+    fn a_target_names_only_what_was_given() {
+        let target = PrTarget {
+            thread: Some("t1".into()),
+            project: None,
+            url: None,
+            repository: Some("o/r".into()),
+            number: Some(4),
+        };
+        assert_eq!(
+            target.args(),
+            json!({ "thread_id": "t1", "repository": "o/r", "number": 4 })
+        );
     }
 }
