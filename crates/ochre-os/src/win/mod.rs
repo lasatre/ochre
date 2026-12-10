@@ -3,6 +3,7 @@
 pub(crate) mod capture;
 pub(crate) mod flash;
 pub(crate) mod hook;
+pub(crate) mod keys;
 pub(crate) mod uia;
 pub(crate) mod window;
 

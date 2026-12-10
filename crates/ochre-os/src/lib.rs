@@ -5,6 +5,7 @@
 //! and the rest of Ochre sees the safe API below. Off Windows the functions answer "nothing".
 
 pub mod chord;
+pub mod keys;
 
 use serde::{Deserialize, Serialize};
 

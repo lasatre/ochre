@@ -1,0 +1,33 @@
+[package]
+name = "ochre-voice"
+description = "Ochre's voice input: microphone capture, cloud and local speech to text, the Whisper model store, dictionaries and transcript cleanup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["local"]
+# Local transcription with whisper.cpp (needs cmake, a C++ toolchain and libclang to build).
+local = ["dep:whisper-rs"]
+# Lets the local engine use a graphics card (needs the Vulkan SDK to build).
+gpu = ["local", "whisper-rs/vulkan"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq = "3"
+sha2 = "0.10"
+cpal = "0.18"
+fancy-regex = "0.21.0"
+unicode-normalization.workspace = true
+whisper-rs = { version = "0.16", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
