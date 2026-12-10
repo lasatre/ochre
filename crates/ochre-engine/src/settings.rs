@@ -41,6 +41,12 @@ pub struct Settings {
     pub branch_name_instructions: String,
     /// T3's `threadTitleInstructions`: appended to the prompts for new and regenerated titles.
     pub thread_title_instructions: String,
+    /// T3's `notificationMode` (off by default): sounds and system notices when a thread
+    /// finishes or needs you.
+    pub notification_mode: crate::thread_notify::NotificationMode,
+    /// T3's `inAppNotificationsEnabled` (off by default): a toast when another thread finishes
+    /// or needs you while Ochre has focus.
+    pub in_app_notifications: bool,
     /// T3's `t3code:last-editor`: the editor "Open in" and Ctrl+O use (an id of
     /// `editors::EDITORS`); the first installed one when unset or no longer installed.
     pub last_editor: Option<String>,
@@ -819,6 +825,8 @@ impl Default for Settings {
             branch_name_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
             branch_name_instructions: String::new(),
             thread_title_instructions: String::new(),
+            notification_mode: crate::thread_notify::NotificationMode::Off,
+            in_app_notifications: false,
             last_editor: None,
             browser: BrowserSettings::default(),
             tool_calls: ToolCalls::ShowAll,

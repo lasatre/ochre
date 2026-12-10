@@ -49,6 +49,8 @@ pub(crate) enum Incoming {
     },
     /// An "Open in" launch finished: the editor used, or why not.
     EditorOpened(Result<&'static str, String>),
+    /// A system toast was clicked: show its thread.
+    OpenThread(ThreadId),
     ImportFinished(String),
     /// A Welcome project scan finished (`seq` drops an answer to an older one).
     WelcomeScan {
@@ -399,6 +401,9 @@ pub(crate) struct AppState {
     pub(crate) git: crate::git_actions::GitPanel,
     /// Toasts in the top-right stack, and the last toast id.
     pub(crate) toasts: Vec<crate::git_actions::ToastItem>,
+    /// Thread notifications: what each thread was last seen as and what is on the taskbar.
+    pub(crate) notifier: Box<crate::notify_ui::Notifier>,
+    pub(crate) window_focused: bool,
     pub(crate) toast_seq: u64,
     /// Each listed thread folder's pull request, and when it was looked up (the sidebar's PR
     /// glyph).
@@ -687,6 +692,8 @@ impl AppState {
             file_line_drag: None,
             git: Default::default(),
             toasts: Vec::new(),
+            notifier: Box::new(crate::notify_ui::Notifier::new()),
+            window_focused: true,
             toast_seq: 0,
             folder_prs: Default::default(),
             folder_pr_pending: false,
@@ -945,6 +952,10 @@ impl AppState {
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }
+        if let Some(after) = self.notify_tick() {
+            tx.wake_after(after);
+            changed = true;
+        }
         if self.undo.as_ref().is_some_and(|u| clock >= u.due) {
             self.undo = None;
             changed = true;
@@ -972,6 +983,7 @@ impl AppState {
                 Incoming::Update(Update::Committed(events)) => {
                     changed = true;
                     refresh = true;
+                    self.notify_committed(&events);
                     for event in events.iter() {
                         if let Event::TurnsRemoved {
                             thread_id,
@@ -985,6 +997,7 @@ impl AppState {
                 Incoming::Resync => {
                     changed = true;
                     refresh = true;
+                    self.notify_resync();
                 }
                 Incoming::Update(Update::TextDelta {
                     thread_id,
@@ -1379,6 +1392,10 @@ impl AppState {
                     changed = true;
                     self.git_status_loaded(cwd, status);
                 }
+                Incoming::OpenThread(id) => {
+                    changed = true;
+                    self.notify_activated(id, tx);
+                }
                 Incoming::EditorOpened(result) => {
                     changed = true;
                     self.editor_opened(result);
@@ -1740,6 +1757,7 @@ impl AppState {
         // Picking a thread navigates to it, as in T3, even from the settings page.
         self.settings_open = false;
         self.keep_multi();
+        self.notify_thread_opened(&thread_id);
         self.selected = Some(thread_id);
         self.main_composer.multi = None;
         self.load_draft();
@@ -3488,6 +3506,7 @@ impl AppState {
             Ok(()) => self.settings_error = None,
             Err(error) => self.settings_error = Some(error.to_string()),
         }
+        self.notify_settings_changed();
     }
 
     /// Changes an appearance setting; `save` writes it out (sliders save when released).

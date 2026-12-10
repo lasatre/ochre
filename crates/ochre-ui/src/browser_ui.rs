@@ -55,6 +55,11 @@ pub(crate) fn register_window(window: &rune::WindowHandle) {
     WINDOW.with(|slot| *slot.borrow_mut() = Some(window.clone()));
 }
 
+/// The app window, for the taskbar badge and bringing it forward (UI thread only).
+pub(crate) fn main_window() -> Option<rune::WindowHandle> {
+    WINDOW.with(|w| w.borrow().clone())
+}
+
 /// The main window's native handle, for moving a page back into it.
 pub(crate) fn main_parent() -> Option<ochre_webview::ParentWindow> {
     let window = WINDOW.with(|w| w.borrow().clone())?;

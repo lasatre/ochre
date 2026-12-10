@@ -22,6 +22,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
 resvg = { version = "0.45", default-features = false }
 tokio.workspace = true
+# The two thread notification sounds (T3's mp3s) play through the default output device.
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
+
+[target.'cfg(windows)'.dependencies]
+# Windows toast notifications for a thread that finishes or needs you while Ochre is in the
+# background.
+tauri-winrt-notification = "0.8"
 
 [lints]
 workspace = true

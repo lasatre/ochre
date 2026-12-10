@@ -84,7 +84,11 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 state, kit, overlays,
             ))
             .child(crate::diagnostics_ui::entry_section(kit)),
-        "Notifications" => webhook_section(state, kit),
+        "Notifications" => col()
+            .w_full()
+            .gap(24.0)
+            .child(notifications_section(state, kit))
+            .child(webhook_section(state, kit)),
         "Labs" => labs_page(state, kit),
         "Providers" => col()
             .w_full()
@@ -657,6 +661,70 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
             ),
         ],
     )
+}
+
+// ---- Thread notifications (T3's NotificationSettings and the in-app switch) ----
+
+fn notifications_section(state: &AppState, kit: &Kit) -> El {
+    use ochre_engine::thread_notify::NotificationMode as Mode;
+    let mode = state.settings.notification_mode;
+    let current = match mode {
+        Mode::Off => "off",
+        Mode::Notifications => "notifications",
+        Mode::Sound => "sound",
+        Mode::NotificationsAndSound => "notifications-and-sound",
+    };
+    let labels: Vec<(&'static str, String)> = [
+        ("off", Mode::Off),
+        ("notifications", Mode::Notifications),
+        ("sound", Mode::Sound),
+        ("notifications-and-sound", Mode::NotificationsAndSound),
+    ]
+    .into_iter()
+    .map(|(id, m)| (id, crate::notify_ui::mode_label(m)))
+    .collect();
+    let options: Vec<(&'static str, &str)> =
+        labels.iter().map(|(id, l)| (*id, l.as_str())).collect();
+    let rows = vec![
+        settings_row(
+            kit,
+            &t!("Thread notifications"),
+            Some(&t!(
+                "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Ochre is open."
+            )),
+            menu_select(
+                kit,
+                "settings-thread-notifications",
+                &t!("Thread notifications"),
+                &options,
+                current,
+                |state, id| {
+                    state.settings.notification_mode = match id {
+                        "notifications" => Mode::Notifications,
+                        "sound" => Mode::Sound,
+                        "notifications-and-sound" => Mode::NotificationsAndSound,
+                        _ => Mode::Off,
+                    };
+                    state.save_settings();
+                },
+            ),
+        ),
+        settings_row(
+            kit,
+            &t!("In-app notifications"),
+            Some(&crate::notify_ui::in_app_description()),
+            switch_row(
+                &t!("In-app notifications"),
+                state.settings.in_app_notifications,
+                |state: &mut AppState| {
+                    state.settings.in_app_notifications = !state.settings.in_app_notifications;
+                    state.save_settings();
+                },
+            )
+            .build(kit),
+        ),
+    ];
+    section(kit, &t!("Notifications"), "", rows)
 }
 
 // ---- Webhook ----
@@ -1244,13 +1312,20 @@ pub(crate) fn owned_select(
         .iter()
         .find(|(id, _)| *id == current)
         .map_or(current.clone(), |(_, name)| name.clone());
+    // Wide enough for the longest name (a 14 px label is about 7.5 px a character).
+    let longest = items
+        .iter()
+        .map(|(_, name)| name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let width = (longest as f32 * 7.5 + 44.0).clamp(160.0, 260.0);
     let pick = std::rc::Rc::new(pick);
     row()
         .key(key)
         .role("button")
         .label(label)
         .focusable(true)
-        .w(160.0)
+        .w(width)
         .h(28.0)
         .px(10.0)
         .gap(6.0)

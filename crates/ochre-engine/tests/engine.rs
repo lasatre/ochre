@@ -4887,3 +4887,30 @@ async fn opening_in_an_editor_stays_inside_the_threads_folder() {
         .to_string();
     assert!(unknown.contains("unknown editor"), "{unknown}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_notifier_sees_completions_and_approvals_and_ignores_child_threads() {
+    use ochre_engine::thread_notify::{Need, see};
+    let e = env().await;
+    let (done, _) = e.launch("hello").await;
+    let seen = e.ochre.read(|s| see(s, &done, 1)).unwrap();
+    assert!(seen.observation.settled && seen.observation.completed_at.is_some());
+    assert_eq!(seen.need, None);
+    assert!(!seen.options.archived && !seen.options.quiet && !seen.options.snoozed);
+    let (asking, activity) = e.launch("write:new.txt").await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let seen = e.ochre.read(|s| see(s, &asking, 1)).unwrap();
+    assert_eq!(seen.need, Some(Need::Approval));
+    assert!(!seen.observation.settled && seen.observation.request_id.is_some());
+    assert!(
+        seen.observation
+            .attention
+            .as_deref()
+            .is_some_and(|a| a.starts_with("approval:"))
+    );
+    assert!(
+        e.ochre
+            .read(|s| see(s, &ThreadId::from("nope"), 1))
+            .is_none()
+    );
+}

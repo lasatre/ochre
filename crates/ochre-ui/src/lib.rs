@@ -52,6 +52,7 @@ mod machine_load;
 mod mcp_app_ui;
 mod md;
 mod model_picker;
+mod notify_ui;
 mod open_in;
 mod palette;
 mod plan_card;
@@ -117,7 +118,10 @@ pub fn run(ochre: Ochre, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
         ..AppSpec::new("Ochre", (1280.0, 800.0), overridden_init, view::view)
     };
     rune::App::new(spec)
-        .on_focus(|state, focused, _| state.window_focus_changed(focused))
+        .on_focus(|state, focused, _| {
+            state.window_focus_changed(focused);
+            state.notify_focus_changed(focused);
+        })
         .on_visibility(|state, visible, _| state.window_visibility_changed(visible))
         .on_window(browser_ui::register_window)
         .on_close(|state, tx| state.browser_popouts_close_all(tx))

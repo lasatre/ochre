@@ -38,6 +38,7 @@ pub mod terminal_links;
 pub mod terminals;
 pub mod textgen;
 pub mod themes;
+pub mod thread_notify;
 pub mod thread_search;
 pub mod tools;
 pub mod trace;
