@@ -211,3 +211,28 @@ The hook only observes keys and ignores injected ones; deciding when a press cou
 Consequences: A protocol call that the browser rejects loses its error text (WebView2 reports only
 an HRESULT). Protocol sessions of a page are the browser's own, so emulation lasts as long as the
 view. Tests use the fake view's scripted protocol.
+
+## ADR-030: Workflows run T3's scripts on the real Effect v4, in an embedded QuickJS
+Status: accepted (2026-12-10)
+Context: T3's workflows are `.ts` files written as Effect v4 generator programs (`Effect.fn`,
+`Schema`, `Option`, `Duration`, `Schedule`) against a `T3` API, and T3's own skill and docs teach
+agents to write them. Ochre has no JS runtime. The options were a shim implementing the used subset
+of Effect and Schema in Rust or JS, or running the real library.
+Decision: Spike (2026-12-10): `rquickjs` 0.15 (quickjs-ng) builds with MSVC here; `oxc` 0.162
+(parser, semantic, transformer, codegen) strips TypeScript types; the real Effect 4.1.6 (MIT),
+bundled with esbuild into one 385 KB script (`crates/ochre-workflows/js/effect.js`, licence in
+`effect.LICENSE`, how to rebuild it in `effect.NOTICE`) loads in about 75 ms in a debug build and runs
+`Effect.fn` generators, `Effect.all`, `Effect.sleep`, `Schema.Struct` decoding, `Option` and
+`Duration`. So Ochre runs the real library, and a script runs unchanged. A small prelude
+(`js/t3.js`) builds the `T3` API on top of it; a polyfill adds `TextEncoder`/`TextDecoder` and a
+timer queue the host drives. The journal and replay are Ochre's own: T3 replays a body over
+`effect/workflow`'s durable machinery; Ochre replays it over a SQLite journal of its own
+(`<home>/workflows.sqlite`, kept apart from the event log as scheduled tasks are): each named
+primitive asks the host for its stored result first, and one with nothing stored writes an open
+row and never completes, so the drive ends when the runtime has nothing left to do. A wake writes
+the result and drives the body again from the top, in a fresh context.
+Consequences: A bundle of a third-party library is vendored (regenerate it when T3 moves Effect).
+Each drive pays the load of the bundle (tens of milliseconds in release). Scripts cannot import
+Node built-ins (`node:fs`, `node:crypto`), only relative files in the workflows folder; T3 allows
+the former. `store.transaction` is undone by a log rather than isolated. A signal's value is
+checked against a wait's schema when the run reads it, not when it is sent.

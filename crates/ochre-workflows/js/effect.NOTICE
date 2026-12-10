@@ -1,0 +1,8 @@
+effect.js is the Effect v4 library (https://github.com/Effect-TS/effect, packages/effect 4.1.6, MIT,
+see effect.LICENSE) with the modules Effect, Schema, Option, Duration, Schedule, Exit and Cause
+bundled into one script by esbuild. It is the build T3 Code's workflow engine runs.
+
+Regenerate from a checkout of T3 Code with its dependencies installed:
+
+  esbuild js/build/entry.js --bundle --format=iife --minify --target=es2020 --platform=neutral \
+    --main-fields=module --alias:effect=<node_modules>/effect/dist --outfile=js/effect.js

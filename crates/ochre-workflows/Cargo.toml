@@ -1,0 +1,31 @@
+[package]
+name = "ochre-workflows"
+description = "Ochre's workflows engine: TypeScript workflow scripts on Effect v4 in an embedded QuickJS, a journal and replay driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+getrandom = "0.4"
+base64.workspace = true
+tracing.workspace = true
+rquickjs = { version = "0.15", features = ["loader"] }
+oxc_allocator = "0.162"
+oxc_parser = "0.162"
+oxc_span = "0.162"
+oxc_ast = "0.162"
+oxc_semantic = "0.162"
+oxc_transformer = "0.162"
+oxc_codegen = "0.162"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
