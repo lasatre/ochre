@@ -5,9 +5,9 @@ use crate::terminal;
 use ochre_core::{CommandError, ThreadId};
 use ochre_engine::{Ochre, OchreError};
 use ochre_wire::{
-    DispatchParams, FilePathParams, ListThreadsParams, RespondParams, SendParams,
-    TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams,
-    WireError,
+    CreateGrantParams, DispatchParams, FilePathParams, IdParams, ListThreadsParams, RespondParams,
+    Scopes, SendParams, TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams,
+    ThreadParams, WireError,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -21,6 +21,35 @@ pub type Attached = Arc<Mutex<BTreeSet<(ThreadId, String)>>>;
 pub struct Ctx {
     pub ochre: Ochre,
     pub attached: Attached,
+    pub scopes: Scopes,
+    /// The paired session behind the socket; `None` for the owner.
+    pub session_id: Option<String>,
+}
+
+impl Ctx {
+    pub fn new(ochre: Ochre, scopes: Scopes, session_id: Option<String>) -> Self {
+        Self {
+            ochre,
+            attached: Attached::default(),
+            scopes,
+            session_id,
+        }
+    }
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+pub fn access_error(e: ochre_engine::access::AccessError) -> WireError {
+    use ochre_engine::access::AccessError;
+    match e {
+        AccessError::Forbidden(m) => WireError::new("forbidden", m),
+        AccessError::Invalid(m) => WireError::new("invalid", m),
+        AccessError::NotFound => WireError::new("not-found", "no such session or link"),
+    }
 }
 
 /// Every method [`call`] answers, for the test that keeps it level with the scope table.
@@ -40,6 +69,11 @@ pub const DISPATCHED: &[&str] = &[
     "terminal_resize",
     "file_list",
     "file_read",
+    "access_list",
+    "access_create_grant",
+    "access_revoke_session",
+    "access_revoke_grant",
+    "access_revoke_others",
 ];
 
 fn params<T: DeserializeOwned>(value: Value) -> Result<T, WireError> {
@@ -169,6 +203,37 @@ pub async fn call(ctx: &Ctx, method: &str, raw: Value) -> Result<Value, WireErro
             let root = workspace(ochre, &p.thread_id)?;
             let file = blocking(move || ochre_engine::workspace::read_file(&root, &p.path)).await?;
             ok(file)
+        }
+        "access_list" => ok(ochre.access().list(now_ms())),
+        "access_create_grant" => {
+            let p: CreateGrantParams = params(raw)?;
+            let created = ochre
+                .access()
+                .create_grant(now_ms(), &ctx.scopes, p.label, &p.scopes)
+                .map_err(access_error)?;
+            ok(created)
+        }
+        "access_revoke_session" => {
+            let p: IdParams = params(raw)?;
+            ochre
+                .access()
+                .revoke_session(now_ms(), &p.id)
+                .map_err(access_error)?;
+            ok(json!({}))
+        }
+        "access_revoke_grant" => {
+            let p: IdParams = params(raw)?;
+            ochre
+                .access()
+                .revoke_grant(now_ms(), &p.id)
+                .map_err(access_error)?;
+            ok(json!({}))
+        }
+        "access_revoke_others" => {
+            let ended = ochre
+                .access()
+                .revoke_other_sessions(now_ms(), ctx.session_id.as_deref());
+            ok(json!({ "revoked": ended }))
         }
         other => Err(WireError::new("unknown-method", other)),
     }

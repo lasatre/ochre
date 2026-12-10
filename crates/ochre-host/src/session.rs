@@ -2,12 +2,12 @@
 //! what it may call. Sockets pump bytes into [`Session::client_message`] and [`Session::update`]
 //! and send what comes out of the channel; tests drive it directly.
 
-use crate::methods::{Attached, Ctx, call};
+use crate::methods::{Ctx, call};
 use crate::terminal;
 use ochre_core::ThreadId;
 use ochre_engine::{EventsSince, Ochre, Update};
 use ochre_wire::{
-    ClientMessage, PROTOCOL, Push, Reread, Scope, ServerMessage, WireError, event_thread,
+    ClientMessage, PROTOCOL, Push, Reread, Scope, Scopes, ServerMessage, WireError, event_thread,
     is_shell_event, scope_of,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,29 +16,6 @@ use tokio::sync::mpsc;
 
 /// Events read from the log per step; a client far behind is caught up a page at a time.
 const PAGE: usize = 500;
-
-/// What a session may call: T3's scopes, held per session (7.2 pairs them).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scopes(BTreeSet<Scope>);
-
-impl Scopes {
-    pub fn owner() -> Self {
-        Self(BTreeSet::from([
-            Scope::Read,
-            Scope::Operate,
-            Scope::Files,
-            Scope::Admin,
-        ]))
-    }
-
-    pub fn only(scopes: impl IntoIterator<Item = Scope>) -> Self {
-        Self(scopes.into_iter().collect())
-    }
-
-    pub fn allows(&self, scope: Scope) -> bool {
-        self.0.contains(&scope)
-    }
-}
 
 /// Changes with every owner start, so a client can tell the process restarted.
 fn host_id() -> &'static str {
@@ -74,12 +51,14 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(ochre: Ochre, scopes: Scopes, out: mpsc::Sender<ServerMessage>) -> Self {
+    pub fn new(
+        ochre: Ochre,
+        scopes: Scopes,
+        session_id: Option<String>,
+        out: mpsc::Sender<ServerMessage>,
+    ) -> Self {
         Self {
-            ctx: Ctx {
-                ochre,
-                attached: Attached::default(),
-            },
+            ctx: Ctx::new(ochre, scopes.clone(), session_id),
             scopes,
             out,
             cursor: None,

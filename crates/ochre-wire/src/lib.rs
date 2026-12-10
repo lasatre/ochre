@@ -5,16 +5,18 @@
 //! adds the envelopes around it, the request and push shapes, and the DTOs the UI reads that used
 //! to live in `ochre-engine`.
 
+mod access;
 mod dto;
 mod message;
 mod replica;
 mod scope;
 mod terminal;
 
+pub use access::*;
 pub use dto::*;
 pub use message::*;
 pub use replica::Replica;
-pub use scope::{METHODS, Scope, scope_of};
+pub use scope::{METHODS, Scope, Scopes, scope_of};
 pub use terminal::*;
 
 /// Bumped when a message changes shape. The host sends it in [`ServerMessage::Hello`]; a client

@@ -2,72 +2,51 @@
 //! owner's loopback port. It shares the owner's one [`Ochre`]; nothing here has state of its own
 //! beyond the tickets and each socket's [`Session`].
 //!
-//! Connecting takes two steps, as T3's: an authenticated `POST /api/ws-ticket` mints a ticket
-//! that is good once for 30 seconds, and `GET /rpc?ticket=...` upgrades with it. The credential
-//! never travels in a WebSocket URL, which browsers cannot put headers on and logs keep.
+//! Who may connect (docs/internals/04_environment-auth.md in T3): the owner's token from
+//! `endpoint.json` is the owner, with every scope. Anyone else pairs: a one-time link made by the
+//! owner (or an admin session) is exchanged at `POST /api/auth/pair` for a scoped session token,
+//! also set as an HttpOnly cookie. Either credential mints a socket ticket at
+//! `POST /api/ws-ticket`, good once for 30 seconds, and `GET /rpc?ticket=...` upgrades with it, so
+//! no long-lived credential travels in a WebSocket URL.
 
+mod auth;
 mod methods;
 mod session;
 mod socket;
 mod terminal;
 mod tickets;
 
-pub use session::{Scopes, Session};
+pub use auth::pairing_allowed;
+pub use ochre_wire::Scopes;
+pub use session::Session;
 pub use tickets::Tickets;
 
 use axum::Router;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::IntoResponse;
-use axum::routing::{any, post};
 use ochre_engine::Ochre;
 use std::sync::Arc;
 
 #[derive(Clone)]
-struct Host {
+pub(crate) struct Host {
     ochre: Ochre,
-    /// `endpoint.json`'s token: 7.2 replaces it with paired sessions.
+    /// `endpoint.json`'s token: the owner.
     token: Arc<str>,
     tickets: Tickets,
 }
 
-/// The routes to merge into the owner's server: `POST /api/ws-ticket` and `GET /rpc`.
+/// The routes to merge into the owner's server. The server must be started with
+/// `into_make_service_with_connect_info::<SocketAddr>()` so pairing can see the peer.
 pub fn router(ochre: Ochre, token: String) -> Router {
     let host = Host {
         ochre,
         token: token.into(),
         tickets: Tickets::default(),
     };
-    Router::new()
-        .route("/api/ws-ticket", post(mint_ticket))
-        .route("/rpc", any(socket::upgrade))
+    auth::routes()
+        .route("/rpc", axum::routing::any(socket::upgrade))
         .with_state(host)
 }
 
-/// Equal strings, in time that does not depend on where they differ.
-fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
-}
-
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
-}
-
-async fn mint_ticket(State(host): State<Host>, headers: HeaderMap) -> impl IntoResponse {
-    if !bearer(&headers).is_some_and(|t| same(t, &host.token)) {
-        return (StatusCode::UNAUTHORIZED, "invalid token").into_response();
-    }
-    let ticket = host.tickets.mint(Scopes::owner());
-    axum::Json(serde_json::json!({
-        "ticket": ticket,
-        "expires_in": tickets::TTL.as_secs(),
-    }))
-    .into_response()
-}
-
+#[cfg(test)]
+mod auth_tests;
 #[cfg(test)]
 mod tests;

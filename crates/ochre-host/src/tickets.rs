@@ -1,4 +1,4 @@
-use crate::session::Scopes;
+use ochre_wire::Scopes;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,11 +9,13 @@ pub const TTL: Duration = Duration::from_secs(30);
 /// One-use socket tickets and the scopes each was minted with.
 #[derive(Clone, Default)]
 pub struct Tickets {
-    open: Arc<Mutex<HashMap<String, (Instant, Scopes)>>>,
+    open: Arc<Mutex<HashMap<String, (Instant, Scopes, Option<String>)>>>,
 }
 
 impl Tickets {
-    pub fn mint(&self, scopes: Scopes) -> String {
+    /// A ticket for a socket with `scopes`; `session` is the paired session it belongs to, so
+    /// revoking that session closes the socket (`None` for the owner).
+    pub fn mint(&self, scopes: Scopes, session: Option<String>) -> String {
         let ticket = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
@@ -21,18 +23,18 @@ impl Tickets {
         );
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        open.retain(|_, (made, _)| now.duration_since(*made) < TTL);
-        open.insert(ticket.clone(), (now, scopes));
+        open.retain(|_, (made, _, _)| now.duration_since(*made) < TTL);
+        open.insert(ticket.clone(), (now, scopes, session));
         ticket
     }
 
-    /// Spends the ticket: the scopes it carried, once, if it is known and young enough.
-    pub fn redeem(&self, ticket: &str) -> Option<Scopes> {
-        let (made, scopes) = self
+    /// Spends the ticket: what it carried, once, if it is known and young enough.
+    pub fn redeem(&self, ticket: &str) -> Option<(Scopes, Option<String>)> {
+        let (made, scopes, session) = self
             .open
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(ticket)?;
-        (made.elapsed() < TTL).then_some(scopes)
+        (made.elapsed() < TTL).then_some((scopes, session))
     }
 }

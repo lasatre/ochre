@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pair with Ochre</title>
+<style>body{font:16px system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}</style>
+<h1>Pair with Ochre</h1>
+<p id="out">Pairing…</p>
+<script>
+(async () => {
+  const out = document.getElementById("out");
+  const secret = location.hash.slice(1);
+  history.replaceState(null, "", location.pathname);
+  if (!secret) { out.textContent = "This page needs a pairing link from Ochre."; return; }
+  try {
+    const r = await fetch("/api/auth/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret }) });
+    const body = await r.json();
+    out.textContent = r.ok ? "Paired as " + (body.session.label || "this device") + ". This browser now has access." : (body.message || "Pairing failed.");
+  } catch (e) { out.textContent = "Pairing failed: " + e; }
+})();
+</script>

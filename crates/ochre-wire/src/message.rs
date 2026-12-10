@@ -266,3 +266,26 @@ pub struct FilePathParams {
     #[serde(default)]
     pub path: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateGrantParams {
+    #[serde(default)]
+    pub label: Option<String>,
+    pub scopes: Vec<crate::scope::Scope>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdParams {
+    pub id: String,
+}
+
+/// `POST /api/auth/pair`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairParams {
+    pub secret: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Narrows the grant's scopes; absent keeps them all.
+    #[serde(default)]
+    pub scopes: Option<Vec<crate::scope::Scope>>,
+}

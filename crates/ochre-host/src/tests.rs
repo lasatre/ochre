@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "tests")]
 
-use crate::methods::{Attached, Ctx, DISPATCHED, call};
+use crate::methods::{Ctx, DISPATCHED, call};
 use crate::{Scopes, Session, router};
 use ochre_core::{
     Command, Event, ItemId, PermissionMode, ProjectId, ProviderKind, ThreadId, TurnId,
@@ -30,7 +30,7 @@ async fn engine() -> (tempfile::TempDir, Ochre) {
 
 fn session(ochre: &Ochre, scopes: Scopes) -> (Session, mpsc::Receiver<ServerMessage>) {
     let (out, rx) = mpsc::channel(1024);
-    (Session::new(ochre.clone(), scopes, out), rx)
+    (Session::new(ochre.clone(), scopes, None, out), rx)
 }
 
 fn take(rx: &mut mpsc::Receiver<ServerMessage>) -> Vec<ServerMessage> {
@@ -469,10 +469,7 @@ async fn files_and_diffs_stay_inside_the_thread_workspace() {
         .await
         .unwrap();
     let t = thread(&ochre, &p).await;
-    let ctx = Ctx {
-        ochre: ochre.clone(),
-        attached: Attached::default(),
-    };
+    let ctx = Ctx::new(ochre.clone(), Scopes::owner(), None);
     let read = call(
         &ctx,
         "file_read",
@@ -509,10 +506,7 @@ async fn a_terminal_opens_resizes_and_reports_a_frame() {
         .await
         .unwrap();
     let t = thread(&ochre, &p).await;
-    let ctx = Ctx {
-        ochre: ochre.clone(),
-        attached: Attached::default(),
-    };
+    let ctx = Ctx::new(ochre.clone(), Scopes::owner(), None);
     let open = json!({ "thread_id": t, "terminal_id": "term-1", "cols": 60, "rows": 12 });
     let frame = call(&ctx, "terminal_open", open.clone()).await.unwrap();
     assert_eq!(
@@ -586,10 +580,7 @@ fn every_wire_method_has_a_scope_and_a_handler() {
 #[tokio::test]
 async fn no_scoped_method_is_unknown_to_the_dispatcher() {
     let (_home, ochre) = engine().await;
-    let ctx = Ctx {
-        ochre,
-        attached: Attached::default(),
-    };
+    let ctx = Ctx::new(ochre, Scopes::owner(), None);
     for (method, _) in METHODS {
         if let Err(e) = call(&ctx, method, Value::Null).await {
             assert_ne!(e.code, "unknown-method", "{method}");
@@ -607,7 +598,13 @@ async fn the_socket_needs_a_ticket_that_works_once() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let app = router(ochre.clone(), "secret".into());
-    tokio::spawn(async move { axum::serve(listener, app).await });
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
 
     let mint = |token: &'static str| {
         tokio::task::spawn_blocking(move || {

@@ -1,3 +1,4 @@
+use crate::access;
 use crate::provider::{self, SessionConfig, SessionInput, SessionOutput};
 use crate::store::{Store, StoreError};
 use ochre_core::handoff;
@@ -390,6 +391,7 @@ pub struct Ochre {
 
 struct Inner {
     config: Config,
+    access: access::Access,
     mcp_port: std::sync::atomic::AtomicU16,
     tasks: scheduled_tasks::Tasks,
     hooks: scheduled_webhooks::Hooks,
@@ -542,6 +544,7 @@ impl Ochre {
         let mcp_port = config.mcp_port;
         let ochre = Self {
             inner: Arc::new(Inner {
+                access: access::Access::open(&config.home, provider::now_ms()),
                 config,
                 mcp_port: std::sync::atomic::AtomicU16::new(mcp_port),
                 thread_tokens: Default::default(),
@@ -1129,6 +1132,11 @@ impl Ochre {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Update> {
         self.inner.updates.subscribe()
+    }
+
+    /// Pairing links and sessions (`<home>/auth.json`).
+    pub fn access(&self) -> &access::Access {
+        &self.inner.access
     }
 
     /// Committed events with a seq above `since`, oldest first, at most `limit`. Remote clients
