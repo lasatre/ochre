@@ -160,6 +160,14 @@ fn pr_cache() -> &'static Mutex<PrCache> {
     C.get_or_init(Default::default)
 }
 
+/// Drops the cached pull request of a checkout's branch, after a tool changed it.
+pub(crate) fn forget_pr_cache(cwd: &Path, branch: &str) {
+    pr_cache()
+        .lock()
+        .expect("pr cache")
+        .remove(&(cwd.to_owned(), branch.to_owned()));
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f).await.expect("blocking task")
 }

@@ -1039,7 +1039,7 @@ impl Ochre {
             .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")).into())
     }
 
-    async fn set_pull_request_links(
+    pub(crate) async fn set_pull_request_links(
         &self,
         thread_id: &ThreadId,
         pull_requests: Vec<PullRequestLink>,

@@ -37,6 +37,8 @@ pub mod keybinding_service;
 mod mcp_app_facade;
 #[path = "pr_watch.rs"]
 pub mod pr_watch;
+#[path = "pull_requests.rs"]
+pub mod pull_requests;
 #[path = "remote_key.rs"]
 pub(crate) mod remote_key;
 #[path = "scheduled_tasks.rs"]
