@@ -298,8 +298,8 @@ fn layout(window: [f32; 2], dialog: &McpAppDialog) -> Layout {
         }) as f32;
     let tallest = ((window[1] * 0.86).min(window[1] - 160.0) - CARD_PADDING * 2.0).max(80.0);
     let height = wanted.min(tallest).max(1.0);
-    // The close button above the card, and the title below it.
-    let total = 40.0 + height + CARD_PADDING * 2.0 + 2.0 + 36.0;
+    // The close button above the card.
+    let total = 40.0 + height + CARD_PADDING * 2.0 + 2.0;
     let x = ((window[0] - card_width) / 2.0).max(0.0);
     let y = ((window[1] - total) / 2.0).max(0.0);
     Layout {
@@ -871,14 +871,6 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .fill(kit.c.bg_base)
         .border(1.0, kit.c.border_base)
         .child(area);
-    let footer = row().w_full().h(36.0).center().child(
-        text(dialog.row.app.server.clone())
-            .font(kit.ty.small)
-            .color(Color::WHITE.alpha(0.8))
-            .truncate()
-            .shrink()
-            .min_w(0.0),
-    );
     overlays.push(
         el().key("mcp-app-dismiss")
             .absolute(0.0, 0.0)
@@ -898,8 +890,7 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             .w(l.card[2])
             .on_key(on_key)
             .child(close_row)
-            .child(card)
-            .child(footer),
+            .child(card),
     );
 }
 
