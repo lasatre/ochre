@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 /// How long a ticket can wait for its socket (T3's `WS_TICKET_TTL`).
 pub const TTL: Duration = Duration::from_secs(30);
 
+type Open = HashMap<String, (Instant, Scopes, Option<String>)>;
+
 /// One-use socket tickets and the scopes each was minted with.
 #[derive(Clone, Default)]
 pub struct Tickets {
-    open: Arc<Mutex<HashMap<String, (Instant, Scopes, Option<String>)>>>,
+    open: Arc<Mutex<Open>>,
 }
 
 impl Tickets {

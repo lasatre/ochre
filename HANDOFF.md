@@ -1371,7 +1371,7 @@ The microphone and recording pill sit in the pull request comment box, the revie
 
 ## Remote control (Phase 7, branch `feat/remote`, stacked on `feat/workflows`, 2026-12-10)
 
-Done: the wasm spike (ADR-031) and 7.1's first cut. Not started: 7.2 to 7.5.
+Done: the wasm spike (ADR-031), 7.1's first cut and 7.2. Not started: 7.3 to 7.5.
 
 ### Design
 - **Crates.** `ochre-wire` is serde only (builds for wasm32; the spike crate depends on it) and holds the
@@ -1414,13 +1414,34 @@ Done: the wasm spike (ADR-031) and 7.1's first cut. Not started: 7.2 to 7.5.
   scopes, files, terminals, and a real socket (ticket needed, spent once, live events). `ochre-engine` store: `events_since`.
   `ochre serve` was smoke-tested on a throwaway home: ticket 401 without the token, minted with it, MCP unchanged.
 
+### 7.2 Pairing and sessions (done)
+- **Store.** `ochre-engine/src/access.rs`, behind `Ochre::access()`; `<home>/auth.json` holds `grants` and `sessions` with SHA-256 hashes of
+  the secret and the token, never the values; an unreadable file is moved to `auth.json.bad` and nobody is let in on it. `last_seen`
+  reaches the disk at most once a minute per session. Spent and revoked records are dropped after 30 days. Tokens are `ochs_` plus 32
+  random bytes; link secrets are 24 random bytes (192 bits, so there is no throttle on `/api/auth/pair`; add one with a LAN bind in 7.5).
+- **Rules, each with a test** (`access.rs`, `ochre-host/src/auth_tests.rs`): links work once and for 10 minutes; unknown and expired look alike; pairing narrows
+  and never widens, and a request with nothing in common fails without spending the link; only an `admin` creates links and only for scopes it
+  holds; a session ends when revoked or after 30 idle days; revoke closes live sockets and refuses unspent tickets; revoke others keeps the
+  caller; nothing under `/api/auth` or `/api/ws-ticket` answers without a credential (`/pair`, the page that exchanges a fragment secret, is open);
+  the file holds no secrets; plain-HTTP pairing from other machines; the cookie flags; `access_*` wire methods need `admin`.
+- **Principals.** The owner is `endpoint.json`'s token (all scopes, no session, cannot be revoked; the window, CLI and MCP use it). A paired session is
+  its bearer token or cookie `ochre_session`. MCP at `/mcp` still takes only the owner token: sessions are for `/rpc` and `/api/auth`.
+- **Transport rule.** `pairing_allowed(peer_is_loopback, x-forwarded-proto, opted_in)`: another machine is refused unless `allow_insecure_pairing`
+  (`ochre auth insecure on`, kept in `auth.json`); this machine, including a reverse proxy, is fine unless the proxy reports `http`. The host
+  never terminates TLS, so until 7.5 binds beyond loopback every peer is this machine.
+- **UI.** `ochre-ui/src/access_ui.rs`: Network access row (disabled switch, "Limited to this machine."), Authorized clients card with links and sessions, Create
+  pairing link dialog, the link dialog with a QR drawn from `qrcode` modules. The window calls `Ochre::access()` directly as the owner. Ten languages:
+  six Ochre-only strings were machine translated (`.ochre.json`). Snapshots: `dev/ui-scripts/sharing-access.json` (page, dialog, link).
+- **Not ported.** T3 Connect device approval (relay), DPoP-bound tokens, MCP OAuth sign-in and the "Use in another app" button (Ochre's MCP uses the owner token),
+  the endpoint picker for the QR ("Reach this machine via", 7.5), network access and Tailscale switches (7.5), `t3code://pair` deep links, session
+  renewal in place (a session lives while used), a Permissions fold listing what the current session can do. The CLI has no MCP tool for pairing on purpose:
+  outside agents must not mint access (T3 keeps pairing human-only).
+
 ### Left for Phase 7
 - **7.1 rest.** Every facade method the UI calls is still local. Methods are added as 7.3 migrates call sites group by group
   (about 230 facade methods are used by `ochre-ui`); each needs a params struct, a handler, a scope, and the DTOs it returns
   moved from engine to `ochre-wire`. Idempotency keys for requests (so a retry after a reconnect does not send twice) are not
   built. Handle-returning calls (preview, recordings, html_render) need wire shapes of their own. The socket listens on loopback only.
-- **7.2 auth and pairing.** `auth.json` sessions and pairing grants (hashes only), `ochre pair`, `ochre auth list|revoke`, an exchange endpoint, cookie or
-  bearer, the Sharing & access page with a QR code; the scope check is already per call, and tickets already carry scopes.
 - **7.3 client split.** A `Client` enum with `Local`, a native `RemoteClient` that applies `Replica` messages, the window connecting
   over loopback (which also fixes the service-owned home), then deciding always-remote against a fast path after measuring startup on a large home.
 - **7.4 browser and phone.** Split `ochre-ui` into a platform-free part and a native shell as ADR-031 says; `ochre-web` as a cdylib with a

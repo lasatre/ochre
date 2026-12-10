@@ -4010,12 +4010,15 @@ dependencies = [
  "ochre-host",
  "ochre-mcp",
  "ochre-ui",
+ "ochre-wire",
+ "qrcode",
  "serde_json",
  "sysinfo",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "ureq",
  "winreg 0.56.0",
  "winresource",
 ]
@@ -4191,7 +4194,9 @@ dependencies = [
  "ochre-os",
  "ochre-voice",
  "ochre-webview",
+ "ochre-wire",
  "pulldown-cmark",
+ "qrcode",
  "resvg",
  "rodio",
  "rune",
@@ -5130,6 +5135,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

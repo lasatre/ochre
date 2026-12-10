@@ -651,6 +651,8 @@ pub(crate) struct AppState {
     /// Scheduled tasks: the New/Edit dialog, the deliveries dialog (task, delivery opened) and
     /// a delete or rotate waiting for its yes (what, task).
     pub(crate) schedule_editor: Option<crate::schedules_ui::ScheduleEditor>,
+    /// Settings > Sharing & access: the create-link dialog, the link just made and its error.
+    pub(crate) access: Box<crate::access_ui::AccessPage>,
     pub(crate) schedule_deliveries: Option<(String, Option<String>)>,
     pub(crate) schedule_confirm: Option<(String, String)>,
     /// The thread whose "Tools" dialog is open.
@@ -914,6 +916,7 @@ impl AppState {
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
             schedule_editor: None,
+            access: Default::default(),
             schedule_deliveries: None,
             schedule_confirm: None,
             thread_tools: None,

@@ -160,22 +160,22 @@ async fn mint_ticket(State(host): State<Host>, headers: HeaderMap) -> Response {
 }
 
 /// The principal, if it holds `admin`.
-fn admin(host: &Host, headers: &HeaderMap) -> Result<Principal, Response> {
-    let p = host.principal(headers).ok_or_else(denied)?;
+fn admin(host: &Host, headers: &HeaderMap) -> Result<Principal, Box<Response>> {
+    let p = host.principal(headers).ok_or_else(|| Box::new(denied()))?;
     if p.scopes.allows(Scope::Admin) {
         Ok(p)
     } else {
-        Err(error(
+        Err(Box::new(error(
             StatusCode::FORBIDDEN,
             WireError::new("forbidden", "this needs the admin scope"),
-        ))
+        )))
     }
 }
 
 async fn list(State(host): State<Host>, headers: HeaderMap) -> Response {
     match admin(&host, &headers) {
         Ok(_) => Json(host.ochre.access().list(now_ms())).into_response(),
-        Err(r) => r,
+        Err(r) => *r,
     }
 }
 
@@ -186,7 +186,7 @@ async fn create_grant(
 ) -> Response {
     let p = match admin(&host, &headers) {
         Ok(p) => p,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match host
         .ochre
@@ -207,7 +207,7 @@ async fn revoke_session(
     Path(id): Path<String>,
 ) -> Response {
     if let Err(r) = admin(&host, &headers) {
-        return r;
+        return *r;
     }
     match host.ochre.access().revoke_session(now_ms(), &id) {
         Ok(()) => Json(json!({})).into_response(),
@@ -221,7 +221,7 @@ async fn revoke_session(
 async fn revoke_others(State(host): State<Host>, headers: HeaderMap) -> Response {
     let p = match admin(&host, &headers) {
         Ok(p) => p,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let ended = host
         .ochre
@@ -230,13 +230,26 @@ async fn revoke_others(State(host): State<Host>, headers: HeaderMap) -> Response
     Json(json!({ "revoked": ended })).into_response()
 }
 
+async fn insecure_pairing(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(params): Json<serde_json::Value>,
+) -> Response {
+    if let Err(r) = admin(&host, &headers) {
+        return *r;
+    }
+    let allow = params["allow"].as_bool().unwrap_or(false);
+    host.ochre.access().set_allow_insecure_pairing(allow);
+    Json(json!({ "allow_insecure_pairing": allow })).into_response()
+}
+
 async fn revoke_grant(
     State(host): State<Host>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
     if let Err(r) = admin(&host, &headers) {
-        return r;
+        return *r;
     }
     match host.ochre.access().revoke_grant(now_ms(), &id) {
         Ok(()) => Json(json!({})).into_response(),
@@ -263,5 +276,6 @@ pub(crate) fn routes() -> Router<Host> {
         .route("/api/auth/sessions/{id}/revoke", post(revoke_session))
         .route("/api/auth/grants/{id}/revoke", post(revoke_grant))
         .route("/api/auth/revoke-others", post(revoke_others))
+        .route("/api/auth/insecure-pairing", post(insecure_pairing))
         .route("/pair", get(pair_page))
 }

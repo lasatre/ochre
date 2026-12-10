@@ -1,6 +1,7 @@
 //! Shared by the `ochre` (console: CLI, `serve`, `mcp`) and `ochre-app` (windowed, no
 //! console on Windows) binaries.
 
+pub mod access_cli;
 pub mod owner;
 pub mod policy_cli;
 pub mod scheme;

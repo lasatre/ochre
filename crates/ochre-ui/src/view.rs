@@ -275,6 +275,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::access_ui::dialogs(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::access_ui::dialogs", true);
+    }
+    {
+        let from = overlays.len();
         crate::schedules_ui::other_dialogs(state, &kit, &mut overlays);
         state.browser.track(
             &mut overlays,

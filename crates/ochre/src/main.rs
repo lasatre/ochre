@@ -118,6 +118,22 @@ enum Cmd {
     /// Durable workflow runs (Settings > Labs > Workflows).
     #[command(subcommand)]
     Workflow(WorkflowCmd),
+    /// Makes a one-time pairing link (and QR code) for another device.
+    Pair {
+        /// What the device may do: read, operate, files, admin. Repeatable; default read, operate
+        /// and files.
+        #[arg(long = "scope")]
+        scopes: Vec<String>,
+        /// A name for the device, shown in Sharing & access.
+        #[arg(long)]
+        label: Option<String>,
+        /// The address the device will reach this machine at (default: this machine's loopback).
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Paired devices and links.
+    #[command(subcommand)]
+    Auth(ochre::access_cli::AuthCmd),
     /// Inspect the administrator's managed policy.
     #[command(subcommand)]
     Policy(ochre::policy_cli::PolicyCmd),
@@ -1125,6 +1141,16 @@ fn main() -> ExitCode {
         Some(Cmd::Doctor { fix, dry_run, home }) => doctor(fix, dry_run, home),
         Some(Cmd::Triage { agent, model, home }) => triage(agent, model, home),
         Some(Cmd::Policy(cmd)) => ochre::policy_cli::run(&rt, cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Pair { scopes, label, url }) => rt
+            .block_on(ochre::access_cli::pair(ochre::access_cli::PairArgs {
+                scopes,
+                label,
+                url,
+            }))
+            .map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Auth(cmd)) => rt
+            .block_on(ochre::access_cli::auth(cmd))
+            .map(|()| ExitCode::SUCCESS),
         Some(Cmd::Scheme(cmd)) => ochre::scheme::run(cmd).map(|()| ExitCode::SUCCESS),
         Some(Cmd::Service(cmd)) => ochre::service::run(cmd).map(|()| ExitCode::SUCCESS),
         Some(Cmd::ServiceLauncher { base_dir, log_file }) => rt
@@ -2357,6 +2383,8 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         | Cmd::Doctor { .. }
         | Cmd::Triage { .. }
         | Cmd::Policy(_)
+        | Cmd::Pair { .. }
+        | Cmd::Auth(_)
         | Cmd::Scheme(_)
         | Cmd::Service(_)
         | Cmd::ServiceLauncher { .. } => {

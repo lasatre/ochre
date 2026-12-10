@@ -113,6 +113,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(crate::background_ui::updates_section(state, kit))
             .child(advanced_providers_section(state, kit)),
         "Connections" => connect_section(state, kit),
+        "Sharing & access" => crate::access_ui::page(state, kit),
         "About" => about_section(state, kit),
         _ => import_section(state, kit),
     };
@@ -206,7 +207,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 20] = [
+pub(crate) const PAGES: [&str; 21] = [
     "General",
     "Threads",
     "Projects",
@@ -223,6 +224,7 @@ pub(crate) const PAGES: [&str; 20] = [
     "Providers",
     "Notifications",
     "Connections",
+    "Sharing & access",
     "Maintenance",
     "Labs",
     "Import",
@@ -252,6 +254,7 @@ fn page_label(page: &str) -> String {
         "Providers" => t!("Providers"),
         "Notifications" => t!("Notifications"),
         "Connections" => t!("Connections"),
+        "Sharing & access" => t!("Sharing & access"),
         "Maintenance" => t!("Maintenance"),
         "Labs" => t!("Labs"),
         "Import" => t!("Import"),

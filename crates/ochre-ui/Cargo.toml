@@ -12,6 +12,8 @@ ochre-core.workspace = true
 ochre-engine.workspace = true
 ochre-git.workspace = true
 ochre-i18n.workspace = true
+ochre-wire.workspace = true
+qrcode = { version = "0.14", default-features = false }
 ochre-webview.workspace = true
 rune.workspace = true
 rune-kit.workspace = true

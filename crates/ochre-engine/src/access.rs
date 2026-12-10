@@ -79,6 +79,12 @@ pub struct Access {
     revoked: broadcast::Sender<String>,
 }
 
+/// Where a pairing link points: the secret rides in the fragment, which browsers never send to a
+/// server and proxies and access logs never see.
+pub fn pairing_url(base: &str, secret: &str) -> String {
+    format!("{}/pair#{secret}", base.trim_end_matches('/'))
+}
+
 fn hash(secret: &str) -> String {
     Sha256::digest(secret.as_bytes())
         .iter()
