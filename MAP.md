@@ -26,6 +26,9 @@ telemetry, desktop auto-update, source-control hosts other than GitHub (later). 
 | `ochre-webview` | safe WebView2 child window behind a trait (fake for tests), CDP over COM, HTTP sign-in holds; unsafe allowed here only (ADR-021) | `apps/desktop/src/preview` (Electron) |
 | `ochre-os` | the Windows-native pieces of SnapShots: modifier-pair keyboard hook (pure press detector in `chord`), foreground window, `PrintWindow` capture, UI Automation tree, capture flash; unsafe allowed here only (ADR-021 amended) | `apps/desktop/src/snapShot` |
 | `ochre-workflows` | T3's workflows: `.ts` scripts on the real Effect v4 in QuickJS (`rquickjs`, types stripped by `oxc`), the SQLite journal and replay driver, run states, pools, triggers, definitions folder; no unsafe, no app dependency (a `Platform` trait) | `apps/server/src/workflows` |
+| `ochre-wire` | the host protocol: serde envelopes (Hello, Subscribe, Events, Snapshot, Request/Response, pushes), the scope table and the DTOs clients share with the engine (`ThreadSummary`, `ThreadView`, file, diff and terminal-frame types), plus a `Replica` that follows a host; pure serde so it builds for wasm32 | `packages/contracts` RPC |
+| `ochre-host` | the remote API: `/rpc` WebSocket and `/api/ws-ticket` on the owner's loopback port, one `Session` per socket (state sync, pushes, scoped requests) | `apps/server/src/ws.ts`, `orchestration-v2` shell stream |
+| `ochre-web-spike` | wasm32 feasibility spike (ADR-031): a rune view with kit Markdown, Mermaid, math, `ochre-core`, `ochre-i18n`, `ochre-wire`; a member left out of `default-members`; not shipped | `docs/internals` web client |
 | `ochre-video` | H.264/MP4 encoding with Windows Media Foundation for browser recordings; unsafe allowed here only | `apps/desktop/src/preview` recording, `apps/web/src/browser/browserRecording.ts` |
 
 ## Waves

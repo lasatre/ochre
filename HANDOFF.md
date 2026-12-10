@@ -1368,3 +1368,62 @@ Ported from T3's `apps/server/src/workflows`, `skills/t3-workflows`, `docs/user/
 ## Dictation in the pull request and issue composers (2026-12-10)
 
 The microphone and recording pill sit in the pull request comment box, the review summary box and the issue comment box (T3's `PullRequestCommentForm`, `PullRequestReviewForm`, `IssueCommentComposer`), as `voice_ui::Target::{PrComment, PrReview, IssueComment}`; `composer.dictation` follows the focused box. Gap, not done: T3's `PullRequestReviewAnnotation` also dictates into a line comment draft in the PR diff; Ochre's PR line drafts have no mic yet (small, the same pattern).
+
+## Remote control (Phase 7, branch `feat/remote`, stacked on `feat/workflows`, 2026-12-10)
+
+Done: the wasm spike (ADR-031) and 7.1's first cut. Not started: 7.2 to 7.5.
+
+### Design
+- **Crates.** `ochre-wire` is serde only (builds for wasm32; the spike crate depends on it) and holds the
+  envelopes, the scope table, the DTOs and a `Replica`. `ochre-host` is axum: `router(ochre, token)` returns the routes, and
+  `ochre-mcp::serve_on_with` merges them into the owner's one listener, so `owner::become_owner` serves MCP,
+  hooks and `/rpc` on the same loopback port, over the one `Ochre`. Dependencies run wire <- engine <- host <- ochre
+  (the engine re-exports `ThreadSummary`, `ThreadView`, `workspace::{Entry, EntryKind, ReadFile}` and
+  `ochre_git::{FileDiff, FileStatus}` from wire, so no caller changed).
+- **Connecting.** `POST /api/ws-ticket` with `Authorization: Bearer <endpoint.json token>` returns
+  `{ticket, expires_in: 30}`; `GET /rpc?ticket=...` upgrades. A ticket works once (T3's 30 s ticket; the
+  credential never goes in a WebSocket URL). Today the bearer is the owner's MCP token and a ticket carries
+  every scope; 7.2 swaps in paired sessions with their own scopes and the ticket carries those.
+- **Wire format.** One JSON text frame per message, `{"type": "...", ...}` tags in kebab-case. Server to client: `hello`
+  (protocol, `host_id` = changes per owner start, `home_id` = kept in `<home>/home-id`, features), `snapshot`, `events`,
+  `thread-events`, `thread-snapshot`, `synchronized`, `thread-summaries`, `response`, `push`. Client to server:
+  `subscribe {since}`, `subscribe-thread {thread_id, since}`, `unsubscribe-thread`, `request {id, method, params}`. Pushes:
+  `text-delta`, `terminal` (a screen as runs of equally styled text), `reread {topic}` for the engine's data-less `Update` pings.
+- **State sync.** The log's seq (the `events` table's autoincrement id, kept across trimming of the 20,000-event window)
+  is the cursor. `Store::events_since(seq, limit)` answers `None` when the next event was trimmed or the cursor is ahead of the
+  log; `Ochre::events_since` wraps it as `EventsSince::{Events, Gone}`. `Update::Committed` is only a wake-up: a session
+  reads the log after its own cursor, so a slow client costs no memory (its cursor falls behind, and past the window it
+  gets a fresh snapshot) and a lagged `broadcast` receiver loses nothing but non-persisted pushes.
+  `shell_at_head` and `thread_at_head` read the head and the state under the store lock, so a snapshot is exactly "state at seq N".
+- **Partial shell, per-thread subscribe (T3's shape).** A phone should not pull every item of every thread to show a list. `snapshot`
+  is `ShellState {projects, threads: Vec<ThreadSummary>}` with no items. The event stream carries project and thread events; a
+  turn, item or request event reaches a client only if it subscribed to that thread (`subscribe-thread` -> `thread-snapshot`, or
+  `thread-events` from its own `since`), and every thread an event touched gets its fresh `ThreadSummary` in `thread-summaries`
+  (activity, pending counts, plan-ready: derived server-side because the client has no turns of threads it did not open).
+  A session keeps for each subscribed thread the seq its history is current to and skips that thread's older events. The
+  documented cost: a client replica is the engine's `State` for the threads it opened and summaries for the rest.
+- **Requests.** `Session::request` looks the method up in `ochre_wire::METHODS` (method -> `Scope`: read, operate, files,
+  admin) and refuses `unknown-method` or `forbidden` before the handler runs; handlers run in spawned tasks so a slow one
+  blocks no stream. Methods: ping, list_threads, read_thread, pending_requests, thread_diff, dispatch (any core `Command`),
+  send, respond_request, terminal_open/read/write/resize, file_list, file_read (confined to the thread's workspace by the
+  same `inside` check the UI uses). A test keeps `METHODS` and the dispatcher's list identical.
+- **Terminals.** `terminal_open` and `terminal_read` attach the terminal to the socket; `Update::Terminal` marks it dirty and a
+  50 ms tick sends one `push terminal` frame, so a busy shell is at most 20 frames a second.
+- **Tests.** `ochre-wire`: round trips for every message, tags, the response shape, scope table, replica. `ochre-host`: first sync,
+  resume, gap (trimmed log), a connected client falling behind the log, per-thread filtering and resume, pushes, requests and
+  scopes, files, terminals, and a real socket (ticket needed, spent once, live events). `ochre-engine` store: `events_since`.
+  `ochre serve` was smoke-tested on a throwaway home: ticket 401 without the token, minted with it, MCP unchanged.
+
+### Left for Phase 7
+- **7.1 rest.** Every facade method the UI calls is still local. Methods are added as 7.3 migrates call sites group by group
+  (about 230 facade methods are used by `ochre-ui`); each needs a params struct, a handler, a scope, and the DTOs it returns
+  moved from engine to `ochre-wire`. Idempotency keys for requests (so a retry after a reconnect does not send twice) are not
+  built. Handle-returning calls (preview, recordings, html_render) need wire shapes of their own. The socket listens on loopback only.
+- **7.2 auth and pairing.** `auth.json` sessions and pairing grants (hashes only), `ochre pair`, `ochre auth list|revoke`, an exchange endpoint, cookie or
+  bearer, the Sharing & access page with a QR code; the scope check is already per call, and tickets already carry scopes.
+- **7.3 client split.** A `Client` enum with `Local`, a native `RemoteClient` that applies `Replica` messages, the window connecting
+  over loopback (which also fixes the service-owned home), then deciding always-remote against a fast path after measuring startup on a large home.
+- **7.4 browser and phone.** Split `ochre-ui` into a platform-free part and a native shell as ADR-031 says; `ochre-web` as a cdylib with a
+  WebSocket transport (web-sys), served as static files by the host; narrow layouts; a reconnect supervisor with one owner and an offline badge.
+- **7.5 reachability.** LAN bind and URLs (HTTPS is needed for WebGPU away from localhost), `tailscale serve`, `cloudflared` quick and named tunnels.
+- **Not ported, by decision:** T3 Connect, relay, guest links, app.t3.codes compatibility, peer links (ADR-020), SSH hosts and preview tunnels (deferred).
