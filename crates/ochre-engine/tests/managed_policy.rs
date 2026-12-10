@@ -198,3 +198,26 @@ async fn webhook_tasks_are_blocked_and_report_why() {
     assert_eq!(answer.body, json!({ "error": "blocked_by_policy" }));
     assert!(ochre.webhook_deliveries(&task.id).is_empty());
 }
+
+#[tokio::test]
+async fn workflow_hooks_are_blocked_by_the_webhook_limit() {
+    let (ochre, _project, _h, _f) = open(doc(json!({ "limits": { "webhookTasks": false } }))).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ochre.workflows().is_none() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let answer = ochre
+        .workflow_hook(
+            "deploy.on-push",
+            "token",
+            ochre_engine::workflows::HookRequest {
+                method: "POST".into(),
+                headers: vec![],
+                query: String::new(),
+                body: b"{}".to_vec(),
+            },
+        )
+        .expect("a workflow hook id is answered");
+    assert_eq!(answer.status, 403);
+    assert_eq!(answer.body, json!({ "error": "blocked_by_policy" }));
+}
