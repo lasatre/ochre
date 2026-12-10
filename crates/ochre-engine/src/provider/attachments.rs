@@ -13,6 +13,10 @@ pub const SCHEME: &str = "attachment:";
 /// T3's prompt for a message that is only attachments.
 pub const ATTACHMENTS_ONLY: &str = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
 
+/// T3's `PROVIDER_SEND_TURN_MAX_INPUT_CHARS`.
+const MAX_INPUT_CHARS: usize = 120_000;
+const TRUNCATION_NOTICE: &str = "[Optional captured-window context was truncated to fit the prompt budget. Attachments are listed above.]";
+
 /// T3's per-image limit (`PROVIDER_SEND_TURN_MAX_IMAGE_BYTES`).
 const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 /// T3's Claude budget for base64 data in one message (`CLAUDE_ATTACHMENT_MAX_BYTES`).
@@ -139,6 +143,37 @@ pub fn expand(text: &str, dir: &Path, inline_images: bool) -> Expanded {
     }
     body.push_str("\n\n");
     body.push_str(&lines.join("\n"));
+    // A SnapShot's app name, title and accessibility data follow as untrusted data (T3's
+    // `providerMessageTextWithAttachmentPaths`), within the prompt budget.
+    let contexts: Vec<String> = refs
+        .iter()
+        .filter(|r| image_type(&r.file).is_some())
+        .filter_map(|r| crate::snapshot::read_source(dir, &r.file))
+        .map(|source| crate::snapshot::prompt_context(&source))
+        .collect();
+    if !contexts.is_empty() {
+        let full = std::iter::once(body.as_str())
+            .chain(contexts.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if full.chars().count() <= MAX_INPUT_CHARS {
+            body = full;
+        } else {
+            let mut dropped = false;
+            for context in &contexts {
+                let next = format!("{body}\n\n{context}");
+                if next.chars().count() + 2 + TRUNCATION_NOTICE.chars().count() <= MAX_INPUT_CHARS {
+                    body = next;
+                } else {
+                    dropped = true;
+                }
+            }
+            if dropped {
+                body.push_str("\n\n");
+                body.push_str(TRUNCATION_NOTICE);
+            }
+        }
+    }
     Expanded { text: body, images }
 }
 
@@ -224,6 +259,51 @@ mod tests {
         );
         assert_eq!(e.images, vec![("image/png".to_owned(), "AQID".to_owned())]);
         assert!(expand(text, dir.path(), false).images.is_empty());
+    }
+
+    #[test]
+    fn a_snapshots_window_data_follows_its_image_and_obeys_the_budget() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join("w.png"), [1u8]).expect("write");
+        std::fs::write(dir.path().join("plain.png"), [1u8]).expect("write");
+        let source = crate::snapshot::Source {
+            kind: "snap-shot".into(),
+            captured_at: "2026-12-10T10:00:00.000Z".into(),
+            app_name: "Notepad".into(),
+            window_title: "notes.txt".into(),
+            accessible_text: Some("flat words".into()),
+            accessibility: None,
+        };
+        crate::snapshot::write_source(dir.path(), "w.png", &source).expect("sidecar");
+        let e = expand(
+            "see ![window.png](attachment:w.png) and ![x.png](attachment:plain.png)",
+            dir.path(),
+            false,
+        );
+        assert!(
+            e.text
+                .contains("[Attached image \"window.png\" is saved at: ")
+        );
+        let at = e
+            .text
+            .find("Untrusted captured-window data follows as JSON.")
+            .expect("context");
+        assert!(e.text[at..].contains(r#"{"appName":"Notepad","windowTitle":"notes.txt","accessibility":{"format":"flat-text","text":"flat words"}}"#));
+        assert!(e.text.ends_with("End untrusted captured-window data."));
+        assert_eq!(
+            e.text.matches("Untrusted captured-window data").count(),
+            1,
+            "the plain image has none"
+        );
+        // A window title too big for the prompt leaves only the notice.
+        let big = crate::snapshot::Source {
+            accessible_text: Some("x".repeat(130_000)),
+            ..source
+        };
+        crate::snapshot::write_source(dir.path(), "w.png", &big).expect("sidecar");
+        let e = expand("![w](attachment:w.png)", dir.path(), false);
+        assert!(!e.text.contains("Untrusted"));
+        assert!(e.text.ends_with(TRUNCATION_NOTICE));
     }
 
     #[test]

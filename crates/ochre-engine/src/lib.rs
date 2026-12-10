@@ -41,6 +41,7 @@ pub mod review_guide;
 pub mod scm_text;
 pub mod secrets;
 pub mod settings;
+pub mod snapshot;
 pub mod store;
 pub mod task_folders;
 pub mod terminal_links;

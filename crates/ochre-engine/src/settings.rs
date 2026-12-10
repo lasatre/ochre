@@ -28,6 +28,8 @@ pub struct Settings {
     pub acp_agents: Vec<AcpAgent>,
     /// How Antigravity signs in (T3's `AntigravitySettings`); its API key is a secret.
     pub antigravity: AntigravitySettings,
+    /// T3's SnapShots: capture a window with the modifier-pair shortcut (off by default).
+    pub snap_shot: crate::snapshot::SnapShotSettings,
     /// Name new threads with a short generated title (one cheap Claude call per thread).
     pub auto_titles: bool,
     /// How the desktop app looks (T3's Appearance settings).
@@ -851,6 +853,7 @@ impl Default for Settings {
             providers: BTreeMap::new(),
             acp_agents: Vec::new(),
             antigravity: AntigravitySettings::default(),
+            snap_shot: Default::default(),
             auto_titles: true,
             appearance: Appearance::default(),
             branch_naming_mode: ochre_git::BranchNamingMode::Static,

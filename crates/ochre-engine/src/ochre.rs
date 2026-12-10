@@ -4706,6 +4706,17 @@ impl Ochre {
         Ok(file)
     }
 
+    /// Saves a SnapShot as an image attachment with its captured-window data beside it, and
+    /// returns the attachment's file name.
+    pub fn save_snap_shot(
+        &self,
+        captured: &crate::snapshot::Captured,
+    ) -> Result<String, OchreError> {
+        let file = self.save_attachment(&captured.name, &captured.png)?;
+        crate::snapshot::write_source(&self.attachments_dir(), &file, &captured.source)?;
+        Ok(file)
+    }
+
     /// Where message attachments live: `<home>/attachments`.
     pub fn attachments_dir(&self) -> std::path::PathBuf {
         self.config().home.join("attachments")
