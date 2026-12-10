@@ -56,6 +56,7 @@ pub mod trace;
 pub mod trace_diagnostics;
 pub mod triage;
 pub mod usage;
+pub mod voice;
 pub mod workspace;
 pub mod workspace_folders;
 

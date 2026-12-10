@@ -13,6 +13,7 @@ ochre-terminal = { path = "../ochre-terminal" }
 ochre-import = { path = "../ochre-import" }
 ochre-video = { path = "../ochre-video" }
 ochre-os = { path = "../ochre-os" }
+ochre-voice = { path = "../ochre-voice" }
 serde.workspace = true
 serde_json.workspace = true
 jsonschema = { version = "0.30", default-features = false }

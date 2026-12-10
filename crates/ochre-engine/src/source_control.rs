@@ -406,6 +406,51 @@ impl Ochre {
         result.map_err(|e| format!("Text generation failed in {operation}: {e}"))
     }
 
+    /// T3's transcript cleanup (`SpeechPostProcessing`): the prompt goes to the cleanup model
+    /// (Settings → Voice), or to the text generation model, in an empty folder so no provider
+    /// reads a checkout. Returns the cleaned transcript.
+    pub async fn clean_transcript(&self, prompt: &str) -> Result<String, String> {
+        let dedicated = self.settings().voice.cleanup_model;
+        let cwd = std::env::temp_dir().join("ochre-voice-cleanup");
+        std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
+        let (kind, spec, model) = match dedicated {
+            Some((kind, model)) => (kind, self.launch_spec(kind), model),
+            None => self.writer(&cwd),
+        };
+        if !spec.enabled {
+            return Err("No text generation provider is available. Enable a provider that can generate text in Settings → Providers.".into());
+        }
+        let schema = json!({
+            "type": "object",
+            "properties": { "transcription": { "type": "string" } },
+            "required": ["transcription"],
+        });
+        let timeout = Duration::from_secs(120);
+        let out = match kind {
+            ProviderKind::OpenCode => {
+                crate::textgen::generate_acp(&spec.binary, &spec.env, &cwd, prompt, &model, timeout)
+                    .await
+            }
+            _ => {
+                crate::textgen::generate(
+                    &spec.binary,
+                    &spec.env,
+                    &cwd,
+                    prompt,
+                    &schema,
+                    &model,
+                    timeout,
+                )
+                .await
+            }
+        }
+        .map_err(|e| format!("Text generation failed in transcript cleanup: {e}"))?;
+        out["transcription"]
+            .as_str()
+            .map(|t| t.trim().to_owned())
+            .ok_or_else(|| "The cleanup model did not return a transcription.".into())
+    }
+
     /// The settings of the project `cwd` belongs to.
     fn folder_settings(&self, cwd: &Path) -> crate::settings::Settings {
         match self.project_of_folder(cwd) {

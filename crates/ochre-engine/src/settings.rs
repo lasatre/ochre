@@ -30,6 +30,8 @@ pub struct Settings {
     pub antigravity: AntigravitySettings,
     /// T3's SnapShots: capture a window with the modifier-pair shortcut (off by default).
     pub snap_shot: crate::snapshot::SnapShotSettings,
+    /// T3's Voice settings: dictation (off until a destination is chosen).
+    pub voice: crate::voice::VoiceSettings,
     /// Name new threads with a short generated title (one cheap Claude call per thread).
     pub auto_titles: bool,
     /// How the desktop app looks (T3's Appearance settings).
@@ -309,6 +311,9 @@ pub struct ProjectOverrides {
     /// T3's per-name `disabledSkills`: `true` turns a skill off, `false` back on.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub disabled_skills: BTreeMap<String, bool>,
+    /// T3's `speechProjectCustomWords`: the project's dictionary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_words: Option<Vec<ochre_voice::words::CustomWord>>,
 }
 
 impl ProjectOverrides {
@@ -846,6 +851,9 @@ impl Settings {
         if let Some(v) = &o.thread_title_instructions {
             s.thread_title_instructions = v.clone();
         }
+        if let Some(v) = &o.speech_words {
+            s.voice.project_words = v.clone();
+        }
         s.worktree_cleanup = self.cleanup_for(project_id);
         s
     }
@@ -864,6 +872,7 @@ impl Default for Settings {
             acp_agents: Vec::new(),
             antigravity: AntigravitySettings::default(),
             snap_shot: Default::default(),
+            voice: Default::default(),
             auto_titles: true,
             appearance: Appearance::default(),
             branch_naming_mode: ochre_git::BranchNamingMode::Static,
