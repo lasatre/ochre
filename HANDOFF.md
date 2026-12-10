@@ -1194,7 +1194,7 @@ Ported from T3's `docs/user/multi-repo-projects.md`, `WorkspaceFolders.ts`, `Tas
 - Mobile Git sheet and the web-only picker limits: no mobile.
 - Per-repository base branch other than one text field; repositories the project tracks outside the project's anchor on another drive are refused as in T3.
 - Cleanup of a task folder applies the time rules (deleted, inactive, settled) and keeps any checkout with local changes; the "unchanged" and "merged" git rules are not applied to it.
-- Remembered repository choice and thread pins live in memory per run, not on disk (T3 persists them in the browser).
+- The last repository choice and base branch of each project are kept in `<home>/repository-choices.json`, as T3 persists them; thread pins stay in memory for the run, as T3 keeps them for the session only.
 - Windows without symlink rights: plain-folder files fall back to junctions for folders and hard links (or copies) for files, recorded in `.ochre-linked.json` so removal tells them from files the thread wrote; an editor that saves by rename breaks a hard link.
 - The `worktree_handoff` agent tool does not exist in Ochre, so only `thread_launch` and delegated worktrees take part.
 - The progress of a multi-repository create is not shown ("Creating worktree N of M").

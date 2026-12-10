@@ -160,6 +160,11 @@ pub(crate) struct RepoUi {
     pub(crate) choices_loading: Option<ProjectId>,
     pub(crate) chosen: Option<Vec<String>>,
     pub(crate) remembered: HashMap<ProjectId, Vec<String>>,
+    /// Per project, the branch its repositories start from, as last typed.
+    pub(crate) base_branches: HashMap<ProjectId, String>,
+    pub(crate) remembered_loaded: bool,
+    /// The project whose remembered base branch the field shows.
+    pub(crate) base_for: Option<ProjectId>,
     pub(crate) menu: bool,
     pub(crate) filter: TextEdit,
     pub(crate) base_branch: TextEdit,
@@ -240,6 +245,40 @@ impl AppState {
     /// once, then every few seconds.
     pub(crate) fn repos_tick(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
+        if !self.repos.remembered_loaded {
+            self.repos.remembered_loaded = true;
+            let (chosen, bases) = load_remembered(&self.ochre.config().home);
+            self.repos.remembered = chosen;
+            self.repos.base_branches = bases;
+        }
+        // The base branch field follows the draft's project and is remembered per project, as
+        // T3 does (`worktreeRepositoryChoiceStore`).
+        if self.thread.is_none()
+            && let Some(project) = self.draft_project.clone()
+        {
+            if self.repos.base_for.as_ref() != Some(&project) {
+                let text = self
+                    .repos
+                    .base_branches
+                    .get(&project)
+                    .cloned()
+                    .unwrap_or_default();
+                self.repos.base_branch.replace_text(&text);
+                self.repos.base_for = Some(project);
+            } else {
+                let typed = self.repos.base_branch.text.trim().to_owned();
+                if self
+                    .repos
+                    .base_branches
+                    .get(&project)
+                    .map_or("", String::as_str)
+                    != typed
+                {
+                    self.repos.base_branches.insert(project, typed);
+                    self.save_remembered();
+                }
+            }
+        }
         // The draft's choices.
         if self.thread.is_none()
             && !self.in_scratch()
@@ -446,8 +485,20 @@ impl AppState {
     pub(crate) fn choose_repositories(&mut self, paths: Vec<String>) {
         if let Some(project) = self.draft_project.clone() {
             self.repos.remembered.insert(project, paths.clone());
+            self.save_remembered();
         }
         self.repos.chosen = Some(paths);
+    }
+
+    fn save_remembered(&self) {
+        let file = serde_json::json!({
+            "chosen": self.repos.remembered,
+            "base_branches": self.repos.base_branches,
+        });
+        let _ = std::fs::write(
+            self.ochre.config().home.join(REMEMBERED_FILE),
+            file.to_string(),
+        );
     }
 
     fn toggle_repository(&mut self, path: &str, on: bool) {
@@ -732,6 +783,26 @@ impl AppState {
             Incoming::Repos(Loaded::Other(folders))
         });
     }
+}
+
+/// Where the last repository choice and base branch of each project are kept.
+const REMEMBERED_FILE: &str = "repository-choices.json";
+
+type Remembered = (HashMap<ProjectId, Vec<String>>, HashMap<ProjectId, String>);
+
+fn load_remembered(home: &Path) -> Remembered {
+    #[derive(serde::Deserialize, Default)]
+    struct File {
+        #[serde(default)]
+        chosen: HashMap<ProjectId, Vec<String>>,
+        #[serde(default)]
+        base_branches: HashMap<ProjectId, String>,
+    }
+    let file: File = std::fs::read(home.join(REMEMBERED_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    (file.chosen, file.base_branches)
 }
 
 fn settings_data(
@@ -1860,6 +1931,20 @@ mod tests {
             resolve(None, Some(&["/p/zzz".to_owned()])).label,
             "Repositories"
         );
+    }
+
+    #[test]
+    fn the_last_choice_and_base_branch_of_each_project_are_read_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(load_remembered(dir.path()).0.is_empty());
+        std::fs::write(
+            dir.path().join(REMEMBERED_FILE),
+            r#"{"chosen":{"p1":["/p/a"]},"base_branches":{"p1":"develop"}}"#,
+        )
+        .expect("write");
+        let (chosen, bases) = load_remembered(dir.path());
+        assert_eq!(chosen[&ProjectId::from("p1")], ["/p/a"]);
+        assert_eq!(bases[&ProjectId::from("p1")], "develop");
     }
 
     #[test]

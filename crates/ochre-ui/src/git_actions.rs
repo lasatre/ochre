@@ -1211,7 +1211,9 @@ fn rows(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
     }
     let st = state.git.status.as_ref();
     let hover = kit.c.text_base.alpha(0.08);
-    if st.is_some_and(|s| !s.is_repo) || !state.is_git_folder() {
+    // An open repository section is a repository whatever the thread's own folder is.
+    let own_folder_is_git = state.is_git_folder() || state.repos.target().is_some();
+    if st.is_some_and(|s| !s.is_repo) || !own_folder_is_git {
         if !offer_init {
             return None;
         }
