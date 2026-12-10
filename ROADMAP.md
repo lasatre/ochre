@@ -125,7 +125,8 @@ drawing) for each. Today they show "The file is binary and cannot be displayed a
 | HTML visual replies, MCP Apps UI | L | ✅ done 2026-12-10. HTML visual replies: the `html_preview` / `html_render` tools, storage and the shared capture view (2026-12-04), the timeline row as a cached snapshot and full screen with a live view and zoom (2026-12-04). MCP Apps (Claude Code): a finished `mcp__` tool call whose tool names a `ui://` document gets it read (`mcp_status`, `mcp_read_resource`), stored with T3's policy and carried on the item; the timeline shows a picture of the app after it ran the host protocol once; opening it runs it live in a dialog with tool calls (approval unless read-only, after the deny-rule check), messages, links, downloads, full screen, model context sent with the next message. Not ported: see HANDOFF "MCP Apps" |
 | Workflows engine | XL | Needs a JS/TS runtime or a redesign |
 | Voice input (local Whisper / cloud STT) | XL | |
-| Multi-repo projects, SnapShots, prompt links, other git hosts | L each | prompt links ✅ done 2026-12-10 (`feat/small-batch-4`, see Phase 6b); the rest open |
+| Multi-repo projects | L | ✅ done 2026-12-10 (`feat/multi-repo`: repository discovery, added folders and `.code-workspace` import, task folders with one worktree per repository, layout commands with approvals and the managed-policy limit, per-repository checkpoints, diffs, rewind and git actions, the Settings repositories page, `project add --track`; not ported: see HANDOFF "Multi-repo projects") |
+| SnapShots, prompt links, other git hosts | L each | prompt links ✅ done 2026-12-10 (`feat/small-batch-4`, see Phase 6b); the rest open |
 | Codex | M | Deferred (ADR-016); needs a subscription to record |
 
 ## Phase 6b: T3 features found 2026-12-10

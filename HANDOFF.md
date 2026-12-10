@@ -1133,7 +1133,7 @@ Not ported / decisions:
 - Plain-file path is the literal `C:\Program Files\Ochre\policy.json`, not `%ProgramFiles%` (T3's reason: the variable is
   user-settable). `OCHRE_DEV_MANAGED_POLICY_PATH` reads a file instead in debug builds only (T3's dev override).
 - Parsed and validated but with nothing to restrict in Ochre: `clients`, `connect`, `previewTunnel` (no remote clients, no
-  T3 Connect), `browserCookieImport` (no cookie import yet), `worktreeLayoutCommands` (no layout commands until multi-repo
+  T3 Connect), `browserCookieImport` (no cookie import yet), `worktreeLayoutCommands` (enforced since multi-repo; no layout commands until multi-repo
   projects), `telemetry` (Ochre sends none), `updates` (no auto-update). The template lists them with a "no effect" note.
 - No macOS profile (`.mobileconfig`) or Linux path: Ochre is Windows-first (`/etc/ochre/policy.json` is read off Windows for tests).
 - Settings paths are Ochre's snake_case `settings.json` paths, not T3's camelCase. Ochre saves its whole settings file, so a
@@ -1181,3 +1181,21 @@ Not ported:
 - A link whose repository is missing offers Clone (the add-project clone flow, which asks for a folder) and "Use without
   project", not T3's automatic clone and reopen; the prompt is not kept across the clone ("open the link again").
 - Model names in a link are not checked against the provider's catalog (T3 falls back to the default model with a note).
+
+## Multi-repo projects (branch `feat/multi-repo`, 2026-12-10)
+
+Ported from T3's `docs/user/multi-repo-projects.md`, `WorkspaceFolders.ts`, `TaskFolders.ts`, `LayoutCommandApprovals.ts`.
+
+**Where it lives.** `ochre-engine`: `workspace_folders.rs` (discovery one level plus one inside plain folders, `t3.json` `ignoreRepositories`, `.code-workspace`, `.gitmodules`, 128 added folders), `task_folders.rs` (plan, create, remove, restore, add repository, rename, links, layout commands, approvals as sha256 in `<home>/layout-approvals.json`), `multi_repo.rs` (facade: `project_folders`, `track_folders`, `layout_commands`, `approve_layout_commands`, `thread_folders`, `thread_repositories`, `restore_task_folder`), `project_file.rs` (`worktreeLayout`, `ignoreRepositories`). The thread's record is `WorktreeRef.task_folder` (no separate task-folder table); `path` is where the project folder sits inside it. Turns carry `folder_checkpoints` (one before/after pair per other repository); `RecordFolderCheckpoint`, `SetTaskFolder` are the new commands. `diff_in`, `diff_all`, `review_diff_in`, `review_commits_in`, `rollback_report` are the per-repository reads. Claude Code gets `--add-dir` for folders outside its cwd. UI: `repositories_ui.rs` (repositories control, details sections, settings sections, Add folder and approval dialogs); the diff panel has a repository picker; the one git panel follows the open section (`repos.target`). CLI `ochre project create|add --track`, `project update --track/--untrack`, `thread launch --repository`; MCP `project_create/update/read`, `thread_launch repositories`, `thread_diff repository`, `worktree_status`, `thread_rollback` (`unrestored_repositories`). Layout commands use `T3_*` and `OCHRE_*` variables; agents get no approve tool or CLI.
+
+**Not ported, and why**
+- Submodule checkout (`git submodule update --init`) in a new worktree: Ochre's single-repo worktrees do not do it either.
+- T3's task-folder database row, workspace lease and "record before checkout" crash recovery: the record is on the thread, and a failed create rolls back in place; a crash mid-create can leave a folder under the worktrees directory that cleanup's orphan report lists.
+- Mobile Git sheet and the web-only picker limits: no mobile.
+- Per-repository base branch other than one text field; repositories the project tracks outside the project's anchor on another drive are refused as in T3.
+- Cleanup of a task folder applies the time rules (deleted, inactive, settled) and keeps any checkout with local changes; the "unchanged" and "merged" git rules are not applied to it.
+- Remembered repository choice and thread pins live in memory per run, not on disk (T3 persists them in the browser).
+- Windows without symlink rights: plain-folder files fall back to junctions for folders and hard links (or copies) for files, recorded in `.ochre-linked.json` so removal tells them from files the thread wrote; an editor that saves by rename breaks a hard link.
+- The `worktree_handoff` agent tool does not exist in Ochre, so only `thread_launch` and delegated worktrees take part.
+- The progress of a multi-repository create is not shown ("Creating worktree N of M").
+- Branch picker and branch rename UI act on the project folder only; a plain project folder has no branch controls (as T3).

@@ -231,3 +231,18 @@ Use a scratch repository you own and a thread on it; `ochre pr ...` works from t
   8,000 characters: "This prompt is longer than 8,000 characters, so Ochre did not open it."
 - Start a headless owner (`ochre serve`) with no window and run `ochre "ochre://new?prompt=x"`: it should say no window is
   open. Click "Copy prompt link" on a sent message and in the palette and paste the link into the address bar.
+
+## Multi-repo projects
+
+- A real Claude Code turn in a worktree thread of a plain folder holding two repositories: it should read and edit both
+  (the `--add-dir` grant), and `/add-dir`-style access prompts should not appear for the repositories outside its folder.
+- A project whose `t3.json` has a real `worktreeLayout` (for example the submodule example in T3's doc) on a machine with
+  `sh` or Git Bash: approve it in Settings > Projects, start a worktree thread, then delete the thread with cleanup on. The
+  tests use `cmd`/`sh` one-liners only.
+- A project folder on a drive other than the repositories it tracks: the thread gets worktrees for the reachable ones and
+  the others are refused with T3's message.
+- Windows without Developer Mode: a worktree thread of a plain folder with files links them as junctions and hard links;
+  check that editing a linked file reaches the original and that deleting the thread leaves the originals.
+- ACP agents (OpenCode, Kiro, ...) are not told about folders outside their folder: check whether they can reach the other
+  repositories of a task folder when those sit beside the project folder.
+- Group Policy `worktreeLayoutCommands = Disabled` on a real machine: a worktree thread of such a project says so.
