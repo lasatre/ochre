@@ -717,6 +717,16 @@ fn graphql(call: &Call) -> Value {
             let id = pull(&state, number).map(|p| format!("PR_{}", p["number"]));
             json!({ "repository": { "pullRequest": id.map(|id| json!({ "id": id })) } })
         }
+        "PullRequestBranchAccess" => {
+            let pr = pull(&state, number).map(|p| {
+                json!({
+                    "maintainerCanModify": p["maintainer_can_modify"].as_bool().unwrap_or(true),
+                    "headRepository": { "viewerPermission":
+                        state["viewer_permission"].as_str().unwrap_or("WRITE") },
+                })
+            });
+            json!({ "repository": { "pullRequest": pr } })
+        }
         "PullRequestActionState" => {
             let pr = pull(&state, number).map(|p| {
                 json!({

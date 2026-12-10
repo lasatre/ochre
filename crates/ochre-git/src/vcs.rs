@@ -803,6 +803,174 @@ pub fn github_repo(cwd: &Path, remote: &str) -> Result<Option<(String, String)>>
     Ok(parse_github_url(&url))
 }
 
+/// One open layer of a stack, bottom to top.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CascadeLayer {
+    pub number: u64,
+    pub head_branch: String,
+    pub head_sha: String,
+}
+
+/// Why a stack rebase stopped (T3's `GitHubStackRebaseConflictError` and
+/// `GitHubStackRebaseGitError`); `completed` layers were rebased and pushed before it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CascadeError {
+    #[error(
+        "PR #{number} conflicts with the layer below it. {completed} layers were rebased; resolve #{number} with `gh stack rebase` and push."
+    )]
+    Conflict { number: u64, completed: usize },
+    /// The branch moved on the host since the layer was read (the push lease failed).
+    #[error(
+        "The stack changed at PR #{number} after {completed} layers. Earlier updates remain on GitHub. Refresh it before trying again."
+    )]
+    Moved { number: u64, completed: usize },
+    #[error("Stack rebase stopped at PR #{number} while {step}. {completed} layers were rebased.")]
+    Git {
+        step: &'static str,
+        number: u64,
+        completed: usize,
+        detail: String,
+    },
+}
+
+/// T3's `cascadeRebaseStack`: replays each layer onto the rebased layer below it, bottom to
+/// top, in a scratch clone at `dir`, and pushes the layers that changed with a lease on the
+/// head that was read. `merged_head` is the last head of the merged layer under the bottom
+/// open one (a squash or rebase merge leaves its commits outside the base's history).
+/// Returns how many layers were handled.
+pub fn cascade_rebase(
+    dir: &Path,
+    remote_url: &str,
+    base: &str,
+    layers: &[CascadeLayer],
+    merged_head: Option<&str>,
+) -> std::result::Result<usize, CascadeError> {
+    let Some(first) = layers.first() else {
+        return Ok(0);
+    };
+    let step_err = |step: &'static str, number: u64, completed: usize| {
+        move |e: crate::CheckpointError| CascadeError::Git {
+            step,
+            number,
+            completed,
+            detail: e.to_string(),
+        }
+    };
+    let env: [(&'static str, OsString); 1] = [("GIT_TERMINAL_PROMPT", "0".into())];
+    let cmd = |args: &[&str], allow: bool| {
+        let mut full = vec![
+            "-c",
+            "user.name=Ochre",
+            "-c",
+            "user.email=noreply@ochre.invalid",
+        ];
+        full.extend_from_slice(args);
+        git(dir, &os_args(&full), &env, None, allow)
+    };
+    std::fs::create_dir_all(dir).map_err(|e| CascadeError::Git {
+        step: "preparing",
+        number: first.number,
+        completed: 0,
+        detail: e.to_string(),
+    })?;
+    cmd(&["init", "--quiet"], false).map_err(step_err("preparing", first.number, 0))?;
+    cmd(&["remote", "add", "origin", remote_url], false).map_err(step_err(
+        "preparing",
+        first.number,
+        0,
+    ))?;
+    let mut fetch: Vec<String> = vec![
+        "fetch".into(),
+        "--quiet".into(),
+        "--no-tags".into(),
+        "origin".into(),
+        format!("+refs/heads/{base}:refs/remotes/origin/{base}"),
+    ];
+    for l in layers {
+        fetch.push(format!(
+            "+refs/heads/{0}:refs/remotes/origin/{0}",
+            l.head_branch
+        ));
+    }
+    let fetch: Vec<&str> = fetch.iter().map(String::as_str).collect();
+    cmd(&fetch, false).map_err(step_err("fetching", first.number, 0))?;
+    let mut parent_old = format!("origin/{base}");
+    let mut parent_new = parent_old.clone();
+    let merged_parent = match merged_head {
+        Some(m) => {
+            let out = cmd(&["merge-base", "--is-ancestor", m, &first.head_sha], true)
+                .map_err(step_err("reading the fork point", first.number, 0))?;
+            (out.code == 0).then(|| m.to_owned())
+        }
+        None => None,
+    };
+    for (index, layer) in layers.iter().enumerate() {
+        let upstream = if index == 0 {
+            match &merged_parent {
+                Some(m) => m.clone(),
+                None => cmd(&["merge-base", &parent_old, &layer.head_sha], false)
+                    .map_err(step_err("reading the fork point", layer.number, index))?
+                    .text(),
+            }
+        } else {
+            parent_old.clone()
+        };
+        cmd(&["checkout", "--quiet", "--detach", &layer.head_sha], false).map_err(step_err(
+            "checking out",
+            layer.number,
+            index,
+        ))?;
+        let rebase = cmd(
+            &["rebase", "--quiet", "--onto", &parent_new, &upstream],
+            true,
+        )
+        .map_err(step_err("rebasing", layer.number, index))?;
+        if rebase.code != 0 {
+            let _ = cmd(&["rebase", "--abort"], true);
+            return Err(CascadeError::Conflict {
+                number: layer.number,
+                completed: index,
+            });
+        }
+        let rebased = cmd(&["rev-parse", "HEAD"], false)
+            .map_err(step_err("rebasing", layer.number, index))?
+            .text();
+        if rebased != layer.head_sha {
+            let lease = format!(
+                "--force-with-lease=refs/heads/{}:{}",
+                layer.head_branch, layer.head_sha
+            );
+            let spec = format!("{rebased}:refs/heads/{}", layer.head_branch);
+            let pushed = cmd(&["push", "--quiet", &lease, "origin", &spec], true)
+                .map_err(step_err("pushing", layer.number, index))?;
+            if pushed.code != 0 {
+                let detail = pushed.stderr_text();
+                return Err(if detail.contains("stale info") {
+                    CascadeError::Moved {
+                        number: layer.number,
+                        completed: index,
+                    }
+                } else {
+                    CascadeError::Git {
+                        step: "pushing",
+                        number: layer.number,
+                        completed: index,
+                        detail,
+                    }
+                });
+            }
+        }
+        parent_old = layer.head_sha.clone();
+        parent_new = rebased;
+    }
+    Ok(layers.len())
+}
+
+/// The URL git would fetch `remote` from (with `url.*.insteadOf` applied).
+pub fn remote_url(cwd: &Path, remote: &str) -> Result<String> {
+    run(cwd, &["remote", "get-url", "--", remote])
+}
+
 /// The remote whose URL is `host`'s repository `repository` (compared without case).
 pub fn remote_for_repo(cwd: &Path, host: &str, repository: &str) -> Result<Option<String>> {
     for remote in run(cwd, &["remote"])?.lines().map(str::trim) {
@@ -1373,6 +1541,106 @@ echo checking things
         assert_eq!(
             parse_github_url("https://github.com/o/r"),
             Some(("github.com".into(), "o/r".into()))
+        );
+    }
+
+    fn commit_file(p: &Path, name: &str, body: &str, msg: &str) -> String {
+        std::fs::write(p.join(name), body).expect("write");
+        run(p, &["add", "-A"]).expect("add");
+        run(p, &["commit", "-q", "-m", msg]).expect("commit");
+        run(p, &["rev-parse", "HEAD"]).expect("sha")
+    }
+
+    /// main moves on after two stacked layers were cut from it.
+    fn stack_fixture() -> (tempfile::TempDir, tempfile::TempDir, Vec<CascadeLayer>) {
+        let bare = tempfile::tempdir().expect("temp");
+        run(bare.path(), &["init", "-q", "--bare"]).expect("bare");
+        let dir = repo();
+        let p = dir.path();
+        let url = bare.path().to_string_lossy().into_owned();
+        run(p, &["remote", "add", "origin", &url]).expect("remote");
+        run(p, &["push", "-q", "origin", "main"]).expect("push");
+        run(p, &["checkout", "-q", "-b", "one"]).expect("branch");
+        let one = commit_file(p, "one.txt", "1\n", "layer one");
+        run(p, &["checkout", "-q", "-b", "two"]).expect("branch");
+        let two = commit_file(p, "two.txt", "2\n", "layer two");
+        run(p, &["push", "-q", "origin", "one", "two"]).expect("push");
+        run(p, &["checkout", "-q", "main"]).expect("main");
+        commit_file(p, "main.txt", "m\n", "main moves");
+        run(p, &["push", "-q", "origin", "main"]).expect("push");
+        let layers = vec![
+            CascadeLayer {
+                number: 1,
+                head_branch: "one".into(),
+                head_sha: one,
+            },
+            CascadeLayer {
+                number: 2,
+                head_branch: "two".into(),
+                head_sha: two,
+            },
+        ];
+        (bare, dir, layers)
+    }
+
+    #[test]
+    fn a_stack_rebases_bottom_to_top_and_pushes_every_layer() {
+        let (bare, _dir, layers) = stack_fixture();
+        let scratch = tempfile::tempdir().expect("temp");
+        let url = bare.path().to_string_lossy().into_owned();
+        let done = cascade_rebase(scratch.path(), &url, "main", &layers, None).expect("rebased");
+        assert_eq!(done, 2);
+        let b = bare.path();
+        let main = run(b, &["rev-parse", "main"]).expect("main");
+        assert_eq!(run(b, &["rev-parse", "one~1"]).expect("one"), main);
+        assert_eq!(
+            run(b, &["rev-parse", "two~1"]).expect("two"),
+            run(b, &["rev-parse", "one"]).expect("one")
+        );
+        assert_ne!(
+            run(b, &["rev-parse", "one"]).expect("one"),
+            layers[0].head_sha
+        );
+    }
+
+    #[test]
+    fn a_moved_branch_stops_the_push_with_the_stack_changed_error() {
+        let (bare, dir, layers) = stack_fixture();
+        // Someone pushes to the top layer after it was read.
+        let p = dir.path();
+        run(p, &["checkout", "-q", "two"]).expect("two");
+        commit_file(p, "late.txt", "x\n", "late");
+        run(p, &["push", "-q", "origin", "two"]).expect("push");
+        let scratch = tempfile::tempdir().expect("temp");
+        let url = bare.path().to_string_lossy().into_owned();
+        let err = cascade_rebase(scratch.path(), &url, "main", &layers, None).expect_err("stops");
+        assert_eq!(
+            err,
+            CascadeError::Moved {
+                number: 2,
+                completed: 1
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "The stack changed at PR #2 after 1 layers. Earlier updates remain on GitHub. Refresh it before trying again."
+        );
+    }
+
+    #[test]
+    fn a_conflict_names_the_layer_and_what_was_done() {
+        let (bare, dir, layers) = stack_fixture();
+        // main now changes the file layer two adds.
+        let p = dir.path();
+        run(p, &["checkout", "-q", "main"]).expect("main");
+        commit_file(p, "two.txt", "other\n", "main takes two.txt");
+        run(p, &["push", "-q", "origin", "main"]).expect("push");
+        let scratch = tempfile::tempdir().expect("temp");
+        let url = bare.path().to_string_lossy().into_owned();
+        let err = cascade_rebase(scratch.path(), &url, "main", &layers, None).expect_err("stops");
+        assert_eq!(
+            err.to_string(),
+            "PR #2 conflicts with the layer below it. 1 layers were rebased; resolve #2 with `gh stack rebase` and push."
         );
     }
 }

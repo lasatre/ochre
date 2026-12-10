@@ -504,6 +504,47 @@ impl Ochre {
         .map(drop)
     }
 
+    /// "Rebase stack": every open layer replayed onto the one below, bottom to top, and pushed.
+    /// `pinned` is each open layer's head as the reader saw it. Returns the layers handled.
+    pub async fn pr_page_rebase_stack(
+        &self,
+        r: &PageRef,
+        stack_number: u64,
+        pinned: Vec<(u64, String)>,
+    ) -> Result<usize, String> {
+        let root = self.page_root(r)?;
+        let scratch = self
+            .inner
+            .config
+            .home
+            .join("stack-rebase")
+            .join(uuid::Uuid::now_v7().to_string());
+        let gh = self.page_gh(root.clone());
+        let r = r.clone();
+        let dir = scratch.clone();
+        let out = tokio::task::spawn_blocking(move || {
+            let remote = vcs::remote_for_repo(&root, &r.host, &r.repository)
+                .map_err(|e| e.to_string())?
+                .ok_or(
+                    "This project's checkout has no remote for the pull request's repository.",
+                )?;
+            let url = vcs::remote_url(&root, &remote).map_err(|e| e.to_string())?;
+            gh.rebase_stack(
+                &r.host,
+                &r.repository,
+                r.number,
+                stack_number,
+                &pinned,
+                &url,
+                &dir,
+            )
+        })
+        .await
+        .map_err(blocking_error)?;
+        let _ = std::fs::remove_dir_all(&scratch);
+        out
+    }
+
     /// A comment on the pull request, or a reply to a thread.
     pub async fn pr_page_comment(
         &self,

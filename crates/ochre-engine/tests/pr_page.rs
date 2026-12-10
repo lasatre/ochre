@@ -24,6 +24,7 @@ struct Env {
     ochre: Ochre,
     project: ochre_core::ProjectId,
     repo: PathBuf,
+    bare: PathBuf,
     _dirs: Vec<tempfile::TempDir>,
 }
 
@@ -81,6 +82,7 @@ async fn env(pulls: Value) -> Env {
         ochre,
         project,
         repo,
+        bare: bare_dir.path().to_path_buf(),
         _dirs: vec![home, repo_dir, bare_dir],
     }
 }
@@ -319,4 +321,97 @@ async fn checkout_switches_this_repository_or_makes_a_worktree() {
     );
     assert_eq!(local_branch_name("fix", false, 7), "pr-7-fix");
     assert_eq!(local_branch_name("fix", true, 7), "fix");
+}
+
+fn head_of(dir: &Path, rev: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", rev])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Two stacked layers, `one` (#1) and `two` (#2), on a `main` that has moved on since.
+async fn stacked() -> (Env, String, String) {
+    let e = env(json!([pull(1, "One"), pull(2, "Two")])).await;
+    let r = &e.repo;
+    git(r, &["checkout", "-q", "-b", "one"]);
+    std::fs::write(r.join("one.txt"), "1\n").unwrap();
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "one"]);
+    git(r, &["checkout", "-q", "-b", "two"]);
+    std::fs::write(r.join("two.txt"), "2\n").unwrap();
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "two"]);
+    git(r, &["push", "-q", "origin", "main", "one", "two"]);
+    git(r, &["checkout", "-q", "main"]);
+    std::fs::write(r.join("main.txt"), "m\n").unwrap();
+    git(r, &["add", "."]);
+    git(r, &["commit", "-qm", "main moves"]);
+    git(r, &["push", "-q", "origin", "main"]);
+    let (one, two) = (head_of(r, "one"), head_of(r, "two"));
+    let mut state = e.state();
+    state["pulls"][0]["head"] = json!({ "ref": "one", "sha": one });
+    state["pulls"][1]["head"] = json!({ "ref": "two", "sha": two });
+    state["stacks"] = json!([{ "number": 40, "base": "main", "pull_requests": [
+        { "number": 1, "state": "open", "merged_at": null, "draft": false, "head": { "ref": "one", "sha": one } },
+        { "number": 2, "state": "open", "merged_at": null, "draft": false, "head": { "ref": "two", "sha": two } },
+    ]}]);
+    std::fs::write(e.repo.join(".git/ochre-fake-gh.json"), state.to_string()).unwrap();
+    (e, one, two)
+}
+
+#[tokio::test]
+async fn rebasing_a_stack_replays_every_layer_and_pushes_it() {
+    let (e, one, two) = stacked().await;
+    let done = e
+        .ochre
+        .pr_page_rebase_stack(&e.page_ref(2), 40, vec![(1, one.clone()), (2, two.clone())])
+        .await
+        .unwrap();
+    assert_eq!(done, 2);
+    let main = head_of(&e.bare, "main");
+    assert_eq!(head_of(&e.bare, "one~1"), main);
+    assert_eq!(head_of(&e.bare, "two~1"), head_of(&e.bare, "one"));
+    assert_ne!(head_of(&e.bare, "one"), one);
+}
+
+#[tokio::test]
+async fn a_stack_that_changed_or_cannot_be_written_is_refused() {
+    let (e, one, two) = stacked().await;
+    let changed = "The stack changed. Refresh it before trying again.";
+    // A head the reader was not shown, a wrong stack, and a layer that is not the top.
+    let wrong_head = e
+        .ochre
+        .pr_page_rebase_stack(
+            &e.page_ref(2),
+            40,
+            vec![(1, "dead".into()), (2, two.clone())],
+        )
+        .await;
+    assert_eq!(wrong_head.unwrap_err(), changed);
+    let pins = vec![(1, one.clone()), (2, two.clone())];
+    let wrong_stack = e
+        .ochre
+        .pr_page_rebase_stack(&e.page_ref(2), 41, pins.clone())
+        .await;
+    assert_eq!(wrong_stack.unwrap_err(), changed);
+    let middle = e
+        .ochre
+        .pr_page_rebase_stack(&e.page_ref(1), 40, pins.clone())
+        .await;
+    assert_eq!(middle.unwrap_err(), changed);
+    // No write access and no maintainer edits.
+    let mut state = e.state();
+    state["viewer_permission"] = json!("READ");
+    state["pulls"][0]["maintainer_can_modify"] = json!(false);
+    std::fs::write(e.repo.join(".git/ochre-fake-gh.json"), state.to_string()).unwrap();
+    let denied = e.ochre.pr_page_rebase_stack(&e.page_ref(2), 40, pins).await;
+    assert!(
+        denied
+            .unwrap_err()
+            .starts_with("You cannot update every branch")
+    );
+    assert_eq!(head_of(&e.bare, "one"), one, "nothing was pushed");
 }

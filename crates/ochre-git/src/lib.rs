@@ -54,7 +54,8 @@ pub use review::{
     review_diff,
 };
 pub use vcs::{
-    ChangedFile, CommitEvent, CommitOutcome, LocalStatus, PullOutcome, PushOutcome, VcsError,
+    CascadeError, CascadeLayer, ChangedFile, CommitEvent, CommitOutcome, LocalStatus, PullOutcome,
+    PushOutcome, VcsError,
 };
 pub use worktrees::{
     BranchNamingMode, GitRef, SelectionTarget, Worktree, WorktreeInfo, build_temporary_branch_name,
