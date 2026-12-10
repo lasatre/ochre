@@ -156,17 +156,18 @@ impl AppState {
         self.bg.checking = true;
         let (ochre, sender, wake) = (self.ochre.clone(), self.sender.clone(), self.wake.clone());
         let _check = self.rt.spawn(async move {
-            let kind = ProviderKind::ClaudeCode;
-            let result = ochre.provider_update(kind, manual).await;
-            if sender
-                .send(Incoming::ProviderUpdate {
-                    kind,
-                    manual,
-                    result,
-                })
-                .is_ok()
-            {
-                wake();
+            for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex] {
+                let result = ochre.provider_update(kind, manual).await;
+                if sender
+                    .send(Incoming::ProviderUpdate {
+                        kind,
+                        manual,
+                        result,
+                    })
+                    .is_ok()
+                {
+                    wake();
+                }
             }
         });
     }

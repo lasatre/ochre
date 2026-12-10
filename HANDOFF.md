@@ -1312,3 +1312,10 @@ four modifier pairs; chords would need `RegisterHotKey` and a recorder widget). 
 thumbnail is a continuous animation Ochre avoids; the row is left out rather than shown dead). The app's icon in the strip (T3 reads
 the executable's icon; Ochre shows the app's first letter, T3's own fallback). Windows Graphics Capture (PrintWindow is enough for
 windows drawn through DWM; GPU-only surfaces may come out black, see TESTING-LATER). The Linux picker's "Take snapshot" palette entry.
+
+## Codex and Pi after the stack landed on main (2026-12-10)
+
+- Codex prompt suggestions use the Labs setting (`SessionConfig.prompt_suggestions`, set in `ochre.rs` for Claude Code and Codex alike, never for delegated threads or side chats); both adapters emit the one `SessionOutput::PromptSuggestion`. T3 has no suggestion for Pi (only `ClaudeAdapterV2` and `CodexAdapterV2`), so Pi has none.
+- Provider update checks cover Codex as T3's `CodexDriver.ts` does: a standalone install (`.../packages/standalone/`) reads OpenAI's release channel (`tag_name` `rust-vX.Y.Z`) and runs `codex update` with `CODEX_HOME`; an npm install asks the registry for `@openai/codex`. `OCHRE_CODEX_LATEST_URL` in the provider environment overrides the source for tests. T3 has no check for Pi, so none is made. Not ported: T3's other package managers.
+- Question attachments, the background health timer and the Providers "Update available" row work for Codex and Pi without changes (the answer files are appended to the answer text before any adapter sees it; the health timer walks `ProviderKind::SUPPORTED`).
+- Gap, cost over value: PR/review guides still need Claude Code. T3 lets Codex write them; here a guide is one scripted `claude -p` run with its own flags and output reading, and a second reading agent needs its own one-shot runner.

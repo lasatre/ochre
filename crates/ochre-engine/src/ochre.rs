@@ -35,10 +35,10 @@ pub mod keep_awake;
 pub mod keybinding_service;
 #[path = "mcp_app/facade.rs"]
 mod mcp_app_facade;
-#[path = "pr_page_ops.rs"]
-pub mod pr_page_ops;
 #[path = "multi_repo.rs"]
 pub mod multi_repo;
+#[path = "pr_page_ops.rs"]
+pub mod pr_page_ops;
 #[path = "pr_watch.rs"]
 pub mod pr_watch;
 #[path = "pull_requests.rs"]
@@ -5064,9 +5064,12 @@ impl Ochre {
 
     /// The Claude Code install to check or update: where it is, how it was installed, the version
     /// it reports and where the latest version is read (T3's provider update checks).
-    fn claude_install(&self) -> (std::path::PathBuf, crate::provider_updates::Install, String) {
+    fn provider_install(
+        &self,
+        kind: ProviderKind,
+    ) -> (std::path::PathBuf, crate::provider_updates::Install, String) {
         use crate::provider_updates as updates;
-        let spec = self.launch_spec(ProviderKind::ClaudeCode);
+        let spec = self.launch_spec(kind);
         let hook = |name: &str| {
             spec.env
                 .iter()
@@ -5074,6 +5077,12 @@ impl Ochre {
                 .map(|(_, v)| v.clone())
         };
         let binary = which::which(&spec.binary).unwrap_or(spec.binary.clone());
+        if kind == ProviderKind::Codex {
+            let install = updates::codex_install_of(&binary);
+            let url = hook("OCHRE_CODEX_LATEST_URL")
+                .unwrap_or_else(|| updates::codex_latest_url(install));
+            return (binary, install, url);
+        }
         // The provider's environment can name the install and the version source, for installs
         // T3 would find by other means and for tests.
         let install = match hook("OCHRE_CLAUDE_INSTALL").as_deref() {
@@ -5105,14 +5114,16 @@ impl Ochre {
         force: bool,
     ) -> Result<Option<crate::provider_updates::Update>, String> {
         use crate::provider_updates as updates;
-        if kind != ProviderKind::ClaudeCode || !self.settings().provider_update_checks {
+        if !matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex)
+            || !self.settings().provider_update_checks
+        {
             return Ok(None);
         }
         let status = self.provider_status(kind, false).await;
         let Some(current) = status.version.as_deref().and_then(updates::parse_current) else {
             return Ok(None);
         };
-        let (binary, install, url) = self.claude_install();
+        let (binary, install, url) = self.provider_install(kind);
         let now = provider::now_ms() as u64;
         if force {
             self.inner
@@ -5131,8 +5142,15 @@ impl Ochre {
             Some(latest) => latest,
             None => {
                 let lookup_url = url.clone();
+                let codex = kind == ProviderKind::Codex;
                 let looked = tokio::task::spawn_blocking(move || {
-                    updates::fetch(&lookup_url).map(|body| updates::parse_latest(install, &body))
+                    updates::fetch(&lookup_url).map(|body| {
+                        if codex {
+                            updates::parse_codex_latest(install, &body)
+                        } else {
+                            updates::parse_latest(install, &body)
+                        }
+                    })
                 })
                 .await
                 .map_err(|e| e.to_string())?;
@@ -5145,7 +5163,7 @@ impl Ochre {
                 looked?
             }
         };
-        let (program, args) = updates::update_command(install, &binary);
+        let (program, args) = update_command_of(kind, install, &binary);
         Ok(latest
             .filter(|latest| updates::is_newer(&current, latest))
             .map(|latest| updates::Update {
@@ -5158,14 +5176,19 @@ impl Ochre {
     /// Runs the install's update command and checks that the version moved (T3's "Update now").
     pub async fn update_provider(&self, kind: ProviderKind) -> Result<(), String> {
         use crate::provider_updates as updates;
-        if kind != ProviderKind::ClaudeCode {
-            return Err("Only Claude Code can be updated from here.".into());
+        if !matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex) {
+            return Err("Only Claude Code and Codex can be updated from here.".into());
         }
         let before = self.provider_status(kind, false).await.version;
-        let (binary, install, _) = self.claude_install();
-        let (program, args) = updates::update_command(install, &binary);
+        let (binary, install, _) = self.provider_install(kind);
+        let (program, args) = update_command_of(kind, install, &binary);
         let program = which::which(&program).unwrap_or_else(|_| program.into());
         let mut cmd = tokio::process::Command::new(&program);
+        if kind == ProviderKind::Codex
+            && let Some(home) = updates::codex_standalone_home(&binary)
+        {
+            cmd.env("CODEX_HOME", home);
+        }
         cmd.args(&args)
             .envs(self.launch_spec(kind).env)
             .stdin(std::process::Stdio::null())
@@ -5704,6 +5727,19 @@ fn is_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
     let (path, dir) = (norm(path), norm(dir));
     path.strip_prefix(&dir)
         .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn update_command_of(
+    kind: ProviderKind,
+    install: crate::provider_updates::Install,
+    binary: &std::path::Path,
+) -> (String, Vec<String>) {
+    use crate::provider_updates as updates;
+    if kind == ProviderKind::Codex {
+        updates::update_command_for(updates::CODEX_NPM_PACKAGE, install, binary)
+    } else {
+        updates::update_command(install, binary)
+    }
 }
 
 #[cfg(test)]

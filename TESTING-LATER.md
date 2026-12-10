@@ -330,3 +330,7 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
   release the hook (no capture on Shift + Shift).
 - Pressing the shortcut over Ochre itself does nothing; pressing it while a capture runs is ignored until it finishes.
 - Sound: Whoosh, Click and Off in Settings; the first sound after launch may need the audio device a moment.
+
+## Codex update check (2026-12-10)
+
+- With a real Codex install older than the latest release (npm install and a standalone install under `~/.codex/packages/standalone`), open Settings, Providers and press Refresh: the Codex card shows "Update available" with the version. Update now should run `npm install -g @openai/codex@latest` or `codex update` and the version should move.

@@ -7,7 +7,12 @@
 //! 4 seconds and are cached for an hour, a missing answer for a minute. The pure parts take
 //! their input as arguments, so tests need no network.
 //!
-//! Not ported: T3's other package managers (pnpm, bun, yarn, mise) and the other providers.
+//! Codex is checked the same way (`CodexDriver.ts`): a standalone install (`.../packages/standalone/`)
+//! reads OpenAI's release channel and updates with `codex update`; an npm install asks the
+//! registry for `@openai/codex`.
+//!
+//! Not ported: T3's other package managers (pnpm, bun, yarn, mise), Antigravity, and Pi (T3 has
+//! no update check for it).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -20,6 +25,9 @@ pub const CACHE_TTL_MS: u64 = 60 * 60 * 1000;
 pub const CACHE_MISS_TTL_MS: u64 = 60 * 1000;
 
 pub const NPM_PACKAGE: &str = "@anthropic-ai/claude-code";
+pub const CODEX_NPM_PACKAGE: &str = "@openai/codex";
+/// `codex update` installs this channel's release, which can lag npm's latest tag.
+pub const CODEX_NATIVE_CHANNEL: &str = "https://releases.openai.com/codex/channels/latest";
 const NATIVE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +46,46 @@ pub fn install_of(binary: &Path) -> Install {
         Install::Native
     } else {
         Install::Npm
+    }
+}
+
+/// T3's `codexStandaloneHome`: the folder a standalone Codex lives under, which `codex update`
+/// needs as `CODEX_HOME`.
+pub fn codex_standalone_home(binary: &Path) -> Option<String> {
+    let normalized = binary.to_string_lossy().replace('\\', "/");
+    let at = normalized.to_lowercase().find("/packages/standalone/")?;
+    Some(normalized[..at].to_owned())
+}
+
+pub fn codex_install_of(binary: &Path) -> Install {
+    if codex_standalone_home(binary).is_some() {
+        Install::Native
+    } else {
+        Install::Npm
+    }
+}
+
+/// Where Codex's latest version is read.
+pub fn codex_latest_url(install: Install) -> String {
+    match install {
+        Install::Native => CODEX_NATIVE_CHANNEL.to_owned(),
+        Install::Npm => format!("https://registry.npmjs.org/{CODEX_NPM_PACKAGE}/latest"),
+    }
+}
+
+/// The version in a Codex lookup: the registry's `version`, or the channel's `rust-vX.Y.Z` tag.
+pub fn parse_codex_latest(install: Install, body: &str) -> Option<String> {
+    match install {
+        Install::Npm => parse_latest(install, body),
+        Install::Native => {
+            let tag = serde_json::from_str::<serde_json::Value>(body)
+                .ok()?
+                .get("tag_name")?
+                .as_str()?
+                .to_owned();
+            let version = tag.strip_prefix("rust-v")?.to_owned();
+            triple(&version).map(|_| version)
+        }
     }
 }
 
@@ -100,6 +148,15 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
 
 /// The program and arguments that install the latest version.
 pub fn update_command(install: Install, binary: &Path) -> (String, Vec<String>) {
+    update_command_for(NPM_PACKAGE, install, binary)
+}
+
+/// [`update_command`] for the npm package of another provider.
+pub fn update_command_for(
+    npm_package: &str,
+    install: Install,
+    binary: &Path,
+) -> (String, Vec<String>) {
     match install {
         Install::Native => (binary.display().to_string(), vec!["update".into()]),
         Install::Npm => (
@@ -107,7 +164,7 @@ pub fn update_command(install: Install, binary: &Path) -> (String, Vec<String>) 
             vec![
                 "install".into(),
                 "-g".into(),
-                format!("{NPM_PACKAGE}@latest"),
+                format!("{npm_package}@latest"),
             ],
         ),
     }
@@ -173,6 +230,31 @@ pub struct Update {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_installs_and_releases_read_as_t3_reads_them() {
+        use super::*;
+        let standalone =
+            Path::new("C:\\Users\\a\\.codex\\packages\\standalone\\releases\\codex.exe");
+        assert_eq!(codex_install_of(standalone), Install::Native);
+        assert_eq!(
+            codex_standalone_home(standalone).as_deref(),
+            Some("C:/Users/a/.codex")
+        );
+        assert_eq!(codex_install_of(Path::new("/usr/bin/codex")), Install::Npm);
+        assert_eq!(
+            parse_codex_latest(Install::Native, r#"{"tag_name":"rust-v0.170.1"}"#).as_deref(),
+            Some("0.170.1")
+        );
+        assert_eq!(
+            parse_codex_latest(Install::Native, r#"{"tag_name":"v1"}"#),
+            None
+        );
+        assert_eq!(
+            update_command_for(CODEX_NPM_PACKAGE, Install::Npm, Path::new("codex")).1,
+            ["install", "-g", "@openai/codex@latest"]
+        );
+    }
+
     use super::*;
     use std::path::PathBuf;
 
