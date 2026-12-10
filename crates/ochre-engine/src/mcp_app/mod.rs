@@ -10,6 +10,7 @@
 pub mod claude;
 pub mod context;
 pub mod csp;
+pub mod driver;
 pub mod host;
 
 use serde_json::{Map, Value, json};
@@ -211,7 +212,12 @@ pub fn output_with_app(reference: &Reference, result: &Value) -> String {
 /// server and tool the item's own name stands for counts, so a tool cannot show another
 /// server's app. A call that failed has none.
 pub fn app_from_tool_call(name: &str, output: Option<&str>) -> Option<(Reference, Value)> {
-    let value: Value = serde_json::from_str(output?).ok()?;
+    let text = output?;
+    // A timeline asks about every tool call: most outputs are not an app's, and none is parsed.
+    if !text.starts_with(&format!("{{\"{OUTPUT_KEY}\":")) {
+        return None;
+    }
+    let value: Value = serde_json::from_str(text).ok()?;
     let reference = read_reference(value.get(OUTPUT_KEY)?)?;
     let dotted = format!("{}.{}", reference.server, reference.tool);
     if name != dotted && name != claude_tool_name(&reference.server, &reference.tool) {

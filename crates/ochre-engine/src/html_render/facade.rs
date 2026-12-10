@@ -44,7 +44,7 @@ impl Ochre {
             .unwrap_or_else(|e| e.into_inner()) = host;
     }
 
-    fn html_host(&self) -> Option<Arc<dyn HtmlHost>> {
+    pub(crate) fn html_host(&self) -> Option<Arc<dyn HtmlHost>> {
         self.inner
             .html
             .host
@@ -133,7 +133,7 @@ impl Ochre {
     }
 
     /// Runs `work` on a fresh capture of the shared view, one at a time, within `limit`.
-    async fn with_capture<T, F, Fut>(
+    pub(crate) async fn with_capture<T, F, Fut>(
         &self,
         host: &Arc<dyn HtmlHost>,
         limit: Duration,

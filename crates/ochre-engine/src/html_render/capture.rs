@@ -63,8 +63,20 @@ pub async fn user_is_active(link: &Arc<dyn PageLink>) -> bool {
     answer.is_ok_and(|answer| answer["result"]["value"] == true)
 }
 
+/// The binding an MCP app's page posts its messages through (`Runtime.addBinding`): the page is
+/// the top document of a view, so the host reads its `postMessage` calls from the protocol.
+pub const IPC_BINDING: &str = "ochreIpc";
+
+// Makes `window.parent` a stand-in whose `postMessage` reaches the host, and gives the host a way
+// to deliver a message the app's listeners see as coming from it (`source` is the stand-in, so
+// the MCP Apps SDK's check on the sender passes). Runs before the page's scripts.
+const APP_SHIM: &str = r#"(function(){if(window.self!==window.top)return;var post=window.ochreIpc;var parent={postMessage:function(message){try{(post||window.ochreIpc)(JSON.stringify(message));}catch(e){}}};try{Object.defineProperty(window,"parent",{value:parent,configurable:true});}catch(e){}window.__ochreDeliver=function(message){var event=new MessageEvent("message",{data:message,origin:location.origin});try{Object.defineProperty(event,"source",{value:parent});}catch(e){}window.dispatchEvent(event);};})();"#;
+/// The most one page message may carry before it is dropped unread.
+const MAX_IPC_BYTES: usize = 4 * 1024 * 1024;
+
 /// The protocol events a capture reads; the window subscribes the view to them.
-pub const EVENTS: [&str; 7] = [
+pub const EVENTS: [&str; 8] = [
+    "Runtime.bindingCalled",
     "Runtime.consoleAPICalled",
     "Runtime.exceptionThrown",
     "Log.entryAdded",
@@ -172,6 +184,12 @@ struct State {
     /// The page the next request for [`PAGE_URL`] gets.
     body: Option<Arc<String>>,
     main_frame: String,
+    /// Where a page's messages go, once an app bridge is installed.
+    ipc: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// The shim's script id, to take it out again.
+    shim: Option<String>,
+    /// Set when the page's main frame tried to go elsewhere and was held where it is.
+    left: Option<tokio::sync::watch::Sender<bool>>,
     console: Vec<ConsoleMessage>,
     omitted: usize,
     loaded: HashSet<String>,
@@ -248,6 +266,11 @@ async fn on_request(link: &Arc<dyn PageLink>, state: &Mutex<State>, params: &Val
     } else if document {
         // The page tried to go elsewhere. No Content leaves the page where it is, where an
         // error would replace it.
+        if frame == locked(state).main_frame
+            && let Some(left) = &locked(state).left
+        {
+            let _ = left.send(true);
+        }
         call(
             link,
             "Fetch.fulfillRequest",
@@ -415,6 +438,102 @@ impl Capturer {
         Ok(())
     }
 
+    /// Lets the page post messages to the host (as the `window.parent` an MCP app expects) and
+    /// returns them as they arrive. Installed for this capture only; [`Capturer::close`] takes it
+    /// out, since the view is shared.
+    pub async fn install_app_bridge(
+        &self,
+    ) -> Result<tokio::sync::mpsc::UnboundedReceiver<String>, String> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        locked(&self.state).ipc = Some(tx);
+        call(
+            &self.link,
+            "Runtime.addBinding",
+            json!({"name": IPC_BINDING}),
+        )
+        .await?;
+        let added = call(
+            &self.link,
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"source": APP_SHIM}),
+        )
+        .await?;
+        locked(&self.state).shim = added["identifier"].as_str().map(str::to_owned);
+        Ok(rx)
+    }
+
+    /// Resolves when the page's main frame tries to leave its page (T3's "left its page"): it
+    /// stays where it is, but it is no longer the app that was started.
+    pub fn navigation_blocked(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut left = {
+            let mut state = locked(&self.state);
+            state
+                .left
+                .get_or_insert_with(|| tokio::sync::watch::channel(false).0)
+                .subscribe()
+        };
+        async move {
+            while !*left.borrow_and_update() {
+                if left.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        }
+    }
+
+    /// Delivers a message to the app, as if its host had posted it.
+    pub async fn post(&self, message: &Value) -> Result<(), String> {
+        let expression = format!("window.__ochreDeliver&&window.__ochreDeliver({message})");
+        call(
+            &self.link,
+            "Runtime.evaluate",
+            json!({"expression": expression}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// The value of a script the page runs, by value.
+    pub async fn eval(&self, expression: &str) -> Result<Value, String> {
+        let answer = call(
+            &self.link,
+            "Runtime.evaluate",
+            json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
+        )
+        .await?;
+        Ok(answer["result"]["value"].clone())
+    }
+
+    /// Whether a person is using the page right now (see [`user_is_active`]).
+    pub async fn user_is_active(&self) -> bool {
+        user_is_active(&self.link).await
+    }
+
+    /// Sizes the view like a frame `width` wide and `height` tall.
+    pub async fn set_frame(&self, width: u32, height: u32) -> Result<(), String> {
+        call(
+            &self.link,
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Opens `html` in a frame `width` wide and waits for its load, with no measuring: an app
+    /// sizes itself by telling the host.
+    pub async fn open_app(
+        &self,
+        html: Arc<String>,
+        width: u32,
+        dark: bool,
+        fragment: &str,
+    ) -> Result<(), String> {
+        self.prefer_scheme(dark).await?;
+        self.set_frame(width, VIEWPORT_HEIGHT).await?;
+        self.navigate(html, fragment).await
+    }
+
     /// Shows `html` in the view as it is sized, for a person to use: the page's own scrolling,
     /// links and images. The capturer keeps serving the page until it is closed.
     pub async fn show(&self, html: Arc<String>, dark: bool, fragment: &str) -> Result<(), String> {
@@ -465,6 +584,21 @@ impl Capturer {
 
     /// Lets go of the page: interception off, the document gone.
     pub async fn close(self) {
+        let shim = locked(&self.state).shim.take();
+        if let Some(identifier) = shim {
+            let _ = call(
+                &self.link,
+                "Page.removeScriptToEvaluateOnNewDocument",
+                json!({"identifier": identifier}),
+            )
+            .await;
+            let _ = call(
+                &self.link,
+                "Runtime.removeBinding",
+                json!({"name": IPC_BINDING}),
+            )
+            .await;
+        }
         let _ = call(&self.link, "Fetch.disable", json!({})).await;
         let _ = call(&self.link, "Page.navigate", json!({"url": "about:blank"})).await;
     }
@@ -493,6 +627,15 @@ async fn handle_event(
             }
         }
         // A page's alert would hold every call; it gets no answer.
+        "Runtime.bindingCalled" => {
+            if event.params["name"] == IPC_BINDING
+                && let Some(payload) = event.params["payload"].as_str()
+                && payload.len() <= MAX_IPC_BYTES
+                && let Some(ipc) = &locked(state).ipc
+            {
+                let _ = ipc.send(payload.to_owned());
+            }
+        }
         "Page.javascriptDialogOpening" => {
             let _ = call(
                 link,
