@@ -246,3 +246,41 @@ Use a scratch repository you own and a thread on it; `ochre pr ...` works from t
 - ACP agents (OpenCode, Kiro, ...) are not told about folders outside their folder: check whether they can reach the other
   repositories of a task folder when those sit beside the project folder.
 - Group Policy `worktreeLayoutCommands = Disabled` on a real machine: a worktree thread of such a project says so.
+
+## Codex (built against `ochre-fake-codex`, never run against a real account)
+- Sign-in detection: with `codex` installed and signed out, Settings > Providers and Welcome should say "Codex CLI is not
+  authenticated. Run `codex login` and try again." (with `CODEX_HOME` set in the instance's env, the message names it); after
+  `codex login` in Welcome's terminal, Refresh should clear it. The check starts `codex app-server` and reads `account/read`.
+- Real frames: start a thread with Codex and read a reply. Check the app-server accepts `initialize` (experimental API, the MCP
+  app extension and `optOutNotificationMethods`), `thread/start` with our `config` keys (`tools.update_plan.enabled`,
+  `shell_environment_policy.set.OCHRE_THREAD_ID`, `mcp_servers.ochre`), and `turn/start` with `collaborationMode`,
+  `additionalContext`, `approvalPolicy` and `sandboxPolicy` objects. A schema rejection shows as the turn's failure message.
+- Models: the picker should list `model/list`'s models with Reasoning and, where offered, Service Tier; a chosen effort and
+  tier must reach `turn/start`. Names, defaults and `hidden` models may differ from what the fake offers.
+- Approvals: in Supervised, ask for a command (card, Allow runs it, Deny gives the model a refusal and the turn goes on) and a
+  file edit (card, then the diff in Changes); in Accept edits edits need no card; in Full access nothing asks; in Plan the plan
+  arrives as a Proposed plan card and Implement works. A permissions request (`item/permissions/requestApproval`) and an MCP
+  elicitation (a connector asking to use an app) show as cards; check the elicitation's accept answer is taken.
+- Questions: a `request_user_input` question card with options and a free answer.
+- Interrupt and steer: Stop ends the turn as interrupted with the thread usable after; a message sent while it runs joins it.
+- Rollback and fork: roll back a thread two turns, send, and confirm Codex continues from the kept turn (it should not remember
+  the reverted ones); fork from an earlier turn and check the branch. Needs a Codex that supports `thread/revert` and
+  `thread/fork` with `lastTurnId`.
+- Resume after restart: close Ochre mid-thread, reopen, send; the same Codex thread should resume. If Codex cannot resume it,
+  the turn fails with "Codex could not resume this conversation" and the next message starts a new thread.
+- Goals: `/goal <objective>` should start work, show a Goal row, continue on its own across turns (inside one Ochre turn) and
+  end when Codex marks it complete; `/goal`, `/goal pause`, `/goal resume`, `/goal clear` per the replies; an objective over 4,000
+  characters is refused with T3's text. The five second grace may be too short or long for a real continuation.
+- Rate limits: after a turn, Usage > Limits should show Codex's session and weekly windows from the live updates (not only the
+  ChatGPT endpoint); a real usage-limit stop should record the reset time and the "Codex" label on the thread.
+- MCP apps: with an MCP server whose tool names a `ui://` app, the timeline should show the app picture, and the app's tool calls
+  and resource reads should work through `mcpServer/tool/call` and `mcpServer/resource/read`.
+- Prompt suggestions: once main's Labs switch is merged and wired, `thread/sample` should return a short predicted prompt.
+- Ochre's own MCP server: a Codex thread should list the `ochre` tools (`mcp_servers.ochre` with the bearer header) and call
+  them; `request_secret` waits up to an hour (`tool_timeout_sec`).
+- Compaction: `/compact` runs `thread/compact/start` and the row should get its before and after sizes; Codex may count tokens
+  before or after the completed item.
+- Windows launch: `codex` installed by npm is `codex.cmd`; check it starts without a console window and that Settings'
+  executable path accepts either file.
+- `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` is not set (T3 sets "T3 Code" to get its model catalog); check the catalog a plain
+  client gets still lists the models you expect.

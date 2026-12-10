@@ -50,7 +50,7 @@ State: `open`, `claimed by <session> <date>`, `done`.
 - W2.4 terminal pane (alacritty_terminal + portable-pty) - done 2026-11-29 (crate `ochre-terminal`, `Ochre::open_terminal`, Ctrl+` drawer; several terminals with saved history since Phase 2.3, see ROADMAP)
 
 ### Wave 3: breadth
-- W3.1 Codex adapter (`codex app-server`) - deferred (user has no Codex subscription, 2026-11-29)
+- W3.1 Codex adapter (`codex app-server`) - done 2026-12-10 against a fake (`ochre-fake-codex`); not yet run against a real account (see TESTING-LATER)
 - W3.2 ACP adapter (generic, strict spec), first for OpenCode (`opencode acp`) - done 2026-11-29 (ADR-016; live turns verified incl. supervised ask/deny)
 - W3.3 MCP over Streamable HTTP + bearer token - done (2026-11-28, ADR-015); webhook notifier - done 2026-11-29 (thread.idle / thread.waiting-on-request, ids + status only, OpenClaw wake fields)
 - W3.4 thread rename, archive/unarchive, delete - engine/MCP/CLI done; UI done (native context menu + header menu, inline rename, delete confirm, Archived section); fork done 2026-11-29 (`thread_fork`, Claude `--fork-session` at the turn cursor; UI: Fork from latest turn)

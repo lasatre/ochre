@@ -1,10 +1,10 @@
 # Handoff
 
 Read [MAP.md](MAP.md) first, then [DECISIONS.md](DECISIONS.md) (ADR-016 and ADR-017 are the
-newest). Codex is deferred.
+newest). Codex is built against a fake (see "Codex" below).
 
 ## Where it stands (2026-12-03)
-- Waves 0-3, Phase 4 (4.1-4.9) and Phase 5 are done except Codex (deferred). Phase 5: 5.8 is done;
+- Waves 0-3, Phase 4 (4.1-4.9) and Phase 5 are done (Codex built 2026-12-10, untested against a real account). Phase 5: 5.8 is done;
   5.1-5.7 (PDF, Office, audio/video, notebooks, fonts, archives, SQLite viewers) are not planned.
   Phase 6's preview browser is done (see "Preview browser" below). Next: the open Phase 6 and
   Phase 7 items.
@@ -1199,3 +1199,49 @@ Ported from T3's `docs/user/multi-repo-projects.md`, `WorkspaceFolders.ts`, `Tas
 - The `worktree_handoff` agent tool does not exist in Ochre, so only `thread_launch` and delegated worktrees take part.
 - The progress of a multi-repository create is not shown ("Creating worktree N of M").
 - Branch picker and branch rename UI act on the project folder only; a plain project folder has no branch controls (as T3).
+
+## Codex (branch `feat/codex`, stacked on `feat/multi-repo`, 2026-12-10)
+
+Built without a Codex account, against `ochre-fake-codex` (a scripted `codex app-server` that speaks T3's frames; its header lists
+the prompts). Ported from `CodexAdapterV2.ts`, `CodexProvider.ts`, `CodexThreadRevert.ts`, `CodexMcpElicitation.ts`,
+`codexUsageLimits.ts`. ADR-016 is amended. Nothing here has run against real Codex output: TESTING-LATER lists what to try.
+
+**Built.** `provider/codex.rs` (translator + session loop, one `codex app-server -c thread_unload_delay_secs=0` per thread),
+`provider/codex_wire.rs` (policies, thread config, elicitation answers, rate-limit windows, model catalog and sign-in probes),
+`mcp_app/codex.rs`. Initialize with experimental API and the MCP app extension; `thread/start|resume|fork`; a failed resume
+fails the turn and the next message starts a fresh session with the conversation so far. Rollback = resume, `thread/turns/list`
+(desc, paged) to the kept turn, `thread/revert` before the oldest newer one; the turn cursor is the native turn id, fork is
+`thread/fork` with `lastTurnId`. Turns carry T3's mode defaults (Supervised/Plan: `untrusted` + read-only, Accept edits:
+`on-request` + workspace-write with `--add-dir` roots, Full access: granular + danger-full-access), plan mode as
+`collaborationMode`, `reasoningEffort` and `serviceTier` options (models from `model/list`), app notes and Ochre's tool text as
+`additionalContext`, images as data URLs. Approvals: command, file change, permissions and the old `execCommandApproval` /
+`applyPatchApproval` become Bash / Edit / Permissions approval cards (Full access answers commands and elicitations itself, as T3);
+`item/tool/requestUserInput` becomes a question card answered by question text; an MCP elicitation is an approval (form answered
+with its "once" choice or defaults, a link is cancelled). Items: messages (streamed), reasoning, plan (proposed plan card),
+`update_plan` row, commands (Bash), file changes (Edit), MCP calls (`server.tool`), dynamic tools, web search, view image,
+compaction (before/after). Steer (`turn/steer`, queued until the turn is named), interrupt (refuses waiting requests, pauses an
+active goal), `/compact` (`thread/compact/start`), `/goal` through `thread/goal/*` with T3's 4,000-character error, pause and
+resume (Codex can), and the five second hold for a goal's next turn. Token usage fills the context meter; `account/rateLimits`
+(read at open and updated live) replace the Codex windows on the Usage page; a usage-limit failure records the reset (windows, else
+the "try again at" text) and the Codex label. MCP apps use `mcpServerStatus/list`, `mcpServer/resource/read`, `mcpServer/tool/call`
+through a pass-through control request. Models and the sign-in check each start a short app-server (`account/read`; message names
+`CODEX_HOME`). Settings: the ordinary provider rows plus a `CODEX_HOME` hint; Welcome installs with T3's native installers and
+signs in with `codex login`; `ochre-fake-codex` via `OCHRE_CODEX_BIN`. Prompt suggestions: the adapter asks `thread/sample` when
+`SessionConfig.prompt_suggestions` is on and emits `SessionOutput::PromptSuggestion`; this branch passes `false` and drops it,
+because the Labs switch and store live on main (`feat` small batch 2): after merging, pass `settings().prompt_suggestions` where
+`ochre.rs` builds the config and keep the ingest arm from main.
+
+**Not ported, and why**
+- T3's managed ChatGPT OAuth, account picker and "Manage usage" buttons: optional, large, and Ochre uses the CLI's own login.
+- Image generation (`imageGeneration` items and the flag): not trivial; the item is ignored.
+- Cyber access programs (Daybreak) and `model_reasoning_summary` pass-through: niche.
+- One app-server per thread instead of T3's shared one: simpler isolation; costs a process per open thread. Shadow homes and
+  multiple instances: use the instance's `CODEX_HOME` env only.
+- "Allow for session / always" choices on approvals and elicitations: Ochre's decisions are allow or deny.
+- Async questions (`agentMessage` with `delivery: async`), MCP OAuth sign-in notices, `/feedback`, background terminals, wake
+  turns Codex starts on its own (their items are dropped when no Ochre turn is open), subagent threads (`collabAgentToolCall` shows
+  as a plain `agent.<tool>` row), the `ochre-direct` second registration of wait/delegate tools, `$skill` mention rewriting and
+  re-sending additional context after a compaction.
+- Triage (`ochre triage`) has no Codex agent; `codex exec` text generation (titles, commit messages) is not wired: those use the
+  writer model setting as before.
+- Live command output deltas are not shown (the row gets the whole output when the command ends).

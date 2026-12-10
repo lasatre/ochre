@@ -132,6 +132,10 @@ modes are enforced by OpenCode's own permission config, passed as `OPENCODE_CONF
 spawn (outside the ACP adapter), mirroring T3's OpenCode driver rules; a user-set
 `OPENCODE_CONFIG_CONTENT` wins. OpenCode offers Supervised, Accept edits and Full access (no
 Plan). Codex stays declared but unsupported until someone with a subscription records it.
+Amendment (2026-12-10): Codex is built after all, against `ochre-fake-codex`,
+a scripted `codex app-server` modeled on T3's frames, and everything that needs a real account is
+listed in TESTING-LATER.md. Codex is an ordinary provider now (`provider/codex.rs`, one
+app-server per thread, Codex's own `codex login`); T3's managed ChatGPT sign-in is not ported.
 Consequences: Verified live: Supervised makes OpenCode ask before `write`, and a deny is honored.
 
 ## ADR-017: Settings are not an agent capability

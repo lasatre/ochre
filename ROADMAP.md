@@ -127,7 +127,7 @@ drawing) for each. Today they show "The file is binary and cannot be displayed a
 | Voice input (local Whisper / cloud STT) | XL | |
 | Multi-repo projects | L | ✅ done 2026-12-10 (`feat/multi-repo`: repository discovery, added folders and `.code-workspace` import, task folders with one worktree per repository, layout commands with approvals and the managed-policy limit, per-repository checkpoints, diffs, rewind and git actions, the Settings repositories page, `project add --track`; not ported: see HANDOFF "Multi-repo projects") |
 | SnapShots, prompt links, other git hosts | L each | prompt links ✅ done 2026-12-10 (`feat/small-batch-4`, see Phase 6b); the rest open |
-| Codex | M | Deferred (ADR-016); needs a subscription to record |
+| Codex | M | ✅ done 2026-12-10, untested against a real account (`feat/codex`, ADR-016 amended: `codex app-server` adapter built against `ochre-fake-codex`; real-account checks in TESTING-LATER; not ported: see HANDOFF "Codex") |
 
 ## Phase 6b: T3 features found 2026-12-10
 
@@ -142,7 +142,7 @@ Small features a later look at T3 turned up, ported on the branches `feat/small-
 | Branch naming settings (static prefix, semantic, custom) and thread title instructions, per project | S | ✅ done 2026-12-10 |
 | "Open in" editor picker, Ctrl+O (`editor.openFavorite`), `ochre open`, `open_in_editor` / `editors_list` MCP tools | M | ✅ done 2026-12-10 (spawning real editors is in TESTING-LATER) |
 | Thread notifications: sounds, in-app toasts, Windows toasts, taskbar badge | M | ✅ done 2026-12-10 (real toasts, sound and badge are in TESTING-LATER) |
-| `/goal` for Claude Code | M | ✅ done 2026-12-10 (the real CLI's goal output is in TESTING-LATER; OpenCode and Codex goals not ported, see HANDOFF) |
+| `/goal` for Claude Code | M | ✅ done 2026-12-10 (the real CLI's goal output is in TESTING-LATER; Codex goals are in the Codex row; OpenCode goals not ported, see HANDOFF) |
 | Timeline minimap: rail of strips in the timeline's gutter, fisheye, hover card, jumps, turn buttons | M | ✅ done 2026-12-10 (branch `feat/small-batch-3`; hover and wheel feel in TESTING-LATER) |
 | Boring sidebar (Settings → Labs → Beta): project folders, status dot, Show more, two-line rows | M | ✅ done 2026-12-10 (branch `feat/small-batch-3`; "failed" and "unread" dots not ported, see HANDOFF) |
 
