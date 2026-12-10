@@ -196,3 +196,38 @@ Use a scratch repository you own and a thread on it; `ochre pr ...` works from t
   the PR page, not a new tab (needs a real web view).
 - Composer popover: Review button on the Code tab opens it under the button; Escape and an outside press close it; the draft survives.
 
+## Small batch 4 (branch `feat/small-batch-4`)
+
+### Managed policy (needs admin rights and a throwaway machine or VM)
+- Write a policy file to `C:\Program Files\Ochre\policy.json` (e.g. `{"schemaVersion":1,"organization":"Example Corp",
+  "settings":{"auto_titles":{"value":false,"locked":true}},"limits":{"maxRuntimeMode":"auto-accept-edits"}}`), start Ochre
+  and expect: Settings > General > "Generate titles" dimmed with "Managed by Example Corp." on hover, Settings > About an
+  Organization row, "Full access" refused for a new thread with "Example Corp limits threads to Auto-accept edits."
+  `ochre policy show` should say the running owner loaded it (restart it after a change). Delete the file afterwards.
+- Generate `ochre policy templates <dir>`, copy `windows\ochre.admx` and `windows\en-US\ochre.adml` to
+  `C:\Windows\PolicyDefinitions`, open gpedit.msc > Computer Configuration > Administrative Templates > Ochre, set
+  Organization and "Broadest permission mode", `gpupdate /target:computer /force`, then restart Ochre: the same limits
+  should apply, and `ochre policy show` names `HKLM\SOFTWARE\Policies\Ochre\Ochre`. With a policy file too, Ochre must
+  refuse to start (exit code 77, a message box from `ochre-app.exe`). Intune delivery is the same registry key.
+- Only the registry reader is tested against the real HKLM (a read of a system key); every Group Policy shape is tested with
+  an injected reader.
+
+### Background service (needs a real logon)
+- `ochre service install --home <dir>`, sign out and in: expect no window, an `ochre.exe` owner running
+  (`ochre service status` shows the log under `<dir>\logs\boot-service.log`), and `ochre endpoint` answering. Kill the
+  owner in Task Manager: it should be back within a minute. `ochre service uninstall` should end both and remove the task.
+- The install, run, restart and uninstall of a throwaway task were run by the env-gated test
+  (`OCHRE_TEST_SCHTASKS=1 cargo test -p ochre --test service_task`); the logon trigger itself was not.
+- While the service owns the data directory the window refuses to start ("the Ochre background service owns ..."). Check
+  that message appears in `ochre-app.log` when you double-click Ochre.
+
+### Prompt links (needs a browser and the OS)
+- `ochre scheme register` (or install the MSI), then open `ochre://new?prompt=Hello%20there` from the browser's address
+  bar or a Markdown link: expect Ochre to start (or the open window to come to the front) with a draft "Hello there",
+  the toast "Prompt added from a link", and nothing sent. Windows may ask once which app opens `ochre://` links.
+- Add `&repo=owner/name` for a repository in one of your projects: the draft opens in that project. For one you do not
+  have: the toast "You don't have owner/name" with Clone and "Use without project".
+- A link with a zero-width space in the prompt: the persistent "This prompt had hidden characters" toast. A prompt over
+  8,000 characters: "This prompt is longer than 8,000 characters, so Ochre did not open it."
+- Start a headless owner (`ochre serve`) with no window and run `ochre "ochre://new?prompt=x"`: it should say no window is
+  open. Click "Copy prompt link" on a sent message and in the palette and paste the link into the address bar.

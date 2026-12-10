@@ -125,12 +125,12 @@ drawing) for each. Today they show "The file is binary and cannot be displayed a
 | HTML visual replies, MCP Apps UI | L | ✅ done 2026-12-10. HTML visual replies: the `html_preview` / `html_render` tools, storage and the shared capture view (2026-12-04), the timeline row as a cached snapshot and full screen with a live view and zoom (2026-12-04). MCP Apps (Claude Code): a finished `mcp__` tool call whose tool names a `ui://` document gets it read (`mcp_status`, `mcp_read_resource`), stored with T3's policy and carried on the item; the timeline shows a picture of the app after it ran the host protocol once; opening it runs it live in a dialog with tool calls (approval unless read-only, after the deny-rule check), messages, links, downloads, full screen, model context sent with the next message. Not ported: see HANDOFF "MCP Apps" |
 | Workflows engine | XL | Needs a JS/TS runtime or a redesign |
 | Voice input (local Whisper / cloud STT) | XL | |
-| Multi-repo projects, SnapShots, prompt links, other git hosts | L each | |
+| Multi-repo projects, SnapShots, prompt links, other git hosts | L each | prompt links ✅ done 2026-12-10 (`feat/small-batch-4`, see Phase 6b); the rest open |
 | Codex | M | Deferred (ADR-016); needs a subscription to record |
 
 ## Phase 6b: T3 features found 2026-12-10
 
-Small features a later look at T3 turned up.
+Small features a later look at T3 turned up, ported on the branches `feat/small-batch-1`, `feat/small-batch-3` and `feat/small-batch-4`.
 
 | Item | Size | Note |
 |---|---|---|
@@ -144,6 +144,10 @@ Small features a later look at T3 turned up.
 | `/goal` for Claude Code | M | ✅ done 2026-12-10 (the real CLI's goal output is in TESTING-LATER; OpenCode and Codex goals not ported, see HANDOFF) |
 | Timeline minimap: rail of strips in the timeline's gutter, fisheye, hover card, jumps, turn buttons | M | ✅ done 2026-12-10 (branch `feat/small-batch-3`; hover and wheel feel in TESTING-LATER) |
 | Boring sidebar (Settings → Labs → Beta): project folders, status dot, Show more, two-line rows | M | ✅ done 2026-12-10 (branch `feat/small-batch-3`; "failed" and "unread" dots not ported, see HANDOFF) |
+
+| Managed policy: `%ProgramFiles%\Ochre\policy.json` or `HKLM\SOFTWARE\Policies\Ochre\Ochre`, locked settings with "Managed by", permission ceiling, allowed providers and pins, webhook tasks, `ochre policy check\|show\|settings\|templates` | L | ✅ done 2026-12-10 (branch `feat/small-batch-4`; a real GPO/Intune rollout is in TESTING-LATER) |
+| Background service: `ochre service install\|status\|restart\|uninstall` (Task Scheduler at logon, windowless, restarts, `service.env`) | M | ✅ done 2026-12-10 (branch `feat/small-batch-4`; a real logon start is in TESTING-LATER) |
+| Prompt links: `ochre://new?prompt=&repo=&provider=&model=&pr=`, Copy prompt link, link forwarding to the running Ochre, per-user URL scheme (MSI and `ochre scheme register`) | M | ✅ done 2026-12-10 (branch `feat/small-batch-4`; opening from a browser is in TESTING-LATER) |
 
 ## Phase 7: remote control (last, once the core is ready; ADR-020)
 

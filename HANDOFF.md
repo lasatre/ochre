@@ -1110,3 +1110,74 @@ composer text.
 Editing (`pr_edit.rs`): title and description in place, "+" pickers for reviewers and labels, Allow edits from maintainers. Also:
 reactions (`pr_reactions.rs`, REST per subject), row quick actions, "Load more files" (diff cursor), `#diff-<sha256 of path>`
 anchors scroll to the file, composer as a popover on the Review button, `ochre-fake-gh` learned all of it.
+## Small batch 4 (2026-12-10, branch `feat/small-batch-4`, on top of `feat/small-batch-3`)
+
+**Managed policy** (`ochre-engine/src/policy/`, `ochre/src/policy_cli.rs`; T3 `apps/server/src/policy`,
+`packages/shared/src/managedPolicyFile.ts`, `packages/contracts/src/managedPolicy.ts`, `docs/user/managed-policy.md`).
+The schema (`document.rs`, unknown keys refused), the loader (`source.rs`: `C:\Program Files\Ochre\policy.json`, the
+registry key `HKLM\SOFTWARE\Policies\Ochre\Ochre` as one `Policy` JSON string or Group Policy template values and
+checkbox subkeys, exactly one source, T3's refusal messages, exit code 77), a `PolicyEnvironment` trait for tests and a
+`winreg`-based reader (`registry.rs`, safe API, 64-bit view). It loads when the engine opens (`Ochre::with_store`; tests use
+`Ochre::with_policy`). `Ochre::settings()` is the effective settings (policy locks and pins over the user's stored ones, a
+default permission mode above the ceiling lowered); `update_settings` refuses a write that moves a locked path
+("{path} is managed by {org} and cannot be changed.") and keeps the user's stored values under locks. Enforced:
+`maxRuntimeMode` (thread creation, mode switches and turns; Plan counts as the narrowest, Ochre has no `auto` mode),
+`providers.allowedDrivers` and `instances` (T3's driver ids, pins on binary, args, env of each provider and added ACP
+agent, everything launch-related under a ceiling), `webhookTasks` (webhook triggers answer 403 `blocked_by_policy`, tasks
+say why instead of "Listening"), and settings `{value, locked}` keyed by `settings.json` dot paths
+(`ochre policy settings` lists them). UI: Organization row in About, "Managed by {organization}." on locked rows (New
+threads, Notifications, Webhook, provider cards). CLI `ochre policy check|show|settings|templates` (ADMX and en-US ADML with
+Ochre names). The owner reports its loaded policy in `endpoint.json`, so `policy show` can say a restart is due.
+
+Not ported / decisions:
+- Plain-file path is the literal `C:\Program Files\Ochre\policy.json`, not `%ProgramFiles%` (T3's reason: the variable is
+  user-settable). `OCHRE_DEV_MANAGED_POLICY_PATH` reads a file instead in debug builds only (T3's dev override).
+- Parsed and validated but with nothing to restrict in Ochre: `clients`, `connect`, `previewTunnel` (no remote clients, no
+  T3 Connect), `browserCookieImport` (no cookie import yet), `worktreeLayoutCommands` (no layout commands until multi-repo
+  projects), `telemetry` (Ochre sends none), `updates` (no auto-update). The template lists them with a "no effect" note.
+- No macOS profile (`.mobileconfig`) or Linux path: Ochre is Windows-first (`/etc/ochre/policy.json` is read off Windows for tests).
+- Settings paths are Ochre's snake_case `settings.json` paths, not T3's camelCase. Ochre saves its whole settings file, so a
+  policy default (unlocked) applies until the first save and is then the user's value; T3 keeps defaults out of the file.
+  Policy-managed text-generation selections (T3 clears `textGenerators`) are not touched. Locks reach project overrides only
+  for the keys a project can override. Only a subset of settings rows dim as "Managed by" (the rest are refused on save, with the
+  error banner); an `acp_agents` lock is by agent id.
+- The window shows no "restart needed" nudge; `ochre policy show` is how an admin checks.
+
+**Background service** (`ochre/src/service.rs`; T3 `apps/server/src/cloud/bootService.ts`, `serviceLauncher.ts`, `cli/service.ts`,
+`docs/user/background-service.md`). `ochre service install|status|restart|uninstall [--home]`: a Task Scheduler task
+`ochre-<domain>-<user>` (XML from T3's, UTF-16LE, logon trigger plus a one-minute repeat with IgnoreNew, `conhost.exe --headless`)
+running `ochre __service-launcher`, which holds `<home>\runtime\service-launcher.lock`, runs `ochre serve` with
+`<home>\service.env` (dotenv syntax; `PATH`, `OCHRE_HOME`, `OCHRE_SERVICE_LAUNCHER` cannot be overridden), logs to
+`<home>\logs\boot-service.log` (10 MiB, then `.1`), starts the owner again 5 s after it exits (15 s when it dies young, 60 s
+after a policy refusal). `/End` kills the headless console host without telling the launcher, so the launcher watches its parent
+process and stops (and ends its owner) when the host goes. Status, problems (`service-disabled`, `service-stopped`) and the
+other-home refusal follow T3's wording.
+
+Not ported / caveats:
+- Windows only (T3 also has systemd and launchd); `service protect`, `t3 up`/LAN, `t3 update`, `t3 uninstall` and version
+  selection have no counterpart. No `restart-pending` problem (no versioned runtimes).
+- The owner holds the data directory exclusively (ADR-007): while the service runs, the window cannot start on that directory
+  ("the Ochre background service owns ... run `ochre service uninstall`"). The window is not a client of a running owner yet.
+- Agents cannot install the service (CLI only, like T3's).
+
+**Prompt links** (`ochre-engine/src/prompt_link.rs`, `ochre-ui/src/prompt_link_ui.rs`, `ochre/src/{lib,scheme}.rs`,
+`packaging/ochre.wxs`; T3 `packages/shared/src/promptLinks.ts`, `apps/web/src/components/promptLinks/`,
+`docs/user/prompt-links.md`). `ochre://new?prompt=&repo=&provider=&model=&pr=` (and T3's `https://app.t3.codes/new?...`)
+parse as T3's do (8,000 cap, hidden and tag characters removed with the count, a joiner kept only inside emoji, T3's error
+sentences with Ochre's name) and open a draft: in the project whose primary remote is that GitHub repository (the newest if
+several), else in "No project" when it exists, else the project a new thread would use. Provider and model apply when the
+provider is set up and allowed, else a note. A draft that already has text is not overwritten without the toast's "Replace
+draft". Never sends, never changes mode, branch or worktree. "Copy prompt link" (and "...with repo and model" when the project
+is a GitHub repository) in the command palette and on a sent message copy `ochre://new?...`. `ochre-app.exe "<link>"` or
+`ochre "<link>"` forwards it over the owner's endpoint (MCP tool `open_prompt_link`, refused for agents inside a thread) to the
+open window, or starts Ochre with it. `ochre scheme register|unregister` writes the per-user `HKCU\Software\Classes\ochre`
+keys the MSI also writes (the wxs header no longer says "no URL scheme").
+
+Not ported:
+- T3's hosted landing page on app.t3.codes ("open in the app / browser / download page", Remember my choice) is T3's server.
+- Thread prompt links (`/<environment>/<thread>?prompt=`) and thread references (they name T3 environments); a link that
+  names a pull request opens a draft in that repository's project with the pull request URL appended, not T3's "Check out"
+  worktree handoff or its lookup of the thread already linked to that pull request.
+- A link whose repository is missing offers Clone (the add-project clone flow, which asks for a folder) and "Use without
+  project", not T3's automatic clone and reopen; the prompt is not kept across the clone ("open the link again").
+- Model names in a link are not checked against the provider's catalog (T3 falls back to the default model with a note).
