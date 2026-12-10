@@ -27,6 +27,8 @@ pub(crate) struct StreamingText {
 pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, DiffSource};
 
 pub(crate) enum Incoming {
+    /// Something voice input's background threads report.
+    Voice(Box<crate::voice_ui::Message>),
     /// The SnapShot shortcut was pressed.
     SnapShotPressed,
     /// A capture finished.
@@ -382,6 +384,8 @@ pub(crate) struct AppState {
     pub(crate) html_stale_images: Vec<std::path::PathBuf>,
     /// SnapShots: the keyboard watch, captured-window data and the dialogs.
     pub(crate) snaps: crate::snap_shot_ui::SnapShots,
+    /// Voice input: the dictation, the Voice page and its dialogs.
+    pub(crate) voice: Box<crate::voice_ui::Voice>,
     /// The lightbox: `(file, label)` of each image and the one shown.
     pub(crate) lightbox: Option<(Vec<(String, String)>, usize)>,
     /// Files are being dragged over the chat (T3's drop overlay).
@@ -704,6 +708,7 @@ impl AppState {
             app_waiting: Vec::new(),
             html_stale_images: Vec::new(),
             snaps: Default::default(),
+            voice: Box::new(crate::voice_ui::Voice::new(&ochre.config().home)),
             lightbox: None,
             drop_hover: false,
             memory,
@@ -991,6 +996,7 @@ impl AppState {
         changed |= self.process_monitor_tick(clock, tx);
         changed |= self.machine_load_tick(tx);
         changed |= self.servers_tick(tx);
+        changed |= self.voice_tick(clock, tx);
         changed |= self.browser_tick(tx);
         changed |= self.html_rows_tick();
         changed |= self.html_dialog_tick();
@@ -1323,6 +1329,10 @@ impl AppState {
                             None => self.error = Some(error),
                         },
                     }
+                }
+                Incoming::Voice(message) => {
+                    changed = true;
+                    self.voice_message(*message, tx);
                 }
                 Incoming::SnapShotPressed => self.snap_shot_pressed(),
                 Incoming::SnapShotTaken(result) => {
@@ -2210,7 +2220,7 @@ impl AppState {
     }
 
     /// Where the composer's draft belongs: the open thread, or the new-thread draft's project.
-    fn draft_key(&self) -> Option<String> {
+    pub(crate) fn draft_key(&self) -> Option<String> {
         match (self.subject_id(), &self.draft_project) {
             (Some(thread), _) => Some(thread.to_string()),
             (None, Some(project)) => Some(format!("draft:{project}")),
@@ -2748,6 +2758,11 @@ impl AppState {
     }
 
     pub(crate) fn send_composer_as(&mut self, opposite: bool) {
+        // T3: Send while dictating finishes the dictation first, then sends.
+        let pane = self.subject_pane();
+        if self.voice_queue_submission(&pane) {
+            return;
+        }
         // T3's `/side` and `/btw` beat an open approval or plan follow-up, which would send the
         // text to the main thread.
         let typed = crate::commands::serialize(&self.cs().edit);
@@ -3447,7 +3462,7 @@ impl AppState {
 
     /// Changes settings as the settings pages show them. With a project picked, what changes
     /// becomes that project's overrides (T3's project scope); the rest stays as it is.
-    fn apply_scoped(&mut self, f: impl FnOnce(&mut ochre_engine::settings::Settings)) {
+    pub(crate) fn apply_scoped(&mut self, f: impl FnOnce(&mut ochre_engine::settings::Settings)) {
         let Some(p) = self.settings_project.clone() else {
             f(&mut self.settings);
             return;
@@ -3502,6 +3517,9 @@ impl AppState {
         if after.thread_title_instructions != before.thread_title_instructions {
             o.thread_title_instructions = Some(after.thread_title_instructions.clone());
         }
+        if after.voice.project_words != before.voice.project_words {
+            o.speech_words = Some(after.voice.project_words.clone());
+        }
         if o.is_empty() {
             self.settings.project_overrides.remove(p.as_str());
         }
@@ -3534,6 +3552,7 @@ impl AppState {
                 Scoped::BranchPrefix => o.branch_name_prefix = None,
                 Scoped::BranchInstructions => o.branch_name_instructions = None,
                 Scoped::TitleInstructions => o.thread_title_instructions = None,
+                Scoped::SpeechWords => o.speech_words = None,
             }
             if o.is_empty() {
                 self.settings.project_overrides.remove(p.as_str());
@@ -4373,6 +4392,10 @@ impl AppState {
 
     pub(crate) fn handle_global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         self.note_input();
+        // T3: Esc discards a dictation, and Send while one runs waits for its transcript.
+        if self.voice_key(event, tx) {
+            return true;
+        }
         // T3's details popover closes on Escape unless a menu opened from it takes the key.
         if matches!(event.key, RuneKey::Escape)
             && self.details_popover
@@ -4719,7 +4742,9 @@ impl AppState {
 
     pub(crate) fn can_send(&self) -> bool {
         (self.subject.borrow().is_some() || !self.launching)
-            && (!self.cs().edit.text.trim().is_empty() || !self.cs().pending.is_empty())
+            && (!self.cs().edit.text.trim().is_empty()
+                || !self.cs().pending.is_empty()
+                || self.voice_freezes(&self.subject_pane()))
             && self.has_subject()
     }
 }

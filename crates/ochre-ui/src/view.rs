@@ -376,6 +376,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         let from = overlays.len();
         crate::snap_shot_ui::setup_dialog(state, &kit, &mut overlays);
         crate::snap_shot_ui::details_dialog(state, &kit, &mut overlays);
+        crate::voice_dialogs::setup_dialog(state, &kit, &mut overlays);
+        crate::voice_dialogs::cloud_dialog(state, &kit, &mut overlays);
         state
             .browser
             .track(&mut overlays, from, "snap-shot-dialogs", true);
@@ -3275,7 +3277,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         .width(None)
         .auto_grow(2, 8)
         .scroll_bar(true)
-        .disabled(state.launching)
+        .disabled(state.launching || state.voice_freezes(pane))
         .on_edit(move |state: &mut AppState| &mut state.cs_mut_of(&edit_pane).edit)
         .pill_icon(crate::commands::chip_icon)
         .on_pill_press(move |state: &mut AppState, id, press, tx: &mut Tx| {
@@ -3365,10 +3367,18 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 ),
         );
     }
-    let footer = footer
-        .child(el().grow(1.0))
-        .child(crate::model_picker::trigger(state, kit, pane))
-        .child(primary_composer_action(state, kit, pane));
+    // T3's dictation: the capsule takes the footer while it runs; otherwise the microphone
+    // button sits beside Send.
+    let voice_target = crate::voice_ui::Target::Composer(pane.clone());
+    let voice_pill = crate::voice_pill::pill(state, kit, &voice_target);
+    let footer = footer.child(el().grow(1.0));
+    let footer = match voice_pill {
+        Some(pill) => footer.child(pill),
+        None => footer
+            .child(crate::model_picker::trigger(state, kit, pane))
+            .children(crate::voice_pill::mic_button(state, kit, &voice_target)),
+    }
+    .child(primary_composer_action(state, kit, pane));
     panel = panel.child(
         col()
             .w_full()
@@ -3385,6 +3395,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .border(1.0, kit.c.border_base)
             .children(crate::attachments::strip(state, kit, pane))
             .child(input)
+            .children(crate::voice_pill::preview_box(state, kit, &voice_target))
             .child(footer),
     );
     if embedded {

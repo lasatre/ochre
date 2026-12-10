@@ -134,7 +134,11 @@ impl AppState {
     pub(crate) fn bound_command(&self, event: &KeyEvent, tx: &Tx) -> Option<String> {
         let kb = self.ochre.keybindings();
         let ctx = self.key_context(tx);
-        command_for(&kb.rules, event, &ctx)
+        let command = command_for(&kb.rules, event, &ctx);
+        if command.as_deref() == Some("composer.dictation") {
+            self.voice_note_key(event);
+        }
+        command
     }
 
     /// The label of a command's shortcut in force (T3's `shortcutLabelForCommand`): the last
@@ -185,6 +189,7 @@ impl AppState {
         }
         match command {
             "sidebar.toggle" => self.sidebar_hidden = !self.sidebar_hidden,
+            "composer.dictation" => return self.voice_shortcut(tx),
             "workspace.focusNext" => self.cycle_focus(false, tx),
             "workspace.focusPrevious" => self.cycle_focus(true, tx),
             "navigation.back" => self.go_back(tx),

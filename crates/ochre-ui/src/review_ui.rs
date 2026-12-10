@@ -102,6 +102,10 @@ impl AppState {
 
     /// "Comment": the draft becomes a chip in the composer.
     pub(crate) fn submit_review_draft(&mut self, tx: &mut Tx) {
+        // T3: Comment while dictating finishes the dictation first.
+        if self.voice_queue(&crate::voice_ui::Target::Review, false) {
+            return;
+        }
         let Some(draft) = &self.review_draft else {
             return;
         };
@@ -289,6 +293,9 @@ impl AppState {
     /// Save: the chip carries the comment (an empty one removes it), as T3's
     /// `withAssistantCitationComment`.
     pub(crate) fn save_cite_comment(&mut self, send: bool, tx: &mut Tx) {
+        if self.voice_queue(&crate::voice_ui::Target::Cite, send) {
+            return;
+        }
         let Some(editor) = &self.cite_editor else {
             return;
         };
@@ -484,6 +491,10 @@ fn draft_card(state: &AppState, kit: &Kit) -> El {
                         .edit
                 })
                 .on_key(|state: &mut AppState, event, tx: &mut Tx| match event.key {
+                    Key::Escape if state.voice.active() => {
+                        state.voice_cancel();
+                        true
+                    }
                     Key::Escape => {
                         state.cancel_review_draft();
                         true
@@ -502,6 +513,11 @@ fn draft_card(state: &AppState, kit: &Kit) -> El {
                 .w_full()
                 .gap(4.0)
                 .center_y()
+                .children(crate::voice_pill::controls(
+                    state,
+                    kit,
+                    &crate::voice_ui::Target::Review,
+                ))
                 .child(
                     text("⌘/Ctrl Enter to send")
                         .font(kit.ty.small)
@@ -607,7 +623,7 @@ pub(crate) fn cite_button(
     )
 }
 
-const CITE_INPUT: &str = "cite-comment-input";
+pub(crate) const CITE_INPUT: &str = "cite-comment-input";
 
 /// T3's citation comment editor, open over a quote chip or under the cited text.
 pub(crate) struct CiteEditor {
@@ -661,6 +677,10 @@ pub(crate) fn cite_editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .edit
                 })
                 .on_key(|state: &mut AppState, event, tx: &mut Tx| match event.key {
+                    Key::Escape if state.voice.active() => {
+                        state.voice_cancel();
+                        true
+                    }
                     Key::Escape => {
                         state.cite_editor = None;
                         tx.focus("composer", false);
@@ -686,7 +706,13 @@ pub(crate) fn cite_editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             row()
                 .w_full()
                 .gap(8.0)
-                .justify_end()
+                .center_y()
+                .children(crate::voice_pill::controls(
+                    state,
+                    kit,
+                    &crate::voice_ui::Target::Cite,
+                ))
+                .child(el().grow(1.0))
                 .child(
                     Button::new(t!("Cancel"))
                         .variant(ButtonVariant::Outline)

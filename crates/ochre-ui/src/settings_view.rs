@@ -65,6 +65,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "Threads" => threads_page(state, kit),
         "Appearance" => appearance_section(state, kit),
         "Keybindings" => crate::keybindings_ui::page(state, kit),
+        "Voice" => crate::voice_page::page(state, kit),
         "SnapShots" => crate::snap_shot_ui::page(state, kit),
         "Diffs" => diffs_section(state, kit),
         "Source control" => col()
@@ -141,6 +142,10 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     state.settings_page = index;
                     state.close_diagnostics();
                     state.refresh_database_storage();
+                    if PAGES.get(index) == Some(&"Voice") {
+                        state.voice_page_opened();
+                        state.refresh_voice_microphones();
+                    }
                 })
                 .child(
                     text(page_label(name))
@@ -201,12 +206,13 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 19] = [
+pub(crate) const PAGES: [&str; 20] = [
     "General",
     "Threads",
     "Projects",
     "Appearance",
     "Keybindings",
+    "Voice",
     "SnapShots",
     "Diffs",
     "Source control",
@@ -231,6 +237,7 @@ fn page_label(page: &str) -> String {
         "Projects" => t!("Projects"),
         "Appearance" => t!("Appearance"),
         "Keybindings" => t!("Keybindings"),
+        "Voice" => t!("Voice"),
         "SnapShots" => t!("SnapShots"),
         "Diffs" => t!("Diffs"),
         "Source control" => t!("Source control"),
@@ -321,12 +328,14 @@ pub(crate) enum Scoped {
     BranchPrefix,
     BranchInstructions,
     TitleInstructions,
+    SpeechWords,
 }
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
 /// this device only.
-const SCOPED_PAGES: [&str; 7] = [
+const SCOPED_PAGES: [&str; 8] = [
     "General",
+    "Voice",
     "Threads",
     "Projects",
     "Source control",
@@ -412,6 +421,7 @@ fn overridden(state: &AppState, project: &str, key: Scoped) -> bool {
         Scoped::BranchPrefix => o.branch_name_prefix.is_some(),
         Scoped::BranchInstructions => o.branch_name_instructions.is_some(),
         Scoped::TitleInstructions => o.thread_title_instructions.is_some(),
+        Scoped::SpeechWords => o.speech_words.is_some(),
     }
 }
 
@@ -491,6 +501,22 @@ pub(crate) fn scoped_row(
         .child(words)
         .children(reset)
         .child(control)
+}
+
+/// A project-overridable row with a body under it (a dictionary): [`scoped_row`]'s status and
+/// reset above the body.
+pub(crate) fn scoped_block(
+    state: &AppState,
+    kit: &Kit,
+    key: Scoped,
+    title: &str,
+    description: Option<&str>,
+    body: El,
+) -> El {
+    col()
+        .w_full()
+        .child(scoped_row(state, kit, key, title, description, el()))
+        .child(col().w_full().px(16.0).pb(12.0).child(body))
 }
 
 pub(crate) fn settings_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
