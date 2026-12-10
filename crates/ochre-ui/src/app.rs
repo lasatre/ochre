@@ -409,6 +409,8 @@ pub(crate) struct AppState {
     pub(crate) notifier: Box<crate::notify_ui::Notifier>,
     pub(crate) window_focused: bool,
     pub(crate) toast_seq: u64,
+    /// The window has asked the engine for the prompt links waiting for it.
+    links_attached: bool,
     /// Each listed thread folder's pull request, and when it was looked up (the sidebar's PR
     /// glyph).
     pub(crate) folder_prs:
@@ -709,6 +711,7 @@ impl AppState {
             notifier: Box::new(crate::notify_ui::Notifier::new()),
             window_focused: true,
             toast_seq: 0,
+            links_attached: false,
             folder_prs: Default::default(),
             folder_pr_pending: false,
             writer_select_open: false,
@@ -960,6 +963,11 @@ impl AppState {
         }
         let mut changed =
             self.sync_review_annotations() | self.sync_file_gaps() | self.welcome_latch();
+        if !self.links_attached {
+            self.links_attached = true;
+            self.drain_prompt_links(tx);
+            changed = true;
+        }
         changed |= self.welcome_terminal_tick(clock, tx);
         changed |= self.process_monitor_tick(clock, tx);
         changed |= self.machine_load_tick(tx);
@@ -1045,6 +1053,10 @@ impl AppState {
                     | Update::ScheduledTasks
                     | Update::PromptSuggestion(_),
                 ) => changed = true,
+                Incoming::Update(Update::PromptLink) => {
+                    self.drain_prompt_links(tx);
+                    changed = true;
+                }
                 Incoming::CleanupDone(report) => {
                     changed = true;
                     self.cleanup_pending = false;
@@ -1950,7 +1962,7 @@ impl AppState {
     }
 
     /// The folder browser, starting at the home folder; `clone_url` picks a clone destination.
-    fn open_browser(&mut self, clone_url: Option<String>) {
+    pub(crate) fn open_browser(&mut self, clone_url: Option<String>) {
         self.palette_query.replace_text(crate::folders::START);
         self.browse = Some(Browse {
             clone_url,
@@ -3541,7 +3553,13 @@ impl AppState {
         }
         match self.ochre.update_settings(self.settings.clone()) {
             Ok(()) => self.settings_error = None,
-            Err(error) => self.settings_error = Some(error.to_string()),
+            Err(error) => {
+                self.settings_error = Some(error.to_string());
+                // A write the managed policy refused leaves the page showing what applies.
+                if matches!(error, ochre_engine::OchreError::Policy(_)) {
+                    self.settings = self.ochre.settings();
+                }
+            }
         }
         self.notify_settings_changed();
     }
@@ -4240,6 +4258,14 @@ impl AppState {
                 self.start_scratch_thread();
             }
             PaletteAction::Triage => self.start_triage(),
+            PaletteAction::CopyPromptLink => {
+                self.copy_composer_prompt_link(false, tx);
+                self.close_palette(tx);
+            }
+            PaletteAction::CopyPromptLinkWithContext => {
+                self.copy_composer_prompt_link(true, tx);
+                self.close_palette(tx);
+            }
             PaletteAction::ToggleTerminal => self.toggle_terminal(tx),
             PaletteAction::ToggleDiff => self.toggle_diff_panel(tx),
             PaletteAction::SearchContents => {

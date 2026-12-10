@@ -327,6 +327,16 @@ impl Ochre {
         self.with_tasks(|l| l.clone())
     }
 
+    /// Why a task cannot run under the managed policy, in T3's words: webhook tasks stay stored
+    /// but report this instead of "Listening" (T3's `blockedByPolicy`).
+    pub fn task_blocked_by_policy(&self, task: &ScheduledTask) -> Option<String> {
+        if !matches!(task.schedule, Schedule::Webhook(_)) {
+            return None;
+        }
+        self.managed_policy()
+            .capability_denial(crate::policy::Capability::WebhookTasks)
+    }
+
     pub fn scheduled_task(&self, id: &str) -> Option<ScheduledTask> {
         self.with_tasks(|l| l.iter().find(|t| t.id == id).cloned())
     }

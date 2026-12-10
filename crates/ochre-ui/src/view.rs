@@ -1499,6 +1499,8 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         }
         ItemKind::UserMessage { text: source } => {
             let (body, refs) = inline_refs(source);
+            // T3's "Copy prompt link" on a sent message.
+            let message_link = ochre_engine::prompt_link::link_for(&body, None);
             let attachments = state.ochre.attachments_dir();
             let turn_id = item.turn_id.clone();
             let action_id = item.turn_id.clone();
@@ -1560,20 +1562,33 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                             })
                         }),
                 )
-                .children(state.can_rollback(&turn_id).then(|| {
-                    row()
-                        .key(format!("edit-from-{turn_id}"))
-                        .h(28.0)
-                        .px(4.0)
-                        .center_y()
-                        .group_opacity(0.0, 1.0)
-                        .child(icon_action(
-                            &icons::PENCIL,
-                            t!("Edit from here"),
-                            kit,
-                            move |state| state.request_rollback(action_id.clone()),
-                        ))
-                }))
+                .children(
+                    (message_link.is_some() || state.can_rollback(&turn_id)).then(|| {
+                        row()
+                            .key(format!("edit-from-{turn_id}"))
+                            .h(28.0)
+                            .px(4.0)
+                            .center_y()
+                            .gap(2.0)
+                            .group_opacity(0.0, 1.0)
+                            .children(message_link.clone().map(|link| {
+                                icon_action_tx(
+                                    &icons::LINK,
+                                    t!("Copy prompt link"),
+                                    kit,
+                                    move |_: &mut AppState, tx: &mut Tx| tx.copy(link.clone()),
+                                )
+                            }))
+                            .children(state.can_rollback(&turn_id).then(|| {
+                                icon_action(
+                                    &icons::PENCIL,
+                                    t!("Edit from here"),
+                                    kit,
+                                    move |state| state.request_rollback(action_id.clone()),
+                                )
+                            }))
+                    }),
+                )
         }
         ItemKind::SecretRequest { .. } => crate::secret_card::render(item, state, kit),
         ItemKind::AssistantText { text: source } => {

@@ -48,6 +48,9 @@ pub(crate) enum PaletteAction {
     DeleteCurrent,
     /// T3's "Pin project" / "Unpin project" on the current project.
     PinProject,
+    /// T3's "Copy prompt link" and "Copy prompt link with repo and model".
+    CopyPromptLink,
+    CopyPromptLinkWithContext,
 }
 
 /// What picking a row does.
@@ -200,6 +203,26 @@ fn actions(state: &AppState) -> Vec<Row> {
             ))
             .keywords("triage bug issue report broken debug help support"),
         );
+    }
+    if state.composer_prompt_link(false).is_some() {
+        list.push(
+            row_of(
+                t!("Copy prompt link"),
+                Glyph::Icon(&icons::LINK),
+                Target::Action(PaletteAction::CopyPromptLink),
+            )
+            .keywords("copy share prompt link"),
+        );
+        if state.composer_prompt_link(true).is_some() {
+            list.push(
+                row_of(
+                    t!("Copy prompt link with repo and model"),
+                    Glyph::Icon(&icons::LINK),
+                    Target::Action(PaletteAction::CopyPromptLinkWithContext),
+                )
+                .keywords("copy share prompt link repository model"),
+            );
+        }
     }
     list.push(
         row_of(

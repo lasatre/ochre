@@ -112,6 +112,23 @@ enum Cmd {
     /// Pull requests: a thread's links and watches, and T3's pull request and CI tools.
     #[command(subcommand)]
     Pr(PrCmd),
+    /// Inspect the administrator's managed policy.
+    #[command(subcommand)]
+    Policy(ochre::policy_cli::PolicyCmd),
+    /// Register or remove the `ochre://` link scheme for this user (the MSI does this at install).
+    #[command(subcommand)]
+    Scheme(ochre::scheme::SchemeCmd),
+    /// Run Ochre as a background service for this user (Windows Task Scheduler).
+    #[command(subcommand)]
+    Service(ochre::service::ServiceCmd),
+    /// What the service's scheduled task runs: keeps `ochre serve` running.
+    #[command(name = "__service-launcher", hide = true)]
+    ServiceLauncher {
+        #[arg(long)]
+        base_dir: std::path::PathBuf,
+        #[arg(long)]
+        log_file: Option<std::path::PathBuf>,
+    },
     /// Inspect and set the theme in use.
     #[command(subcommand)]
     Theme(ThemeCmd),
@@ -857,7 +874,38 @@ mod exit {
     pub const TIMEOUT: u8 = 4;
 }
 
+/// `ochre ochre://new?prompt=...`: a prompt link goes to the Ochre that is open, or starts one.
+fn open_link(link: String) -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("ochre: {e}");
+            return ExitCode::from(exit::ERROR);
+        }
+    };
+    match rt.block_on(ochre::forward_link(&link)) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => {
+            let _trace = ochre::init_tracing(true);
+            desktop(&rt, vec![], Some(link)).unwrap_or_else(|e| {
+                eprintln!("ochre: {e:#}");
+                ExitCode::from(ochre::exit_code_for(&e))
+            })
+        }
+        Err(message) => {
+            eprintln!("ochre: {message}");
+            ExitCode::from(exit::ERROR)
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    if let Some(link) = ochre::link_arg() {
+        return open_link(link);
+    }
     let cli = Cli::parse();
     // Only owners write the trace file; one-shot commands would interleave with the owner's.
     let owner = matches!(
@@ -876,8 +924,8 @@ fn main() -> ExitCode {
         }
     };
     let result = match cli.command {
-        None => desktop(&rt, vec![]),
-        Some(Cmd::Ui { args }) => desktop(&rt, args),
+        None => desktop(&rt, vec![], None),
+        Some(Cmd::Ui { args }) => desktop(&rt, args, None),
         Some(Cmd::Serve { port }) => rt.block_on(owner::serve(port)).map(|_| ExitCode::SUCCESS),
         Some(Cmd::Mcp) => rt
             .block_on(owner::stdio_bridge())
@@ -885,11 +933,17 @@ fn main() -> ExitCode {
         Some(Cmd::Trace(TraceCmd::Summary { since, limit })) => trace_summary(since, limit),
         Some(Cmd::Doctor { fix, dry_run, home }) => doctor(fix, dry_run, home),
         Some(Cmd::Triage { agent, model, home }) => triage(agent, model, home),
+        Some(Cmd::Policy(cmd)) => ochre::policy_cli::run(&rt, cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Scheme(cmd)) => ochre::scheme::run(cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Service(cmd)) => ochre::service::run(cmd).map(|()| ExitCode::SUCCESS),
+        Some(Cmd::ServiceLauncher { base_dir, log_file }) => rt
+            .block_on(ochre::service::launcher(base_dir, log_file))
+            .map(|()| ExitCode::SUCCESS),
         Some(cmd) => rt.block_on(cli_command(cmd)),
     };
     result.unwrap_or_else(|e| {
         eprintln!("ochre: {e:#}");
-        ExitCode::from(exit::ERROR)
+        ExitCode::from(ochre::exit_code_for(&e))
     })
 }
 
@@ -1870,7 +1924,16 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
-        Cmd::Serve { .. } | Cmd::Mcp | Cmd::Ui { .. } | Cmd::Trace(_) | Cmd::Doctor { .. } | Cmd::Triage { .. } => {
+        Cmd::Serve { .. }
+        | Cmd::Mcp
+        | Cmd::Ui { .. }
+        | Cmd::Trace(_)
+        | Cmd::Doctor { .. }
+        | Cmd::Triage { .. }
+        | Cmd::Policy(_)
+        | Cmd::Scheme(_)
+        | Cmd::Service(_)
+        | Cmd::ServiceLauncher { .. } => {
             unreachable!("handled in main")
         }
     };

@@ -73,6 +73,7 @@ mod pressure_notice;
 mod process_monitor_ui;
 mod projects;
 mod prompt_suggestion;
+mod prompt_link_ui;
 mod provider_switch;
 mod relationships_ui;
 mod review;

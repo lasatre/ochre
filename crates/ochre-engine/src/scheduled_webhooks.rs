@@ -703,6 +703,19 @@ impl Ochre {
         req: WebhookRequest,
     ) -> HookAnswer {
         let now = crate::provider::now_ms();
+        // Refused before any lookup or log, so a blocked hook neither runs nor records a
+        // delivery (T3's `blocked_by_policy`).
+        if self
+            .managed_policy()
+            .denied_by(crate::policy::Capability::WebhookTasks)
+            .is_some()
+        {
+            return answer(
+                403,
+                json!({ "error": "blocked_by_policy" }),
+                "blocked_by_policy",
+            );
+        }
         let Some(task) = self.scheduled_task(task_id) else {
             return answer(404, json!({ "error": "hook_not_found" }), "not_found");
         };

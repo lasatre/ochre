@@ -19,6 +19,7 @@ use ochre_i18n::{jsx, t};
 const PAGE_WIDTH: f32 = 640.0;
 
 pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    MANAGED.with(|m| *m.borrow_mut() = Some(state.ochre.managed_policy().clone()));
     let diagnostics_shown =
         state.diagnostics.open && PAGES.get(state.settings_page) == Some(&"Maintenance");
     let header = row()
@@ -97,7 +98,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(crate::background_ui::updates_section(state, kit))
             .child(advanced_providers_section(state, kit)),
         "Connections" => connect_section(state, kit),
-        "About" => about_section(kit),
+        "About" => about_section(state, kit),
         _ => import_section(state, kit),
     };
     crate::background_ui::advanced_dialog(state, kit, overlays);
@@ -319,8 +320,47 @@ const SCOPED_PAGES: [&str; 7] = [
 ];
 
 thread_local! {
+    /// The managed policy while the settings page builds, for rows it locks.
+    static MANAGED: std::cell::RefCell<Option<ochre_engine::policy::ManagedPolicy>> =
+        const { std::cell::RefCell::new(None) };
     /// A project is picked on a scoped page: rows it cannot override go inert.
     static PROJECT_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// T3's `SettingsRow` `managedBy`: a row an administrator's policy locks goes inert, and says
+/// "Managed by {organization}." on hover. `paths` are the `settings.json` paths the row sets.
+pub(crate) fn managed_row(paths: &[&str], row: El) -> El {
+    let organization = MANAGED.with(|m| {
+        m.borrow().as_ref().and_then(|policy| {
+            paths
+                .iter()
+                .find_map(|path| policy.locked_by(path))
+                .map(str::to_owned)
+        })
+    });
+    match organization {
+        Some(organization) => denied_row(
+            &t!("Managed by {organization}.", organization = organization),
+            row,
+        ),
+        None => row,
+    }
+}
+
+/// A row a policy turns off, with the policy's reason on hover.
+pub(crate) fn denied_row(reason: &str, row: El) -> El {
+    col().w_full().help(reason).child(row.inert().opacity(0.5))
+}
+
+/// [`managed_row`] over a section's rows, each with the settings paths it sets.
+fn lock_rows(rows: Vec<El>, paths: &[&[&str]]) -> Vec<El> {
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, row)| match paths.get(i) {
+            Some(paths) if !paths.is_empty() => managed_row(paths, row),
+            _ => row,
+        })
+        .collect()
 }
 
 /// T3's message on a setting a project cannot override.
@@ -564,102 +604,113 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         })
         .build(kit, overlays);
 
+    let rows = vec![
+        scoped_row(
+            state,
+            kit,
+            Scoped::Model,
+            &t!("Default provider"),
+            Some(&if state.settings_project.is_some() {
+                t!("The agent new threads in this project run.")
+            } else {
+                t!("The agent new threads run. Projects can override it.")
+            }),
+            provider,
+        ),
+        scoped_row(
+            state,
+            kit,
+            Scoped::Model,
+            &t!("Default model"),
+            Some(&if state.settings_project.is_some() {
+                t!("Model for new threads in this project.")
+            } else {
+                t!("Empty uses the provider's own default model. Projects can override it.")
+            }),
+            model,
+        ),
+        scoped_row(
+            state,
+            kit,
+            Scoped::Permission,
+            &t!("Default permission mode"),
+            Some(&t!(
+                "Only modes the provider enforces natively are offered."
+            )),
+            permission,
+        ),
+        settings_row(
+            kit,
+            &t!("Generate titles"),
+            Some(&t!(
+                "Name new threads from their first message with one small Claude call."
+            )),
+            Switch::new(state.settings.auto_titles)
+                .web()
+                .label(t!("Generate titles"))
+                .hide_label()
+                .on_toggle(|state: &mut AppState| {
+                    state.settings.auto_titles = !state.settings.auto_titles;
+                    state.save_settings();
+                })
+                .build(kit),
+        ),
+        scoped_row(
+            state,
+            kit,
+            Scoped::TitleInstructions,
+            &t!("Thread title instructions"),
+            Some(&t!(
+                "Appended to the prompt for new and regenerated thread titles."
+            )),
+            el(),
+        ),
+        col().w_full().px(16.0).py(12.0).child(
+            rune_kit::TextArea::new(&state.settings_edits.title_instructions)
+                .label(t!("Thread title instructions"))
+                .placeholder(t!(
+                    "Keep titles to a few words. Lead with the main subject."
+                ))
+                .width(None)
+                .auto_grow(3, 10)
+                .on_edit(|state: &mut AppState| &mut state.settings_edits.title_instructions)
+                .on_change(|state: &mut AppState, _| state.save_settings())
+                .build(kit)
+                .key("settings-title-instructions"),
+        ),
+        settings_row(
+            kit,
+            &t!("Terminal close confirmation"),
+            Some(&jsx!(
+                "Ask before closing terminals and stopping their running processes."
+            )),
+            switch_row(
+                &t!("Confirm terminal closing"),
+                state.settings.confirm_terminal_close,
+                |state: &mut AppState| {
+                    state.settings.confirm_terminal_close = !state.settings.confirm_terminal_close;
+                    state.save_settings();
+                },
+            )
+            .build(kit),
+        ),
+    ];
     section(
         kit,
         &t!("New threads"),
         &t!("What every thread starts with unless you change it in the composer."),
-        vec![
-            scoped_row(
-                state,
-                kit,
-                Scoped::Model,
-                &t!("Default provider"),
-                Some(&if state.settings_project.is_some() {
-                    t!("The agent new threads in this project run.")
-                } else {
-                    t!("The agent new threads run. Projects can override it.")
-                }),
-                provider,
-            ),
-            scoped_row(
-                state,
-                kit,
-                Scoped::Model,
-                &t!("Default model"),
-                Some(&if state.settings_project.is_some() {
-                    t!("Model for new threads in this project.")
-                } else {
-                    t!("Empty uses the provider's own default model. Projects can override it.")
-                }),
-                model,
-            ),
-            scoped_row(
-                state,
-                kit,
-                Scoped::Permission,
-                &t!("Default permission mode"),
-                Some(&t!(
-                    "Only modes the provider enforces natively are offered."
-                )),
-                permission,
-            ),
-            settings_row(
-                kit,
-                &t!("Generate titles"),
-                Some(&t!(
-                    "Name new threads from their first message with one small Claude call."
-                )),
-                Switch::new(state.settings.auto_titles)
-                    .web()
-                    .label(t!("Generate titles"))
-                    .hide_label()
-                    .on_toggle(|state: &mut AppState| {
-                        state.settings.auto_titles = !state.settings.auto_titles;
-                        state.save_settings();
-                    })
-                    .build(kit),
-            ),
-            scoped_row(
-                state,
-                kit,
-                Scoped::TitleInstructions,
-                &t!("Thread title instructions"),
-                Some(&t!(
-                    "Appended to the prompt for new and regenerated thread titles."
-                )),
-                el(),
-            ),
-            col().w_full().px(16.0).py(12.0).child(
-                rune_kit::TextArea::new(&state.settings_edits.title_instructions)
-                    .label(t!("Thread title instructions"))
-                    .placeholder(t!(
-                        "Keep titles to a few words. Lead with the main subject."
-                    ))
-                    .width(None)
-                    .auto_grow(3, 10)
-                    .on_edit(|state: &mut AppState| &mut state.settings_edits.title_instructions)
-                    .on_change(|state: &mut AppState, _| state.save_settings())
-                    .build(kit)
-                    .key("settings-title-instructions"),
-            ),
-            settings_row(
-                kit,
-                &t!("Terminal close confirmation"),
-                Some(&jsx!(
-                    "Ask before closing terminals and stopping their running processes."
-                )),
-                switch_row(
-                    &t!("Confirm terminal closing"),
-                    state.settings.confirm_terminal_close,
-                    |state: &mut AppState| {
-                        state.settings.confirm_terminal_close =
-                            !state.settings.confirm_terminal_close;
-                        state.save_settings();
-                    },
-                )
-                .build(kit),
-            ),
-        ],
+        lock_rows(
+            rows,
+            &[
+                &["default_provider"],
+                &["default_model"],
+                &["default_permission_mode"],
+                &["auto_titles"],
+                &["thread_title_instructions"],
+                &["thread_title_instructions"],
+                &["confirm_terminal_close"],
+            ],
+        ),
     )
 }
 
@@ -724,7 +775,12 @@ fn notifications_section(state: &AppState, kit: &Kit) -> El {
             .build(kit),
         ),
     ];
-    section(kit, &t!("Notifications"), "", rows)
+    section(
+        kit,
+        &t!("Notifications"),
+        "",
+        lock_rows(rows, &[&["notification_mode"], &["in_app_notifications"]]),
+    )
 }
 
 // ---- Labs ----
@@ -863,32 +919,35 @@ fn webhook_section(state: &AppState, kit: &Kit) -> El {
         &t!(
             "POSTs a short notice when a thread finishes or needs a response. Only thread ids and statuses are sent, never thread content — for example to OpenClaw's /hooks/wake."
         ),
-        vec![
-            settings_row(
-                kit,
-                &t!("Webhook URL"),
-                Some(&t!("Empty turns notifications off.")),
-                url,
-            ),
-            settings_row(
-                kit,
-                &t!("Bearer token"),
-                Some(&t!("Sent as Authorization: Bearer <token>.")),
-                token,
-            ),
-            settings_row(
-                kit,
-                &t!("Thread finished"),
-                Some(&t!("Notify when a thread goes idle.")),
-                idle,
-            ),
-            settings_row(
-                kit,
-                &t!("Needs a response"),
-                Some(&t!("Notify when a thread waits on an approval.")),
-                waiting,
-            ),
-        ],
+        lock_rows(
+            vec![
+                settings_row(
+                    kit,
+                    &t!("Webhook URL"),
+                    Some(&t!("Empty turns notifications off.")),
+                    url,
+                ),
+                settings_row(
+                    kit,
+                    &t!("Bearer token"),
+                    Some(&t!("Sent as Authorization: Bearer <token>.")),
+                    token,
+                ),
+                settings_row(
+                    kit,
+                    &t!("Thread finished"),
+                    Some(&t!("Notify when a thread goes idle.")),
+                    idle,
+                ),
+                settings_row(
+                    kit,
+                    &t!("Needs a response"),
+                    Some(&t!("Notify when a thread waits on an approval.")),
+                    waiting,
+                ),
+            ],
+            &[&["webhook"], &["webhook"], &["webhook"], &["webhook"]],
+        ),
     )
 }
 
@@ -1132,32 +1191,59 @@ fn projects_import_row(kit: &Kit) -> El {
 }
 
 /// T3's About page: the version and the way back to the Welcome page.
-fn about_section(kit: &Kit) -> El {
+/// T3's Organization row: shown only when a policy manages this machine.
+fn organization_row(state: &AppState, kit: &Kit) -> Option<El> {
+    let policy = state.ochre.managed_policy();
+    let organization = policy.organization()?;
+    let help = policy.support_url().map(|url| {
+        let url = url.to_owned();
+        Button::new(jsx!("Get help"))
+            .control_size(ControlSize::Small)
+            .variant(ButtonVariant::Outline)
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| state.open_link(&url, true, tx))
+            .build(kit)
+            .key("settings-policy-help")
+    });
+    Some(settings_row(
+        kit,
+        &t!("Organization"),
+        Some(&t!(
+            "This environment is managed by {organization}. Some settings and features follow its policy.",
+            organization = organization
+        )),
+        row().gap(8.0).center_y().children(help),
+    ))
+}
+
+fn about_section(state: &AppState, kit: &Kit) -> El {
     section(
         kit,
         &t!("About"),
         "",
-        vec![
-            settings_row(
-                kit,
-                &t!("Version"),
-                Some(&t!("Current version of the application.")),
-                text(env!("CARGO_PKG_VERSION"))
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_muted),
-            ),
-            settings_row(
-                kit,
-                &t!("Welcome page"),
-                Some(&t!("See your agents and import projects.")),
-                Button::new(jsx!("Open"))
-                    .control_size(ControlSize::Small)
-                    .variant(ButtonVariant::Outline)
-                    .on_press(|state: &mut AppState| state.open_welcome())
-                    .build(kit)
-                    .key("settings-welcome-open"),
-            ),
-        ],
+        organization_row(state, kit)
+            .into_iter()
+            .chain([
+                settings_row(
+                    kit,
+                    &t!("Version"),
+                    Some(&t!("Current version of the application.")),
+                    text(env!("CARGO_PKG_VERSION"))
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_muted),
+                ),
+                settings_row(
+                    kit,
+                    &t!("Welcome page"),
+                    Some(&t!("See your agents and import projects.")),
+                    Button::new(jsx!("Open"))
+                        .control_size(ControlSize::Small)
+                        .variant(ButtonVariant::Outline)
+                        .on_press(|state: &mut AppState| state.open_welcome())
+                        .build(kit)
+                        .key("settings-welcome-open"),
+                ),
+            ])
+            .collect(),
     )
 }
 
@@ -1274,89 +1360,138 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
             kit,
             kind.label(),
             "",
-            vec![
-                col()
-                    .w_full()
-                    .px(16.0)
-                    .py(10.0)
-                    .gap(8.0)
-                    .child(status_row.w_full())
-                    .children(crate::background_ui::update_row(state, kit, kind)),
-                settings_row(
-                    kit,
-                    &t!("Enabled"),
-                    Some(&t!("Turned-off providers cannot start threads.")),
-                    enabled,
-                ),
-                if antigravity {
+            provider_locks(
+                state,
+                kind,
+                vec![
+                    col()
+                        .w_full()
+                        .px(16.0)
+                        .py(10.0)
+                        .gap(8.0)
+                        .child(status_row.w_full())
+                        .children(crate::background_ui::update_row(state, kit, kind)),
                     settings_row(
                         kit,
-                        &t!("Binary path"),
-                        Some(&t!(
-                            "Custom ACP executable. Leave empty to select automatically."
-                        )),
-                        field(binary, &t!("Binary path"), &t!("Automatic"), 0),
-                    )
-                } else {
+                        &t!("Enabled"),
+                        Some(&t!("Turned-off providers cannot start threads.")),
+                        enabled,
+                    ),
+                    if antigravity {
+                        settings_row(
+                            kit,
+                            &t!("Binary path"),
+                            Some(&t!(
+                                "Custom ACP executable. Leave empty to select automatically."
+                            )),
+                            field(binary, &t!("Binary path"), &t!("Automatic"), 0),
+                        )
+                    } else {
+                        settings_row(
+                            kit,
+                            &t!("Executable"),
+                            Some(&t!("Empty finds it on PATH.")),
+                            field(binary, &t!("Executable"), &t!("On PATH"), 0),
+                        )
+                    },
                     settings_row(
                         kit,
-                        &t!("Executable"),
-                        Some(&t!("Empty finds it on PATH.")),
-                        field(binary, &t!("Executable"), &t!("On PATH"), 0),
+                        &t!("Extra arguments"),
+                        Some(&t!("Added to every launch.")),
+                        field(args, &t!("Extra arguments"), &t!("--flag value"), 1),
+                    ),
+                    settings_row(
+                        kit,
+                        &t!("Environment"),
+                        Some(env_help),
+                        rune_kit::TextArea::new(env)
+                            .label(t!("Environment"))
+                            .placeholder(env_hint)
+                            .width(Some(280.0))
+                            .auto_grow(1, 4)
+                            .on_edit(move |state: &mut AppState| {
+                                &mut state.settings_edits.providers.entry(kind).or_default()[2]
+                            })
+                            .on_change(|state: &mut AppState, _| state.save_settings())
+                            .build(kit),
+                    ),
+                ]
+                .into_iter()
+                .chain(compaction_row)
+                .chain(
+                    antigravity
+                        .then(|| crate::antigravity_ui::rows(state, kit))
+                        .into_iter()
+                        .flatten(),
+                )
+                .chain(
+                    matches!(
+                        kind,
+                        ProviderKind::ClaudeCode
+                            | ProviderKind::Kiro
+                            | ProviderKind::Grok
+                            | ProviderKind::Fx
                     )
-                },
-                settings_row(
-                    kit,
-                    &t!("Extra arguments"),
-                    Some(&t!("Added to every launch.")),
-                    field(args, &t!("Extra arguments"), &t!("--flag value"), 1),
-                ),
-                settings_row(
-                    kit,
-                    &t!("Environment"),
-                    Some(env_help),
-                    rune_kit::TextArea::new(env)
-                        .label(t!("Environment"))
-                        .placeholder(env_hint)
-                        .width(Some(280.0))
-                        .auto_grow(1, 4)
-                        .on_edit(move |state: &mut AppState| {
-                            &mut state.settings_edits.providers.entry(kind).or_default()[2]
-                        })
-                        .on_change(|state: &mut AppState, _| state.save_settings())
-                        .build(kit),
-                ),
-            ]
-            .into_iter()
-            .chain(compaction_row)
-            .chain(
-                antigravity
-                    .then(|| crate::antigravity_ui::rows(state, kit))
+                    .then(|| {
+                        crate::auth_ui::account_rows(
+                            state,
+                            kit,
+                            &ochre_engine::acp_auth::Target::Builtin(kind),
+                        )
+                    })
                     .into_iter()
                     .flatten(),
-            )
-            .chain(
-                matches!(
-                    kind,
-                    ProviderKind::ClaudeCode
-                        | ProviderKind::Kiro
-                        | ProviderKind::Grok
-                        | ProviderKind::Fx
                 )
-                .then(|| {
-                    crate::auth_ui::account_rows(
-                        state,
-                        kit,
-                        &ochre_engine::acp_auth::Target::Builtin(kind),
-                    )
-                })
-                .into_iter()
-                .flatten(),
-            )
-            .collect(),
+                .collect(),
+            ),
         ));
     }
     cards.child(crate::acp_ui::agents_section(state, kit))
+}
+
+/// The rows of a provider card the managed policy owns: Enabled when the provider is not
+/// allowed, and the launch settings a pin or the permission ceiling takes over.
+fn provider_locks(state: &AppState, kind: ProviderKind, rows: Vec<El>) -> Vec<El> {
+    let policy = state.ochre.managed_policy();
+    if !policy.is_managed() {
+        return rows;
+    }
+    let fields = policy
+        .providers()
+        .locked_instance_fields()
+        .remove(ochre_engine::policy::driver_of(kind))
+        .unwrap_or_default();
+    let organization = policy.organization().unwrap_or_default().to_owned();
+    let locked = |name: &str| {
+        fields
+            .iter()
+            .any(|f| f == name || f.starts_with(&format!("{name}.")))
+    };
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let reason = match i {
+                1 => policy.provider_denial(kind),
+                2 if locked("config.binaryPath") => Some(t!(
+                    "Managed by {organization}.",
+                    organization = organization
+                )),
+                3 if locked("config.launchArgs") => Some(t!(
+                    "Managed by {organization}.",
+                    organization = organization
+                )),
+                4 if locked("environment") => Some(t!(
+                    "Managed by {organization}.",
+                    organization = organization
+                )),
+                _ => None,
+            };
+            match reason {
+                Some(reason) => denied_row(&reason, row),
+                None => row,
+            }
+        })
+        .collect()
 }
 
 // ---- Chat ----

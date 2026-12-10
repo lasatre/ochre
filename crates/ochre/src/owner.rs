@@ -16,6 +16,14 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     std::fs::create_dir_all(&config.home).with_context(|| config.home.display().to_string())?;
     let lock = File::create(config.home.join("owner.lock"))?;
     if lock.try_lock().is_err() {
+        if std::env::var_os("OCHRE_SERVICE_LAUNCHER").is_none()
+            && crate::service::launcher_running(&config.home)
+        {
+            bail!(
+                "the Ochre background service owns {}; run `ochre service uninstall` to use the window again",
+                config.home.display()
+            );
+        }
         bail!("another Ochre already owns {}", config.home.display());
     }
     // Bound before the engine opens, so a turn it resumes at once gets Ochre's server too.
@@ -32,16 +40,38 @@ pub async fn serve(port: u16) -> anyhow::Result<()> {
     let (ochre, _lock) = become_owner(port).await?;
     let endpoint = std::fs::read_to_string(Endpoint::path(&ochre.config().home))?;
     eprintln!("ochre: serving {endpoint}");
-    tokio::signal::ctrl_c().await?;
-    Ok(())
+    wait_for_stop().await
 }
 
-async fn alive(endpoint: &Endpoint) -> bool {
+/// Ctrl+C, and on Windows the console closing or the user logging off: how the background
+/// service's launcher stops its owner.
+async fn wait_for_stop() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut close = tokio::signal::windows::ctrl_close()?;
+        let mut shutdown = tokio::signal::windows::ctrl_shutdown()?;
+        let mut logoff = tokio::signal::windows::ctrl_logoff()?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r?,
+            _ = close.recv() => {}
+            _ = shutdown.recv() => {}
+            _ = logoff.recv() => {}
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        tokio::signal::ctrl_c().await?;
+        Ok(())
+    }
+}
+
+pub async fn alive(endpoint: &Endpoint) -> bool {
     let ping = json!({ "jsonrpc": "2.0", "id": 0, "method": "ping" });
     ochre_mcp::client::post(endpoint, &ping).await.is_ok()
 }
 
-fn read_endpoint() -> Option<Endpoint> {
+pub fn read_endpoint() -> Option<Endpoint> {
     let path = Endpoint::path(&ochre_engine::paths::home());
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
@@ -263,6 +293,7 @@ mod tests {
             pid: 7,
             claude_bin,
             opencode_bin: None,
+            managed_policy: None,
         };
         let mine = |claude_binary| Config {
             home: std::path::PathBuf::new(),

@@ -1,0 +1,10 @@
+{"events": [
+  {"t": 0.3, "type": "key", "cmd": true, "name": "k"},
+  {"t": 0.5, "type": "type", "text": "settings"},
+  {"t": 0.8, "type": "key", "name": "Enter"},
+  {"t": 1.4, "type": "mark", "name": "general"},
+  {"t": 1.8, "type": "tap", "key": "settings-nav-Providers"},
+  {"t": 2.4, "type": "mark", "name": "providers"},
+  {"t": 2.8, "type": "tap", "key": "settings-nav-About"},
+  {"t": 3.4, "type": "mark", "name": "about"}
+]}

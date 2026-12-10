@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Per-user MSI for Ochre (WiX v5). Build with packaging/package.ps1 -Msi, which passes
-     -d Version, -d StageDir and -d IconFile. No admin rights, no URL scheme, no file associations.
+     -d Version, -d StageDir and -d IconFile. No admin rights, no file associations. One per-user URL
+     scheme, ochre:// (prompt links; T3's `t3code://`), under HKCU\Software\Classes.
      Uninstall never touches the data dir (OCHRE_HOME / %APPDATA%\ochre). -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!-- UpgradeCode identifies Ochre across versions: NEVER change it. -->
@@ -58,10 +59,26 @@
                      Value="1" KeyPath="yes" />
     </Component>
 
+    <!-- ochre://new?prompt=... opens a prefilled draft in the running Ochre (or starts one). Per user,
+         so no admin rights; removed with the product. -->
+    <Component Id="UrlScheme" Guid="*" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKCU" Key="Software\Classes\ochre">
+        <RegistryValue Type="string" Value="URL:Ochre prompt link" />
+        <RegistryValue Name="URL Protocol" Type="string" Value="" />
+      </RegistryKey>
+      <RegistryKey Root="HKCU" Key="Software\Classes\ochre\DefaultIcon">
+        <RegistryValue Type="string" Value="[INSTALLFOLDER]ochre-app.exe,0" />
+      </RegistryKey>
+      <RegistryKey Root="HKCU" Key="Software\Classes\ochre\shell\open\command">
+        <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ochre-app.exe&quot; &quot;%1&quot;" KeyPath="yes" />
+      </RegistryKey>
+    </Component>
+
     <Feature Id="Main" Title="Ochre" Level="1">
       <ComponentGroupRef Id="ProductFiles" />
       <ComponentGroupRef Id="SkillFiles" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="UrlScheme" />
     </Feature>
   </Package>
 </Wix>

@@ -523,7 +523,9 @@ pub(crate) fn schedules_page(
 }
 
 fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
-    let when = if !t.enabled {
+    let when = if let Some(blocked) = state.ochre.task_blocked_by_policy(t) {
+        blocked
+    } else if !t.enabled {
         t!("Paused")
     } else if matches!(t.schedule, Schedule::Webhook(_)) {
         t!("Listening")

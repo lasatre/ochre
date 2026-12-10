@@ -223,6 +223,16 @@ pub(crate) enum ToastAction {
     Reveal(std::path::PathBuf),
     CopyPath(std::path::PathBuf, bool),
     CopyImage(std::path::PathBuf),
+    /// A prompt link's draft over the one already there.
+    ReplaceDraft {
+        project: ProjectId,
+        text: String,
+        notes: Vec<String>,
+    },
+    /// Clone the repository a prompt link names (a GitHub clone URL).
+    CloneRepository(String),
+    /// Open the prompt link's draft in "No project".
+    LinkWithoutProject(String),
 }
 
 /// The draft a send cleared, which a failed send puts back.
@@ -672,7 +682,7 @@ impl AppState {
     }
 
     /// The main composer shows `project`'s new-thread draft.
-    fn in_draft_of(&self, project: &ProjectId) -> bool {
+    pub(crate) fn in_draft_of(&self, project: &ProjectId) -> bool {
         self.selected.is_none() && self.draft_project.as_ref() == Some(project)
     }
 
@@ -699,6 +709,12 @@ impl AppState {
             ToastAction::RestorePrompt { run } => self.restore_prompt(*run, toast),
             ToastAction::Reveal(_) | ToastAction::CopyPath(..) | ToastAction::CopyImage(_) => {
                 self.run_capture_action(action, toast, tx)
+            }
+            ToastAction::ReplaceDraft { .. }
+            | ToastAction::CloneRepository(_)
+            | ToastAction::LinkWithoutProject(_) => {
+                self.run_link_action(action, tx);
+                self.toasts.retain(|t| t.id != toast);
             }
         }
     }

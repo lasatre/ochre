@@ -2,6 +2,26 @@
 //! console on Windows) binaries.
 
 pub mod owner;
+pub mod policy_cli;
+pub mod scheme;
+pub mod service;
+
+/// The exit code of an error: 77 when a managed policy stopped Ochre (T3's
+/// `SERVER_EXIT_CODE_MANAGED_POLICY`), else 1.
+pub fn exit_code_for(error: &anyhow::Error) -> u8 {
+    let policy = error.chain().any(|cause| {
+        cause.is::<ochre_engine::policy::PolicyError>()
+            || matches!(
+                cause.downcast_ref::<ochre_engine::OchreError>(),
+                Some(ochre_engine::OchreError::Policy(_))
+            )
+    });
+    if policy {
+        ochre_engine::policy::EXIT_CODE_MANAGED_POLICY
+    } else {
+        1
+    }
+}
 
 use std::process::ExitCode;
 use tracing_subscriber::Layer;
@@ -35,17 +55,87 @@ pub fn init_tracing(owner: bool) -> Option<ochre_engine::trace::TraceGuard> {
     guard
 }
 
-/// Runs the desktop window as the engine owner until it closes.
+/// The prompt link the app was started with: what the OS passes when `ochre://` is opened.
+pub fn link_arg() -> Option<String> {
+    std::env::args()
+        .nth(1)
+        .filter(|arg| ochre_engine::prompt_link::is_prompt_link(arg))
+}
+
+/// Hands a prompt link to the running Ochre. `Ok(true)`: its window has it; `Ok(false)`: none
+/// is running, so the caller starts one with the link; `Err`: it is running but cannot show it.
+pub async fn forward_link(url: &str) -> Result<bool, String> {
+    let Some(endpoint) = owner::read_endpoint() else {
+        return Ok(false);
+    };
+    if !owner::alive(&endpoint).await {
+        return Ok(false);
+    }
+    ochre_mcp::client::call_tool(
+        &endpoint,
+        "open_prompt_link",
+        serde_json::json!({ "url": url }),
+    )
+    .await
+    .map(|_| true)
+    .map_err(|e| e.0)
+}
+
+/// Runs the desktop window as the engine owner until it closes, opening `link` first.
 #[cfg(feature = "ui")]
-pub fn desktop(rt: &tokio::runtime::Runtime, ui_args: Vec<String>) -> anyhow::Result<ExitCode> {
+pub fn desktop(
+    rt: &tokio::runtime::Runtime,
+    ui_args: Vec<String>,
+    link: Option<String>,
+) -> anyhow::Result<ExitCode> {
+    // `ochre ui --open-link <url> --snap ...`: a link for the headless UI checks.
+    let mut ui_args = ui_args;
+    let mut link = link;
+    if let Some(at) = ui_args.iter().position(|a| a == "--open-link")
+        && at + 1 < ui_args.len()
+    {
+        link = Some(ui_args[at + 1].clone());
+        ui_args.drain(at..=at + 1);
+    }
     let (ochre, _lock) = rt.block_on(owner::become_owner(0))?;
+    if let Some(link) = link {
+        ochre.queue_prompt_link(&link);
+    }
     ochre_ui::run(ochre, rt.handle().clone(), ui_args)?;
     Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(not(feature = "ui"))]
-pub fn desktop(_rt: &tokio::runtime::Runtime, _ui_args: Vec<String>) -> anyhow::Result<ExitCode> {
+pub fn desktop(
+    _rt: &tokio::runtime::Runtime,
+    _ui_args: Vec<String>,
+    _link: Option<String>,
+) -> anyhow::Result<ExitCode> {
     anyhow::bail!(
         "this build has no desktop UI; rebuild with `--features ui`, or run `ochre serve`"
     )
+}
+
+/// Tells the user why the windowed app did not start: it has no console, and a managed
+/// policy the administrator must fix is not something the log file alone explains. A message
+/// box through PowerShell, since this crate has no `unsafe`.
+pub fn show_startup_error(message: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Add-Type -AssemblyName PresentationFramework; [void][System.Windows.MessageBox]::Show($env:OCHRE_STARTUP_ERROR, 'Ochre')",
+            ])
+            .env("OCHRE_STARTUP_ERROR", message)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status();
+    }
+    #[cfg(not(windows))]
+    eprintln!("{message}");
 }

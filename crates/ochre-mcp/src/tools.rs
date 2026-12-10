@@ -617,6 +617,13 @@ fn core_definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "open_prompt_link",
+            "Open an Ochre prompt link (`ochre://new?prompt=&repo=&provider=&model=&pr=`, or a T3 `https://app.t3.codes/new?...` link) in the Ochre window as a prefilled draft. Never sends it: the person reads the draft first. Needs an open window; for the user's own clients, not an agent in a thread.",
+            false,
+            json!({ "url": { "type": "string", "maxLength": 20000 } }),
+            &["url"],
+        ),
+        tool(
             "orchestrator_capabilities",
             "List providers, models, options, and permission modes for `delegate_task`. `search` matches model ids and names.",
             true,
@@ -911,6 +918,12 @@ pub async fn call_as(
     let Caller::Thread(me) = caller else {
         return call(ochre, name, args).await;
     };
+    if name == "open_prompt_link" {
+        return Err(ToolError(
+            "`open_prompt_link` fills the person's draft, so it is for their own clients, not an agent in a thread."
+                .into(),
+        ));
+    }
     if crate::preview_tools::NAMES.contains(&name) {
         // T3's `readsAsCaller` / `actsAsCaller`: acting needs the thread's own turn running.
         let live = ochre.read(|s| {
@@ -1245,6 +1258,9 @@ fn task_summary(
         "last_run_error": t.last_run_error,
         "run_count": t.run_count,
     });
+    if let Some(reason) = ochre.task_blocked_by_policy(t) {
+        v["blocked_by_policy"] = json!(reason);
+    }
     if let Schedule::Webhook(config) = &t.schedule {
         v["webhook_signature"] = json!(if config.signature.is_some()
             && ochre.webhook_has_secret(&t.id)
@@ -2692,6 +2708,12 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 }
                 other => return Err(ToolError(format!("unknown action `{other}`"))),
             }
+        }
+        "open_prompt_link" => {
+            ochre
+                .open_prompt_link(str_arg(args, "url")?)
+                .map_err(ToolError)?;
+            json!({ "ok": true })
         }
         "environment_read" => {
             let settings = ochre.settings();

@@ -923,15 +923,23 @@ pub(crate) fn path(home: &Path) -> PathBuf {
 }
 
 /// Missing or unreadable settings fall back to defaults; a broken file is kept aside, not lost.
-pub(crate) fn load(home: &Path) -> Settings {
+/// The policy's unlocked defaults fill what the file leaves out.
+pub(crate) fn load_with(home: &Path, policy: &crate::policy::ManagedPolicy) -> Settings {
     let p = path(home);
+    let from_value =
+        |value: serde_json::Value| serde_json::from_value::<Settings>(policy.with_defaults(value));
     let Ok(bytes) = std::fs::read(&p) else {
-        return Settings::default();
+        return from_value(serde_json::json!({})).unwrap_or_default();
     };
-    match serde_json::from_slice::<Settings>(&bytes) {
+    let value = serde_json::from_slice::<serde_json::Value>(&bytes);
+    match value
+        .as_ref()
+        .map_err(|e| e.to_string())
+        .and_then(|v| from_value(v.clone()).map_err(|e| e.to_string()))
+    {
         Ok(mut s) => {
             // Before profiles, the Git fetch interval was its own setting.
-            if let Some(secs) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            if let Some(secs) = value
                 .ok()
                 .filter(|v| v.get("background_activity").is_none())
                 .and_then(|v| v["source_control"]["fetch_interval_secs"].as_u64())
@@ -1006,6 +1014,10 @@ mod browser_tests {
 #[cfg(test)]
 mod background_tests {
     use super::*;
+
+    fn load(home: &Path) -> Settings {
+        load_with(home, &crate::policy::ManagedPolicy::unmanaged())
+    }
 
     #[test]
     fn an_old_git_fetch_interval_becomes_an_override() {

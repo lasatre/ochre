@@ -41,6 +41,9 @@ pub struct Endpoint {
     pub claude_bin: Option<PathBuf>,
     #[serde(default)]
     pub opencode_bin: Option<PathBuf>,
+    /// The managed policy the owner loaded; absent from an owner that predates policies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_policy: Option<ochre_engine::policy::LoadedPolicy>,
 }
 
 impl Endpoint {
@@ -327,6 +330,7 @@ pub async fn serve_on(
         pid: std::process::id(),
         claude_bin: ochre.config().claude_binary.clone(),
         opencode_bin: ochre.config().opencode_binary.clone(),
+        managed_policy: Some(ochre.managed_policy().loaded()),
     };
     std::fs::write(Endpoint::path(&home), serde_json::to_vec_pretty(&endpoint)?)?;
     ochre.set_mcp_port(endpoint.port);

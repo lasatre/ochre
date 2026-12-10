@@ -39,6 +39,7 @@ fancy-regex = "0.21.0"
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"
+winreg = "0.56"
 
 [dev-dependencies]
 tempfile.workspace = true

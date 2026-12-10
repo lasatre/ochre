@@ -74,6 +74,9 @@ pub enum OchreError {
     Store(#[from] StoreError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// The managed policy cannot be used (startup) or forbids this (T3's wording).
+    #[error("{0}")]
+    Policy(String),
     /// Threads without a project are off or could not be set up; the message is T3's.
     #[error(transparent)]
     Scratch(scratch::ScratchError),
@@ -162,6 +165,8 @@ pub enum Update {
     Catalog,
     /// A thread got a predicted next message; read it with [`Ochre::prompt_suggestion`].
     PromptSuggestion(ThreadId),
+    /// A prompt link arrived; the window takes it with [`Ochre::take_prompt_links`].
+    PromptLink,
     /// A worktree cleanup sweep finished; read it with [`Ochre::cleanup_report`].
     Cleanup,
     /// The scheduled tasks changed; read them with [`Ochre::scheduled_tasks`].
@@ -403,7 +408,11 @@ struct Inner {
     files: crate::workspace::Indexes,
     provider_status: Mutex<HashMap<ProviderKind, ProviderStatus>>,
     outputs: mpsc::UnboundedSender<(ThreadId, SessionOutput)>,
+    /// What the engine runs on: the user's settings with the managed policy laid over them.
     settings: RwLock<crate::settings::Settings>,
+    /// The user's own settings, as stored in `settings.json`.
+    stored_settings: RwLock<crate::settings::Settings>,
+    policy: crate::policy::ManagedPolicy,
     /// Claude Code's commands and skills, from a probe or the latest session's `init`.
     catalog: Mutex<Option<provider::Catalog>>,
     /// Claude Code's predicted next messages, newest last; at most [`MAX_PROMPT_SUGGESTIONS`].
@@ -449,6 +458,11 @@ struct Inner {
     fork_starts: Mutex<HashMap<TurnId, (ThreadId, String)>>,
     /// Woken when settings are saved, for tasks that follow a setting.
     settings_changed: tokio::sync::Notify,
+    /// Prompt links waiting for the window, and whether a window has asked for them.
+    prompt_links: Mutex<Vec<String>>,
+    /// The GitHub repository of each project folder, read from git once.
+    project_repositories: Mutex<HashMap<String, Option<crate::prompt_link::Repository>>>,
+    window_attached: std::sync::atomic::AtomicBool,
     /// T3's resource monitor: the owner's process tree, sampled while someone watches.
     process_monitor: crate::process_monitor::ProcessMonitor,
     /// T3's `HostResources`: machine load and pressure, sampled while someone watches.
@@ -499,12 +513,23 @@ impl Ochre {
     }
 
     pub async fn with_store(config: Config, store: Store) -> Result<Self, OchreError> {
+        let policy = crate::policy::ManagedPolicy::load_system()
+            .map_err(|e| OchreError::Policy(e.to_string()))?;
+        Self::with_policy(config, store, policy).await
+    }
+
+    /// [`Self::with_store`] under a policy the caller loaded (tests, and `ochre policy`).
+    pub async fn with_policy(
+        config: Config,
+        store: Store,
+        policy: crate::policy::ManagedPolicy,
+    ) -> Result<Self, OchreError> {
         // The "Open in" menu reads this cache without waiting; start it looking now.
         let _ = crate::editors::available_cached();
         store.clear_outbox()?;
         store.compact()?;
         let state = store.load()?;
-        let mut settings = crate::settings::load(&config.home);
+        let mut settings = crate::settings::load_with(&config.home, &policy);
         if crate::secrets::forget_missing(
             &mut settings,
             &crate::secrets::SecretStore::new(&config.home),
@@ -525,7 +550,9 @@ impl Ochre {
                 tasks: Default::default(),
                 hooks: Default::default(),
                 milestones: Arc::new(crate::milestones::Hub::new(provider::now_ms())),
-                settings: RwLock::new(settings),
+                settings: RwLock::new(policy.effective(&settings)),
+                stored_settings: RwLock::new(settings),
+                policy,
                 state: RwLock::new(state),
                 store: tokio::sync::Mutex::new(store),
                 updates: broadcast::channel(4096).0,
@@ -560,6 +587,9 @@ impl Ochre {
                 deliveries: Mutex::new(HashMap::new()),
                 fork_starts: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
+                prompt_links: Mutex::new(Vec::new()),
+                project_repositories: Mutex::new(HashMap::new()),
+                window_attached: std::sync::atomic::AtomicBool::new(false),
                 process_monitor: crate::process_monitor::ProcessMonitor::new(std::process::id()),
                 host_resources: crate::host_resources::HostResources::new(),
                 port_scanner: crate::port_scanner::PortScanner::new({
@@ -1117,6 +1147,17 @@ impl Ochre {
     }
 
     async fn dispatch_command(&self, command: Command) -> Result<(), OchreError> {
+        // The managed policy's ceiling: no thread is created in, or switched to, a mode above it.
+        if let Command::CreateThread {
+            permission_mode, ..
+        }
+        | Command::SetThreadSettings {
+            permission_mode, ..
+        } = &command
+            && let Some(denial) = self.managed_policy().permission_denial(*permission_mode)
+        {
+            return Err(OchreError::Policy(denial));
+        }
         let effects = {
             let mut store = self.inner.store.lock().await;
             let now = provider::now_ms();
@@ -1360,6 +1401,15 @@ impl Ochre {
         // T3 recreates a worktree whose folder is gone before the turn starts.
         if !std::path::Path::new(&root).is_dir() {
             self.restore_worktree(thread_id)?;
+        }
+        if let Some(denial) = self
+            .managed_policy()
+            .permission_denial(thread.permission_mode)
+        {
+            return Err(denial);
+        }
+        if let Some(denial) = self.managed_policy().provider_denial(thread.provider) {
+            return Err(denial);
         }
         let caps = provider::capabilities(thread.provider);
         let permission_mode = if caps.permission_modes.contains(&thread.permission_mode) {
@@ -1870,6 +1920,9 @@ impl Ochre {
         worktree: Option<NewWorktree>,
         output_schema: Option<serde_json::Value>,
     ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
+        if let Some(denial) = self.managed_policy().provider_denial(args.provider) {
+            return Err(OchreError::Policy(denial));
+        }
         if !self.settings().provider(args.provider).enabled {
             return Err(CommandError::Invalid(format!(
                 "{} is turned off in Settings",
@@ -4920,6 +4973,53 @@ impl Ochre {
         self.settings().for_project(project_id.as_str())
     }
 
+    /// The GitHub repository a project's primary remote points at, remembered after the first
+    /// read.
+    pub fn project_repository(
+        &self,
+        project: &ProjectId,
+    ) -> Option<crate::prompt_link::Repository> {
+        let root = self.read(|s| s.projects.get(project).map(|p| p.root.clone()))?;
+        if let Some(known) = self
+            .inner
+            .project_repositories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&root)
+        {
+            return known.clone();
+        }
+        let path = std::path::Path::new(&root);
+        let found = ochre_git::vcs::primary_remote(path)
+            .ok()
+            .flatten()
+            .and_then(|remote| ochre_git::vcs::github_repo(path, &remote).ok().flatten())
+            .filter(|(host, _)| host.eq_ignore_ascii_case("github.com"))
+            .and_then(|(_, repo)| crate::prompt_link::parse_repository(&repo));
+        self.inner
+            .project_repositories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(root, found.clone());
+        found
+    }
+
+    /// The project whose primary remote is this GitHub repository (T3's prompt-link repo match);
+    /// the one added most recently when several are.
+    pub fn project_for_repository(
+        &self,
+        repository: &crate::prompt_link::Repository,
+    ) -> Option<ProjectId> {
+        let mut projects = self.list_projects();
+        projects.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+        projects.into_iter().find_map(|project| {
+            let found = self.project_repository(&project.id)?;
+            (found.owner.eq_ignore_ascii_case(&repository.owner)
+                && found.name.eq_ignore_ascii_case(&repository.name))
+            .then_some(project.id)
+        })
+    }
+
     /// The project a folder belongs to: its root, or a thread's worktree of it.
     pub fn project_of_folder(&self, cwd: &std::path::Path) -> Option<ProjectId> {
         let same = |p: &str| ochre_git::same_folder(std::path::Path::new(p), cwd);
@@ -4954,12 +5054,73 @@ impl Ochre {
             .clone()
     }
 
+    /// A prompt link from outside (the OS handing the app an `ochre://` URL, or another process
+    /// forwarding one): queued for the window, which opens a draft and never sends it. Refused
+    /// when the link cannot be read, or when no window is open to show it.
+    pub fn open_prompt_link(&self, url: &str) -> Result<(), String> {
+        crate::prompt_link::parse_link(url)?;
+        if !self
+            .inner
+            .window_attached
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(
+                "No Ochre window is open to show this link. Start Ochre and open the link again."
+                    .to_owned(),
+            );
+        }
+        self.queue_prompt_link(url);
+        Ok(())
+    }
+
+    /// Queues a link for the window without checking that one is open yet (a link the app was
+    /// started with).
+    pub fn queue_prompt_link(&self, url: &str) {
+        self.inner
+            .prompt_links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(url.to_owned());
+        let _ = self.inner.updates.send(Update::PromptLink);
+    }
+
+    /// The window's call: marks that one is open, and takes the links waiting for it.
+    pub fn take_prompt_links(&self) -> Vec<String> {
+        self.inner
+            .window_attached
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        std::mem::take(
+            &mut *self
+                .inner
+                .prompt_links
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    /// The managed policy this engine loaded at startup.
+    pub fn managed_policy(&self) -> &crate::policy::ManagedPolicy {
+        &self.inner.policy
+    }
+
     /// Saves and applies settings. UI only; not reachable over MCP (see `settings` module).
-    pub fn update_settings(
-        &self,
-        mut settings: crate::settings::Settings,
-    ) -> Result<(), OchreError> {
-        let before = self.settings();
+    /// `settings` is what a client read from [`Self::settings`], edited; a write that moves a
+    /// locked path or turns on a provider the policy does not allow is refused.
+    pub fn update_settings(&self, settings: crate::settings::Settings) -> Result<(), OchreError> {
+        let policy = self.managed_policy();
+        let before = self
+            .inner
+            .stored_settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut settings = if policy.is_managed() {
+            policy
+                .vet_write(&before, &self.settings(), &settings)
+                .map_err(OchreError::Policy)?
+        } else {
+            settings
+        };
         // Sensitive values go to the secret store first; a failed settings write puts it back.
         let plan = crate::secrets::plan(&before, &mut settings);
         let store = self.secrets();
@@ -4984,6 +5145,11 @@ impl Ochre {
         *self
             .inner
             .settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = policy.effective(&settings);
+        *self
+            .inner
+            .stored_settings
             .write()
             .unwrap_or_else(|e| e.into_inner()) = settings;
         self.inner.settings_changed.notify_one();
