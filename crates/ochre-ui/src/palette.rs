@@ -375,6 +375,7 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
         .threads
         .iter()
         .filter(|s| state.selected.as_ref() != Some(&s.thread.id))
+        .filter(|s| crate::sidebar::listed(s))
         .filter_map(|summary| {
             let project = state
                 .projects
@@ -1370,6 +1371,16 @@ mod tests {
 
     fn labels(state: &AppState) -> Vec<&'static str> {
         groups(state).iter().map(|g| g.label.source).collect()
+    }
+
+    #[test]
+    fn a_workflow_steps_thread_stays_out_of_recent_threads() {
+        let mut state = state_with_threads();
+        state.threads[0].thread.workflow = Some(ochre_core::WorkflowLink {
+            run_id: "run".into(),
+            step: "scan".into(),
+        });
+        assert_eq!(super::thread_rows(&state).len(), 2);
     }
 
     #[test]

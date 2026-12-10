@@ -211,8 +211,13 @@ pub fn search(
     let eligible: BTreeMap<&ThreadId, &ochre_core::Thread> = state
         .threads
         .iter()
-        // Subagents' and side chats' threads are left out, as T3's.
-        .filter(|(_, t)| !t.archived && t.is_listed() && state.projects.contains_key(&t.project_id))
+        // Subagents', side chats' and workflow steps' threads are left out, as the sidebar's.
+        .filter(|(_, t)| {
+            !t.archived
+                && t.is_listed()
+                && t.workflow.is_none()
+                && state.projects.contains_key(&t.project_id)
+        })
         .filter(|(_, t)| project.is_none_or(|p| &t.project_id == p))
         .collect();
 
