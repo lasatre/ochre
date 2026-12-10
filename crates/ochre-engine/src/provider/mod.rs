@@ -9,6 +9,8 @@ pub mod attachments;
 pub mod claude;
 pub mod codex;
 pub mod codex_wire;
+pub mod pi;
+pub mod pi_wire;
 
 use ochre_core::{
     CheckpointPhase, CheckpointRef, Item, ItemId, PermissionMode, ProviderKind, Request,
@@ -62,6 +64,7 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
             ..acp::CAPABILITIES
         },
         ProviderKind::Codex => codex::CAPABILITIES,
+        ProviderKind::Pi => pi::CAPABILITIES,
     }
 }
 
@@ -344,6 +347,7 @@ pub fn spawn_with(
             Ok(acp::spawn(config, profile, out))
         }
         ProviderKind::Codex => Ok(codex::spawn(config, out)),
+        ProviderKind::Pi => Ok(pi::spawn(config, out)),
     }
 }
 
@@ -353,6 +357,7 @@ pub fn binary_name(kind: ProviderKind) -> &'static str {
         ProviderKind::ClaudeCode => "claude",
         ProviderKind::OpenCode => "opencode",
         ProviderKind::Codex => "codex",
+        ProviderKind::Pi => "pi",
         ProviderKind::Kiro => "kiro-cli",
         ProviderKind::Grok => "grok",
         ProviderKind::Fx => "fx",
@@ -433,7 +438,7 @@ pub fn acp_profile(
         },
         // The install's own arguments come with its launch.
         ProviderKind::Acp => acp::Profile::default(),
-        ProviderKind::ClaudeCode | ProviderKind::Codex => return None,
+        ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Pi => return None,
     })
 }
 
@@ -461,6 +466,10 @@ pub async fn sign_in_check(
     // Codex says it in its account: the app-server answers `account/read`.
     if kind == ProviderKind::Codex {
         return codex_wire::sign_in_check(binary, env).await;
+    }
+    // Pi is signed in when it lists a model; the status check passes its extra arguments.
+    if kind == ProviderKind::Pi {
+        return pi_wire::sign_in_check(binary, &[], env).await;
     }
     let args: &[&str] = match kind {
         ProviderKind::ClaudeCode => &["auth", "status", "--json"],
@@ -647,6 +656,7 @@ mod rewind_tests {
         for kind in [
             ProviderKind::ClaudeCode,
             ProviderKind::Codex,
+            ProviderKind::Pi,
             ProviderKind::OpenCode,
             ProviderKind::Kiro,
             ProviderKind::Grok,

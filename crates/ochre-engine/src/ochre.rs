@@ -3144,7 +3144,7 @@ impl Ochre {
         instance: Option<&str>,
     ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
         // Codex's models come from its app-server, the same way an ACP agent's from a session.
-        if kind != ProviderKind::Codex {
+        if !matches!(kind, ProviderKind::Codex | ProviderKind::Pi) {
             provider::acp_profile(kind, PermissionMode::Supervised, &[])?;
         }
         let key = Self::catalog_key(kind, instance);
@@ -3199,6 +3199,23 @@ impl Ochre {
                     None
                 } else if kind == ProviderKind::Codex {
                     provider::codex_wire::probe_models(&spec.binary, &spec.args, &env, &cwd).await
+                } else if kind == ProviderKind::Pi {
+                    // Pi's own default comes first (T3's "Pi default").
+                    provider::pi_wire::probe(&spec.binary, &spec.args, &env, &cwd)
+                        .await
+                        .map(|found| {
+                            let mut catalog = found.catalog;
+                            catalog.models.insert(
+                                0,
+                                (
+                                    provider::pi_wire::INHERIT_MODEL.to_owned(),
+                                    "Pi default".to_owned(),
+                                ),
+                            );
+                            catalog.current_model =
+                                Some(provider::pi_wire::INHERIT_MODEL.to_owned());
+                            catalog
+                        })
                 } else {
                     match crate::textgen::probe_acp_models(
                         &spec.binary,
@@ -4857,6 +4874,7 @@ impl Ochre {
             ProviderKind::ClaudeCode => self.inner.config.claude_binary.clone(),
             ProviderKind::OpenCode => self.inner.config.opencode_binary.clone(),
             ProviderKind::Codex => bin_override("OCHRE_CODEX_BIN"),
+            ProviderKind::Pi => bin_override("OCHRE_PI_BIN"),
             ProviderKind::Kiro => bin_override("OCHRE_KIRO_BIN"),
             ProviderKind::Grok => bin_override("OCHRE_GROK_BIN"),
             ProviderKind::Fx => bin_override("OCHRE_FX_BIN"),
@@ -4979,6 +4997,7 @@ impl Ochre {
                         "Grok CLI (`grok`) is not installed or not on PATH.".into()
                     }
                     ProviderKind::Fx => "fx is not installed or not on PATH.".into(),
+                    ProviderKind::Pi => provider::pi_wire::NOT_INSTALLED.into(),
                     _ => format!(
                         "`{}` was not found. Install it or set its path.",
                         status.binary
@@ -5001,7 +5020,23 @@ impl Ochre {
                 }
             }
         }
-        if status.version.is_some()
+        if kind == ProviderKind::Pi && status.version.is_some() {
+            // T3's Pi status: version and Node.js requirements, the launch arguments' rules, then
+            // whether Pi lists a model (it holds credentials).
+            let node = provider::pi_wire::node_version(&spec.env).await;
+            let version = status
+                .version
+                .as_deref()
+                .and_then(provider::pi_wire::parse_version);
+            if let Some(problem) = provider::pi_wire::problem(version, node, &spec.args) {
+                status.message = Some(problem);
+            } else if let Some(message) =
+                provider::pi_wire::sign_in_check(&spec.binary, &spec.args, &spec.env).await
+            {
+                status.needs_sign_in = true;
+                status.message = Some(message);
+            }
+        } else if status.version.is_some()
             && let Some(message) = provider::sign_in_check(kind, &spec.binary, &spec.env).await
         {
             status.needs_sign_in = true;

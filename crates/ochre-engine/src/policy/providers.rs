@@ -13,7 +13,7 @@ use super::document::{
 use crate::settings::{ProviderSettings, Settings};
 
 /// Each driver a policy may name, with the label users see (T3's `knownDriverLabels`).
-/// Cursor, Pi and Muse are T3 drivers Ochre has no adapter for; they parse so a T3 policy
+/// Cursor and Muse are T3 drivers Ochre has no adapter for; they parse so a T3 policy
 /// validates.
 pub const KNOWN_DRIVERS: [(&str, &str); 11] = [
     ("codex", "Codex"),
@@ -41,6 +41,7 @@ pub fn driver_of(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::ClaudeCode => "claudeAgent",
         ProviderKind::Codex => "codex",
+        ProviderKind::Pi => "pi",
         ProviderKind::OpenCode => "opencode",
         ProviderKind::Kiro => "kiro",
         ProviderKind::Grok => "grok",
@@ -50,9 +51,10 @@ pub fn driver_of(kind: ProviderKind) -> &'static str {
     }
 }
 
-const ALL_KINDS: [ProviderKind; 8] = [
+const ALL_KINDS: [ProviderKind; 9] = [
     ProviderKind::ClaudeCode,
     ProviderKind::Codex,
+    ProviderKind::Pi,
     ProviderKind::OpenCode,
     ProviderKind::Kiro,
     ProviderKind::Grok,

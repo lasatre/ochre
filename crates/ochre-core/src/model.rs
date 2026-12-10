@@ -53,6 +53,8 @@ pub enum ProviderKind {
     ClaudeCode,
     /// OpenAI's Codex over `codex app-server`.
     Codex,
+    /// Pi (`pi --mode rpc`), its own JSON-line protocol.
+    Pi,
     /// OpenCode over the Agent Client Protocol (`opencode acp`).
     OpenCode,
     /// Kiro CLI over ACP (`kiro-cli acp`).
@@ -70,9 +72,10 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     /// Providers Ochre can run today, in picker order.
-    pub const SUPPORTED: [ProviderKind; 7] = [
+    pub const SUPPORTED: [ProviderKind; 8] = [
         ProviderKind::ClaudeCode,
         ProviderKind::Codex,
+        ProviderKind::Pi,
         ProviderKind::OpenCode,
         ProviderKind::Antigravity,
         ProviderKind::Kiro,
@@ -84,13 +87,17 @@ impl ProviderKind {
     /// `canForkThread` and `providerCanRollbackConversation`); the others take the kept
     /// conversation again as a handoff. Kept in step with the adapters' `Capabilities.rollback`.
     pub fn can_rewind(self) -> bool {
-        matches!(self, ProviderKind::ClaudeCode | ProviderKind::Codex)
+        matches!(
+            self,
+            ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Pi
+        )
     }
 
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::ClaudeCode => "Claude Code",
             ProviderKind::Codex => "Codex",
+            ProviderKind::Pi => "Pi",
             ProviderKind::OpenCode => "OpenCode",
             ProviderKind::Kiro => "Kiro",
             ProviderKind::Grok => "Grok",
@@ -104,7 +111,11 @@ impl ProviderKind {
     pub fn enabled_by_default(self) -> bool {
         !matches!(
             self,
-            ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx | ProviderKind::Antigravity
+            ProviderKind::Pi
+                | ProviderKind::Kiro
+                | ProviderKind::Grok
+                | ProviderKind::Fx
+                | ProviderKind::Antigravity
         )
     }
 }

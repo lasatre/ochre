@@ -468,7 +468,10 @@ pub fn display_name(kind: ProviderKind, slug: &str, reported: &str) -> ModelName
             reported.trim()
         }
         .to_owned(),
-        sub_provider: None,
+        // T3 shows a Pi model's own provider apart (`subProvider`).
+        sub_provider: (kind == ProviderKind::Pi)
+            .then(|| slug.split_once('/').map(|(p, _)| p.to_owned()))
+            .flatten(),
     }
 }
 
