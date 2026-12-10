@@ -24,6 +24,7 @@ telemetry, desktop auto-update, issue trackers, source-control hosts other than 
 | `ochre-git` | checkpoints as hidden refs, diffs, restore | `apps/server/src/checkpointing` |
 | `ochre-terminal` | PTY + terminal grid, UI-agnostic | `apps/server/src` terminal code |
 | `ochre-webview` | safe WebView2 child window behind a trait (fake for tests), CDP over COM, HTTP sign-in holds; unsafe allowed here only (ADR-021) | `apps/desktop/src/preview` (Electron) |
+| `ochre-os` | the Windows-native pieces of SnapShots: modifier-pair keyboard hook (pure press detector in `chord`), foreground window, `PrintWindow` capture, UI Automation tree, capture flash; unsafe allowed here only (ADR-021 amended) | `apps/desktop/src/snapShot` |
 | `ochre-video` | H.264/MP4 encoding with Windows Media Foundation for browser recordings; unsafe allowed here only | `apps/desktop/src/preview` recording, `apps/web/src/browser/browserRecording.ts` |
 
 ## Waves

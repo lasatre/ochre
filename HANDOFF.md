@@ -1245,3 +1245,70 @@ because the Labs switch and store live on main (`feat` small batch 2): after mer
 - Triage (`ochre triage`) has no Codex agent; `codex exec` text generation (titles, commit messages) is not wired: those use the
   writer model setting as before.
 - Live command output deltas are not shown (the row gets the whole output when the command ends).
+
+## Pi and SnapShots (branch `feat/pi-snapshots`, stacked on `feat/codex`, 2026-12-10)
+
+### Pi
+
+Built without a Pi install or account, against `ochre-fake-pi` (a scripted `pi --mode rpc`; its header lists the prompts, and it keeps real
+session files and plays the permission hook). Ported from `packages/provider-pi` (`adapter.ts`, `rpc.ts`, `mcpInjection.ts`,
+`mcpExtensionSource.ts`, `modelCapabilities.ts`, `status.ts`, `usage.ts`) and `docs/user/providers-pi.md`. Nothing has run against real
+Pi output: TESTING-LATER lists what to try.
+
+**Built.** `provider/pi.rs` (translator + session loop, one `pi --mode rpc` per thread, stdin kept open, the process tree killed with
+`taskkill /T` on Windows), `provider/pi_wire.rs` (launch-argument rules, session arguments and environment, model and option catalog,
+version and Node.js checks, native session branching, one-shot probes, the extension writer), `resources/pi-ochre-extension.ts`.
+Each turn sets the model (`set_model`, slugs split through Pi's reported provider/id pairs), the thinking level and the service tier
+(the extension's `/ochre-service-tier` command) before `prompt` (`streamingBehavior: "steer"`); text and thinking stream, tools become
+Bash / Edit / Write / Read / Grep / Glob / LS rows, `/compact` is `compact`, steer is a second `prompt`, interrupt cancels open
+dialogs then `abort` (an eight second watchdog ends the turn as interrupted). A turn ends on `agent_settled` once `get_state` says
+Pi is idle (the session file it reports is adopted, as extensions may move it) and its cursor is `get_entries`'s `leafId`.
+Permission modes ride on the extension: `OCHRE_PI_RUNTIME_MODE` (Supervised and Plan: asks for everything but Pi's read tools;
+Accept edits: also lets edit/write through; Full access: nothing asks; Auto is not offered). A `confirm` titled `Allow <tool>?` is a
+tool approval card, any other `confirm` a Yes/No question, `select`/`input`/`editor` are question cards, `notify` a notice. The
+extension also bridges Ochre's own MCP server (`OCHRE_MCP_URL` and the thread's bearer token) as `mcp__ochre__*` tools, adds Ochre's
+agent instructions to the system prompt, expands `$skill` chips, relabels image types, caps OpenRouter's output tokens and applies the
+service tier. If the extension cannot be written, any mode other than Full access refuses to start.
+Resume uses `--session <file>`; rollback and fork write a branched copy of the session file (root-to-leaf path of the kept turn's
+`leafId`, new header with `parentSession`) and resume that; a missing file fails the turn with "is gone" and resets the session.
+Launch arguments are T3's rules (`--provider` needs `--model`, mode and session flags rejected). Status: not installed message with
+the npm command, version below 0.84.3, Node.js below 22.19, "Pi has no usable models" as the sign-in state. Models and thinking
+levels come from `get_available_models` (xhigh and max only with the model's `thinkingLevelMap`), service tiers as "Service Tier",
+"Pi default" first, models with their provider as sub-provider. Welcome installs with `npm install -g --ignore-scripts
+@earendil-works/pi-coding-agent` and signs in by typing `pi` (then `/login`). Usage reads Pi's session files (Usage page, Pi in
+T3's colour). `OCHRE_PI_BIN` overrides the binary. The CLI and MCP provider choices include `pi`.
+
+**Not ported, and why.** The rpiv `ask_user_question` custom-answer routing and the pi-subagents live display / async-run tracking
+(extension-specific, far more code than value); a Pi-native wake (agent work started outside a turn: T3 adopts it as a turn, Ochre's
+process only works when asked); dialog timeouts (an extension's own timeout answers itself); the alias/deferred tool exposure of
+Pi 0.99's `registerMcpServer` (tools are registered directly); user MCP servers (T3 bridges only its own server too); per-session
+`--session-dir` usage scanning (only Pi's own folder is read); "Always allow this session" on a tool (Ochre's approval cards have no
+session grant); the editor dialog's prefill (the card starts empty); the Context window toggle (Ochre always shows its meter); Pi
+as a text-generation writer for titles and commit text; several Pi instances (one Pi).
+
+### SnapShots
+
+Windows only. Ported from `apps/desktop/src/snapShot` (shortcut worker, `ActiveWindow.ts`, `WindowsCaptureFeedback`),
+`SnapShotSettings.tsx`, `SnapShotSetupDialog.tsx`, `SnapShotAttachmentDetails.tsx`, `chatAttachment.ts` and `attachmentPrompt.ts`.
+ADR-021 is amended: `unsafe` is allowed in the new crate `ochre-os` (chosen over more code in `ochre-webview`, which is about
+WebView2, so each unsafe crate keeps one job).
+
+**Built.** `ochre-os`: a low-level keyboard hook (`WH_KEYBOARD_LL`, observe only, injected keys ignored) feeding a pure press detector
+(`chord`, T3's rules: both keys down, once per press, not after typing), foreground window and owner (`QueryFullProcessImageName`),
+`PrintWindow` capture (full content), a bounded UI Automation walk (nodes, depth, time; password values skipped) as T3's
+accessibility node (roles snake_case, bounds in image pixels, state), and the white fading flash. `engine/snapshot.rs`: settings
+(`snap_shot`: off by default, include app text on, shortcut modifier pair Shift/Meta/Control/Alt, sound Whoosh/Click/off, flash),
+T3's `SnapShotSource`, size limits (10,000 nodes, 32,000 characters, cut breadth first and marked truncated), PNG named
+`window-<time>.png`, app name without `.exe`, and the sidecar `<file>.snapshot.json` beside the image attachment.
+`attachments::expand` appends T3's "Untrusted captured-window data" block (compacted tree, bounds note, budget and truncation notice)
+after the attachment lines, so every provider gets T3's wire text. UI: Settings → SnapShots (enable, Manage capture, Include app
+text, Capture shortcut, Capture sound with T3's mp3s, Capture flash), the two-step setup dialog on first enable (T3 skips its wizard
+on Windows; Ochre shows it once, closing it early turns capture back off), the pair captures the window in use off the UI thread (not
+Ochre's own), attaches it to the active draft and brings Ochre forward, a wide tile with app name, title and the accessibility-data
+button in the composer and in sent messages, and the dialog with the JSON or text and "Copy snapshot" (image and text).
+
+**Not ported, and why.** macOS and Linux backends (the task is Windows). Key chords as the shortcut (T3's recorder; Ochre offers the
+four modifier pairs; chords would need `RegisterHotKey` and a recorder widget). The arrival animation and its setting (a flying
+thumbnail is a continuous animation Ochre avoids; the row is left out rather than shown dead). The app's icon in the strip (T3 reads
+the executable's icon; Ochre shows the app's first letter, T3's own fallback). Windows Graphics Capture (PrintWindow is enough for
+windows drawn through DWM; GPU-only surfaces may come out black, see TESTING-LATER). The Linux picker's "Take snapshot" palette entry.

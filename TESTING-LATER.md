@@ -284,3 +284,49 @@ Use a scratch repository you own and a thread on it; `ochre pr ...` works from t
   executable path accepts either file.
 - `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` is not set (T3 sets "T3 Code" to get its model catalog); check the catalog a plain
   client gets still lists the models you expect.
+
+## Pi (built against `ochre-fake-pi`, never run against a real Pi)
+
+Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-works/pi-coding-agent`), signed in (`pi`, then `/login`) or an API key.
+
+- Status and models: Settings → Providers → Pi enabled, refresh. The picker should list your models (with the provider as
+  sub-provider), "Pi default" first, Thinking levels per model (xhigh/max only for models that opt in) and a Service Tier where a
+  provider extension advertises `serviceTiers`. Signed out should say "Pi has no usable models...".
+- Does Ochre's extension load? `pi-ochre-extension.ts` is written to `<home>\pi` and passed with `--extension`; it is TypeScript run
+  by Pi's own loader against `@earendil-works/pi-coding-agent` and `typebox` from the Pi install. Check no extension error appears
+  in a thread, that Ochre's tools show up as `mcp__ochre__...` (ask Pi to list its tools), and that one works
+  (`orchestrator_capabilities`).
+- Permissions: Supervised asks before bash/edit/write (cards, Allow runs, Deny gives "bash was declined in Ochre."), reads never
+  ask; Accept edits lets edit/write through; Full access asks nothing. Check the `tool_call` hook's `ctx.ui.confirm` really arrives
+  as an `extension_ui_request` `confirm` with title `Allow <tool>?` (the cards depend on that title) and that the message is the
+  tool input as JSON.
+- Turn flow: a normal turn ends once (`agent_settled` then idle). Try a turn that ends on a provider error, an interrupt mid-tool, a
+  steer mid-turn, `/compact` (does Pi answer `compact` after the compaction events, as the adapter expects?), and an extension
+  command that starts no agent run (the `handled` disposition path).
+- Resume, rollback, fork: close Ochre mid-thread, reopen, send (same session file, `--session`). Roll back two turns and fork from
+  an earlier turn: Ochre writes a branched copy of the JSONL (header `parentSession`, entries root-to-leaf); confirm Pi accepts that
+  file (the header shape is assumed from Pi's session format) and remembers only the kept turns. The turn cursor is `get_entries`'s
+  `leafId`.
+- Service tier and thinking: choose a tier on a model that has one; the extension sets `service_tier` on the request. A model
+  switch resets thinking to the model's default.
+- Windows launch: `pi` from npm is `pi.cmd`; check it starts with no console window and that stopping a session leaves no `node`
+  process behind (Ochre runs `taskkill /T /F`).
+- Usage: Usage page → Pi should read `~/.pi/agent/sessions` (or `PI_CODING_AGENT_SESSION_DIR` / `PI_CODING_AGENT_DIR` in Ochre's own
+  environment, not the Pi instance's env).
+- Untrusted project folder: Pi skips project extensions; the extension's notice should appear on the first turn.
+
+## SnapShots (Windows; checked only against windows Ochre opens itself)
+
+- Press both Shift keys with another app focused (Notepad, a browser, Explorer): the sound plays, the window flashes, Ochre comes to
+  the front and the draft has a wide tile with the app name (no `.exe`) and title. Rolled Shifts while typing capital letters must
+  not trigger it. A synthetic Shift press from a script must not either.
+- Capture quality across apps: Chromium and Electron windows, UWP apps, a maximized or minimized window, a window on a second
+  monitor, a DPI-scaled display, a game or video player (PrintWindow can return black for GPU-only surfaces: if so, Windows Graphics
+  Capture is the next step).
+- Accessibility text: open the data dialog on a capture of Notepad, a browser (large trees, the 2.5 second budget and the
+  32,000-character cut) and an app that answers UI Automation slowly. Password fields must show no value.
+- The agent gets T3's block: send a message with a capture to a real provider and ask what is on screen and which button is where.
+- Change the shortcut to Ctrl + Ctrl, Alt + Alt, Super + Super; each should work with no restart. Turning the setting off must
+  release the hook (no capture on Shift + Shift).
+- Pressing the shortcut over Ochre itself does nothing; pressing it while a capture runs is ignored until it finishes.
+- Sound: Whoosh, Click and Off in Settings; the first sound after launch may need the audio device a moment.

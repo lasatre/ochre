@@ -126,7 +126,7 @@ drawing) for each. Today they show "The file is binary and cannot be displayed a
 | Workflows engine | XL | Needs a JS/TS runtime or a redesign |
 | Voice input (local Whisper / cloud STT) | XL | |
 | Multi-repo projects | L | ✅ done 2026-12-10 (`feat/multi-repo`: repository discovery, added folders and `.code-workspace` import, task folders with one worktree per repository, layout commands with approvals and the managed-policy limit, per-repository checkpoints, diffs, rewind and git actions, the Settings repositories page, `project add --track`; not ported: see HANDOFF "Multi-repo projects") |
-| SnapShots, prompt links, other git hosts | L each | prompt links ✅ done 2026-12-10 (`feat/small-batch-4`, see Phase 6b); the rest open |
+| SnapShots, prompt links, other git hosts | L each | prompt links ✅ done 2026-12-10 (`feat/small-batch-4`, see Phase 6b); SnapShots ✅ done 2026-12-10 on Windows (`feat/pi-snapshots`: both-Shift capture of the window in use with UI Automation text, setup dialog, settings page, details strip and dialog, T3's wire text; the real key press and the other platforms are in TESTING-LATER / HANDOFF "SnapShots"); other git hosts open |
 | Codex | M | ✅ done 2026-12-10, untested against a real account (`feat/codex`, ADR-016 amended: `codex app-server` adapter built against `ochre-fake-codex`; real-account checks in TESTING-LATER; not ported: see HANDOFF "Codex") |
 
 ## Phase 6b: T3 features found 2026-12-10
@@ -149,6 +149,7 @@ Small features a later look at T3 turned up, ported on the branches `feat/small-
 | Managed policy: `%ProgramFiles%\Ochre\policy.json` or `HKLM\SOFTWARE\Policies\Ochre\Ochre`, locked settings with "Managed by", permission ceiling, allowed providers and pins, webhook tasks, `ochre policy check\|show\|settings\|templates` | L | ✅ done 2026-12-10 (branch `feat/small-batch-4`; a real GPO/Intune rollout is in TESTING-LATER) |
 | Background service: `ochre service install\|status\|restart\|uninstall` (Task Scheduler at logon, windowless, restarts, `service.env`) | M | ✅ done 2026-12-10 (branch `feat/small-batch-4`; a real logon start is in TESTING-LATER) |
 | Prompt links: `ochre://new?prompt=&repo=&provider=&model=&pr=`, Copy prompt link, link forwarding to the running Ochre, per-user URL scheme (MSI and `ochre scheme register`) | M | ✅ done 2026-12-10 (branch `feat/small-batch-4`; opening from a browser is in TESTING-LATER) |
+| Pi provider: `pi --mode rpc` adapter (models, thinking and service tiers, native sessions for resume/rollback/fork, extension dialogs as cards, the permission and MCP extension, launch-argument rules, usage) | L | ✅ done 2026-12-10, untested against a real Pi (`feat/pi-snapshots`, built against `ochre-fake-pi`; real checks in TESTING-LATER; not ported: see HANDOFF "Pi") |
 
 ## Phase 7: remote control (last, once the core is ready; ADR-020)
 
