@@ -353,3 +353,10 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Transcript cleanup with a real model, and the correction cue ("scratch that").
 - GPU: not built in; a build with `--features gpu` needs the Vulkan SDK.
 
+## Workflows
+- Real scripts: put `<home>\workflows\hello.ts` from `skills/ochre-workflows/SKILL.md` (the quick start), turn on Settings > Labs > Workflows, start it with `ochre workflow start dependency-report --key a --input "{}"` against a real project and a real Claude. Expect an `agent` thread (hidden from the sidebar, opened from the run's step), a "Needs you" question you answer on the page or with `ochre workflow signal '{"choice":"upgrade"}' --run R --wait approve-upgrade`, and a result that parses from the agent's final json block (try a `returns` schema with nested objects; a wrong shape should get two correction messages, then pause the run held).
+- GitHub: with `gh auth login` done, an `issues.opened({ project })` and a `pullRequests.opened({ project })` trigger should start nothing for what exists at load and one run per new item within a minute; `pullRequests.wait` should end when checks settle or the PR merges; `issues.comment`, `pullRequests.act(..., "merge")` need a throwaway repository.
+- A real webhook: `ochre workflow hooks` prints `/api/hooks/<workflow>.<name>/<secret>`; send `curl -X POST -H "X-GitHub-Delivery: 1" -d hi http://127.0.0.1:<mcp port><path>` twice: one run, then `duplicate`.
+- Daily / every across a real clock and a restart: a run that sleeps for a day resumes after the app restarts; `daily("09:00")` fires within 10 minutes of the time only.
+- Restart in the middle of a run (kill the owner while an agent step runs): the run replays and keeps watching the same thread.
+- Window feel: the Workflows page with many runs, the Definitions editor on a large file (it blocks while saving), keyboard use.
