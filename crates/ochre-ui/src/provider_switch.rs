@@ -597,6 +597,7 @@ mod tests {
             checkpoint_before: None,
             checkpoint_after: None,
             provider_cursor: None,
+            output: Default::default(),
             continuation: false,
             waiting: false,
             held: false,

@@ -1,5 +1,6 @@
 use crate::event::{Command, CommandError, Decision, Effect, Event};
 use crate::handoff;
+use crate::merge;
 use crate::model::*;
 use crate::side_chat;
 use crate::state::State;
@@ -220,6 +221,10 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     recover_context: false,
                     pending_context: None,
                     forked_from: None,
+                    track: ThreadTrack {
+                        visited_at: Some(now),
+                        ..Default::default()
+                    },
                     worktree: worktree.clone(),
                     context: None,
                     usage_limit: None,
@@ -388,6 +393,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     checkpoint_before: None,
                     checkpoint_after: None,
                     provider_cursor: None,
+                    output: Default::default(),
                     continuation: false,
                     waiting: false,
                     held: false,
@@ -553,6 +559,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             scheduled_task_id,
             notification,
             selection,
+            output_schema,
         } => {
             let mut t = thread(state, thread_id)?.clone();
             if t.provider_subagent.is_some() {
@@ -629,6 +636,10 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider,
                     provider_instance,
                     selection: Some(sent_with),
+                    output: TurnOutput {
+                        schema: output_schema.clone(),
+                        ..Default::default()
+                    },
                 },
             });
             d.events.extend(handoff);
@@ -957,6 +968,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     scheduled_task_id: None,
                     notification: None,
                     selection: None,
+                    output_schema: None,
                 },
                 now,
             )?;
@@ -995,6 +1007,12 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 turn_id: turn_id.clone(),
                 text,
             });
+        }
+        Command::RecordTurnOutput { turn_id, value } => {
+            let mut turn = turn(state, turn_id)?.clone();
+            turn.output.value = Some(value.clone());
+            turn.output.submitted_at = Some(now);
+            d.events.push(Event::TurnUpserted { turn });
         }
         Command::Interrupt { thread_id } => {
             thread(state, thread_id)?;
@@ -1097,12 +1115,31 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 let delivered = turn_message(state, turn_id)
                     .map(|(_, text)| side_chat::delivers_context(&text))
                     .unwrap_or(true);
+                // Merged-back context went with the prompt unless a slash command held it.
+                let merged = turn_message(state, turn_id)
+                    .map(|(_, text)| !handoff::is_slash_command(&text))
+                    .unwrap_or(true);
                 if let Some(t) = state.threads.get(&turn.thread_id)
                     && (t.provider_resume_at.is_some()
                         || t.provider_fork
-                        || (delivered && t.side_chat.as_ref().is_some_and(|s| s.context_pending)))
+                        || (delivered && t.side_chat.as_ref().is_some_and(|s| s.context_pending))
+                        || (merged
+                            && t.track
+                                .merges
+                                .iter()
+                                .any(|m| m.status == MergeStatus::Pending)))
                 {
                     let mut t = t.clone();
+                    if merged {
+                        let ids: Vec<String> = t
+                            .track
+                            .merges
+                            .iter()
+                            .filter(|m| m.status == MergeStatus::Pending)
+                            .map(|m| m.id.clone())
+                            .collect();
+                        merge::consume(&mut t, &ids, now);
+                    }
                     t.provider_resume_at = None;
                     t.provider_fork = false;
                     if delivered && let Some(side) = t.side_chat.as_mut() {
@@ -1221,6 +1258,32 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ItemUpserted { item: i.clone() });
             }
         }
+        Command::MergeBack {
+            source,
+            target,
+            point,
+        } => {
+            let thread = merge::merge_back(
+                state,
+                source,
+                target,
+                &point.clone().unwrap_or(merge::SourcePoint::LatestStable),
+                now,
+            )?;
+            d.events.push(Event::ThreadUpserted { thread });
+        }
+        Command::VisitThread { thread_id } => {
+            let t = thread(state, thread_id)?;
+            if t.track.visited_at.is_none_or(|v| v < now) {
+                let mut t = t.clone();
+                t.track.visited_at = Some(now);
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
+        Command::MarkThreadUnread { thread_id } => {
+            let t = merge::mark_unread(state, thread(state, thread_id)?)?;
+            d.events.push(Event::ThreadUpserted { thread: t });
+        }
         Command::ForkThread {
             source,
             up_to,
@@ -1286,6 +1349,11 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     recover_context: false,
                     pending_context: (!native).then_some(PendingContext::Fork),
                     forked_from: Some(source.clone()),
+                    track: ThreadTrack {
+                        fork_base: copies.last().map(|(_, id)| id.clone()),
+                        visited_at: Some(now),
+                        ..Default::default()
+                    },
                     worktree: src.worktree.clone(),
                     context: None,
                     usage_limit: None,
@@ -1394,6 +1462,10 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     recover_context: false,
                     pending_context: (!native && stable.is_some()).then_some(PendingContext::Fork),
                     forked_from: None,
+                    track: ThreadTrack {
+                        visited_at: Some(now),
+                        ..Default::default()
+                    },
                     worktree: src.worktree.clone(),
                     context: None,
                     usage_limit: None,

@@ -364,8 +364,55 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<PullRequestLink>,
     pub archived: bool,
+    /// What the thread's links to other threads and to the user's eyes record.
+    #[serde(default)]
+    pub track: ThreadTrack,
     pub created_at: Millis,
     pub updated_at: Millis,
+}
+
+/// Bookkeeping for T3's outside-agent tools: where a fork branched, the context merged back
+/// into the thread and when the user last looked (`lastVisitedAt`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadTrack {
+    /// With `forked_from`: the last turn copied from the source; the fork's own turns are the
+    /// ones after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_base: Option<TurnId>,
+    /// Context merged back from forks and side chats (T3's `merge_back` context transfers).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merges: Vec<ContextMerge>,
+    /// When the user last looked at the thread; a completed turn after it makes the thread
+    /// unread. `None` (an imported thread) is never unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visited_at: Option<Millis>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeStatus {
+    /// The next message that sends a prompt carries it.
+    Pending,
+    Consumed,
+    /// Replaced by a newer merge from the same thread.
+    Superseded,
+}
+
+/// T3's `merge_back` context transfer: what a fork or side chat did since it branched, handed
+/// to the thread it came from with that thread's next prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextMerge {
+    pub id: String,
+    pub source_thread_id: ThreadId,
+    /// The source's turn the merge runs up to.
+    pub source_turn_id: TurnId,
+    /// Where the source branched: its own turns after this one are merged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_turn_id: Option<TurnId>,
+    pub status: MergeStatus,
+    pub created_at: Millis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_at: Option<Millis>,
 }
 
 /// A provider's native conversation, set aside while the thread runs on another provider.
@@ -712,6 +759,24 @@ impl TurnStatus {
     }
 }
 
+/// A turn's result as data: the JSON Schema it was asked to match and the value an agent
+/// submitted for it with `submit_output`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TurnOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_at: Option<Millis>,
+}
+
+impl TurnOutput {
+    pub fn is_empty(&self) -> bool {
+        self.schema.is_none() && self.value.is_none()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
     pub id: TurnId,
@@ -729,6 +794,10 @@ pub struct Turn {
     /// The provider's id for the last message of this turn; a rollback resumes there.
     #[serde(default)]
     pub provider_cursor: Option<String>,
+    /// The result the turn was asked to return as data, and what it returned (T3's run
+    /// `outputSchema` and `output`).
+    #[serde(default, skip_serializing_if = "TurnOutput::is_empty")]
+    pub output: TurnOutput,
     /// Ochre started this turn itself to resume work a restart cut short.
     #[serde(default)]
     pub continuation: bool,

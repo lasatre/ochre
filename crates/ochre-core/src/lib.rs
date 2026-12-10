@@ -4,6 +4,7 @@
 mod decide;
 mod event;
 pub mod handoff;
+pub mod merge;
 mod model;
 pub mod side_chat;
 mod state;

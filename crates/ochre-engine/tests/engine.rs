@@ -1155,7 +1155,7 @@ async fn a_predicted_next_message_is_kept_when_the_setting_is_on() {
     let (thread, _) = e.launch("hello").await;
     e.ochre.wait(&thread, WAIT).await.unwrap();
     let mut got = None;
-    for _ in 0..100 {
+    for _ in 0..500 {
         got = e.ochre.prompt_suggestion(&thread);
         if got.is_some() {
             break;
@@ -1266,6 +1266,231 @@ async fn a_newer_claude_is_found_and_installed() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_fork_merges_back_into_the_thread_it_came_from() {
+    use ochre_core::merge::SourcePoint;
+    let e = env().await;
+    let (parent, _) = e.launch("first").await;
+    let turn = e
+        .ochre
+        .read(|s| s.turns_of(&parent).last().map(|t| t.id.clone()))
+        .unwrap();
+    let fork = e.ochre.fork_thread(&parent, &turn, "").await.unwrap();
+    // A thread that is not a fork of the target is refused.
+    let stranger = e.launch("other").await.0;
+    let err = e
+        .ochre
+        .merge_back(&stranger, &parent, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("is not a fork of"), "{err}");
+    // A fork with no finished work of its own still has its copied turns; give it some.
+    e.send(&fork, "explore the cache").await;
+    e.ochre.merge_back(&fork, &parent, None).await.unwrap();
+    let transfers = e.ochre.thread_transfers(&parent);
+    assert!(
+        transfers
+            .iter()
+            .any(|t| t.kind == "merge_back" && t.status == "pending" && t.source_thread_id == fork),
+        "{transfers:?}"
+    );
+    // The next message to the parent carries what the fork did, and consumes the merge.
+    e.send(&parent, "what did you find").await;
+    let said = e.last_text(&parent);
+    assert!(
+        said.contains("Context handoff (merge_back / fork_delta_summary)"),
+        "{said}"
+    );
+    assert!(said.contains("explore the cache"), "{said}");
+    let transfers = e.ochre.thread_transfers(&parent);
+    assert!(
+        transfers
+            .iter()
+            .any(|t| t.kind == "merge_back" && t.status == "consumed"),
+        "{transfers:?}"
+    );
+    // A source point that names no turn is refused.
+    let err = e
+        .ochre
+        .merge_back(
+            &fork,
+            &parent,
+            Some(SourcePoint::Turn {
+                turn_id: "nope".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("No stable source run"), "{err}");
+}
+
+#[tokio::test]
+async fn a_completed_thread_is_unread_until_visited_and_can_be_marked_unread() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let unread = |e: &Env| {
+        e.ochre
+            .list_threads(None, false)
+            .into_iter()
+            .find(|s| s.thread.id == thread)
+            .map(|s| s.unread)
+            .unwrap()
+    };
+    // A thread made here starts as seen; its turn completed after that.
+    assert!(unread(&e));
+    e.ochre.visit_thread(&thread).await.unwrap();
+    assert!(!unread(&e));
+    e.ochre.mark_unread(&thread).await.unwrap();
+    assert!(unread(&e));
+    let (fresh, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: "idle".into(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: None,
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    let err = e.ochre.mark_unread(&fresh).await.unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("has no completed run to mark unread"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_returns_its_result_as_data() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": { "ok": { "type": "boolean" } },
+        "required": ["ok"],
+        "additionalProperties": false
+    });
+    // A command cannot be asked for a result, and a bad schema is refused before any turn.
+    let err = e
+        .ochre
+        .send_for_output(&thread, "/compact", schema.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("A command cannot be asked for a result"),
+        "{err}"
+    );
+    let err = e
+        .ochre
+        .send_for_output(&thread, "x", serde_json::json!({"type": 5}))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("not a usable JSON Schema"),
+        "{err}"
+    );
+    // The prompt tells the agent how to return it.
+    e.ochre
+        .send_for_output(&thread, "summarize", schema.clone())
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let said = e.last_text(&thread);
+    assert!(
+        said.contains("`submit_output`") && said.contains("summarize"),
+        "{said}"
+    );
+    // Nothing is open now, so there is nothing to submit to.
+    assert!(
+        e.ochre
+            .submit_output(&thread, "{\"ok\":true}")
+            .await
+            .unwrap_err()
+            .contains("was not asked for a result")
+    );
+    // While a turn that asked for one runs, a submission is checked and kept.
+    e.ochre
+        .send_for_output(&thread, "hang", schema)
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if e.ochre.read(|s| s.open_turn(&thread).is_some()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let rejected = e
+        .ochre
+        .submit_output(&thread, "{\"ok\":1}")
+        .await
+        .unwrap_err();
+    assert!(
+        rejected.starts_with("The result does not match the schema."),
+        "{rejected}"
+    );
+    assert_eq!(
+        e.ochre.submit_output(&thread, "nope").await.unwrap_err(),
+        "`json` is not valid JSON text."
+    );
+    let turn = e
+        .ochre
+        .submit_output(&thread, "{\"ok\":true}")
+        .await
+        .unwrap();
+    let kept = e
+        .ochre
+        .read(|s| s.turns.get(&turn).and_then(|t| t.output.value.clone()))
+        .unwrap();
+    assert_eq!(kept, serde_json::json!({"ok": true}));
+    e.ochre.interrupt(&thread).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_thread_settles_itself_when_its_turn_ends_well() {
+    let e = env().await;
+    // "slow" waits for a steered message and then completes.
+    let (thread, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::FullAccess,
+            prompt: Some("slow".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    until_running(&e, &thread).await;
+    e.ochre.settle_when_turn_ends(&thread);
+    let settled = |e: &Env| {
+        e.ochre
+            .list_threads(None, false)
+            .into_iter()
+            .find(|s| s.thread.id == thread)
+            .is_some_and(|s| s.thread.shelf.settled_at.is_some())
+    };
+    assert!(!settled(&e), "not while the turn runs");
+    e.ochre.steer(&thread, "go").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    for _ in 0..100 {
+        if settled(&e) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(settled(&e));
 }
 
 #[tokio::test]

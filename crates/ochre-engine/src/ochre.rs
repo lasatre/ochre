@@ -356,6 +356,9 @@ pub struct ThreadSummary {
     /// approval, a question asked after the snooze, or a failure after it woke the thread.
     #[serde(default)]
     pub woke_at: Option<Millis>,
+    /// A turn completed since the user last looked at the thread (T3's unread).
+    #[serde(default)]
+    pub unread: bool,
 }
 
 /// A thread with its history, for reading.
@@ -1198,7 +1201,24 @@ impl Ochre {
                     }
                     leading.push_str(&context);
                 }
+                // Context merged back from a fork or side chat (T3's `merge_back`).
+                if let Some((context, _)) = self.read(|s| {
+                    let t = s.threads.get(&thread_id)?;
+                    ochre_core::merge::prompt_context(s, t, &text)
+                }) {
+                    if !leading.is_empty() {
+                        leading.push_str("\n\n");
+                    }
+                    leading.push_str(&context);
+                }
                 let text = handoff::with_inline_context(&leading, &text);
+                // A turn asked for a result as data is told how to return it.
+                let text = match self
+                    .read(|s| s.turns.get(&turn_id).and_then(|t| t.output.schema.clone()))
+                {
+                    Some(schema) => format!("{text}\n\n{}", crate::output::instructions(&schema)),
+                    None => text,
+                };
                 let provider = self.read(|s| s.threads.get(&thread_id).map(|t| t.provider.label()));
                 let span = tracing::info_span!(
                     "provider.turn",
@@ -1788,6 +1808,48 @@ impl Ochre {
         args: LaunchThread,
         worktree: Option<NewWorktree>,
     ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
+        self.launch_thread_for(thread_id, args, worktree, None)
+            .await
+    }
+
+    pub(crate) async fn launch_thread_for_task(
+        &self,
+        args: LaunchThread,
+        worktree: Option<NewWorktree>,
+        schema: Option<serde_json::Value>,
+    ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
+        self.launch_thread_for(ThreadId::new(), args, worktree, schema)
+            .await
+    }
+
+    /// [`Self::launch_thread_in`] whose first message asks its turn for a result as data
+    /// (T3's `outputSchema` on `t3_thread_launch`); it needs the first message.
+    pub async fn launch_thread_for_output(
+        &self,
+        args: LaunchThread,
+        worktree: Option<NewWorktree>,
+        schema: serde_json::Value,
+    ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
+        let Some(prompt) = args.prompt.as_deref().filter(|p| !p.trim().is_empty()) else {
+            return Err(CommandError::Invalid(
+                "outputSchema needs a message that asks for the result.".into(),
+            )
+            .into());
+        };
+        if let Some(problem) = crate::output::request_problem(&schema, prompt) {
+            return Err(CommandError::Invalid(problem).into());
+        }
+        self.launch_thread_for(ThreadId::new(), args, worktree, Some(schema))
+            .await
+    }
+
+    async fn launch_thread_for(
+        &self,
+        thread_id: ThreadId,
+        args: LaunchThread,
+        worktree: Option<NewWorktree>,
+        output_schema: Option<serde_json::Value>,
+    ) -> Result<(ThreadId, Option<TurnId>), OchreError> {
         if !self.settings().provider(args.provider).enabled {
             return Err(CommandError::Invalid(format!(
                 "{} is turned off in Settings",
@@ -1883,7 +1945,10 @@ impl Ochre {
             self.run_setup(&thread_id).await?;
         }
         let turn = match args.prompt {
-            Some(p) => Some(self.send(&thread_id, &p).await?),
+            Some(p) => Some(
+                self.send_with(&thread_id, &p, None, None, output_schema)
+                    .await?,
+            ),
             None => None,
         };
         Ok((thread_id, turn))
@@ -2178,7 +2243,7 @@ impl Ochre {
         text: &str,
         scheduled_task_id: Option<String>,
     ) -> Result<TurnId, OchreError> {
-        self.send_with(thread_id, text, scheduled_task_id, None)
+        self.send_with(thread_id, text, scheduled_task_id, None, None)
             .await
     }
 
@@ -2191,7 +2256,60 @@ impl Ochre {
         text: &str,
         selection: ProviderSelection,
     ) -> Result<TurnId, OchreError> {
-        self.send_with(thread_id, text, None, Some(selection)).await
+        self.send_with(thread_id, text, None, Some(selection), None)
+            .await
+    }
+
+    /// Sends a message that asks its turn for a result as data (T3's `outputSchema`).
+    pub async fn send_for_output(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        schema: serde_json::Value,
+    ) -> Result<TurnId, OchreError> {
+        if let Some(problem) = crate::output::request_problem(&schema, text) {
+            return Err(CommandError::Invalid(problem).into());
+        }
+        self.send_with(thread_id, text, None, None, Some(schema))
+            .await
+    }
+
+    /// T3's `t3_submit_output`: the agent hands its turn's result back. The turn is the one
+    /// running, or the newest finished one still owing it. A rejection says what did not fit.
+    pub async fn submit_output(&self, thread_id: &ThreadId, json: &str) -> Result<TurnId, String> {
+        let owed = self
+            .read(|s| {
+                let active = s.open_turn(thread_id)?;
+                if active.output.schema.is_some() {
+                    return Some(active.clone());
+                }
+                // A turn that ended without its result still owes it.
+                s.turns_of(thread_id)
+                    .filter(|t| {
+                        t.output.schema.is_some() && !t.waiting && t.status != TurnStatus::Queued
+                    })
+                    .max_by(|a, b| a.id.cmp(&b.id))
+                    .filter(|t| t.status == TurnStatus::Completed && t.output.value.is_none())
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                "This turn was not asked for a result. Reply in your message instead.".to_owned()
+            })?;
+        let schema = owed.output.schema.clone().unwrap_or_default();
+        if json.chars().count() > crate::output::MAX_OUTPUT_CHARS {
+            return Err(format!(
+                "`json` is longer than {} characters.",
+                crate::output::MAX_OUTPUT_CHARS
+            ));
+        }
+        let value = crate::output::check(&schema, json)?;
+        self.dispatch(Command::RecordTurnOutput {
+            turn_id: owed.id.clone(),
+            value,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(owed.id)
     }
 
     async fn send_with(
@@ -2200,6 +2318,7 @@ impl Ochre {
         text: &str,
         scheduled_task_id: Option<String>,
         selection: Option<ProviderSelection>,
+        output_schema: Option<serde_json::Value>,
     ) -> Result<TurnId, OchreError> {
         if let Some(selection) = &selection {
             self.check_selection(thread_id, selection)?;
@@ -2213,6 +2332,7 @@ impl Ochre {
             scheduled_task_id,
             notification: None,
             selection,
+            output_schema,
         })
         .await?;
         self.title_side_chat_from(thread_id, text).await;
@@ -2498,6 +2618,91 @@ impl Ochre {
             .iter()
             .find(|(t, _)| t == thread_id)
             .map(|(_, s)| s.clone())
+    }
+
+    /// T3's `thread.merge_back`: what a fork or side chat did since it branched goes with the
+    /// next prompt of the thread it came from. `point` defaults to the source's latest
+    /// completed turn.
+    pub async fn merge_back(
+        &self,
+        source: &ThreadId,
+        target: &ThreadId,
+        point: Option<ochre_core::merge::SourcePoint>,
+    ) -> Result<(), OchreError> {
+        self.dispatch(Command::MergeBack {
+            source: source.clone(),
+            target: target.clone(),
+            point,
+        })
+        .await
+    }
+
+    /// The context transfers a thread takes part in (T3's `t3_thread_transfer` status): its own
+    /// fork from another thread, merges handed to it, and merges it handed back.
+    pub fn thread_transfers(&self, thread_id: &ThreadId) -> Vec<ContextTransfer> {
+        self.read(|s| {
+            let mut out = Vec::new();
+            let Some(t) = s.threads.get(thread_id) else {
+                return out;
+            };
+            let parent = t
+                .forked_from
+                .clone()
+                .or_else(|| t.side_chat.as_ref().map(|c| c.parent_thread_id.clone()));
+            if let Some(parent) = parent {
+                // The fork's history reached its provider once a turn started.
+                let started = s
+                    .turns_of(thread_id)
+                    .any(|x| !matches!(x.status, TurnStatus::Queued));
+                out.push(ContextTransfer {
+                    id: format!("fork:{parent}:{thread_id}"),
+                    kind: "fork".into(),
+                    source_thread_id: parent,
+                    target_thread_id: thread_id.clone(),
+                    status: if started { "consumed" } else { "pending" }.into(),
+                });
+            }
+            let merge = |m: &ContextMerge, target: &ThreadId| ContextTransfer {
+                id: m.id.clone(),
+                kind: "merge_back".into(),
+                source_thread_id: m.source_thread_id.clone(),
+                target_thread_id: target.clone(),
+                status: match m.status {
+                    MergeStatus::Pending => "pending",
+                    MergeStatus::Consumed => "consumed",
+                    MergeStatus::Superseded => "superseded",
+                }
+                .into(),
+            };
+            out.extend(t.track.merges.iter().map(|m| merge(m, thread_id)));
+            for other in s.threads.values().filter(|o| o.id != *thread_id) {
+                out.extend(
+                    other
+                        .track
+                        .merges
+                        .iter()
+                        .filter(|m| m.source_thread_id == *thread_id)
+                        .map(|m| merge(m, &other.id)),
+                );
+            }
+            out
+        })
+    }
+
+    /// The user looked at the thread (T3's `lastVisitedAt`): it is no longer unread.
+    pub async fn visit_thread(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+        self.dispatch(Command::VisitThread {
+            thread_id: thread_id.clone(),
+        })
+        .await
+    }
+
+    /// T3's `thread.mark-unread`.
+    pub async fn mark_unread(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+        self.dispatch(Command::MarkThreadUnread {
+            thread_id: thread_id.clone(),
+        })
+        .await
     }
 
     pub async fn rename_thread(&self, thread_id: &ThreadId, title: &str) -> Result<(), OchreError> {
@@ -3289,6 +3494,46 @@ impl Ochre {
     }
 
     /// T3's pin, settle and snooze actions on a thread's current shelf. A new pin goes on top.
+    /// T3's `settleThread` by the thread's own agent: when its turn has ended, settle the thread
+    /// unless the turn failed or stopped, or a message is queued behind it (`settlesWhenTurnEnds`).
+    pub fn settle_when_turn_ends(&self, thread_id: &ThreadId) {
+        let ochre = self.clone();
+        let thread_id = thread_id.clone();
+        let mut updates = self.subscribe();
+        let _wait = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60 * 60);
+            let Some(turn) = ochre.read(|s| s.open_turn(&thread_id).map(|t| t.id.clone())) else {
+                return;
+            };
+            loop {
+                let state = ochre.read(|s| {
+                    let me = s.turns.get(&turn)?;
+                    if me.status.is_open() {
+                        return Some(None);
+                    }
+                    let done = me.status == TurnStatus::Completed;
+                    let behind = s
+                        .turns_of(&thread_id)
+                        .any(|t| t.id != turn && t.status.is_open());
+                    Some(Some(done && !behind))
+                });
+                match state {
+                    // The turn is gone, or it ended in a way that leaves the thread active.
+                    None | Some(Some(false)) => return,
+                    Some(Some(true)) => {
+                        let _ = ochre.shelve(&thread_id, ShelfAction::Settle).await;
+                        return;
+                    }
+                    Some(None) => {}
+                }
+                match tokio::time::timeout_at(deadline, updates.recv()).await {
+                    Ok(Ok(_)) | Ok(Err(broadcast::error::RecvError::Lagged(_))) => {}
+                    _ => return,
+                }
+            }
+        });
+    }
+
     pub async fn shelve(
         &self,
         thread_id: &ThreadId,
@@ -4566,6 +4811,7 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
             .count(),
         plan_ready: ready_plan(s, t).is_some(),
         woke_at: raised_hand(s, t),
+        unread: ochre_core::merge::is_unread(s, t),
     }
 }
 
@@ -4618,6 +4864,19 @@ pub fn ready_plan(s: &State, t: &Thread) -> Option<String> {
 pub const SETUP_THREAD_ID: &str = "onboarding-agent-setup";
 
 /// T3's continuation after a usage limit resets.
+/// One context transfer between threads (T3's `OrchestrationV2ContextTransfer`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextTransfer {
+    pub id: String,
+    /// `fork` or `merge_back`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub source_thread_id: ThreadId,
+    pub target_thread_id: ThreadId,
+    /// `pending`, `consumed` or `superseded`.
+    pub status: String,
+}
+
 /// T3's `MAX_PROMPT_SUGGESTIONS`.
 const MAX_PROMPT_SUGGESTIONS: usize = 256;
 

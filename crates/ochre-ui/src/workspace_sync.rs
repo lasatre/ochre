@@ -278,6 +278,7 @@ mod tests {
                 tree: "tree".into(),
             }),
             provider_cursor: None,
+            output: Default::default(),
             continuation: false,
             waiting: false,
             held: false,

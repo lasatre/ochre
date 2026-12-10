@@ -1275,6 +1275,7 @@ impl Ochre {
             item_id: ItemId::new(),
             text: wake.text,
             scheduled_task_id: None,
+            output_schema: None,
             notification: Some(wake.notification),
             selection: None,
         })

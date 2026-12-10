@@ -85,6 +85,7 @@ fn send_to(s: &mut State, n: u128, text: &str, selection: Option<ProviderSelecti
             scheduled_task_id: None,
             notification: None,
             selection,
+            output_schema: None,
         },
     )
 }
@@ -220,6 +221,7 @@ fn an_old_event_log_replays_and_its_threads_can_switch() {
             scheduled_task_id: None,
             notification: None,
             selection: None,
+            output_schema: None,
         },
         4,
     )
@@ -251,6 +253,7 @@ fn a_switch_is_refused_while_a_turn_runs_with_t3s_message() {
             scheduled_task_id: None,
             notification: None,
             selection: Some(opencode()),
+            output_schema: None,
         },
     ] {
         assert_eq!(refused(&s, cmd).to_string(), want);
@@ -895,6 +898,7 @@ fn send_in(s: &mut State, thread: &ThreadId, text: &str) -> TurnId {
             scheduled_task_id: None,
             notification: None,
             selection: None,
+            output_schema: None,
         },
     );
     turn

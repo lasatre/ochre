@@ -899,6 +899,7 @@ mod owner_tests {
             recover_context: false,
             pending_context: None,
             forked_from: None,
+            track: Default::default(),
             worktree: None,
             context: None,
             usage_limit: None,

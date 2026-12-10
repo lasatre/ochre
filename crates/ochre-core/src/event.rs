@@ -217,6 +217,14 @@ pub enum Command {
         /// it first (T3 switches when a message's model selection names another instance).
         #[serde(default)]
         selection: Option<ProviderSelection>,
+        /// A JSON Schema the turn must return its result against (T3's `outputSchema`).
+        #[serde(default)]
+        output_schema: Option<serde_json::Value>,
+    },
+    /// An agent's `submit_output` for a turn, already checked against the turn's schema.
+    RecordTurnOutput {
+        turn_id: TurnId,
+        value: serde_json::Value,
     },
     Interrupt {
         thread_id: ThreadId,
@@ -282,6 +290,22 @@ pub enum Command {
         threads: Vec<Thread>,
         turns: Vec<Turn>,
         items: Vec<Item>,
+    },
+    /// T3's `thread.merge_back`: what the fork or side chat `source` did since it branched from
+    /// `target` goes with `target`'s next prompt. `point` is the source's turn to merge up to
+    /// (default: its latest completed one).
+    MergeBack {
+        source: ThreadId,
+        target: ThreadId,
+        point: Option<crate::merge::SourcePoint>,
+    },
+    /// The user looked at the thread (T3's `lastVisitedAt`).
+    VisitThread {
+        thread_id: ThreadId,
+    },
+    /// T3's `thread.mark-unread`.
+    MarkThreadUnread {
+        thread_id: ThreadId,
     },
     ForkThread {
         source: ThreadId,

@@ -6,12 +6,17 @@ use ochre_engine::{LaunchThread, Ochre, ShelfAction};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+#[derive(Debug)]
 pub struct ToolError(pub String);
 
 impl<E: std::fmt::Display> From<E> for ToolError {
     fn from(e: E) -> Self {
         ToolError(e.to_string())
     }
+}
+
+fn output_schema_property(description: &str) -> Value {
+    json!({ "type": "object", "description": description })
 }
 
 fn tool(
@@ -226,6 +231,7 @@ fn core_definitions() -> Vec<Value> {
                 "worktree_path": { "type": "string", "description": "With worktree: work in this existing worktree of the project instead of creating one" },
                 "branch": { "type": "string", "description": "With worktree: branch name (default: a temporary ochre/<hex>)" },
                 "permission_mode": { "type": "string", "enum": ["supervised", "accept-edits", "full-access", "plan"], "description": "Defaults to the user's default; prefer supervised" },
+                "output_schema": output_schema_property("As in `thread_send`. Needs `prompt`."),
             }),
             &[],
         ),
@@ -242,9 +248,24 @@ fn core_definitions() -> Vec<Value> {
                     "type": "array", "maxItems": 8,
                     "description": "Files to send with the message: {path} of a file on this machine, or {name, data} with base64 data. Images up to 10 MiB, other files up to 50 MiB.",
                     "items": { "type": "object", "properties": { "path": { "type": "string" }, "name": { "type": "string" }, "data": { "type": "string" } } }
-                }
+                },
+                "output_schema": output_schema_property("JSON Schema for a result the turn must return as data, read back as `output` from `thread_wait`. Never steers.")
             }),
             &["thread_id"],
+        ),
+        tool(
+            "submit_output",
+            "Return this turn's result as data, when the message asked for one. `json`: JSON text matching the schema it gave. A rejection says what did not fit; fix it and call again.",
+            true,
+            json!({ "json": { "type": "string", "maxLength": 200000 } }),
+            &["json"],
+        ),
+        tool(
+            "tool_search",
+            "Find Ochre tools by name or purpose: threads (thread_*), projects (project_*), worktrees and git, preview_* browser, html_render, schedule_task, pull requests, request_secret, and more. Exact names work too. Returns up to 10 tools with their descriptions and input schemas.",
+            true,
+            json!({ "query": { "type": "string", "maxLength": 500 } }),
+            &["query"],
         ),
         tool(
             "thread_auto_resume",
@@ -255,11 +276,11 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_shelve",
-            "Pin, snooze, settle or archive a thread, or undo one of those. Settle means done for now; snooze hides it until `until` (Unix ms) or `snoozed_until` (ISO time); omit both for indefinitely. A new message brings a settled or snoozed thread back. Archived threads keep their history.",
+            "Pin, snooze, settle, archive or mark a thread unread, or undo one of those. Settling this thread (the caller's own) applies when its turn ends, and a failed turn or a queued message leaves it active. Settle means done for now; snooze hides it until `until` (Unix ms) or `snoozed_until` (ISO time); omit both for indefinitely. A new message brings a settled or snoozed thread back. Archived threads keep their history.",
             false,
             json!({
                 "thread_id": thread,
-                "action": { "type": "string", "enum": ["pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "wake", "archive", "unarchive"] },
+                "action": { "type": "string", "enum": ["pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "wake", "archive", "unarchive", "mark_unread"] },
                 "until": { "type": "integer", "description": "Snooze until this Unix time in ms" },
                 "snoozed_until": { "type": "string", "description": "Snooze until this ISO time" }
             }),
@@ -301,9 +322,13 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_wait",
-            "Wait until the thread is idle or waits on a request (max 600 s). Returns its activity.",
+            "Wait until the thread is idle or waits on a request (max 600 s). Returns its activity, and `output` when its turn was asked for a result as data and has returned it.",
             true,
-            json!({ "thread_id": thread, "timeout_seconds": { "type": "number", "default": 120 } }),
+            json!({
+                "thread_id": thread,
+                "timeout_seconds": { "type": "number", "default": 120 },
+                "until_output": { "type": "boolean", "description": "Also wait for the `output` the turn was asked for, which a later turn may submit." }
+            }),
             &["thread_id"],
         ),
         tool(
@@ -438,10 +463,26 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_fork",
-            "Start a new thread that continues from a turn of an existing one (same project files, branched agent memory).",
+            "Move context between threads. fork (default): copy the thread from `source_point` (default its latest stable turn) into a new thread with the same setup (same project files, branched agent memory); no turn runs yet. merge_back: merge a fork or side chat from `source_point` into the thread it came from, `target_thread_id`; it goes with that thread's next message. status: the thread's context transfers.",
             false,
-            json!({ "thread_id": thread, "turn_id": { "type": "string", "description": "Last turn to keep" }, "title": { "type": "string" } }),
-            &["thread_id", "turn_id"],
+            json!({
+                "action": { "type": "string", "enum": ["fork", "merge_back", "status"], "default": "fork" },
+                "thread_id": thread,
+                "source_point": {
+                    "type": "object",
+                    "description": "latest_stable, or a turn ({type:\"run\", run_id}), or a checkpoint ({type:\"checkpoint\", checkpoint_id}: a ref name from thread_diff)",
+                    "properties": {
+                        "type": { "type": "string", "enum": ["latest_stable", "run", "checkpoint"] },
+                        "run_id": { "type": "string" },
+                        "checkpoint_id": { "type": "string" }
+                    },
+                    "required": ["type"]
+                },
+                "turn_id": { "type": "string", "description": "Same as source_point {type: run}" },
+                "target_thread_id": { "type": "string", "description": "merge_back: the thread the fork came from" },
+                "title": { "type": "string" }
+            }),
+            &["thread_id"],
         ),
         tool(
             "import_t3",
@@ -580,7 +621,8 @@ fn core_definitions() -> Vec<Value> {
                 "mode": { "type": "string", "enum": ["async", "wait"], "description": "Default 'async'. 'wait' only if this turn needs the result. A question or approval ends the wait." },
                 "timeout_ms": { "type": "integer", "minimum": 0, "maximum": 45000, "description": "Mode 'wait' only. At most 45 s. A timeout does not cancel the child." },
                 "permission_mode": { "type": "string", "enum": ["plan", "supervised", "accept-edits", "full-access"], "description": "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected." },
-                "client_request_id": { "type": "string", "maxLength": 256, "description": "Reuse it to retry the same call. A new call gets a new key." }
+                "client_request_id": { "type": "string", "maxLength": 256, "description": "Reuse it to retry the same call. A new call gets a new key." },
+                "output_schema": output_schema_property("JSON Schema for a result the child must return as data, read back as `output` from `task_status`.")
             }),
             &["task"],
         ),
@@ -791,7 +833,9 @@ fn mode_name(mode: PermissionMode) -> String {
 pub const HIDDEN_FROM_SUBAGENTS: [&str; 2] = ["watch_pull_request", "unwatch_pull_request"];
 
 /// Tools only an agent inside a thread sees (T3's `hiddenFromOutsideClients`).
-pub const THREAD_ONLY: [&str; 6] = [
+pub const THREAD_ONLY: [&str; 8] = [
+    "submit_output",
+    "tool_search",
     "delegate_task",
     "task_status",
     "task_cancel",
@@ -902,6 +946,25 @@ pub async fn call_as(
         let view = ochre.task_view(me, &str_arg(&args, "task_id")?.into(), true)?;
         return Ok(serde_json::to_value(view)?);
     }
+    // T3 lets a read-only or plan-mode agent answer: `submit_output` writes only its own turn.
+    if name == "submit_output" {
+        let json = args["json"].as_str().unwrap_or_default();
+        return match ochre.submit_output(me, json).await {
+            Ok(turn_id) => Ok(json!({ "turn_id": turn_id })),
+            Err(message) => Err(ToolError(message)),
+        };
+    }
+    if name == "tool_search" {
+        let subagent = ochre.read(|s| {
+            s.threads
+                .get(me)
+                .is_some_and(|t| t.delegated_from.is_some())
+        });
+        return Ok(tool_search(
+            args["query"].as_str().unwrap_or_default(),
+            subagent,
+        ));
+    }
     if def["annotations"]["readOnlyHint"] == true {
         return call(ochre, name, &args).await;
     }
@@ -981,6 +1044,15 @@ pub async fn call_as(
             }
         }
     }
+    // T3: a thread that settles itself while its turn runs settles when the turn ends.
+    if name == "thread_shelve"
+        && args["action"].as_str() == Some("settle")
+        && args["thread_id"].as_str() == Some(me.as_str())
+        && live
+    {
+        ochre.settle_when_turn_ends(me);
+        return Ok(json!({ "settles_when_turn_ends": true }));
+    }
     // The calling thread's own tasks.
     match name {
         "delegate_task" => {
@@ -1030,6 +1102,7 @@ pub async fn call_as(
                                 .unwrap_or(ochre_engine::delegation::MAX_WAIT_MS)
                         }),
                         client_request_id: args["client_request_id"].as_str().map(str::to_owned),
+                        output_schema: args.get("output_schema").filter(|v| v.is_object()).cloned(),
                     },
                 )
                 .await?;
@@ -1479,6 +1552,107 @@ async fn answer_files(
     Ok(out)
 }
 
+/// T3's `sourcePoint`: `{type: latest_stable | run | checkpoint, ...}`; `turn_id` alone is a run.
+fn source_point(args: &Value) -> Result<ochre_core::merge::SourcePoint, ToolError> {
+    use ochre_core::merge::SourcePoint;
+    let point = &args["source_point"];
+    let text = |key: &str| point[key].as_str().map(str::to_owned);
+    match point["type"].as_str() {
+        None => Ok(match args["turn_id"].as_str() {
+            Some(turn) => SourcePoint::Turn {
+                turn_id: turn.into(),
+            },
+            None => SourcePoint::LatestStable,
+        }),
+        Some("latest_stable") => Ok(SourcePoint::LatestStable),
+        Some("run") => Ok(SourcePoint::Turn {
+            turn_id: ochre_core::TurnId::from(
+                text("run_id")
+                    .or_else(|| text("turn_id"))
+                    .ok_or_else(|| ToolError("`source_point.run_id` is missing".into()))?
+                    .as_str(),
+            ),
+        }),
+        Some("checkpoint") => Ok(SourcePoint::Checkpoint {
+            checkpoint_id: text("checkpoint_id")
+                .ok_or_else(|| ToolError("`source_point.checkpoint_id` is missing".into()))?,
+        }),
+        Some(other) => Err(ToolError(format!(
+            "`source_point.type` must be latest_stable, run or checkpoint, not {other}"
+        ))),
+    }
+}
+
+/// T3's `tool_search`: the tools whose name or description fits the query, best first (an exact
+/// name 100, a name part 3, a description part 1), at most 10 with their input schemas kept
+/// under 8,000 bytes in all. Ochre lists every tool up front, so nothing is loaded by it.
+fn tool_search(query: &str, hidden_from_subagent: bool) -> Value {
+    const MAX_RESULTS: usize = 10;
+    const MAX_BYTES: usize = 8_000;
+    let terms: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut found: Vec<(usize, Value)> = definitions()
+        .into_iter()
+        .filter(|d| d["name"] != "tool_search")
+        .filter(|d| !hidden_from_subagent || !HIDDEN_FROM_SUBAGENTS.iter().any(|n| d["name"] == *n))
+        .filter_map(|d| {
+            let name = d["name"].as_str()?.to_lowercase();
+            let description = d["description"].as_str().unwrap_or("").to_lowercase();
+            let score: usize = terms
+                .iter()
+                .map(|t| {
+                    if *t == name {
+                        100
+                    } else if name.contains(t.as_str()) {
+                        3
+                    } else {
+                        usize::from(description.contains(t.as_str()))
+                    }
+                })
+                .sum();
+            (score > 0).then_some((score, d))
+        })
+        .collect();
+    found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let mut results: Vec<Value> = Vec::new();
+    for (_, d) in found.into_iter().take(MAX_RESULTS) {
+        let name = d["name"].clone();
+        let description = d["description"].clone();
+        let full =
+            json!({ "name": name, "description": description, "inputSchema": d["inputSchema"] });
+        let compact = json!({ "name": name, "description": description });
+        let size = |extra: &Value| {
+            let mut all = results.clone();
+            all.push(extra.clone());
+            json!({ "tools": all }).to_string().len()
+        };
+        if size(&full) <= MAX_BYTES {
+            results.push(full);
+        } else if size(&compact) <= MAX_BYTES {
+            results.push(compact);
+        } else {
+            if results.is_empty() {
+                let short: String = description
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(200)
+                    .collect();
+                results.push(json!({
+                    "name": name,
+                    "description": format!("{short} (Truncated: exceeds response budget.)")
+                }));
+            }
+            break;
+        }
+    }
+    json!({ "tools": results })
+}
+
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
     args[key]
         .as_str()
@@ -1787,7 +1961,14 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         start_from_origin: args["start_from_origin"].as_bool().unwrap_or(false),
                         path: args["worktree_path"].as_str().map(str::to_owned),
                     });
-            let (thread_id, turn_id) = ochre.launch_thread_in(launch, worktree).await?;
+            let (thread_id, turn_id) = match args.get("output_schema").filter(|v| v.is_object()) {
+                Some(schema) => {
+                    ochre
+                        .launch_thread_for_output(launch, worktree, schema.clone())
+                        .await?
+                }
+                None => ochre.launch_thread_in(launch, worktree).await?,
+            };
             json!({ "thread_id": thread_id, "turn_id": turn_id })
         }
         "thread_send" => {
@@ -1800,7 +1981,17 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             if text.trim().is_empty() {
                 return Err(ToolError("give `text` or `attachments`".into()));
             }
-            if args["fresh"].as_bool().unwrap_or(false) {
+            if let Some(schema) = args.get("output_schema").filter(|v| v.is_object()) {
+                if args["steer"].as_bool().unwrap_or(false)
+                    || args["fresh"].as_bool().unwrap_or(false)
+                {
+                    return Err(ToolError(
+                        "A turn asked for a result as data is sent on its own: leave out `steer` and `fresh`."
+                            .into(),
+                    ));
+                }
+                json!({ "turn_id": ochre.send_for_output(&thread, &text, schema.clone()).await? })
+            } else if args["fresh"].as_bool().unwrap_or(false) {
                 json!({ "turn_id": ochre.send_fresh(&thread, &text).await? })
             } else if args["steer"].as_bool().unwrap_or(false) {
                 ochre.steer(&thread, &text).await?;
@@ -1827,6 +2018,10 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             } {
                 ochre.set_archived(&thread, archived).await?;
                 return Ok(json!({ "archived": archived }));
+            }
+            if str_arg(args, "action")? == "mark_unread" {
+                ochre.mark_unread(&thread).await?;
+                return Ok(json!({ "ok": true }));
             }
             let until = match args["snoozed_until"].as_str() {
                 Some(t) => Some(
@@ -1908,8 +2103,32 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .unwrap_or(120.0)
                 .clamp(0.0, 600.0);
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            let activity = ochre.wait(&thread, Duration::from_secs_f64(secs)).await?;
-            json!({ "activity": activity, "pending_requests": ochre.pending_requests(Some(&thread)) })
+            let started = std::time::Instant::now();
+            let mut activity = ochre.wait(&thread, Duration::from_secs_f64(secs)).await?;
+            let output = |ochre: &Ochre| {
+                ochre.read(|s| {
+                    s.turns_of(&thread)
+                        .filter(|t| t.output.schema.is_some())
+                        .max_by(|a, b| a.id.cmp(&b.id))
+                        .map(|t| t.output.value.clone())
+                })
+            };
+            // The result a turn was asked for may come from a later turn.
+            if args["until_output"].as_bool().unwrap_or(false) {
+                while output(ochre) == Some(None)
+                    && started.elapsed() < Duration::from_secs_f64(secs)
+                {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if activity == ThreadActivity::Idle {
+                        activity = ochre.wait(&thread, Duration::from_millis(0)).await?;
+                    }
+                }
+            }
+            let mut result = json!({ "activity": activity, "pending_requests": ochre.pending_requests(Some(&thread)) });
+            if let Some(Some(value)) = output(ochre) {
+                result["output"] = value;
+            }
+            result
         }
         "thread_read" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
@@ -2125,12 +2344,34 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "ok": true })
         }
         "thread_fork" => {
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            let action = args["action"].as_str().unwrap_or("fork");
+            if action == "status" {
+                return Ok(json!({ "transfers": ochre.thread_transfers(&thread) }));
+            }
+            let point = source_point(args)?;
+            if action == "merge_back" {
+                let target: ThreadId = str_arg(args, "target_thread_id")?.into();
+                ochre.merge_back(&thread, &target, Some(point)).await?;
+                return Ok(json!({ "target_thread_id": target }));
+            }
+            if action != "fork" {
+                return Err(ToolError(format!(
+                    "`action` must be fork, merge_back or status, not {action}"
+                )));
+            }
+            let turn = ochre
+                .read(|s| {
+                    ochre_core::merge::turn_for_point(s, &thread, &point).map(|t| t.id.clone())
+                })
+                .ok_or_else(|| {
+                    ToolError(format!(
+                        "No stable source run was found for fork source {}.",
+                        point.label()
+                    ))
+                })?;
             let id = ochre
-                .fork_thread(
-                    &str_arg(args, "thread_id")?.into(),
-                    &str_arg(args, "turn_id")?.into(),
-                    args["title"].as_str().unwrap_or(""),
-                )
+                .fork_thread(&thread, &turn, args["title"].as_str().unwrap_or(""))
                 .await?;
             json!({ "thread_id": id })
         }
@@ -2458,7 +2699,8 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             providers.extend(agents);
             json!({ "providers": providers })
         }
-        "delegate_task" | "task_status" | "task_cancel" | "request_secret" => {
+        "delegate_task" | "task_status" | "task_cancel" | "request_secret" | "submit_output"
+        | "tool_search" => {
             return Err(ToolError(format!(
                 "`{name}` acts as the calling thread, so it needs an agent running inside Ochre. This MCP client is not running inside a thread."
             )));
@@ -2696,4 +2938,89 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         other => return Err(ToolError(format!("unknown tool {other}"))),
     })
+}
+
+#[cfg(test)]
+mod outside_agent_tests {
+    use super::*;
+
+    #[test]
+    fn tool_search_ranks_by_name_then_description_and_caps_results() {
+        let found = tool_search("thread_shelve", false);
+        assert_eq!(found["tools"][0]["name"], "thread_shelve");
+        assert!(found["tools"][0]["inputSchema"].is_object());
+        let many = tool_search("thread", false);
+        assert!(many["tools"].as_array().is_some_and(|t| t.len() == 10));
+        assert!(
+            many["tools"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .all(|t| t["name"] != "tool_search")
+        );
+        assert_eq!(tool_search("qqqqzzzz", false)["tools"], json!([]));
+        assert!(json!(found).to_string().len() < 8_100);
+        // A subagent is not shown what T3 hides from it.
+        let watch = tool_search("watch_pull_request", true);
+        assert!(
+            watch["tools"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .all(|t| t["name"] != "watch_pull_request")
+        );
+    }
+
+    #[test]
+    fn source_points_read_like_t3s() {
+        use ochre_core::merge::SourcePoint;
+        assert_eq!(
+            source_point(&json!({})).expect("point"),
+            SourcePoint::LatestStable
+        );
+        assert_eq!(
+            source_point(&json!({ "turn_id": "t1" })).expect("point"),
+            SourcePoint::Turn {
+                turn_id: "t1".into()
+            }
+        );
+        assert_eq!(
+            source_point(&json!({ "source_point": { "type": "run", "run_id": "t2" } }))
+                .expect("point"),
+            SourcePoint::Turn {
+                turn_id: "t2".into()
+            }
+        );
+        assert_eq!(
+            source_point(
+                &json!({ "source_point": { "type": "checkpoint", "checkpoint_id": "c" } })
+            )
+            .expect("point"),
+            SourcePoint::Checkpoint {
+                checkpoint_id: "c".into()
+            }
+        );
+        assert!(source_point(&json!({ "source_point": { "type": "run" } })).is_err());
+    }
+
+    #[test]
+    fn result_and_search_tools_are_for_threads_and_read_only() {
+        for name in ["submit_output", "tool_search"] {
+            assert!(THREAD_ONLY.contains(&name));
+            let def = schema_of(name).expect("defined");
+            assert_eq!(def["annotations"]["readOnlyHint"], true);
+        }
+        assert_eq!(
+            schema_of("submit_output").expect("defined")["inputSchema"]["properties"]["json"]["maxLength"],
+            200000
+        );
+        for name in ["thread_launch", "thread_send", "delegate_task"] {
+            assert!(
+                schema_of(name).expect("defined")["inputSchema"]["properties"]["output_schema"]
+                    .is_object()
+            );
+        }
+    }
 }

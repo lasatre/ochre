@@ -18,6 +18,7 @@ pub mod milestones;
 pub mod models;
 mod notify;
 mod ochre;
+pub mod output;
 pub mod paths;
 pub mod port_scanner;
 pub mod preview;
@@ -60,9 +61,9 @@ pub use ochre::secret_requests;
 pub use ochre::source_control;
 pub use ochre::thread_mcp;
 pub use ochre::{
-    Config, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError, PromptSuggestion,
-    ProviderStatus, RESUME_PROMPT, RefSelection, SETUP_THREAD_ID, ShelfAction, ThreadSummary,
-    ThreadView, Update,
+    Config, ContextTransfer, ImportSummary, LaunchThread, NewWorktree, Ochre, OchreError,
+    PromptSuggestion, ProviderStatus, RESUME_PROMPT, RefSelection, SETUP_THREAD_ID, ShelfAction,
+    ThreadSummary, ThreadView, Update,
 };
 pub use ochre_core as core;
 pub use ochre_git as git;

@@ -14,6 +14,7 @@ ochre-import = { path = "../ochre-import" }
 ochre-video = { path = "../ochre-video" }
 serde.workspace = true
 serde_json.workspace = true
+jsonschema = { version = "0.30", default-features = false }
 base64.workspace = true
 thiserror.workspace = true
 walkdir = "2"

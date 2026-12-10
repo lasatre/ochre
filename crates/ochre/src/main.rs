@@ -496,6 +496,10 @@ enum ThreadCmd {
         /// Start a fresh provider session first, like /clear (earlier messages stay visible).
         #[arg(long)]
         fresh: bool,
+        /// Ask the turn for a result as data: a JSON Schema as JSON text, or `@file`. Read it
+        /// back with `thread read` (the turn's `output`).
+        #[arg(long)]
+        output_schema: Option<String>,
         #[arg(long)]
         wait: bool,
         #[arg(long, default_value_t = 600.0)]
@@ -518,21 +522,36 @@ enum ThreadCmd {
     Retitle {
         thread: String,
     },
-    /// Pin, unpin, settle, unsettle, snooze or wake a thread in the sidebar.
+    /// Pin, unpin, settle, unsettle, snooze, wake or mark a thread unread in the sidebar.
     Shelve {
         thread: String,
-        /// pin, unpin, settle, unsettle, snooze or wake
+        /// pin, unpin, settle, unsettle, snooze, wake, archive, unarchive or mark_unread
         action: String,
         /// With snooze: wake at this Unix time in ms (default: indefinitely).
         #[arg(long)]
         until: Option<i64>,
     },
-    /// Start a new thread from a turn of this one.
+    /// Start a new thread from a turn of this one (default: its latest completed turn).
     Fork {
         thread: String,
-        turn: String,
+        turn: Option<String>,
         #[arg(long, default_value = "")]
         title: String,
+    },
+    /// Hand what a fork or side chat did since it branched to the thread it came from; the
+    /// next message to that thread carries it.
+    MergeBack {
+        /// The fork or side chat.
+        thread: String,
+        /// The thread it came from.
+        target: String,
+        /// Merge up to this turn of the fork (default: its latest completed turn).
+        #[arg(long)]
+        turn: Option<String>,
+    },
+    /// The context transfers (forks and merge-backs) a thread takes part in.
+    Transfers {
+        thread: String,
     },
     /// Undo a turn and every later one (files and conversation).
     Rollback {
@@ -1113,9 +1132,22 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             attach,
             steer,
             fresh,
+            output_schema,
             wait,
             timeout,
         }) => {
+            let output_schema = match output_schema {
+                None => Value::Null,
+                Some(s) => {
+                    let text = match s.strip_prefix('@') {
+                        Some(file) => std::fs::read_to_string(file)
+                            .map_err(|e| anyhow::anyhow!("{file}: {e}"))?,
+                        None => s,
+                    };
+                    serde_json::from_str(&text)
+                        .map_err(|e| anyhow::anyhow!("--output-schema is not JSON: {e}"))?
+                }
+            };
             let v = call(
                 "thread_send",
                 json!({
@@ -1123,6 +1155,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                     "text": text,
                     "steer": steer,
                     "fresh": fresh,
+                    "output_schema": output_schema,
                     "attachments": attach.iter().map(|p| json!({ "path": p })).collect::<Vec<_>>(),
                 }),
             )
@@ -1164,6 +1197,31 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             call(
                 "thread_fork",
                 json!({ "thread_id": thread, "turn_id": turn, "title": title }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Thread(ThreadCmd::MergeBack {
+            thread,
+            target,
+            turn,
+        }) => (
+            call(
+                "thread_fork",
+                json!({
+                    "action": "merge_back",
+                    "thread_id": thread,
+                    "target_thread_id": target,
+                    "turn_id": turn,
+                }),
+            )
+            .await?,
+            None,
+        ),
+        Cmd::Thread(ThreadCmd::Transfers { thread }) => (
+            call(
+                "thread_fork",
+                json!({ "action": "status", "thread_id": thread }),
             )
             .await?,
             None,

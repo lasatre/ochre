@@ -52,6 +52,7 @@ fn send(s: &mut State, t: &ThreadId) -> (TurnId, Decision) {
             scheduled_task_id: None,
             notification: None,
             selection: None,
+            output_schema: None,
         },
     );
     (turn, d)
@@ -457,6 +458,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             recover_context: false,
             pending_context: None,
             forked_from: None,
+            track: Default::default(),
             worktree: None,
             context: None,
             usage_limit: None,
@@ -480,6 +482,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             checkpoint_before: None,
             checkpoint_after: None,
             provider_cursor: None,
+            output: Default::default(),
             continuation: false,
             waiting: false,
             held: false,
@@ -1074,6 +1077,7 @@ fn say(s: &mut State, t: &ThreadId, text: &str) -> TurnId {
             scheduled_task_id: None,
             notification: None,
             selection: None,
+            output_schema: None,
         },
     );
     turn

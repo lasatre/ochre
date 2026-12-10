@@ -56,6 +56,8 @@ pub struct DelegateTask {
     pub wait_ms: Option<u64>,
     /// Retrying with the same key returns the same task.
     pub client_request_id: Option<String>,
+    /// A JSON Schema the task must return its result against (T3's `outputSchema`).
+    pub output_schema: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -77,6 +79,9 @@ pub struct TaskView {
     pub wait_timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<&'static str>,
+    /// What the task returned against its `outputSchema`, once it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
 }
 
 /// T3's `subagentThreadTitle`: the given title, else the task, cut to 72 characters.
@@ -217,8 +222,14 @@ impl Ochre {
             None => args.task.clone(),
         };
         let waiting = args.wait_ms.is_some();
+        let output_schema = args.output_schema.clone();
+        if let Some(schema) = &output_schema
+            && let Some(problem) = crate::output::request_problem(schema, &prompt)
+        {
+            return Err(CommandError::Invalid(problem).into());
+        }
         let (child, _) = self
-            .launch_thread_in(
+            .launch_thread_for_task(
                 LaunchThread {
                     project_id: parent.project_id.clone(),
                     title,
@@ -238,6 +249,7 @@ impl Ochre {
                     }),
                 },
                 worktree,
+                output_schema,
             )
             .await?;
         if let Some(key) = args.client_request_id {
@@ -358,6 +370,11 @@ impl Ochre {
                     pending_approval,
                     wait_timed_out: false,
                     next: (work_state == "working").then_some(RUNNING_TASK_NEXT),
+                    output: turns
+                        .iter()
+                        .rev()
+                        .find(|t| t.output.schema.is_some())
+                        .and_then(|t| t.output.value.clone()),
                 })
             })
             .ok_or_else(|| CommandError::NotFound(format!("Delegated task {task} was not found.")))?;

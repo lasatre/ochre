@@ -244,6 +244,7 @@ mod tests {
                 scheduled_task_id: None,
                 notification: None,
                 selection: None,
+                output_schema: None,
             },
             Command::SetProjectScripts {
                 project_id: p.clone(),

@@ -283,6 +283,7 @@ mod tests {
                 pending_questions: 0,
                 plan_ready: false,
                 woke_at: None,
+                unread: false,
             },
             turns: Vec::new(),
             items: Vec::new(),

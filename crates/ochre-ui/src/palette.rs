@@ -1240,6 +1240,7 @@ mod tests {
                 recover_context: false,
                 pending_context: None,
                 forked_from: None,
+                track: Default::default(),
                 worktree: None,
                 context: None,
                 usage_limit: None,
@@ -1258,6 +1259,7 @@ mod tests {
             pending_questions: 0,
             plan_ready: false,
             woke_at: None,
+            unread: false,
         }
     }
 

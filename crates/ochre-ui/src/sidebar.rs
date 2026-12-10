@@ -988,6 +988,8 @@ fn status(
                 "#7c3aed"
             }),
         ),
+        // T3's "Completed": a turn finished since the user last looked.
+        ThreadActivity::Idle if summary.unread => (t!("Completed"), c.success.fg),
         ThreadActivity::Idle => (
             compact_elapsed(now.saturating_sub(summary.thread.updated_at)),
             look.secondary_label,

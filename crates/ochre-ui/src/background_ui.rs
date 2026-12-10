@@ -33,6 +33,8 @@ pub(crate) struct Background {
     pub(crate) advanced: bool,
     checking: bool,
     next_check: f64,
+    /// The thread last marked visited and when, so a busy poll does not repeat it.
+    visited: Option<(ochre_core::ThreadId, f64)>,
 }
 
 impl AppState {
@@ -103,6 +105,28 @@ impl AppState {
         }
         // The intervals are 5 s or more, so a look every 5 s is as often as anything is due.
         crate::app::wake_every(self.clock, &mut self.bg.next_check, 5.0, tx);
+        self.visit_selected();
+    }
+
+    /// T3's `lastVisitedAt`: the open thread counts as looked at while the window has focus,
+    /// so a completion in it never reads as unread.
+    pub(crate) fn visit_selected(&mut self) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if self.bg.focused == Some(false)
+            || !self.threads.iter().any(|s| s.thread.id == id && s.unread)
+            || self
+                .bg
+                .visited
+                .as_ref()
+                .is_some_and(|(t, at)| *t == id && self.clock - at < 2.0)
+        {
+            return;
+        }
+        self.bg.visited = Some((id.clone(), self.clock));
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move { ochre.visit_thread(&id).await.map_err(|e| e.to_string()) });
     }
 
     pub(crate) fn host_power_read(&mut self, host: Host) {

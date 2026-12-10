@@ -4820,6 +4820,7 @@ mod tests {
             }),
             checkpoint_after: None,
             provider_cursor: None,
+            output: Default::default(),
             continuation: false,
             waiting: false,
             held: false,
