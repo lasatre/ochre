@@ -29,6 +29,8 @@ pub mod cleanup;
 pub mod delegation;
 #[path = "html_render/facade.rs"]
 mod html_facade;
+#[path = "issues_ops.rs"]
+pub mod issues_ops;
 #[path = "keep_awake.rs"]
 pub mod keep_awake;
 #[path = "keybinding_service.rs"]

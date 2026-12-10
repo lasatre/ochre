@@ -470,6 +470,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             provider_subagent: None,
             side_chat: None,
             pull_requests: Vec::new(),
+            issues: Vec::new(),
             archived: false,
             created_at: 7,
             updated_at: 9,

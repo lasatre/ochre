@@ -7,6 +7,12 @@
 //! `review_threads`, `labels`, `requested_reviewers`, `diff`, `files`, `auto_merge`, ...),
 //! `check_runs`, `jobs`, `stacks`, `repo`, `known_users`, `merge_queue`; what the fake did is
 //! recorded under `submitted_reviews`, `merges`, `reruns`, `auto_merges`.
+//!
+//! Issues are kept under `issues` (each with `repo`, `number`, `title`, `body`, `state`,
+//! `state_reason`, `created_at`, `updated_at`, `author`, `assignees`, `labels`, `comments`,
+//! `events`, `closing_prs`), and `repo_labels`, `known_users`, `planning_statuses` (when set,
+//! the preview status queries answer; otherwise they are refused as an old server does),
+//! `no_triage` (labels and assignees are silently dropped on update).
 
 use std::io::Read;
 
@@ -205,6 +211,9 @@ fn rest(call: &Call) -> Value {
     let state = load();
     if path == "user" {
         return json!({ "login": "tester" });
+    }
+    if let Some(answer) = issue_rest(call, &state) {
+        return answer;
     }
     if path.ends_with("/pulls") && method == "GET" {
         let head = call.get("head");
@@ -746,14 +755,16 @@ fn actions(call: &Call, mut state: Value) -> Value {
 }
 
 fn operation(query: &str) -> &str {
-    let rest = query
-        .trim_start()
-        .trim_start_matches("query")
-        .trim_start_matches("mutation")
-        .trim_start();
-    rest.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .next()
-        .unwrap_or_default()
+    // The first `query` or `mutation` keyword names it; fragments may come before.
+    let mut words = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty());
+    while let Some(w) = words.next() {
+        if w == "query" || w == "mutation" {
+            return words.next().unwrap_or_default();
+        }
+    }
+    ""
 }
 
 fn thread_mut<'a>(state: &'a mut Value, id: &str) -> Option<&'a mut Value> {
@@ -1012,6 +1023,11 @@ fn graphql(call: &Call) -> Value {
             save(&state);
             json!({ "disablePullRequestAutoMerge": { "pullRequest": { "id": vars["pullRequestId"] } } })
         }
+        op if op.starts_with("Issue") || op == "SetIssueStatus" => {
+            let answer = issue_graphql(op, vars, &mut state);
+            save(&state);
+            answer
+        }
         _ => graphql_error(&format!("The fake gh does not know the operation {op}.")),
     };
     json!({ "data": data })
@@ -1176,4 +1192,459 @@ fn search(state: &Value, vars: &Value) -> Value {
         "pageInfo": { "hasNextPage": more, "endCursor": (after + first).to_string() },
         "nodes": nodes,
     } })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issues
+// ---------------------------------------------------------------------------------------------
+
+fn issue_index(state: &Value, repo: &str, number: u64) -> Option<usize> {
+    state["issues"]
+        .as_array()?
+        .iter()
+        .position(|i| i["repo"] == repo && i["number"] == number)
+}
+
+fn actor(login: &str) -> Value {
+    json!({ "login": login, "name": login.to_uppercase(), "avatarUrl": format!("https://avatars.example/{login}") })
+}
+
+fn issue_row(i: &Value, status: Option<&Value>) -> Value {
+    let repo = i["repo"].as_str().unwrap_or("o/r");
+    let number = i["number"].as_u64().unwrap_or(0);
+    let author = i["author"].as_str().unwrap_or("tester");
+    let mut row = json!({
+        "__typename": "Issue",
+        "number": number,
+        "title": i["title"],
+        "url": format!("https://github.com/{repo}/issues/{number}"),
+        "state": i["state"].as_str().unwrap_or("OPEN"),
+        "stateReason": i["state_reason"],
+        "createdAt": i["created_at"].as_str().unwrap_or("2026-12-01T10:00:00Z"),
+        "updatedAt": i["updated_at"].as_str().unwrap_or("2026-12-01T10:00:00Z"),
+        "closedAt": i["closed_at"],
+        "author": actor(author),
+        "assignees": { "nodes": i["assignees"].as_array().cloned().unwrap_or_default().iter()
+            .filter_map(Value::as_str).map(actor).collect::<Vec<_>>() },
+        "labels": { "nodes": i["labels"].as_array().cloned().unwrap_or_default().iter()
+            .filter_map(Value::as_str).map(|n| json!({ "name": n, "color": "d73a4a" })).collect::<Vec<_>>() },
+        "comments": { "totalCount": i["comments"].as_array().map_or(0, Vec::len) },
+    });
+    if let Some(status) = status {
+        row["status"] = status.clone();
+    }
+    row
+}
+
+fn planning_status(state: &Value, issue: &Value) -> Option<Value> {
+    let statuses = state["planning_statuses"].as_array()?;
+    let name = issue["status"].as_str();
+    statuses
+        .iter()
+        .find(|s| Some(s["name"].as_str().unwrap_or_default()) == name)
+        .or_else(|| {
+            statuses
+                .iter()
+                .find(|s| (s["category"]["state"] == "CLOSED") == (issue["state"] == "CLOSED"))
+        })
+        .cloned()
+}
+
+/// Splits a search query into words, keeping a quoted phrase (and a `key:"phrase"`) whole.
+fn issue_terms(q: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut chars = q.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                if let Some(n) = chars.next() {
+                    current.push(n);
+                }
+            }
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !current.is_empty() {
+                    out.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+fn issue_search(state: &Value, vars: &Value, with_status: bool) -> Value {
+    let terms = issue_terms(vars["q"].as_str().unwrap_or_default());
+    let (mut repo, mut open, mut sort) = (String::new(), None, "updated".to_owned());
+    let (mut labels, mut assignee, mut author, mut mentions) = (vec![], None, None, None);
+    let mut words = vec![];
+    for t in &terms {
+        if let Some(v) = t.strip_prefix("repo:") {
+            repo = v.to_owned();
+        } else if let Some(v) = t.strip_prefix("is:") {
+            if v == "open" {
+                open = Some(true);
+            } else if v == "closed" {
+                open = Some(false);
+            }
+        } else if let Some(v) = t.strip_prefix("label:") {
+            labels.push(v.to_owned());
+        } else if let Some(v) = t.strip_prefix("assignee:") {
+            assignee = Some(v.to_owned());
+        } else if let Some(v) = t.strip_prefix("author:") {
+            author = Some(v.to_owned());
+        } else if let Some(v) = t.strip_prefix("mentions:") {
+            mentions = Some(v.to_owned());
+        } else if let Some(v) = t.strip_prefix("sort:") {
+            sort = v.trim_end_matches("-desc").to_owned();
+        } else if t != "is:issue" {
+            words.push(t.to_lowercase());
+        }
+    }
+    let mut found: Vec<Value> = state["issues"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i["repo"] == repo.as_str())
+        .filter(|i| open.is_none_or(|o| (i["state"] != "CLOSED") == o))
+        .filter(|i| {
+            labels.iter().all(|l| {
+                i["labels"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x == l.as_str()))
+            })
+        })
+        .filter(|i| {
+            assignee.as_ref().is_none_or(|a| {
+                i["assignees"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(|x| x == a.as_str()))
+            })
+        })
+        .filter(|i| author.as_ref().is_none_or(|a| i["author"] == a.as_str()))
+        .filter(|i| {
+            mentions.as_ref().is_none_or(|m| {
+                i["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&format!("@{m}"))
+            })
+        })
+        .filter(|i| {
+            let hay = format!(
+                "{} {}",
+                i["title"].as_str().unwrap_or_default(),
+                i["body"].as_str().unwrap_or_default()
+            )
+            .to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect();
+    let field = if sort == "created" {
+        "created_at"
+    } else {
+        "updated_at"
+    };
+    found.sort_by(|a, b| {
+        b[field]
+            .as_str()
+            .unwrap_or_default()
+            .cmp(a[field].as_str().unwrap_or_default())
+    });
+    let rows = vars["rows"].as_u64().unwrap_or(50) as usize;
+    let after: usize = vars["cursor"]
+        .as_str()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let page: Vec<Value> = found
+        .iter()
+        .skip(after)
+        .take(rows)
+        .map(|i| {
+            issue_row(
+                i,
+                with_status
+                    .then(|| planning_status(state, i))
+                    .flatten()
+                    .as_ref(),
+            )
+        })
+        .collect();
+    let more = found.len() > after + rows;
+    json!({ "search": {
+        "pageInfo": { "hasNextPage": more, "endCursor": more.then(|| (after + rows).to_string()) },
+        "nodes": page,
+    } })
+}
+
+fn issue_comment_node(repo: &str, number: u64, c: &Value) -> Value {
+    json!({
+        "id": c["id"],
+        "author": c["author"].as_str().map(actor),
+        "body": c["body"],
+        "createdAt": c["created_at"],
+        "url": format!("https://github.com/{repo}/issues/{number}#issuecomment-{}", c["id"].as_str().unwrap_or("")),
+    })
+}
+
+fn issue_graphql(op: &str, vars: &Value, state: &mut Value) -> Value {
+    let owner = vars["owner"].as_str().unwrap_or("o");
+    let name = vars["name"].as_str().unwrap_or("r");
+    let repo = format!("{owner}/{name}");
+    let number = vars["number"].as_u64().unwrap_or(0);
+    let has_statuses = state["planning_statuses"].is_array();
+    let refuse_statuses =
+        || -> ! { graphql_error("Field 'planningStatuses' doesn't exist on type 'Repository'") };
+    let at = issue_index(state, &repo, number);
+    let issue = at.map(|i| state["issues"][i].clone());
+    match op {
+        "IssueViewer" => json!({ "viewer": { "login": "tester" } }),
+        "IssueSearch" => issue_search(state, vars, false),
+        "IssueSearchWithStatus" => {
+            if !has_statuses {
+                refuse_statuses();
+            }
+            issue_search(state, vars, true)
+        }
+        "IssueDetail" | "IssueDetailWithStatus" => {
+            if op == "IssueDetailWithStatus" && !has_statuses {
+                refuse_statuses();
+            }
+            let Some(i) = issue else {
+                return json!({ "viewer": { "login": "tester" }, "repository": { "issue": null } });
+            };
+            let status = (op == "IssueDetailWithStatus")
+                .then(|| planning_status(state, &i))
+                .flatten();
+            let mut node = issue_row(&i, status.as_ref());
+            node["body"] = i["body"].clone();
+            node["viewerCanUpdate"] = json!(state["viewer_can_update"] != false);
+            node["viewerCanClose"] = json!(true);
+            node["viewerCanReopen"] = json!(true);
+            if op == "IssueDetailWithStatus" {
+                node["viewerCanSetStatus"] = json!(true);
+            }
+            let comments: Vec<Value> = i["comments"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|c| issue_comment_node(&repo, number, c))
+                .collect();
+            node["comments"] = json!({
+                "totalCount": comments.len(),
+                "pageInfo": { "hasPreviousPage": false, "startCursor": null },
+                "nodes": comments,
+            });
+            node["assignees"]["pageInfo"] = json!({ "hasNextPage": false, "endCursor": null });
+            node["labels"]["pageInfo"] = json!({ "hasNextPage": false, "endCursor": null });
+            node["closedByPullRequestsReferences"] = json!({
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": i["closing_prs"].as_array().cloned().unwrap_or_default(),
+            });
+            node["timelineItems"] =
+                json!({ "nodes": i["events"].as_array().cloned().unwrap_or_default() });
+            let mut repository = json!({
+                "viewerPermission": state["viewer_permission"].as_str().unwrap_or("WRITE"),
+                "issue": node,
+            });
+            if op == "IssueDetailWithStatus" {
+                repository["planningStatuses"] = json!({ "nodes": state["planning_statuses"] });
+            }
+            json!({ "viewer": { "login": "tester" }, "repository": repository })
+        }
+        "IssueComments" => {
+            let Some(i) = issue else {
+                return json!({ "viewer": { "login": "tester" }, "repository": { "issue": null } });
+            };
+            let all: Vec<Value> = i["comments"].as_array().cloned().unwrap_or_default();
+            // The cursor is how many of the newest comments were already read.
+            let read: usize = vars["cursor"]
+                .as_str()
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0);
+            let end = all.len().saturating_sub(read);
+            let start = end.saturating_sub(100);
+            let nodes: Vec<Value> = all[start..end]
+                .iter()
+                .map(|c| issue_comment_node(&repo, number, c))
+                .collect();
+            json!({ "viewer": { "login": "tester" }, "repository": { "issue": { "comments": {
+                "pageInfo": { "hasPreviousPage": start > 0, "startCursor": start.to_string() },
+                "nodes": nodes,
+            } } } })
+        }
+        "IssueLinkMetadata" => json!({ "repository": { "issue": issue.map(|i| json!({
+            "number": i["number"], "title": i["title"],
+            "url": format!("https://github.com/{repo}/issues/{number}"),
+        })) } }),
+        "IssueNodeId" => json!({ "repository": { "issue": issue.map(|i| json!({
+            "id": format!("I_{repo}_{number}"), "state": i["state"].as_str().unwrap_or("OPEN"),
+            "stateReason": i["state_reason"],
+        })) } }),
+        "IssueCandidates" => {
+            let labels: Vec<Value> = state["repo_labels"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![json!("bug"), json!("docs")])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|l| json!({ "name": l, "color": "d73a4a", "description": format!("The {l} label") }))
+                .collect();
+            let users: Vec<Value> = state["known_users"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![json!("ada"), json!("grace"), json!("tester")])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(actor)
+                .collect();
+            json!({ "repository": {
+                "labels": { "pageInfo": { "hasNextPage": false }, "nodes": labels },
+                "assignableUsers": { "pageInfo": { "hasNextPage": false }, "nodes": users },
+            } })
+        }
+        "IssueCollections" => json!({ "repository": { "issue": {} } }),
+        "IssueStatuses" => {
+            if !has_statuses {
+                refuse_statuses();
+            }
+            let status = issue.as_ref().and_then(|i| planning_status(state, i));
+            json!({ "repository": {
+                "planningStatuses": { "nodes": state["planning_statuses"] },
+                "issue": { "viewerCanSetStatus": true, "status": status },
+            } })
+        }
+        "SetIssueStatus" => {
+            let id = vars["issueId"].as_str().unwrap_or_default().to_owned();
+            let status_id = vars["statusId"].clone();
+            let status = state["planning_statuses"]
+                .as_array()
+                .and_then(|l| l.iter().find(|s| s["id"] == status_id).cloned());
+            if let (Some(status), Some(n)) = (
+                status,
+                id.rsplit('_').next().and_then(|n| n.parse::<u64>().ok()),
+            ) {
+                let repo = id
+                    .trim_start_matches("I_")
+                    .rsplit_once('_')
+                    .map(|(r, _)| r.to_owned())
+                    .unwrap_or_default();
+                if let Some(at) = issue_index(state, &repo, n) {
+                    let closed = status["category"]["state"] == "CLOSED";
+                    state["issues"][at]["status"] = status["name"].clone();
+                    state["issues"][at]["state"] = json!(if closed { "CLOSED" } else { "OPEN" });
+                }
+            }
+            json!({ "setIssueStatus": { "clientMutationId": null } })
+        }
+        other => graphql_error(&format!("The fake gh does not know the operation {other}.")),
+    }
+}
+
+/// The REST endpoints of issues: create, comment and update. `None` leaves the path to the
+/// pull request handlers (issue numbers and pull request numbers share their paths on GitHub).
+fn issue_rest(call: &Call, state: &Value) -> Option<Value> {
+    let path = call.path.as_str();
+    let rest = path.strip_prefix("repos/")?;
+    let mut parts = rest.split('/');
+    let (owner, name, kind) = (parts.next()?, parts.next()?, parts.next()?);
+    if kind != "issues" {
+        return None;
+    }
+    let repo = format!("{owner}/{name}");
+    let number: Option<u64> = parts.next().and_then(|n| n.parse().ok());
+    let tail = parts.next();
+    let mut state = state.clone();
+    let now = "2026-12-02T12:00:00Z";
+    match (call.method.as_str(), number, tail) {
+        ("POST", None, None) => {
+            let list = state["issues"].as_array().cloned().unwrap_or_default();
+            let next = list
+                .iter()
+                .filter(|i| i["repo"] == repo.as_str())
+                .filter_map(|i| i["number"].as_u64())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let issue = json!({
+                "repo": repo, "number": next, "title": call.body["title"], "body": call.body["body"],
+                "state": "OPEN", "created_at": now, "updated_at": now, "author": "tester",
+                "assignees": call.body["assignees"], "labels": call.body["labels"],
+                "comments": [], "events": [], "closing_prs": [],
+            });
+            let mut list = list;
+            list.push(issue);
+            state["issues"] = Value::Array(list);
+            save(&state);
+            Some(
+                json!({ "number": next, "html_url": format!("https://github.com/{repo}/issues/{next}") }),
+            )
+        }
+        ("POST", Some(n), Some("comments")) => {
+            let at = issue_index(&state, &repo, n)?;
+            let count = state["issues"][at]["comments"]
+                .as_array()
+                .map_or(0, Vec::len);
+            let comment = json!({
+                "id": format!("IC_{}", count + 1), "author": "tester",
+                "body": call.body["body"], "created_at": now,
+            });
+            let mut comments = state["issues"][at]["comments"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            comments.push(comment.clone());
+            state["issues"][at]["comments"] = Value::Array(comments);
+            state["issues"][at]["updated_at"] = json!(now);
+            save(&state);
+            Some(comment)
+        }
+        ("PATCH", Some(n), None) => {
+            let at = issue_index(&state, &repo, n)?;
+            let triage = state["no_triage"] != true;
+            let issue = &mut state["issues"][at];
+            for (field, key) in [("title", "title"), ("body", "body")] {
+                if call.body.get(field).is_some() {
+                    issue[key] = call.body[field].clone();
+                }
+            }
+            if triage {
+                for field in ["labels", "assignees"] {
+                    if call.body.get(field).is_some() {
+                        issue[field] = call.body[field].clone();
+                    }
+                }
+            }
+            if let Some(s) = call.body["state"].as_str() {
+                issue["state"] = json!(s.to_uppercase());
+                issue["state_reason"] = call.body["state_reason"]
+                    .as_str()
+                    .map_or(Value::Null, |r| json!(r.to_uppercase()));
+                issue["status"] = Value::Null;
+                issue["closed_at"] = if s == "closed" {
+                    json!(now)
+                } else {
+                    Value::Null
+                };
+            }
+            issue["updated_at"] = json!(now);
+            let answer = json!({
+                "number": n,
+                "labels": issue["labels"].as_array().cloned().unwrap_or_default().iter()
+                    .map(|l| json!({ "name": l })).collect::<Vec<_>>(),
+                "assignees": issue["assignees"].as_array().cloned().unwrap_or_default().iter()
+                    .map(|l| json!({ "login": l })).collect::<Vec<_>>(),
+            });
+            save(&state);
+            Some(answer)
+        }
+        _ => None,
+    }
 }

@@ -3826,6 +3826,7 @@ dependencies = [
  "ochre-os",
  "ochre-terminal",
  "ochre-video",
+ "pulldown-cmark",
  "rusqlite",
  "serde",
  "serde_json",

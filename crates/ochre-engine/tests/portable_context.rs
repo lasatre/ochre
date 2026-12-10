@@ -418,6 +418,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         provider_subagent: None,
         side_chat: None,
         pull_requests: Vec::new(),
+        issues: Vec::new(),
         archived: false,
         created_at: at,
         updated_at: at,

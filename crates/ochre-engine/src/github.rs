@@ -37,7 +37,7 @@ pub enum PrState {
     Merged,
 }
 
-const NO_CREDENTIAL: &str = "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.";
+pub(crate) const NO_CREDENTIAL: &str = "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.";
 pub(crate) const NOT_AUTHENTICATED: &str =
     "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.";
 pub(crate) const RATE_LIMITED: &str =

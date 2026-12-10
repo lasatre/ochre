@@ -399,6 +399,9 @@ pub struct Thread {
     /// Pull requests linked to the thread, watched or not (T3's thread `pullRequests`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pull_requests: Vec<PullRequestLink>,
+    /// Issues linked to the thread (T3's thread `issues`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<IssueLink>,
     pub archived: bool,
     /// What the thread's links to other threads and to the user's eyes record.
     #[serde(default)]
@@ -564,6 +567,42 @@ pub struct ProviderSubagent {
     pub parent_thread_id: ThreadId,
     /// The parent's `Agent` tool call.
     pub tool_use_id: String,
+}
+
+/// An issue linked to a thread (T3's `ThreadIssueLink`): tracker-level identity with the host
+/// always written, since a link outlives the binding that supplied the default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueLink {
+    /// `github`, `linear` or `jira`.
+    pub tracker: String,
+    pub host: String,
+    pub scope: String,
+    pub key: String,
+    /// The project the issue is read through.
+    pub project_id: ProjectId,
+    pub url: String,
+    /// `manual` or `agent`.
+    pub source: String,
+    pub linked_at: Millis,
+    /// As the tracker named the issue when it was linked.
+    pub display_key: String,
+    pub title: String,
+}
+
+impl IssueLink {
+    /// T3's `threadIssueKeyOf`: the same issue linked through two projects compares equal.
+    pub fn identity(&self) -> String {
+        issue_identity(&self.tracker, &self.host, &self.scope, &self.key)
+    }
+}
+
+pub fn issue_identity(tracker: &str, host: &str, scope: &str, key: &str) -> String {
+    format!(
+        "{tracker}\0{}\0{}\0{}",
+        host.trim().to_lowercase(),
+        scope.trim().to_lowercase(),
+        key.trim()
+    )
 }
 
 /// A pull request linked to a thread (T3's `ThreadPullRequestLink`), with its watch while one

@@ -986,6 +986,7 @@ mod owner_tests {
                 archived_with_parent: false,
             }),
             pull_requests: Vec::new(),
+            issues: Vec::new(),
             archived: false,
             created_at: 0,
             updated_at: 0,

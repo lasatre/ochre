@@ -278,6 +278,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider_subagent: None,
                     side_chat: None,
                     pull_requests: Vec::new(),
+                    issues: Vec::new(),
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -534,6 +535,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
             let mut t = thread(state, thread_id)?.clone();
             if &t.pull_requests != pull_requests {
                 t.pull_requests = pull_requests.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
+        }
+        Command::SetThreadIssues { thread_id, issues } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if &t.issues != issues {
+                t.issues = issues.clone();
                 d.events.push(Event::ThreadUpserted { thread: t });
             }
         }
@@ -1433,6 +1441,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     provider_subagent: None,
                     side_chat: None,
                     pull_requests: Vec::new(),
+                    issues: Vec::new(),
                     archived: false,
                     created_at: now,
                     updated_at: now,
@@ -1553,6 +1562,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                         archived_with_parent: false,
                     }),
                     pull_requests: Vec::new(),
+                    issues: Vec::new(),
                     archived: false,
                     created_at: now,
                     updated_at: now,

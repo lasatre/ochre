@@ -205,6 +205,11 @@ pub enum Command {
         thread_id: ThreadId,
         pull_requests: Vec<crate::model::PullRequestLink>,
     },
+    /// Replaces the thread's linked issues.
+    SetThreadIssues {
+        thread_id: ThreadId,
+        issues: Vec<crate::model::IssueLink>,
+    },
     /// Replaces the thread's MCP server and skill switches; the next turn starts a fresh session.
     SetThreadToolOverrides {
         thread_id: ThreadId,

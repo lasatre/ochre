@@ -321,6 +321,7 @@ impl Ochre {
             provider_subagent: None,
             side_chat: None,
             pull_requests: Vec::new(),
+            issues: Vec::new(),
             archived: false,
             created_at: now,
             updated_at: now,
