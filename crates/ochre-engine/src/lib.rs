@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod editors;
 pub mod favicon;
 pub mod github;
+pub mod github_pr;
 pub mod host_power;
 pub mod host_pressure;
 pub mod host_resources;

@@ -1,6 +1,14 @@
 //! A stand-in for the GitHub CLI in tests and headless checks (`OCHRE_GH_BIN`): signed in as
 //! `tester`, pull requests kept in `OCHRE_FAKE_GH_STATE` (a JSON file), and repositories it
 //! "creates" made as bare repositories under `OCHRE_FAKE_GH_REMOTES`.
+//!
+//! It answers the REST endpoints and GraphQL operations Ochre's pull request code calls. State
+//! keys (all optional): `pulls` (each with `comments`, `review_comments`, `reviews`,
+//! `review_threads`, `labels`, `requested_reviewers`, `diff`, `files`, `auto_merge`, ...),
+//! `check_runs`, `jobs`, `stacks`, `repo`, `known_users`, `merge_queue`; what the fake did is
+//! recorded under `submitted_reviews`, `merges`, `reruns`, `auto_merges`.
+
+use std::io::Read;
 
 use serde_json::{Value, json};
 
@@ -30,26 +38,144 @@ fn save(v: &Value) {
     );
 }
 
-fn fields(args: &[String]) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut i = 0;
+/// What gh prints for a refused request.
+fn refuse(status: u16, message: &str) -> ! {
+    println!("{}", json!({ "message": message }));
+    eprintln!("gh: {message} (HTTP {status})");
+    std::process::exit(1);
+}
+
+/// What gh prints for a GraphQL error.
+fn graphql_error(message: &str) -> ! {
+    println!("{}", json!({ "errors": [{ "message": message }] }));
+    eprintln!("gh: {message}");
+    std::process::exit(1);
+}
+
+struct Call {
+    method: String,
+    path: String,
+    query: String,
+    fields: Vec<(String, String)>,
+    body: Value,
+    accept_diff: bool,
+}
+
+impl Call {
+    fn get(&self, k: &str) -> String {
+        self.body[k]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                self.fields
+                    .iter()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.clone())
+            })
+            .unwrap_or_default()
+    }
+    fn flag(&self, k: &str) -> bool {
+        self.body[k].as_bool().unwrap_or(false) || self.get(k) == "true"
+    }
+}
+
+fn parse(args: &[String]) -> Call {
+    let mut method = None;
+    let mut fields = Vec::new();
+    let mut positional = Vec::new();
+    let mut accept_diff = false;
+    let mut input = false;
+    let mut i = 1;
     while i < args.len() {
-        if (args[i] == "-f" || args[i] == "-F") && i + 1 < args.len() {
-            if let Some((k, v)) = args[i + 1].split_once('=') {
-                let v = match v.strip_prefix('@') {
-                    Some(path) if args[i] == "-F" => {
-                        std::fs::read_to_string(path).unwrap_or_default()
+        let a = args[i].as_str();
+        match a {
+            "--hostname" | "-X" | "-H" | "--input" | "-f" | "-F" if i + 1 < args.len() => {
+                let v = &args[i + 1];
+                match a {
+                    "-X" => method = Some(v.clone()),
+                    "-H" => accept_diff |= v.contains("vnd.github.diff"),
+                    "--input" => input = true,
+                    "-f" | "-F" => {
+                        if let Some((k, val)) = v.split_once('=') {
+                            let val = match val.strip_prefix('@') {
+                                Some(path) if a == "-F" => {
+                                    std::fs::read_to_string(path).unwrap_or_default()
+                                }
+                                _ => val.to_owned(),
+                            };
+                            fields.push((k.to_owned(), val));
+                        }
                     }
-                    _ => v.to_owned(),
-                };
-                out.push((k.to_owned(), v));
+                    _ => {}
+                }
+                i += 2;
             }
-            i += 2;
-        } else {
-            i += 1;
+            _ if a.starts_with('-') => i += 1,
+            _ => {
+                positional.push(args[i].clone());
+                i += 1;
+            }
         }
     }
-    out
+    let body = if input {
+        let mut text = String::new();
+        let _ = std::io::stdin().read_to_string(&mut text);
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    let full = positional.first().cloned().unwrap_or_default();
+    let (path, query) = full
+        .split_once('?')
+        .map_or((full.clone(), String::new()), |(p, q)| {
+            (p.to_owned(), q.to_owned())
+        });
+    Call {
+        method: method.unwrap_or_else(|| "GET".into()),
+        path,
+        query,
+        fields,
+        body,
+        accept_diff,
+    }
+}
+
+fn pull_mut(state: &mut Value, number: u64) -> Option<&mut Value> {
+    state["pulls"]
+        .as_array_mut()?
+        .iter_mut()
+        .find(|p| p["number"] == number)
+}
+
+fn pull(state: &Value, number: u64) -> Option<Value> {
+    state["pulls"]
+        .as_array()?
+        .iter()
+        .find(|p| p["number"] == number)
+        .cloned()
+}
+
+/// `o/r` from a pull request's page.
+fn repo_of(pr: &Value) -> String {
+    pr["html_url"]
+        .as_str()
+        .and_then(|u| u.strip_prefix("https://github.com/"))
+        .and_then(|u| u.split("/pull/").next())
+        .unwrap_or("o/r")
+        .to_owned()
+}
+
+fn number_after(path: &str, marker: &str) -> Option<u64> {
+    let rest = path.split(marker).nth(1)?;
+    rest.split('/').next()?.parse().ok()
+}
+
+fn page_of(query: &str) -> u64 {
+    query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("page="))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(1)
 }
 
 fn main() {
@@ -60,34 +186,33 @@ fn main() {
     if args.first().map(String::as_str) != Some("api") {
         std::process::exit(1);
     }
-    let method = args
-        .iter()
-        .position(|a| a == "-X")
-        .and_then(|i| args.get(i + 1))
-        .map_or("GET", String::as_str);
-    let path = args
-        .iter()
-        .skip(1)
-        .find(|a| !a.starts_with('-') && (a.contains('/') || *a == "user"))
-        .cloned()
-        .unwrap_or_default();
-    let f = fields(&args);
-    let get = |k: &str| {
-        f.iter()
-            .find(|(n, _)| n == k)
-            .map(|(_, v)| v.clone())
-            .unwrap_or_default()
+    let call = parse(&args);
+    let out = if call.path == "graphql" {
+        graphql(&call)
+    } else {
+        rest(&call)
     };
-    let out = if path == "user" {
-        json!({ "login": "tester" })
-    } else if path.ends_with("/pulls") && method == "GET" {
-        let head = get("head");
+    match out {
+        Value::String(text) if call.accept_diff || call.path.ends_with("/logs") => {
+            print!("{text}")
+        }
+        other => println!("{other}"),
+    }
+}
+
+fn rest(call: &Call) -> Value {
+    let (method, path) = (call.method.as_str(), call.path.as_str());
+    let state = load();
+    if path == "user" {
+        return json!({ "login": "tester" });
+    }
+    if path.ends_with("/pulls") && method == "GET" {
+        let head = call.get("head");
         let branch = head
             .split_once(':')
             .map_or(head.as_str(), |(_, b)| b)
             .to_owned();
-        let open = get("state") == "open";
-        let state = load();
+        let open = call.get("state") == "open";
         let list: Vec<Value> = state["pulls"]
             .as_array()
             .cloned()
@@ -96,31 +221,34 @@ fn main() {
             .filter(|p| p["head"]["ref"] == branch.as_str() && (!open || p["state"] == "open"))
             .rev()
             .collect();
-        Value::Array(list)
-    } else if path.ends_with("/pulls") && method == "POST" {
+        return Value::Array(list);
+    }
+    if path.ends_with("/pulls") && method == "POST" {
         let repo = path
             .trim_start_matches("repos/")
             .trim_end_matches("/pulls")
             .to_owned();
-        let mut state = load();
+        let mut state = state;
         let pulls = state["pulls"].as_array_mut().expect("pulls");
         let number = pulls.len() as u64 + 1;
         let pr = json!({
             "number": number,
-            "title": get("title"),
-            "body": get("body"),
+            "title": call.get("title"),
+            "body": call.get("body"),
             "html_url": format!("https://github.com/{repo}/pull/{number}"),
-            "base": { "ref": get("base") },
-            "head": { "ref": get("head") },
+            "base": { "ref": call.get("base") },
+            "head": { "ref": call.get("head") },
             "state": "open",
             "merged_at": null,
-            "draft": false,
+            "draft": call.flag("draft"),
+            "user": { "login": "tester" },
         });
         pulls.push(pr.clone());
         save(&state);
-        pr
-    } else if (path == "user/repos" || path.starts_with("orgs/")) && method == "POST" {
-        let name = get("name");
+        return pr;
+    }
+    if (path == "user/repos" || path.starts_with("orgs/")) && method == "POST" {
+        let name = call.get("name");
         let owner = path
             .strip_prefix("orgs/")
             .and_then(|p| p.split('/').next())
@@ -135,15 +263,68 @@ fn main() {
             .arg(&bare)
             .status();
         let url = bare.to_string_lossy().replace('\\', "/");
-        json!({
+        return json!({
             "full_name": format!("{owner}/{name}"),
             "html_url": format!("https://github.com/{owner}/{name}"),
             "ssh_url": url,
             "clone_url": url,
-        })
-    } else if path.contains("/pulls/") && path.contains("/files") {
-        let page = path.contains("page=1") || !path.contains("page=");
-        if page {
+        });
+    }
+    if path.contains("/stacks") {
+        let n: u64 = call
+            .query
+            .strip_prefix("pull_request=")
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        let stacks = state["stacks"].as_array().cloned().unwrap_or_default();
+        let found = stacks.into_iter().find(|s| {
+            s["pull_requests"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|p| p["number"] == n))
+        });
+        return Value::Array(found.into_iter().collect());
+    }
+    if path.contains("/merge-async") {
+        return merge_async(call, state);
+    }
+    if path.contains("/actions/") {
+        return actions(call, state);
+    }
+    if path.contains("/check-runs/") {
+        let id = path.rsplit('/').next().unwrap_or_default();
+        let job = path
+            .split("/check-runs/")
+            .nth(1)
+            .and_then(|r| r.split('/').next())
+            .unwrap_or(id);
+        let job = &state["jobs"][job];
+        if job.is_null() {
+            refuse(404, "Not Found");
+        }
+        return if path.ends_with("/annotations") {
+            job["annotations"].clone()
+        } else {
+            json!({ "conclusion": job["conclusion"], "output": job["output"] })
+        };
+    }
+    if path.contains("/compare/") {
+        let head = path.rsplit("...").next().unwrap_or_default();
+        let behind = state["pulls"]
+            .as_array()
+            .and_then(|p| p.iter().find(|p| p["head"]["sha"] == head))
+            .and_then(|p| p["behind_by"].as_u64())
+            .unwrap_or(0);
+        return json!({ "behind_by": behind, "ahead_by": 1 });
+    }
+    if path.contains("/pulls/") && path.contains("/files") {
+        let number = number_after(path, "/pulls/").unwrap_or(1);
+        if let Some(files) = pull(&state, number).and_then(|p| p.get("files").cloned()) {
+            let per = 100;
+            let page = page_of(&call.query) as usize;
+            let list = files.as_array().cloned().unwrap_or_default();
+            return Value::Array(list.into_iter().skip((page - 1) * per).take(per).collect());
+        }
+        return if page_of(&call.query) == 1 {
             json!([
                 { "filename": "src/lib.rs", "additions": 6, "deletions": 2 },
                 { "filename": "tests/lib_test.rs", "additions": 3, "deletions": 0 },
@@ -151,77 +332,575 @@ fn main() {
             ])
         } else {
             json!([])
-        }
-    } else if path.contains("/protection/") {
+        };
+    }
+    if path.contains("/protection/") {
         std::process::exit(1);
-    } else if path.contains("/rules/branches/") {
-        json!([])
-    } else if let Some(kind) = ["/comments", "/reviews"]
+    }
+    if path.contains("/rules/branches/") {
+        return json!([]);
+    }
+    if path.ends_with("/requested_reviewers") && method == "POST" {
+        let number = number_after(path, "/pulls/").unwrap_or(1);
+        let known = state["known_users"].clone();
+        let asked: Vec<String> = call.body["reviewers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        if let Some(known) = known.as_array()
+            && let Some(unknown) = asked
+                .iter()
+                .find(|a| !known.iter().any(|k| k.as_str() == Some(a)))
+        {
+            let _ = unknown;
+            refuse(
+                422,
+                "Reviews may only be requested from collaborators. Validation Failed",
+            );
+        }
+        let mut state = state;
+        if let Some(p) = pull_mut(&mut state, number) {
+            let list = p["requested_reviewers"].take();
+            let mut list = list.as_array().cloned().unwrap_or_default();
+            list.extend(asked.iter().map(|a| json!({ "login": a })));
+            for t in call.body["team_reviewers"].as_array().into_iter().flatten() {
+                list.push(json!({ "team": t }));
+            }
+            p["requested_reviewers"] = Value::Array(list);
+        }
+        save(&state);
+        return json!({});
+    }
+    if path.contains("/issues/") && path.contains("/labels") {
+        let number = number_after(path, "/issues/").unwrap_or(1);
+        let mut state = state;
+        let Some(p) = pull_mut(&mut state, number) else {
+            refuse(404, "Not Found");
+        };
+        let mut labels = p["labels"].as_array().cloned().unwrap_or_default();
+        if method == "POST" {
+            for l in call.body["labels"].as_array().into_iter().flatten() {
+                if !labels.iter().any(|x| x["name"] == *l) {
+                    labels.push(json!({ "name": l }));
+                }
+            }
+        } else if method == "DELETE" {
+            let name = path
+                .rsplit("/labels/")
+                .next()
+                .unwrap_or_default()
+                .replace("%20", " ");
+            if !labels.iter().any(|x| x["name"] == name.as_str()) {
+                refuse(404, "Label does not exist");
+            }
+            labels.retain(|x| x["name"] != name.as_str());
+        }
+        p["labels"] = Value::Array(labels.clone());
+        save(&state);
+        return Value::Array(labels);
+    }
+    if path.contains("/issues/") && path.ends_with("/comments") && method == "POST" {
+        let number = number_after(path, "/issues/").unwrap_or(1);
+        let mut state = state;
+        let Some(p) = pull_mut(&mut state, number) else {
+            refuse(404, "Not Found");
+        };
+        let mut list = p["comments"].as_array().cloned().unwrap_or_default();
+        let comment = json!({
+            "id": 9000 + list.len(), "user": { "login": "tester" },
+            "body": call.body["body"], "created_at": "2026-12-10T00:00:00Z",
+            "updated_at": "2026-12-10T00:00:00Z",
+        });
+        list.push(comment.clone());
+        p["comments"] = Value::Array(list);
+        save(&state);
+        return comment;
+    }
+    if path.ends_with("/reviews") && method == "POST" {
+        let number = number_after(path, "/pulls/").unwrap_or(1);
+        let mut state = state;
+        if state["submitted_reviews"].is_null() {
+            state["submitted_reviews"] = json!([]);
+        }
+        state["submitted_reviews"]
+            .as_array_mut()
+            .expect("list")
+            .push(json!({ "number": number, "review": call.body }));
+        save(&state);
+        return json!({ "id": 1 });
+    }
+    if let Some(kind) = ["/comments", "/reviews"]
         .into_iter()
-        .find(|k| path.split('?').next().unwrap_or_default().ends_with(k))
+        .find(|k| path.ends_with(k))
     {
         // `pulls[n].comments`, `review_comments` and `reviews` in the state file.
-        let bare = path.split('?').next().unwrap_or_default();
-        let number: u64 = bare
+        let number: u64 = path
             .trim_end_matches(kind)
             .rsplit('/')
             .next()
             .and_then(|n| n.parse().ok())
             .unwrap_or(1);
-        let field = match (kind, bare.contains("/issues/")) {
+        let field = match (kind, path.contains("/issues/")) {
             ("/reviews", _) => "reviews",
             (_, true) => "comments",
             _ => "review_comments",
         };
-        let first = !path.contains("page=") || path.contains("page=1&") || path.ends_with("page=1");
-        let state = load();
-        state["pulls"]
-            .as_array()
-            .and_then(|p| p.iter().find(|p| p["number"] == number).cloned())
+        return pull(&state, number)
             .map(|p| p[field].clone())
-            .filter(|v| v.is_array() && first)
-            .unwrap_or_else(|| json!([]))
-    } else if path.contains("/pulls/") {
-        let number: u64 = path
-            .rsplit('/')
-            .next()
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(1);
-        let state = load();
-        let pr = state["pulls"]
-            .as_array()
-            .and_then(|p| p.iter().find(|p| p["number"] == number).cloned())
-            .unwrap_or_else(|| json!({}));
-        let mut pr = pr;
+            .filter(|v| v.is_array() && page_of(&call.query) == 1)
+            .unwrap_or_else(|| json!([]));
+    }
+    if path.contains("/pulls/") {
+        let number = number_after(path, "/pulls/").unwrap_or(1);
+        if method == "PATCH" {
+            let mut state = state;
+            let Some(p) = pull_mut(&mut state, number) else {
+                refuse(404, "Not Found");
+            };
+            for key in ["title", "body", "state"] {
+                if !call.body[key].is_null() {
+                    p[key] = call.body[key].clone();
+                }
+            }
+            let pr = p.clone();
+            save(&state);
+            return pr;
+        }
+        let Some(mut pr) = pull(&state, number) else {
+            if call.accept_diff {
+                refuse(404, "Not Found");
+            }
+            return json!({});
+        };
+        if call.accept_diff {
+            if state["diff_too_large"] == true {
+                refuse(
+                    406,
+                    "Sorry, the diff exceeded the maximum number of files (300).",
+                );
+            }
+            return Value::String(
+                pr["diff"]
+                    .as_str()
+                    .map_or_else(|| default_diff(&pr), str::to_owned),
+            );
+        }
         pr["additions"] = json!(10);
         pr["deletions"] = json!(3);
         pr["changed_files"] = json!(3);
         if pr["mergeable_state"].is_null() {
             pr["mergeable_state"] = json!("clean");
         }
-        pr["mergeable"] = json!(true);
+        if !pr.as_object().is_some_and(|o| o.contains_key("mergeable")) {
+            pr["mergeable"] = json!(true);
+        }
         if pr["head"]["sha"].is_null() {
             pr["head"]["sha"] = json!("abc123");
         }
-        pr
-    } else if path.contains("/check-runs") {
-        let state = load();
-        if state["check_runs"].is_array() {
-            let first =
-                path.contains("page=1&") || path.ends_with("page=1") || !path.contains("page=");
+        return pr;
+    }
+    if path.contains("/check-runs") {
+        return if state["check_runs"].is_array() {
+            let first = page_of(&call.query) == 1;
             json!({ "check_runs": if first { state["check_runs"].clone() } else { json!([]) } })
         } else {
             json!({ "check_runs": [
-            { "status": "completed", "conclusion": "success" },
-            { "status": "in_progress", "conclusion": null }
-        ] })
+                { "status": "completed", "conclusion": "success" },
+                { "status": "in_progress", "conclusion": null }
+            ] })
+        };
+    }
+    if path.ends_with("/status") {
+        return json!({ "statuses": [] });
+    }
+    if path.starts_with("repos/") {
+        let mut repo = json!({ "default_branch": "main" });
+        if let Some(extra) = state["repo"].as_object() {
+            for (k, v) in extra {
+                repo[k] = v.clone();
+            }
         }
-    } else if path.ends_with("/status") {
-        json!({ "statuses": [] })
-    } else if path.starts_with("repos/") {
-        json!({ "default_branch": "main" })
-    } else {
-        std::process::exit(1);
+        return repo;
+    }
+    std::process::exit(1);
+}
+
+/// A unified diff for a pull request that names none.
+fn default_diff(pr: &Value) -> String {
+    let _ = pr;
+    "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,4 @@\n fn a() {}\n-fn b() {}\n+fn b() { 1; }\n+fn c() {}\n fn d() {}\n".to_owned()
+}
+
+fn merge_async(call: &Call, mut state: Value) -> Value {
+    let number = number_after(&call.path, "/pulls/").unwrap_or(0);
+    if call.method == "GET" {
+        return json!({ "status": state["merge_async_poll"].as_str().unwrap_or("merged"), "details": {} });
+    }
+    let status = state["merge_async_status"]
+        .as_str()
+        .unwrap_or("merged")
+        .to_owned();
+    if status == "merged" {
+        let layers: Vec<u64> = state["stacks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["pull_requests"].as_array())
+            .flatten()
+            .filter_map(|p| p["number"].as_u64())
+            .collect();
+        let upto = layers
+            .iter()
+            .position(|n| *n == number)
+            .map_or(0, |i| i + 1);
+        for n in layers.into_iter().take(upto) {
+            for stack in state["stacks"].as_array_mut().into_iter().flatten() {
+                for p in stack["pull_requests"].as_array_mut().into_iter().flatten() {
+                    if p["number"] == n {
+                        p["state"] = json!("closed");
+                        p["merged_at"] = json!("2026-12-10T00:00:00Z");
+                    }
+                }
+            }
+            if let Some(p) = pull_mut(&mut state, n) {
+                p["state"] = json!("closed");
+                p["merged_at"] = json!("2026-12-10T00:00:00Z");
+            }
+        }
+    }
+    let mut merges = state["merges"].as_array().cloned().unwrap_or_default();
+    merges.push(json!({ "number": number, "async": call.body }));
+    state["merges"] = Value::Array(merges);
+    save(&state);
+    json!({ "status": status, "details": { "uuid": "u1" } })
+}
+
+fn actions(call: &Call, mut state: Value) -> Value {
+    let path = call.path.as_str();
+    let tail = path.split("/actions/").nth(1).unwrap_or_default();
+    let parts: Vec<&str> = tail.split('/').collect();
+    match (parts.as_slice(), call.method.as_str()) {
+        (["jobs", id], "GET") => {
+            let job = &state["jobs"][*id];
+            if job.is_null() {
+                refuse(404, "Not Found");
+            }
+            json!({ "id": id.parse::<u64>().unwrap_or(0), "run_id": job["run_id"], "conclusion": job["conclusion"] })
+        }
+        (["jobs", id, "logs"], "GET") => {
+            let job = &state["jobs"][*id];
+            if job.is_null() || job["log_missing"] == true {
+                refuse(404, "Not Found");
+            }
+            Value::String(job["log"].as_str().unwrap_or_default().to_owned())
+        }
+        (["jobs", id, "rerun"], "POST") => {
+            let mut reruns = state["reruns"].as_array().cloned().unwrap_or_default();
+            if state["jobs"][*id]["rerun_refused"] == true {
+                refuse(403, "Resource not accessible by integration");
+            }
+            reruns.push(json!({ "job": id }));
+            state["reruns"] = Value::Array(reruns);
+            save(&state);
+            json!({})
+        }
+        (["runs", run, "rerun-failed-jobs"], "POST") => {
+            let mut reruns = state["reruns"].as_array().cloned().unwrap_or_default();
+            reruns.push(json!({ "run": run }));
+            state["reruns"] = Value::Array(reruns);
+            save(&state);
+            json!({})
+        }
+        (["runs", run, "jobs"], "GET") => {
+            let run: u64 = run.parse().unwrap_or(0);
+            let jobs: Vec<Value> = state["jobs"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, j)| j["run_id"] == run)
+                .map(|(id, j)| {
+                    json!({ "id": id.parse::<u64>().unwrap_or(0), "conclusion": j["conclusion"] })
+                })
+                .collect();
+            json!({ "total_count": jobs.len(), "jobs": jobs })
+        }
+        _ => std::process::exit(1),
+    }
+}
+
+fn operation(query: &str) -> &str {
+    let rest = query
+        .trim_start()
+        .trim_start_matches("query")
+        .trim_start_matches("mutation")
+        .trim_start();
+    rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or_default()
+}
+
+fn thread_mut<'a>(state: &'a mut Value, id: &str) -> Option<&'a mut Value> {
+    state["pulls"]
+        .as_array_mut()?
+        .iter_mut()
+        .filter_map(|p| p["review_threads"].as_array_mut())
+        .flatten()
+        .find(|t| t["id"] == id)
+}
+
+fn graphql(call: &Call) -> Value {
+    let query = call.body["query"].as_str().unwrap_or_default();
+    let vars = &call.body["variables"];
+    let mut state = load();
+    let op = operation(query).to_owned();
+    let number = vars["number"].as_u64().unwrap_or(0);
+    let data = match op.as_str() {
+        "PullRequestSearch" => search(&state, vars),
+        "PullRequestNodeId" => {
+            let id = pull(&state, number).map(|p| format!("PR_{}", p["number"]));
+            json!({ "repository": { "pullRequest": id.map(|id| json!({ "id": id })) } })
+        }
+        "PullRequestActionState" => {
+            let pr = pull(&state, number).map(|p| {
+                json!({
+                    "id": format!("PR_{number}"),
+                    "headRefOid": p["head"]["sha"],
+                    "isMergeQueueEnabled": state["merge_queue"] == true,
+                    "mergeStateStatus": p["merge_state_status"].as_str().unwrap_or("CLEAN"),
+                })
+            });
+            json!({ "repository": { "pullRequest": pr } })
+        }
+        "ReviewThreads" => {
+            let after: usize = vars["after"]
+                .as_str()
+                .and_then(|a| a.parse().ok())
+                .unwrap_or(0);
+            let Some(p) = pull(&state, number) else {
+                return json!({ "data": { "repository": { "pullRequest": null } } });
+            };
+            let all = p["review_threads"].as_array().cloned().unwrap_or_default();
+            let page: Vec<Value> = all
+                .iter()
+                .skip(after)
+                .take(100)
+                .map(|t| {
+                    let comments = t["comments"].as_array().cloned().unwrap_or_default();
+                    let more = comments.len() > 10;
+                    let mut t = t.clone();
+                    t["comments"] = json!({
+                        "pageInfo": { "hasNextPage": more, "endCursor": if more { json!("10") } else { Value::Null } },
+                        "nodes": comments.into_iter().take(10).collect::<Vec<_>>(),
+                    });
+                    t
+                })
+                .collect();
+            let more = all.len() > after + 100;
+            json!({ "repository": { "pullRequest": { "reviewThreads": {
+                "pageInfo": { "hasNextPage": more, "endCursor": (after + 100).to_string() },
+                "nodes": page,
+            } } } })
+        }
+        "ReviewThreadComments" => {
+            let id = vars["threadId"].as_str().unwrap_or_default();
+            let after: usize = vars["after"]
+                .as_str()
+                .and_then(|a| a.parse().ok())
+                .unwrap_or(0);
+            let comments = thread_mut(&mut state, id)
+                .map(|t| t["comments"].as_array().cloned().unwrap_or_default())
+                .unwrap_or_default();
+            let more = comments.len() > after + 100;
+            json!({ "node": { "comments": {
+                "pageInfo": { "hasNextPage": more, "endCursor": (after + 100).to_string() },
+                "nodes": comments.into_iter().skip(after).take(100).collect::<Vec<_>>(),
+            } } })
+        }
+        "ReviewThreadOwner" => {
+            let id = vars["threadId"].as_str().unwrap_or_default();
+            let owner = state["pulls"].as_array().into_iter().flatten().find(|p| {
+                p["review_threads"]
+                    .as_array()
+                    .is_some_and(|t| t.iter().any(|t| t["id"] == id))
+            });
+            json!({ "node": owner.map(|p| json!({ "pullRequest": {
+                "number": p["number"], "repository": { "nameWithOwner": repo_of(p) }
+            } })) })
+        }
+        "AddReviewThreadReply" => {
+            let id = vars["threadId"].as_str().unwrap_or_default().to_owned();
+            if let Some(t) = thread_mut(&mut state, id.as_str()) {
+                let mut list = t["comments"].as_array().cloned().unwrap_or_default();
+                list.push(json!({
+                    "author": { "login": "tester" }, "body": vars["body"],
+                    "createdAt": "2026-12-10T00:00:00Z"
+                }));
+                t["comments"] = Value::Array(list);
+            }
+            save(&state);
+            json!({ "addPullRequestReviewThreadReply": { "comment": { "id": "C1" } } })
+        }
+        "ResolveReviewThread" | "UnresolveReviewThread" => {
+            let id = vars["threadId"].as_str().unwrap_or_default().to_owned();
+            let resolved = op == "ResolveReviewThread";
+            if let Some(t) = thread_mut(&mut state, id.as_str()) {
+                t["isResolved"] = json!(resolved);
+            }
+            save(&state);
+            json!({ "thread": { "isResolved": resolved } })
+        }
+        "MarkPullRequestReadyForReview" | "ConvertPullRequestToDraft" => {
+            let n = vars["pullRequestId"]
+                .as_str()
+                .and_then(|i| i.strip_prefix("PR_"))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            if let Some(p) = pull_mut(&mut state, n) {
+                p["draft"] = json!(op == "ConvertPullRequestToDraft");
+            }
+            save(&state);
+            json!({ "pullRequest": { "id": vars["pullRequestId"] } })
+        }
+        "MergePullRequest" | "EnablePullRequestAutoMerge" => {
+            let input = &vars["input"];
+            let n: u64 = input["pullRequestId"]
+                .as_str()
+                .and_then(|i| i.strip_prefix("PR_"))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            let head = pull(&state, n)
+                .map(|p| p["head"]["sha"].as_str().unwrap_or("abc123").to_owned())
+                .unwrap_or_default();
+            if let Some(expected) = input["expectedHeadOid"].as_str()
+                && expected != head
+            {
+                graphql_error("Head branch was modified. Review the changes and try again.");
+            }
+            let merging = op == "MergePullRequest";
+            let mut log = state[if merging { "merges" } else { "auto_merges" }]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            log.push(json!({ "number": n, "input": input }));
+            state[if merging { "merges" } else { "auto_merges" }] = Value::Array(log);
+            if let Some(p) = pull_mut(&mut state, n) {
+                if merging {
+                    p["state"] = json!("closed");
+                    p["merged_at"] = json!("2026-12-10T00:00:00Z");
+                } else {
+                    p["auto_merge"] = json!({ "merge_method": input["mergeMethod"] });
+                }
+            }
+            save(&state);
+            let key = if merging {
+                "mergePullRequest"
+            } else {
+                "enablePullRequestAutoMerge"
+            };
+            json!({ key: { "pullRequest": { "number": n } } })
+        }
+        _ => graphql_error(&format!("The fake gh does not know the operation {op}.")),
     };
-    println!("{out}");
+    json!({ "data": data })
+}
+
+/// The `search` answer for a listing query.
+fn search(state: &Value, vars: &Value) -> Value {
+    let q = vars["q"].as_str().unwrap_or_default();
+    let mut open = None;
+    let mut merged = None;
+    let (mut author, mut reviewer) = (None, None);
+    // A quoted phrase runs to the next unescaped quote.
+    let phrase = q.find('"').map(|start| {
+        let tail = &q[start + 1..];
+        let bytes = tail.as_bytes();
+        let mut end = 0;
+        while end < bytes.len() && !(bytes[end] == b'"' && (end == 0 || bytes[end - 1] != b'\\')) {
+            end += 1;
+        }
+        tail[..end].replace("\\\"", "\"").replace("\\\\", "\\")
+    });
+    for word in q.split_whitespace() {
+        match word {
+            "is:open" => open = Some(true),
+            "is:closed" => open = Some(false),
+            "is:merged" => merged = Some(true),
+            "is:unmerged" => merged = Some(false),
+            w if w.starts_with("author:") => author = Some(w[7..].to_owned()),
+            w if w.starts_with("review-requested:") => reviewer = Some(w[17..].to_owned()),
+            _ => {}
+        }
+    }
+    let mut hits: Vec<Value> = state["pulls"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            let is_merged = p["merged_at"].is_string();
+            let is_open = p["state"] == "open";
+            open.is_none_or(|o| o == is_open)
+                && merged.is_none_or(|m| m == is_merged)
+                && author
+                    .as_ref()
+                    .is_none_or(|a| p["user"]["login"].as_str() == Some(a))
+                && reviewer.as_ref().is_none_or(|r| {
+                    p["requested_reviewers"]
+                        .as_array()
+                        .is_some_and(|l| l.iter().any(|x| x["login"].as_str() == Some(r)))
+                })
+                && phrase.as_ref().is_none_or(|ph| {
+                    p["title"]
+                        .as_str()
+                        .is_some_and(|t| t.to_lowercase().contains(&ph.to_lowercase()))
+                })
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        let key = |p: &Value| {
+            (
+                p["updated_at"].as_str().unwrap_or("").to_owned(),
+                p["number"].as_u64().unwrap_or(0),
+            )
+        };
+        key(b).cmp(&key(a))
+    });
+    let after: usize = vars["after"]
+        .as_str()
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(0);
+    let first = vars["first"].as_u64().unwrap_or(30) as usize;
+    let total = hits.len();
+    let nodes: Vec<Value> = hits
+        .into_iter()
+        .skip(after)
+        .take(first)
+        .map(|p| {
+            let state = if p["merged_at"].is_string() {
+                "MERGED"
+            } else if p["state"] == "closed" {
+                "CLOSED"
+            } else {
+                "OPEN"
+            };
+            json!({
+                "number": p["number"], "title": p["title"], "url": p["html_url"],
+                "author": p["user"], "headRefName": p["head"]["ref"],
+                "baseRefName": p["base"]["ref"], "state": state,
+                "isDraft": p["draft"].as_bool().unwrap_or(false),
+                "reviewDecision": p["review_decision"],
+                "updatedAt": p["updated_at"].as_str().unwrap_or("2026-01-01T00:00:00Z"),
+                "latestReviews": { "nodes": p["latest_reviews"].as_array().cloned().unwrap_or_default() },
+                "commits": { "nodes": [{ "commit": { "statusCheckRollup": p["rollup"].as_str().map(|s| json!({ "state": s })) } }] },
+            })
+        })
+        .collect();
+    let more = total > after + first;
+    json!({ "search": {
+        "issueCount": total,
+        "pageInfo": { "hasNextPage": more, "endCursor": (after + first).to_string() },
+        "nodes": nodes,
+    } })
 }

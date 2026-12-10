@@ -38,9 +38,10 @@ pub enum PrState {
 }
 
 const NO_CREDENTIAL: &str = "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.";
-const NOT_AUTHENTICATED: &str =
+pub(crate) const NOT_AUTHENTICATED: &str =
     "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.";
-const RATE_LIMITED: &str = "GitHub API rate limit exceeded. Requests resume when the limit resets.";
+pub(crate) const RATE_LIMITED: &str =
+    "GitHub API rate limit exceeded. Requests resume when the limit resets.";
 
 /// The GitHub CLI to run (`None`: not installed), and the checkout it runs in.
 #[derive(Clone, Debug)]
@@ -81,13 +82,26 @@ impl Gh {
         }
     }
 
-    /// `gh api` on `host`, answering JSON.
-    fn api(&self, host: &str, args: &[&str]) -> Result<Value, String> {
+    /// `gh api` on `host`, answering the raw output; `stdin` is the request body for
+    /// `--input -`.
+    pub(crate) fn run_api(
+        &self,
+        host: &str,
+        args: &[&str],
+        stdin: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
         let mut all = vec!["api", "--hostname", host];
         all.extend_from_slice(args);
-        let out = self
-            .command(&all)?
-            .output()
+        let mut command = self.command(&all)?;
+        if stdin.is_some() {
+            command.stdin(Stdio::piped());
+        }
+        let mut child = command.spawn().map_err(|_| NO_CREDENTIAL.to_owned())?;
+        if let (Some(body), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            let _ = std::io::Write::write_all(&mut pipe, body);
+        }
+        let out = child
+            .wait_with_output()
             .map_err(|_| NO_CREDENTIAL.to_owned())?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -100,18 +114,73 @@ impl Gh {
             }
             let message = serde_json::from_slice::<Value>(&out.stdout)
                 .ok()
-                .and_then(|v| v["message"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| stderr.trim().to_owned());
+                .and_then(|v| {
+                    v["message"]
+                        .as_str()
+                        .or_else(|| v["errors"][0]["message"].as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| stderr.trim().trim_start_matches("gh: ").to_owned());
             return Err(message);
         }
-        if out.stdout.iter().all(u8::is_ascii_whitespace) {
+        Ok(out.stdout)
+    }
+
+    /// `gh api` on `host`, answering JSON.
+    pub(crate) fn api(&self, host: &str, args: &[&str]) -> Result<Value, String> {
+        let out = self.run_api(host, args, None)?;
+        if out.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
+        serde_json::from_slice(&out).map_err(|e| e.to_string())
+    }
+
+    /// `gh api` on `host`, answering text (a diff, a log).
+    pub(crate) fn api_text(&self, host: &str, args: &[&str]) -> Result<String, String> {
+        Ok(String::from_utf8_lossy(&self.run_api(host, args, None)?).into_owned())
+    }
+
+    /// A REST write with a JSON body.
+    pub(crate) fn api_json(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, String> {
+        let out = self.run_api(
+            host,
+            &["-X", method, path, "--input", "-"],
+            Some(body.to_string().as_bytes()),
+        )?;
+        if out.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&out).map_err(|e| e.to_string())
+    }
+
+    /// A GraphQL document with its variables; answers `data`, or the first error's message.
+    pub(crate) fn graphql(
+        &self,
+        host: &str,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, String> {
+        let body = serde_json::json!({ "query": query, "variables": variables });
+        let out = self.run_api(
+            host,
+            &["graphql", "-X", "POST", "--input", "-"],
+            Some(body.to_string().as_bytes()),
+        )?;
+        let v: Value = serde_json::from_slice(&out).map_err(|e| e.to_string())?;
+        if let Some(message) = v["errors"][0]["message"].as_str() {
+            return Err(message.to_owned());
+        }
+        Ok(v["data"].clone())
     }
 }
 
-fn parse_pr(v: &Value) -> Option<PullRequest> {
+pub(crate) fn parse_pr(v: &Value) -> Option<PullRequest> {
     let state = if !v["merged_at"].is_null() && v["merged_at"].is_string() {
         PrState::Merged
     } else if v["state"].as_str() == Some("closed") {
@@ -259,7 +328,7 @@ pub struct PrDetail {
     pub checks: Vec<CheckStatus>,
 }
 
-fn check_run_status(v: &Value) -> CheckStatus {
+pub(crate) fn check_run_status(v: &Value) -> CheckStatus {
     if v["status"].as_str() != Some("completed") {
         return CheckStatus::Pending;
     }
@@ -422,7 +491,7 @@ pub struct WatchRead {
     pub merge_commit_sha: Option<String>,
 }
 
-fn millis(v: &Value) -> Option<i64> {
+pub(crate) fn millis(v: &Value) -> Option<i64> {
     v.as_str()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.timestamp_millis())
@@ -461,7 +530,20 @@ impl Gh {
         let Some(sha) = head_sha else {
             return Ok(read);
         };
-        let required = self.required_checks(host, repo, &parsed.base_ref);
+        read.checks = self.checks_of(host, repo, &sha, &parsed.base_ref)?;
+        Ok(read)
+    }
+
+    /// The checks on a commit: check runs and commit statuses, required ones marked.
+    pub(crate) fn checks_of(
+        &self,
+        host: &str,
+        repo: &str,
+        sha: &str,
+        base_ref: &str,
+    ) -> Result<Vec<WatchCheck>, String> {
+        let mut checks = vec![];
+        let required = self.required_checks(host, repo, base_ref);
         for page in 1..=3 {
             let runs = self.api(
                 host,
@@ -472,7 +554,7 @@ impl Gh {
             let list = runs["check_runs"].as_array().cloned().unwrap_or_default();
             for r in &list {
                 let name = r["name"].as_str().unwrap_or_default().to_owned();
-                read.checks.push(WatchCheck {
+                checks.push(WatchCheck {
                     required: required.contains(&name),
                     status: check_run_status(r),
                     url: r["html_url"]
@@ -489,7 +571,7 @@ impl Gh {
         let status = self.api(host, &[&format!("repos/{repo}/commits/{sha}/status")])?;
         for s in status["statuses"].as_array().into_iter().flatten() {
             let name = s["context"].as_str().unwrap_or_default().to_owned();
-            read.checks.push(WatchCheck {
+            checks.push(WatchCheck {
                 required: required.contains(&name),
                 status: match s["state"].as_str() {
                     Some("success") => CheckStatus::Success,
@@ -503,7 +585,7 @@ impl Gh {
                 name,
             });
         }
-        Ok(read)
+        Ok(checks)
     }
 
     /// The status checks branch protection or rulesets require on `branch`; none when the
