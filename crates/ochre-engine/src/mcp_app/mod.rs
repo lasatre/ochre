@@ -7,6 +7,8 @@
 //! Claude adapter's capture. The pure parts live here; the Claude control requests are in
 //! `provider::claude` and the live view is in `ochre-ui`.
 
+pub mod claude;
+pub mod context;
 pub mod csp;
 pub mod host;
 
@@ -378,6 +380,43 @@ pub fn snapshot(
 /// snapshots and the pruning treat both alike.
 pub fn new_attachment_id(thread: &ochre_core::ThreadId) -> Option<String> {
     crate::html_render::new_attachment_id(thread)
+}
+
+/// Why a request of an app could not run (T3's `McpAppRequestErrorReason`), with T3's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpAppError {
+    NotAnApp,
+    ProviderUnsupported,
+    SessionStopped,
+    ToolNotCallable,
+    UnsupportedContent,
+    Failed(String),
+}
+
+impl std::fmt::Display for McpAppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotAnApp => "This tool call has no MCP app.",
+            Self::ProviderUnsupported => "This thread's provider cannot run MCP app requests.",
+            Self::SessionStopped => "The app's thread is not running. Send a message in the thread that created it to use the app again.",
+            Self::ToolNotCallable => "This app cannot call that tool.",
+            Self::UnsupportedContent => "Only text and structured content are supported.",
+            Self::Failed(detail) if detail.is_empty() => "The app's MCP server request failed.",
+            Self::Failed(detail) => detail,
+        })
+    }
+}
+
+impl std::error::Error for McpAppError {}
+
+/// An app's tool call as the timeline holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppCall {
+    pub reference: Reference,
+    /// The tool's arguments.
+    pub input: Value,
+    /// The call's own result, as an MCP tool result.
+    pub result: Value,
 }
 
 #[cfg(test)]

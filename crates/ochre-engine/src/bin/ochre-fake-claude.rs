@@ -13,6 +13,15 @@
 //!   `{sleep_ms}`; an argument `"@tab"` is the last tabId an answer carried, `"@auth"` the last `authChallengeId`) on the `ochre` MCP server and writes every answer to `<file>.out.json`. An
 //!   argument written `aria-ref=@text` becomes the ref of the line of the last
 //!   `preview_snapshot` tree that contains `text`. An `html_render` call is also shown on the thread as a tool call.
+//! - `mcp-app:<server>/<tool>`: calls that tool of the scenario in `OCHRE_FAKE_CLAUDE_MCP_APPS`
+//!   (a JSON file, below), then answers the host's control requests for a moment so it can read the
+//!   tool's app, and ends the turn.
+//! - `OCHRE_FAKE_CLAUDE_MCP_APPS=<file>`: the session says it can run MCP apps (`capabilities`
+//!   of its `init`, or the scenario's own list) and answers `mcp_status`, `mcp_read_resource`,
+//!   `mcp_call` and `list_permission_rules` from the file:
+//!   `{"servers": [{"name", "tools": [{"name", "input", "output", "result", "annotations", "_meta"}],
+//!   "resources": {"ui://...": {contents entry}}, "calls": {"tool": result}}], "rules": [..]}`.
+//!   Every `mcp_call` and `mcp_read_resource` it gets is appended to `<file>.calls.jsonl`.
 //! - `--version` and `auth status --json` answer for provider checks (`OCHRE_FAKE_CLAUDE_AUTH=out`
 //!   reports signed out).
 //! - anything else: replies `echo: <prompt> [resume-at=<id or none>]`.
@@ -37,9 +46,116 @@ fn arg(name: &str) -> Option<String> {
         .and_then(|i| args.get(i + 1).cloned())
 }
 
+/// Stdin read on a thread of its own, so the fake can wait for a line with a time limit.
+struct Input {
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl Input {
+    fn spawn() -> Self {
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { lines }
+    }
+
+    fn next(&mut self) -> Option<std::io::Result<String>> {
+        self.lines.recv().ok().map(Ok)
+    }
+
+    fn next_within(&mut self, ms: u64) -> Option<String> {
+        self.lines
+            .recv_timeout(std::time::Duration::from_millis(ms))
+            .ok()
+    }
+}
+
+/// The MCP apps scenario file, when the environment names one.
+fn scenario() -> Option<(String, Value)> {
+    let file = std::env::var("OCHRE_FAKE_CLAUDE_MCP_APPS").ok()?;
+    let value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())?;
+    Some((file, value))
+}
+
+fn note_call(file: &str, request: &Value) {
+    if let Ok(mut log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{file}.calls.jsonl"))
+    {
+        let _ = writeln!(log, "{request}");
+    }
+}
+
+/// The body or error of an answer to one of the host's control requests.
+fn control_answer(request: &Value) -> Result<Value, String> {
+    let Some((file, scenario)) = scenario() else {
+        return Ok(json!({}));
+    };
+    let servers = scenario["servers"].as_array().cloned().unwrap_or_default();
+    match request["subtype"].as_str() {
+        Some("mcp_status") => Ok(json!({
+            "mcpServers": servers.iter().map(|s| json!({
+                "name": s["name"],
+                "status": s["status"].as_str().unwrap_or("connected"),
+                "tools": s["tools"].as_array().cloned().unwrap_or_default().iter().map(|t| json!({
+                    "name": t["name"],
+                    "description": t["description"],
+                    "annotations": t["annotations"],
+                    "_meta": t["_meta"],
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })),
+        Some("list_permission_rules") => {
+            Ok(json!({ "state": { "rules": scenario["rules"].clone() } }))
+        }
+        Some("mcp_read_resource") => {
+            note_call(&file, request);
+            let server = servers.iter().find(|s| s["name"] == request["serverName"]);
+            server
+                .and_then(|s| s["resources"].get(request["uri"].as_str().unwrap_or_default()))
+                .map(|content| json!({ "contents": [content] }))
+                .ok_or_else(|| "resource not found".to_owned())
+        }
+        Some("mcp_call") => {
+            note_call(&file, request);
+            let tool = request["tool"].as_str().unwrap_or_default();
+            servers
+                .iter()
+                .find_map(|s| {
+                    let name = s["name"].as_str().unwrap_or_default();
+                    let short = tool.strip_prefix(&format!("mcp__{name}__"))?;
+                    s["calls"].get(short).cloned()
+                })
+                .ok_or_else(|| format!("no such tool {tool}"))
+        }
+        _ => Ok(json!({})),
+    }
+}
+
+fn control_response(id: &Value, request: &Value) -> Value {
+    match control_answer(request) {
+        Ok(body) => json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": body },
+        }),
+        Err(error) => json!({
+            "type": "control_response",
+            "response": { "subtype": "error", "request_id": id, "error": error },
+        }),
+    }
+}
+
 struct Fake {
     session: String,
-    lines: std::io::Lines<std::io::StdinLock<'static>>,
+    lines: Input,
 }
 
 impl Fake {
@@ -99,15 +215,34 @@ impl Fake {
     }
 
     fn tool_round(&self, name: &str, input: Value, output: &str, is_error: bool) {
+        self.tool_round_with(name, input, output, is_error, Value::Null);
+    }
+
+    /// A tool call and its result; `raw` is the tool's own result beside the text, as Claude
+    /// Code reports an MCP tool's.
+    fn tool_round_with(&self, name: &str, input: Value, output: &str, is_error: bool, raw: Value) {
         let call = uuid();
         self.assistant(json!({ "type": "tool_use", "id": call, "name": name, "input": input }));
         emit(&json!({
             "type": "user",
             "parent_tool_use_id": null,
+            "tool_use_result": raw,
             "message": { "role": "user", "content": [
                 { "type": "tool_result", "tool_use_id": call, "content": output, "is_error": is_error }
             ] },
         }));
+    }
+
+    /// Answers the host's control requests until none comes for `quiet_ms`.
+    fn serve_controls(&mut self, quiet_ms: u64) {
+        while let Some(line) = self.lines.next_within(quiet_ms) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v["type"] == "control_request" {
+                emit(&control_response(&v["request_id"], &v["request"]));
+            }
+        }
     }
 
     fn turn(&mut self, prompt: &str) {
@@ -201,6 +336,47 @@ impl Fake {
                 self.tool_round(name, input, output, is_error)
             });
             self.text(&format!("ran {ran} calls"));
+            self.result(None);
+        } else if let Some(which) = prompt.trim().strip_prefix("mcp-app:") {
+            let (server, tool) = which.split_once('/').unwrap_or((which, ""));
+            let found = scenario().and_then(|(_, s)| {
+                let server = s["servers"]
+                    .as_array()?
+                    .iter()
+                    .find(|v| v["name"] == server)?
+                    .clone();
+                let tool = server["tools"]
+                    .as_array()?
+                    .iter()
+                    .find(|v| v["name"] == tool)?
+                    .clone();
+                Some(tool)
+            });
+            let Some(entry) = found else {
+                self.text("no such app tool in the scenario");
+                self.result(None);
+                return;
+            };
+            let name = format!(
+                "mcp__{}__{}",
+                server.replace(
+                    |c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-',
+                    "_"
+                ),
+                tool.replace(
+                    |c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-',
+                    "_"
+                )
+            );
+            self.tool_round_with(
+                &name,
+                entry["input"].clone(),
+                entry["output"].as_str().unwrap_or("ok"),
+                false,
+                entry["result"].clone(),
+            );
+            self.serve_controls(400);
+            self.text("the app is shown");
             self.result(None);
         } else if prompt.trim() == "show-args" {
             // What the session was started with, for tests of agent tools.
@@ -525,18 +701,27 @@ fn main() {
     } else {
         arg("--resume").unwrap_or_else(uuid)
     };
-    let stdin: &'static std::io::Stdin = Box::leak(Box::new(std::io::stdin()));
     let mut fake = Fake {
         session,
-        lines: stdin.lock().lines(),
+        lines: Input::spawn(),
     };
-    emit(&json!({
+    let mut init = json!({
         "type": "system",
         "subtype": "init",
         "session_id": fake.session,
         "slash_commands": ["compact", "init", "review", "context", "doc-writer"],
         "skills": ["doc-writer"],
-    }));
+    });
+    if let Some((_, scenario)) = scenario() {
+        init["capabilities"] = scenario.get("capabilities").cloned().unwrap_or_else(|| {
+            json!([
+                "mcp_tool_ui_meta_v1",
+                "mcp_read_resource_v1",
+                "mcp_call_result_not_for_model_v1"
+            ])
+        });
+    }
+    emit(&init);
     while let Some(Ok(line)) = fake.lines.next() {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -549,21 +734,28 @@ fn main() {
                     .cloned()
                     .unwrap_or_default();
                 let images = blocks.iter().filter(|b| b["type"] == "image").count();
+                // Notes MCP apps left for the agent ride in front as quoted text blocks.
+                let notes: Vec<&str> = blocks
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .filter(|t| t.starts_with("<external_"))
+                    .collect();
                 let text = blocks
                     .iter()
-                    .find_map(|b| b["text"].as_str())
+                    .filter_map(|b| b["text"].as_str())
+                    .find(|t| !t.starts_with("<external_"))
                     .unwrap_or_default();
-                let prompt = if images > 0 {
+                let mut prompt = if images > 0 {
                     format!("{text} [images={images}]")
                 } else {
                     text.to_owned()
                 };
+                if !notes.is_empty() {
+                    prompt.push_str(&format!(" [notes={}]", notes.join("|")));
+                }
                 fake.turn(&prompt);
             }
-            Some("control_request") => emit(&json!({
-                "type": "control_response",
-                "response": { "subtype": "success", "request_id": v["request_id"], "response": {} },
-            })),
+            Some("control_request") => emit(&control_response(&v["request_id"], &v["request"])),
             _ => {}
         }
     }

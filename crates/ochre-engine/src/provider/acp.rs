@@ -1840,6 +1840,9 @@ async fn run(
             }
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
+                Some(SessionInput::Control { reply, .. }) => {
+                    let _ = reply.send(Err("This agent has no control channel.".to_owned()));
+                }
                 Some(SessionInput::Turn { turn_id, text }) => queue.push_back((turn_id, text)),
                 Some(SessionInput::Interrupt { turn_id }) => {
                     queue.retain(|(t, _)| t != &turn_id);
@@ -2030,6 +2033,7 @@ mod tests {
             skills: Vec::new(),
             tools: Default::default(),
             checkpoints: true,
+            app_context: Default::default(),
         }
     }
 

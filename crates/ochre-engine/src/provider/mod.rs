@@ -98,6 +98,27 @@ pub struct SessionConfig {
     /// Snapshot the folder around each turn. A side chat shares its parent's folder, so a
     /// snapshot would capture the parent's edits (T3 takes none).
     pub checkpoints: bool,
+    /// What MCP apps told the agent, read when a message is sent (Claude Code).
+    pub app_context: AppContext,
+}
+
+/// The notes MCP apps left for the agent (`ui/update-model-context`), read by the session each
+/// time it sends the agent a message.
+#[derive(Clone, Default)]
+pub struct AppContext(
+    pub Option<std::sync::Arc<dyn Fn() -> Vec<crate::mcp_app::context::ProviderNote> + Send + Sync>>,
+);
+
+impl AppContext {
+    pub fn notes(&self) -> Vec<crate::mcp_app::context::ProviderNote> {
+        self.0.as_ref().map(|read| read()).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for AppContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppContext")
+    }
 }
 
 impl SessionConfig {
@@ -139,6 +160,12 @@ pub enum SessionInput {
     Steer {
         turn_id: TurnId,
         text: String,
+    },
+    /// A control request for the provider's own protocol (Claude Code's `mcp_status` and the
+    /// like), answered with its reply body.
+    Control {
+        request: serde_json::Value,
+        reply: tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>,
     },
     Stop,
 }
@@ -509,6 +536,7 @@ mod checkpoint_tests {
             skills: Vec::new(),
             tools: Default::default(),
             checkpoints,
+            app_context: Default::default(),
         }
     }
 

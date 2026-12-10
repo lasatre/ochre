@@ -33,6 +33,8 @@ mod html_facade;
 pub mod keep_awake;
 #[path = "keybinding_service.rs"]
 pub mod keybinding_service;
+#[path = "mcp_app/facade.rs"]
+mod mcp_app_facade;
 #[path = "pr_watch.rs"]
 pub mod pr_watch;
 #[path = "remote_key.rs"]
@@ -439,6 +441,8 @@ struct Inner {
     /// T3's agent browser tools over those tabs.
     automation: crate::automation::PreviewAutomation,
     pub(crate) html: crate::html_render::HtmlState,
+    /// What MCP apps told each thread's agent.
+    pub(crate) mcp_app_context: crate::mcp_app::context::Store,
     /// T3's browser history ("Recently used"), loaded on first use.
     browser_history: Mutex<Option<crate::preview::BrowserHistory>>,
 }
@@ -540,6 +544,9 @@ impl Ochre {
                 preview: Default::default(),
                 automation: Default::default(),
                 html: Default::default(),
+                mcp_app_context: crate::mcp_app::context::Store::new(
+                    config_home.join("mcp-app-context"),
+                ),
                 browser_history: Mutex::new(None),
             }),
         };
@@ -1290,6 +1297,7 @@ impl Ochre {
                 tokio::task::spawn_blocking(move || {
                     crate::html_render::delete_thread_pages(&attachments, &thread);
                 });
+                self.inner.mcp_app_context.remove_thread(thread_id.as_str());
                 tokio::spawn(crate::checkpoints::delete(root, thread_id));
             }
         }
@@ -1404,6 +1412,7 @@ impl Ochre {
                     tools
                 },
                 checkpoints: thread.side_chat.is_none(),
+                app_context: self.app_context_for(thread_id),
             },
             self.inner.outputs.clone(),
         )
