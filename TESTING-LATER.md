@@ -30,3 +30,36 @@ Things that need a real account, provider, device or network service. One bullet
 - OAuth / late-connecting servers: a server needing sign-in or still connecting when its tool is first called may make
   `mcp_read_resource` fail inside the 20 s window; expect a plain row, and no app after the server connects (no retry yet).
 - Real timing: a slow `resources/read` (several seconds) must not block the turn; the row appears when the read finishes.
+
+## Attachments on question answers (needs a real Claude Code)
+- Ask Claude a question (`AskUserQuestion`) in a real thread, attach a file and an image to the answer through the card's
+  paperclip, and submit. Expect the agent's next message to quote `Attached file "<name>": "<path>"` and to be able to read
+  the file at that path.
+
+## Suggested next prompt (needs a real Claude Code 2.1.340 or newer)
+- Turn on Settings > Labs > Suggest next prompt, start a thread (the setting applies to threads started afterwards, or on
+  restart) and finish a turn. Expect a `prompt_suggestion` line on the stream-json output a moment after the `result`, and the
+  empty composer to show it as its placeholder with the Tab key cap. If nothing arrives, the CLI may only send it in an
+  interactive session; check the thread with `ochre trace` and the provider output.
+- A restart-continuation turn and a delegated task must not show one.
+
+## Background activity and provider updates (needs a laptop and a real Claude Code)
+- Host power: on a laptop unplug it with the Battery saver profile (or turn on Pause on battery) and watch `ochre.log` /
+  the Git panel: remote Git refreshes should stop within the host power interval (30 s active, 5 min idle for Balanced),
+  and resume when plugged in. Windows Battery saver should pause Balanced (Pause on host low power). Lock the session
+  (Win+L) for longer than the idle interval: Git fetches and provider health checks pause (the PowerShell query reads
+  "locked" through `OpenInputDesktop`; if it never does on some Windows build, the lock rule is inert).
+- A minimized or unfocused window: Balanced stops remote Git refreshes 45 s after the last key press; Performance does not.
+- Update check: with an old Claude Code installed, Settings > Providers should show "Update available: install <version>"
+  within the first health check, from `downloads.claude.ai/claude-code-releases/latest` (native install) or the npm
+  registry (npm install). "Update now" should run `claude update` / `npm install -g @anthropic-ai/claude-code@latest` and
+  the row should go away once `--version` shows the new version. Try with no network: Refresh should toast "Could not check
+  provider updates".
+
+## Outside-agent tools (needs a real Claude Code)
+- `submit_output`: from an outside MCP client, `thread_send` with `output_schema` to a Claude thread; the agent should call
+  `submit_output` once and `thread_wait` should return `output`. Check a wrong value is rejected with what did not fit and
+  that the agent corrects it, and that it works in a plan-mode and a read-only (supervised) thread.
+- `thread_fork` `merge_back`: fork a real thread, work in the fork, `merge_back` into the parent, then message the parent;
+  the reply should show it knows what the fork did (the context block is sent as a message prefix).
+- `tool_search` from a real agent (Claude Code defers MCP tools): the agent finds `thread_*` tools by name or purpose.

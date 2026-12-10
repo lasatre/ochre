@@ -797,3 +797,77 @@ never ran; it runs now.
 `mcp-app:<server>/<tool>`; `tests/mcp_apps.rs` covers capture, calls, deny rules, notes, deletion, the whole host protocol
 over a fake page and the picture. The real page (shim, binding, CSP, sizing) is in TESTING-LATER.md.
 
+
+## Small batch 2 (2026-12-10): question attachments, suggested prompt, background activity, outside-agent tools
+
+### Attachments on question answers
+`AppState.question_files` (per answer key) holds the files saved for each question; paste, drop, the main paperclip and the
+card's own paperclip all go to the open question (`question_target`, unless its panel is folded), through
+`attach_paths` / `attach_bytes` / `attached(target, ..)`. The strip is `attachments::strip_of`. Submitting calls
+`Ochre::respond_answer`, which appends T3's `Attached <image|file> "<name>": "<abs path>"` lines (JSON-quoted) after a blank
+line (`provider::attachments::append_answer_files`), at most 100 files per request. `RequestDecision::Answer` is unchanged.
+MCP `request_respond` takes `attachments` (question -> `{path}` / `{name, data}` list); CLI `ochre request answer --attach
+QUESTION=PATH`.
+Not ported: T3's "Answer changed while preparing attachments" and "Wait for attachments to finish uploading" errors (Ochre saves
+files before they show, so nothing is in flight); the ` (text extracted to: ...)` suffix (Ochre has no document-text
+extraction; the agent reads the saved path); `allowCustomAnswer: false` questions (Ochre has no such flag).
+
+### Suggested next prompt
+Settings > Labs (a new page) > Beta > "Suggest next prompt", default off (`Settings.prompt_suggestions`). The description drops
+T3's Codex parts (Ochre has no Codex), an Ochre-only string with machine translations. On: Claude starts with
+`--prompt-suggestions=true` (the flag's value is optional, so it is joined with `=`; checked against `claude --help` and the
+CLI's own choice validation, no turn run). `Translator` turns a `prompt_suggestion` message after `result` into
+`SessionOutput::PromptSuggestion`, only for a finished turn that is not a continuation and when no turn runs; the facade keeps
+the last 256 in memory (`Ochre::prompt_suggestion`). Not for delegated threads or side chats (not asked at spawn). The composer
+(`prompt_suggestion.rs`): placeholder plus a Tab key cap (the cap sits at the area's trailing edge, not after the text, since
+rune's text area has no placeholder suffix); Tab takes it into an empty draft, Esc dismisses it per turn, the click on the cap
+takes it. A running or waiting thread, a ready plan, a fresh-session banner, or a non-empty draft show the default placeholder.
+Merge note: `lib.rs` now chains `.on_focus` and `.on_visibility`; the `feat/small-batch-1` branch also sets `.on_focus`
+(for notifications), so a merge must call both handlers.
+
+### Background activity profiles and provider update checks
+Engine: `background.rs` (T3's preset table, Advanced overrides with `normalized`, the pure policy `may_run_scoped` /
+`may_run_host_work`, `host_poll_secs`, a `Timer`; unit-tested with explicit times), `host_power.rs` (one PowerShell query
+with `GetSystemPowerStatus`, `GetLastInputInfo`, `OpenInputDesktop`, as `keep_awake` does, so no `unsafe`; no other platform
+reports anything), `provider_updates.rs` (install kind, latest-version URLs, parse and compare, cache 1 h / 1 min, 4 s timeout).
+`Settings.background_activity` replaces `source_control.fetch_interval_secs` (an old value loads as an override).
+UI (`background_ui.rs`): the Maintenance row (select + gear), T3's Advanced dialog, a host reading on the profile's active /
+idle interval, the Git fetch and PR lookups gated by the policy, a provider health timer (enabled providers' `--version`
+checks, every `provider_health_secs`), the Providers page "Updates" section (switch, "Update all") and the per-provider
+"Update available" row with "Update now". T3's "client" is the one window: foreground = visible and (focused, or a key
+press within 45 s); Windows Battery saver counts as host and client low power. The check starts after Claude Code's status
+arrives; "Refresh" checks by hand and reports "Could not check provider updates".
+Provider environment hooks for installs T3 would find otherwise and for tests: `OCHRE_CLAUDE_INSTALL=native|npm`,
+`OCHRE_CLAUDE_LATEST_URL`.
+Not ported: T3's model-manifest fetch from T3's repository (Ochre keeps its bundled catalog), so the "fetch model catalog
+updates" half of the setting's text is dropped (Ochre-only wording, machine translated); other providers' version checks and
+updates, and the package managers other than npm and Claude's native updater (pnpm, bun, yarn, mise); T3's thermal state;
+per-environment scopes (one local environment); the idle-time input signal (a window in the background counts as
+background even if the user is busy elsewhere).
+
+### Outside-agent tools
+- `mark_unread`: `Thread.track.visited_at` (T3's `lastVisitedAt`; `ThreadTrack` also holds `fork_base` and `merges`). A thread
+  made here starts visited; a turn completed since then is unread (`ThreadSummary.unread`, `merge::is_unread`), shown as
+  T3's green "Completed" status in the sidebar. The open thread is marked visited while the window has focus
+  (`visit_selected`). Imported threads (no visit) are never unread. `thread_shelve action: mark_unread`, `ochre thread shelve
+  <thread> mark_unread`, T3's refusal "Thread {id} has no completed run to mark unread." Not ported: the sidebar's unread dot on
+  other row styles beyond the status word.
+- Settling one's own thread: `thread_shelve settle` from the thread's own agent during its turn returns
+  `{settles_when_turn_ends: true}` and settles after the turn if it completed and nothing else is open
+  (`Ochre::settle_when_turn_ends`; T3 also waits out automatic follow-ups and watches, which Ochre does not).
+- `thread_fork`: `source_point` (`latest_stable` default, `run`, `checkpoint` by ref name or commit), `merge_back` and
+  `status` actions, `target_thread_id`. A merge records a pending `ContextMerge` on the target (decider refusals are T3's
+  messages); the next prompt that is not a slash command carries it as a "Context handoff (merge_back /
+  fork_delta_summary)" block built from the fork's turns after its branch point with the portable-handoff budget
+  (`merge::prompt_context`, `handoff::select_history`), and `MarkTurnStarted` consumes it. Works for side chats too. `status`
+  lists the thread's fork and merge transfers. CLI `thread merge-back`, `thread transfers`.
+  Not ported: no timeline item shows a merge (it only travels in the prompt); T3's `refuseAboveDispatchModeLimit` for forks.
+- `output_schema` on `delegate_task`, `thread_send` and `thread_launch` (and `ochre thread send --output-schema`):
+  `Turn.output` holds the schema and the value; the prompt gets T3's instructions appended at the provider (not in the
+  transcript); `submit_output` (thread agents only, allowed in plan and read-only modes) checks with the `jsonschema` crate
+  (default features off, so no network references), up to 200,000 characters, T3's rejection wording; `thread_wait` returns
+  `output` and takes `until_output`; `task_status` returns it. Slash commands, a missing message and unusable or over-32,000
+  character schemas are refused as T3 does. Not ported: T3's "owing" rule across `/clear` boundaries.
+- `tool_search`: thread agents only; T3's scoring (name 100 / part 3 / description 1), 10 results, schemas under 8,000
+  bytes. Ochre lists every tool up front, so it only finds and describes tools and loads nothing.
+- Skipped: `t3_feedback` (T3 analytics).
