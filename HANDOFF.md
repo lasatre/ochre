@@ -822,8 +822,8 @@ the last 256 in memory (`Ochre::prompt_suggestion`). Not for delegated threads o
 (`prompt_suggestion.rs`): placeholder plus a Tab key cap (the cap sits at the area's trailing edge, not after the text, since
 rune's text area has no placeholder suffix); Tab takes it into an empty draft, Esc dismisses it per turn, the click on the cap
 takes it. A running or waiting thread, a ready plan, a fresh-session banner, or a non-empty draft show the default placeholder.
-Merge note: `lib.rs` now chains `.on_focus` and `.on_visibility`; the `feat/small-batch-1` branch also sets `.on_focus`
-(for notifications), so a merge must call both handlers.
+`lib.rs` chains one `.on_focus` that calls `window_focus_changed` (background activity) and `notify_focus_changed`
+(notifications, clears the badge), plus `.on_visibility`.
 
 ### Background activity profiles and provider update checks
 Engine: `background.rs` (T3's preset table, Advanced overrides with `normalized`, the pure policy `may_run_scoped` /
@@ -961,8 +961,8 @@ Not ported:
 - Hover on touch/"pointer:fine" media queries, and the tooltips of the two turn buttons use rune's help text.
 
 **Boring sidebar** (`boring_sidebar.rs`, `sidebar.rs`, `settings_view.rs` Labs page, `row_layout::folder_layout`).
-New page Settings → Labs (before About) with T3's Beta section: "Boring sidebar (group by project)" and the nested
-"Two-line folder rows", both device-level, default off (`boring_sidebar`, `boring_sidebar_multiline`). Grouping,
+On the Settings → Labs page (one Beta section, boring sidebar rows first, then "Suggest next prompt", as in T3):
+"Boring sidebar (group by project)" and the nested "Two-line folder rows", both device-level, default off (`boring_sidebar`, `boring_sidebar_multiline`). Grouping,
 preview of six, open-thread rule and the folder dot follow T3's logic with its tests. Folder open state is kept in
 `boring_sidebar_closed` (default open); "Show more" state is not kept, as in T3. Active and working threads share the
 folders, sorted by `ThreadSummary.latest_user_message_at` (new engine field: newest non-resumed turn); drag reordering
