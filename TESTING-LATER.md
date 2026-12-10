@@ -118,3 +118,36 @@ Things that need a real account, provider, device or network service. One bullet
 - Close a folder with threads that work or wait: the dot (blue working, amber needs you) and the count show; restart Ochre
   and expect the folder still closed. Keep a thread open in a closed folder: it stays listed.
 - With seven or more threads: "Show N more" then "Show less". Turn on Two-line folder rows and compare with Appearance.
+
+### Pull request and CI tools (needs a real GitHub account, `gh auth login`)
+Use a scratch repository you own and a thread on it; `ochre pr ...` works from the CLI with `--thread` or `--project`.
+- Stacks: open two stacked PRs on a repository that has GitHub's stacked pull requests, then `ochre pr merge --stack --head <sha>`
+  on the top one. Expect both to merge (the merge-async poll ends "merged"); after changing the lower PR's head in between,
+  expect "The stack changed. Refresh it before trying again." If the stacks endpoint answers 404 expect "is not in a stack this
+  host can merge". With `--auto --stack` expect auto-merge armed on the top PR for every layer (`includeStack` is github.com only).
+- Auto-merge: on a repository that allows it, a PR whose required checks still run: `pr merge --auto --head <sha>` should answer
+  state `open` and GitHub should show "auto-merge enabled"; with the checks green already it should merge now. On a repository
+  with a merge queue it should enqueue (state `open`). With auto-merge disabled in the repository settings expect "Auto-merge needs
+  write access on this repository, and the repository has to allow it."
+- Merge methods: `--method squash|rebase|merge` on repositories that allow only some; the refusal should read "This repository does not
+  allow squash merges. Pick another method." `fast-forward` is refused on GitHub.
+- Review threads: leave an inline comment as another account, then `pr read --include threads` should list it with its id;
+  `pr respond --review-thread <id> --body ... --resolve` should post the reply and resolve it on GitHub, `--unresolve` reopens it.
+  Try a thread id of another PR: expect "The named subject did not belong to the named pull request."
+- Reviews: `pr review approve --head <sha>` on someone else's PR (you cannot approve your own: expect GitHub's refusal text);
+  with a newer push in between expect "The head is now ..., not ...". Line comments `--comment path:12:text` and a range
+  `path:10-12:text`, and `--side old` on a removed line; a line outside the diff should fail with "is not in this PR's diff".
+- Listing: `pr browse --involvement reviewing|authored`, `--state merged`, a `--query` with quotes in it, and a repository with more
+  than 100 PRs for `--cursor`. If GitHub's search index lags, a just-opened PR may be missing for a minute.
+- Diff: a PR of more than 300 files (GitHub refuses the whole diff): expect the first page of files with a `next_cursor`.
+- CI: `pr logs` on a PR with a failing Actions job (tail ends with the error), on an expired log (>90 days or deleted) and on a
+  job that never started (billing block): expect the check run's output and annotations in `detail`. `pr rerun` with two failed
+  jobs of one run should send one rerun-failed-jobs request; with a passing job in the selection, one job per run and the others
+  told "GitHub re-runs one job of a run at a time."; external (non-Actions) checks say they cannot be re-run. With a watch on the
+  thread, a re-run should keep the thread working until the checks run again.
+- Rate limits: exhaust the GraphQL budget (many `pr browse` calls) and expect "GitHub API rate limit exceeded. Requests resume when
+  the limit resets." rather than a raw error.
+- Draft and labels: `pr create --draft --label bug`, then `pr update --ready`, `--draft`, `--add-label`, `--remove-label`,
+  `--request-reviewer <login>` and `org/team`; an unknown reviewer should say "No reviewer named ... can be requested on this PR."
+- `gh` itself: confirm the installed `gh api graphql -X POST --input -` reads the document from stdin and that `--hostname` with a
+  Enterprise Server host works; there `isMergeQueueEnabled`, `includeStack` and the stacks endpoint may be missing (expect GitHub's text).

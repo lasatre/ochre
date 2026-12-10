@@ -976,3 +976,61 @@ Not ported:
 - Folders per project group across environments (Ochre has one environment); the legacy per-cwd expansion keys.
 - `workflowSkippedRunsKept` and the other Labs rows (guest links, linked environments, workflows, simlock,
   agent feedback) need T3 features Ochre does not have.
+
+## Pull request and CI tools (2026-12-10)
+
+T3's agent PR toolkit (`apps/server/src/mcp/toolkits/pullRequests`), engine, MCP and CLI; the PR page UI is a later task.
+Names are T3's (`pull_request_read`, `pull_request_list`, `pull_request_create`, `pull_request_update`,
+`pull_request_respond`, `pull_request_review`, `pull_request_merge`, `ci_logs`, `ci_rerun`) with Ochre's snake_case
+arguments (`review_thread_id`, `expected_head_sha`, `add_labels`, `tail_lines`, `include_resolved`, `next_cursor`).
+
+Where it lives. `ochre-engine/src/github_pr.rs`: every GitHub call (`impl Gh`, REST and `gh api graphql --input -` with
+the document and variables on stdin), pure helpers (`is_head_sha`, `actions_job_id`, `tail_log_lines`).
+`ochre-engine/src/pull_requests.rs`: the tool operations on the facade (`pr_read`, `pr_list`, `pr_create`, `pr_update`,
+`pr_respond`, `pr_review`, `pr_merge`, `ci_logs`, `ci_rerun`, `pr_scope`, `thread_has_forge`), returning the tool JSON.
+`ochre-mcp/src/pull_request_tools.rs`: definitions and argument checks. `ochre pr browse|read|create|update|respond|review|
+merge|logs|rerun` call the same tools (`pr list|link|unlink|watch|unwatch` keep their meaning: a thread's linked PRs).
+`ochre-fake-gh` was rewritten as a state-file fake of every endpoint and GraphQL operation used (see its header for the
+state keys; it records reviews, merges, auto-merges and re-runs for tests to read). Tests: `ochre-engine/tests/github_pr.rs`
+(GitHub layer), `ochre-engine/tests/pull_requests.rs` (each tool end to end, with a local bare repository behind
+`url.<bare>.insteadOf` for the push), `ochre-mcp/tests/pull_request_tools.rs` (visibility, scoping, live-turn rule, argument
+checks).
+
+Targeting follows T3's `locate`: `url` (extra), else `repository` + `number`, else the PR of the checkout's branch (open one
+first, then any state); a thread agent acts for its own thread, an outside client must pass `thread_id` or `project_id`
+(T3 needs a thread; Ochre's CLI cannot have one). A thread whose project has no GitHub remote does not list the tools nor
+call them (T3 `hiddenWithoutForge`); `tool_search` hides them too. Scoping is Ochre's existing rule (ADR-012/017): the three
+reads work for any thread agent, every write needs the caller's own live turn and refuses a `thread_id` above the caller's
+permission mode. The agent instructions gained T3's "use pull_request_* instead of gh" sentence.
+
+How GitHub is asked, so the real thing can be compared with T3: reads use REST (`pulls/N`, check runs and statuses, compare
+for `behind_by`, `issues/N/comments`, `pulls/N/reviews|comments`, the diff with the `application/vnd.github.diff` Accept
+header, then the paged files API when the whole diff is refused or over 8 MiB); the listing is the GraphQL `search` T3 uses
+(`is:pr`, state, `author:`/`review-requested:` for involvement, a quoted phrase, `sort:updated-desc`, `repo:`); review threads
+are GraphQL (100 per page, 10 comments each, then `node(id)` for the rest; `unresolved_threads_truncated` after 10 pages); edits
+are REST `PATCH` (title, body, state) and GraphQL (ready, draft); replies and resolve/unresolve are GraphQL after checking
+the thread belongs to the PR; reviews are REST with `commit_id` pinned to the head `expected_head_sha` names (a hex prefix of
+7 or more characters works, a moved head refuses with T3's text); merges read `PullRequestActionState`, merge directly or arm
+auto-merge (always auto in a merge queue; with `auto` asked, auto only when `mergeStateStatus` is not clean, has-hooks or
+unstable, like `gh pr merge --auto`), with `expectedHeadOid`; the repository's `allow_*_merge` and `allow_auto_merge` are checked
+first. Stack: `GET repos/o/r/stacks?pull_request=N`, the open layers are pinned to the heads read, then `PUT
+pulls/N/merge-async` and a poll (5 minutes), or `enablePullRequestAutoMerge(includeStack: true)` for auto, with T3's
+"The stack changed..." errors. CI: log tails by `actions/jobs/ID/logs` (5 failing checks read, the rest named), the check run's
+conclusion, output and annotations when a log is missing, re-runs by run (`rerun-failed-jobs`) when the selection is exactly a
+run's failed jobs, else one job at a time; a re-run clears `checks_pending` on the thread's watches (T3's `checks-reopen`).
+
+Not ported:
+- `write_pull_request_guides` and `read_pull_request_guide` (review guides: need a reading agent and the PR page; Phase 6 guides).
+- `pull_request_create` `private` (GitHub has none; fails with T3's message, nothing pushed) and the push-hooks approval
+  question (Ochre has no hook-approval state; the push runs the repository's own git hooks as `git push` does).
+- T3's viewer-permission pre-checks (`ACTION_ACCESS_REFUSALS`) and merge capabilities per host: GitHub's own refusal text is
+  returned instead. The `removeAgentCreditsOnMerge` merge-message rewrite (a T3 setting Ochre lacks).
+- Reviewer candidate matching: `request_reviewers` sends logins and `org/team` slugs straight to GitHub and maps its refusal
+  to "No reviewer named X can be requested on this PR."
+- Stack rebase and `update-branch` (they are page actions, not tools), revert, delete-branch, approve-workflows.
+- `conversation.truncated` for comments (T3 caps the activity read; Ochre reads up to 500 per list and does not say when it
+  stopped), response caching and ETag revalidation, request batching and GitHub quota tracking.
+- Check de-duplication across workflows (the check-runs API already answers the latest run per name), `description` on checks,
+  `visibility` (private PRs), and the timeline row labels T3 gives each of these tools (`t3McpToolPresentation.ts`; Ochre
+  shows MCP calls as plain tool rows).
+- Other hosts (GitLab, Forgejo, Azure, Bitbucket): GitHub only, as everywhere in Ochre.
