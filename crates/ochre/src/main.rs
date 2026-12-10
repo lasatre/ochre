@@ -604,8 +604,12 @@ enum RequestCmd {
     /// Answer an agent's questions: `--answer "Question text=Answer"`, once per question.
     Answer {
         request: String,
-        #[arg(long = "answer", value_name = "QUESTION=ANSWER", required = true)]
+        #[arg(long = "answer", value_name = "QUESTION=ANSWER")]
         answers: Vec<String>,
+        /// Attach a file to a question's answer, once per file (a question may be answered with
+        /// files alone).
+        #[arg(long = "attach", value_name = "QUESTION=PATH")]
+        attach: Vec<String>,
     },
 }
 
@@ -1338,7 +1342,14 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .await?,
             None,
         ),
-        Cmd::Request(RequestCmd::Answer { request, answers }) => {
+        Cmd::Request(RequestCmd::Answer {
+            request,
+            answers,
+            attach,
+        }) => {
+            if answers.is_empty() && attach.is_empty() {
+                anyhow::bail!("give --answer QUESTION=ANSWER or --attach QUESTION=PATH");
+            }
             let mut map = serde_json::Map::new();
             for pair in answers {
                 let (q, a) = pair.split_once('=').ok_or_else(|| {
@@ -1346,10 +1357,29 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 })?;
                 map.insert(q.trim().to_owned(), Value::String(a.trim().to_owned()));
             }
+            let mut files = serde_json::Map::<String, Value>::new();
+            for pair in attach {
+                let (q, path) = pair.split_once('=').ok_or_else(|| {
+                    anyhow::anyhow!("--attach takes QUESTION=PATH, got {pair:?}")
+                })?;
+                let path = std::fs::canonicalize(path.trim())
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.trim()))?;
+                let entry = files
+                    .entry(q.trim().to_owned())
+                    .or_insert_with(|| json!([]));
+                if let Some(list) = entry.as_array_mut() {
+                    list.push(json!({ "path": path.display().to_string() }));
+                }
+            }
             (
                 call(
                     "request_respond",
-                    json!({ "request_id": request, "decision": "answer", "answers": map }),
+                    json!({
+                        "request_id": request,
+                        "decision": "answer",
+                        "answers": map,
+                        "attachments": files,
+                    }),
                 )
                 .await?,
                 None,

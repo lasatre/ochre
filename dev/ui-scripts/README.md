@@ -70,3 +70,4 @@ The fake echoes prompts, titles every thread "Fake Generated Title" and names a 
 `ochre/fake-<first three words>`. Stop the background owner (pid in `endpoint.json`) before a
 headless `ochre ui` run on the same home.
 `provider-switch.json` (OCHRE_CLAUDE_BIN and OCHRE_OPENCODE_BIN set to the fakes; `THREAD_KEY` as above, with one exchange in it) picks the OpenCode "Big" model (`pending`: the "Context handoff pending" row), sends (`sent`: the "Context handoff" divider), then switches back to Claude and sends again (`final`).
+`question-attachments.json` sends `ask2` (ochre-fake-claude asks two questions) and attaches two files to the open question through the composer paperclip (`files`).

@@ -360,6 +360,7 @@
   "e0f8ed69023b6dd5": "Pon nombre al nuevo proyecto",
   "e127b54439c8467d": "ACP local · {command}",
   "e18228b608e81e5b": "Revisar entrada",
+  "e1928ab462df64b3": "El archivo adjunto ''{name}'' ya no está disponible. Adjúntalo de nuevo.",
   "e1dae36182266470": "{ref_name} actualizada desde {u}",
   "e41ad62dd69a1b35": "Ochre puede leer tu historial de sesiones de {sources} para encontrar las carpetas en las que trabajaste y sus remotos de git.",
   "e44aa1b58d7112d8": "Envía el primer mensaje para iniciar el hilo",

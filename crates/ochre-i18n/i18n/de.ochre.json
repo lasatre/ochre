@@ -360,6 +360,7 @@
   "e0f8ed69023b6dd5": "Neues Projekt benennen",
   "e127b54439c8467d": "Lokales ACP · {command}",
   "e18228b608e81e5b": "Eingabe prüfen",
+  "e1928ab462df64b3": "Anhang ''{name}'' ist nicht mehr verfügbar. Hänge ihn erneut an.",
   "e1dae36182266470": "{ref_name} von {u} aktualisiert",
   "e41ad62dd69a1b35": "Ochre kann den Sitzungsverlauf von {sources} lesen, um die Ordner zu finden, in denen du gearbeitet hast, und deren Git-Remotes.",
   "e44aa1b58d7112d8": "Sende die erste Nachricht, um den Thread zu starten",

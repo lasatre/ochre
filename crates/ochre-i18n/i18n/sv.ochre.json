@@ -360,6 +360,7 @@
   "e0f8ed69023b6dd5": "Namnge det nya projektet",
   "e127b54439c8467d": "Lokal ACP · {command}",
   "e18228b608e81e5b": "Granska inmatning",
+  "e1928ab462df64b3": "Bilagan ''{name}'' finns inte längre. Bifoga den igen.",
   "e1dae36182266470": "Uppdaterade {ref_name} från {u}",
   "e41ad62dd69a1b35": "Ochre kan läsa din sessionshistorik för {sources} för att hitta mapparna du arbetat i och deras git-fjärrkällor.",
   "e44aa1b58d7112d8": "Skicka det första meddelandet för att starta tråden",

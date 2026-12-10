@@ -2356,6 +2356,7 @@ pub(crate) fn render_questions(
     questions: &[ochre_core::Question],
     state: &AppState,
     kit: &Kit,
+    pane: &Pane,
 ) -> El {
     let count = questions.len();
     let step = state
@@ -2558,6 +2559,19 @@ pub(crate) fn render_questions(
     let blank = rune::TextEdit::default();
     let edit = state.question_answers.get(&key).unwrap_or(&blank);
     let (submit_id, submit_texts) = (request.id.clone(), texts.clone());
+    let paste_pane = pane.clone();
+    let files = state.question_pending(&key);
+    let strip_key = key.clone();
+    if let Some(strip) = crate::attachments::strip_of(state, kit, files, "answer-", move |file| {
+        let key = strip_key.clone();
+        Box::new(move |state: &mut AppState| {
+            if let Some(list) = state.question_files.get_mut(&key) {
+                list.retain(|x| x.file != file);
+            }
+        })
+    }) {
+        card = card.child(strip);
+    }
     card = card.child(
         TextInput::new(edit)
             .label(t!("Answer"))
@@ -2573,14 +2587,33 @@ pub(crate) fn render_questions(
             .on_submit(move |state: &mut AppState, _| {
                 state.advance_question(submit_id.clone(), submit_texts.clone())
             })
+            .on_input_paste(move |state: &mut AppState, content, _| {
+                state.as_pane(&paste_pane, |state| state.composer_paste(content))
+            })
             .build(kit)
             .key(format!("answer-{key}")),
     );
-    let answered = !state.answer_text(&request.id, &q.question).is_empty();
-    let complete = texts
-        .iter()
-        .all(|t| !state.answer_text(&request.id, t).is_empty());
-    let mut buttons = row().w_full().gap(8.0).justify_end();
+    let answered = state.answered(&request.id, &q.question);
+    let complete = texts.iter().all(|t| state.answered(&request.id, t));
+    let attach_pane = pane.clone();
+    let mut buttons = row().w_full().gap(8.0).center_y().child(
+        icon_action_tx(&icons::PAPERCLIP, t!("Attach files"), kit, move |_, tx| {
+            let pane = attach_pane.clone();
+            tx.open_files(
+                rune::FileDialogOptions {
+                    title: t!("Attach files"),
+                    ..Default::default()
+                },
+                move |state: &mut AppState, picked, _| {
+                    if let Ok(Some(paths)) = picked {
+                        state.as_pane(&pane, |state| state.attach_paths(paths));
+                    }
+                },
+            );
+        })
+        .key(format!("answer-attach-{}", request.id)),
+    );
+    buttons = buttons.child(el().grow(1.0));
     if step > 0 {
         let back_id = request.id.clone();
         buttons = buttons.child(
@@ -2771,7 +2804,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             let key = format!("approval-details-{}", request.id);
             panel = panel.child(match &request.kind {
                 RequestKind::Questions { questions } => {
-                    render_questions(request, questions, state, kit)
+                    render_questions(request, questions, state, kit, pane)
                 }
                 RequestKind::ToolApproval { .. } => {
                     render_approval(request, state.expanded.contains(&key), kit)

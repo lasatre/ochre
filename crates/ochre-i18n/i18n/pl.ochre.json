@@ -360,6 +360,7 @@
   "e0f8ed69023b6dd5": "Nazwij nowy projekt",
   "e127b54439c8467d": "Lokalny ACP · {command}",
   "e18228b608e81e5b": "Przejrzyj dane wejściowe",
+  "e1928ab462df64b3": "Załącznik ''{name}'' nie jest już dostępny. Dołącz go ponownie.",
   "e1dae36182266470": "Zaktualizowano {ref_name} z {u}",
   "e41ad62dd69a1b35": "Ochre może odczytać historię sesji {sources}, aby znaleźć foldery, w których pracowałeś, i ich zdalne repozytoria git.",
   "e44aa1b58d7112d8": "Wyślij pierwszą wiadomość, aby rozpocząć wątek",

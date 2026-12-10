@@ -30,6 +30,7 @@ pub(crate) enum Incoming {
     /// Files saved as attachments, or why not.
     Attached(
         crate::composer::Pane,
+        Option<String>,
         Result<Vec<crate::attachments::Pending>, String>,
     ),
     Update(Update),
@@ -415,6 +416,9 @@ pub(crate) struct AppState {
     /// question shown per request, and requests whose panel is folded.
     pub(crate) question_picks: std::collections::BTreeMap<String, Vec<String>>,
     pub(crate) question_step: std::collections::HashMap<RequestId, usize>,
+    /// T3's question-answer attachments: the files saved for each question, same keys as the
+    /// answers.
+    pub(crate) question_files: std::collections::BTreeMap<String, Vec<crate::attachments::Pending>>,
     pub(crate) question_folded: std::collections::HashSet<RequestId>,
     pub(crate) draft_project: Option<ProjectId>,
     /// The main thread's composer; each open side chat has its own beside its pane.
@@ -682,6 +686,7 @@ impl AppState {
             secret_busy: Default::default(),
             question_picks: Default::default(),
             question_step: Default::default(),
+            question_files: Default::default(),
             question_folded: Default::default(),
             draft_project: None,
             permission_mode,
@@ -1206,9 +1211,9 @@ impl AppState {
                         },
                     }
                 }
-                Incoming::Attached(pane, result) => {
+                Incoming::Attached(pane, target, result) => {
                     changed = true;
-                    self.as_pane(&pane, |state| state.attached(result));
+                    self.as_pane(&pane, |state| state.attached(target, result));
                 }
                 Incoming::ProviderStatus(status) => {
                     changed = true;
@@ -2392,7 +2397,8 @@ impl AppState {
     /// Saves files from disk as attachments (picker, drop, pasted files).
     pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>) {
         let ochre = self.ochre.clone();
-        self.save_attachments(move || {
+        let target = self.question_target();
+        self.save_attachments(target, move || {
             paths
                 .into_iter()
                 .filter(|p| p.is_file())
@@ -2432,7 +2438,8 @@ impl AppState {
     /// Saves in-memory bytes (a pasted image, a large paste) as an attachment.
     pub(crate) fn attach_bytes(&mut self, name: String, bytes: Vec<u8>) {
         let ochre = self.ochre.clone();
-        self.save_attachments(move || {
+        let target = self.question_target();
+        self.save_attachments(target, move || {
             let size = bytes.len() as u64;
             let file = ochre
                 .save_attachment(&name, &bytes)
@@ -2441,14 +2448,55 @@ impl AppState {
         });
     }
 
-    /// Files saved for the subject composer join its pending ones, within T3's limits.
-    pub(crate) fn attached(&mut self, result: Result<Vec<crate::attachments::Pending>, String>) {
+    /// The answer key of the open question that takes attachments: T3 swaps the composer's
+    /// attach target to the question being answered, unless its panel is folded.
+    pub(crate) fn question_target(&self) -> Option<String> {
+        let thread = self.view()?;
+        let request = thread.requests.iter().find(|r| {
+            r.decision.is_none() && matches!(r.kind, ochre_core::RequestKind::Questions { .. })
+        })?;
+        let ochre_core::RequestKind::Questions { questions } = &request.kind else {
+            return None;
+        };
+        if self.question_folded.contains(&request.id) {
+            return None;
+        }
+        let step = self.question_step.get(&request.id).copied().unwrap_or(0);
+        let q = questions.get(step.min(questions.len().saturating_sub(1)))?;
+        Some(Self::answer_key(&request.id, &q.question))
+    }
+
+    /// The files saved for a question's answer.
+    pub(crate) fn question_pending(&self, key: &str) -> &[crate::attachments::Pending] {
+        self.question_files.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    /// Files saved for the subject composer join its pending ones, within T3's limits; with a
+    /// `target` they belong to that question's answer, whose request shares the 100.
+    pub(crate) fn attached(
+        &mut self,
+        target: Option<String>,
+        result: Result<Vec<crate::attachments::Pending>, String>,
+    ) {
         let mut files = match result {
             Ok(files) => files,
             Err(error) => return self.say(error),
         };
+        let (existing, used): (Vec<crate::attachments::Pending>, usize) = match &target {
+            Some(key) => {
+                let prefix = key.split('\u{1f}').next().unwrap_or_default().to_owned() + "\u{1f}";
+                let used = self
+                    .question_files
+                    .iter()
+                    .filter(|(k, _)| k.starts_with(&prefix))
+                    .map(|(_, v)| v.len())
+                    .sum();
+                (self.question_pending(key).to_vec(), used)
+            }
+            None => (self.cs().pending.clone(), self.cs().pending.len()),
+        };
         // T3's PROVIDER_SEND_TURN_MAX_ATTACHMENTS.
-        let room = 100usize.saturating_sub(self.cs().pending.len());
+        let room = 100usize.saturating_sub(used);
         if files.len() > room {
             files.truncate(room);
             self.say(t!(
@@ -2457,13 +2505,7 @@ impl AppState {
         }
         // T3's 80 MiB budget for a message's images.
         const IMAGES_MAX: u64 = 80 * 1024 * 1024;
-        let mut images: u64 = self
-            .cs()
-            .pending
-            .iter()
-            .filter(|p| p.image())
-            .map(|p| p.size)
-            .sum();
+        let mut images: u64 = existing.iter().filter(|p| p.image()).map(|p| p.size).sum();
         let mut over = false;
         files.retain(|f| {
             if !f.image() {
@@ -2481,7 +2523,14 @@ impl AppState {
                 "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once."
             ));
         }
-        self.cs_mut().pending.append(&mut files);
+        match target {
+            Some(key) => self
+                .question_files
+                .entry(key)
+                .or_default()
+                .append(&mut files),
+            None => self.cs_mut().pending.append(&mut files),
+        }
     }
 
     /// Shows `error` where the subject composer's errors go: the banner for the main thread,
@@ -2496,13 +2545,17 @@ impl AppState {
 
     fn save_attachments(
         &mut self,
+        target: Option<String>,
         work: impl FnOnce() -> Result<Vec<crate::attachments::Pending>, String> + Send + 'static,
     ) {
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let pane = self.subject_pane();
         let _save = self.rt.spawn_blocking(move || {
-            if sender.send(Incoming::Attached(pane, work())).is_ok() {
+            if sender
+                .send(Incoming::Attached(pane, target, work()))
+                .is_ok()
+            {
                 wake();
             }
         });
@@ -2521,7 +2574,10 @@ impl AppState {
         }
         let text = content.text();
         if text.len() >= crate::attachments::LARGE_PASTE {
-            let name = crate::attachments::pasted_name(&self.cs().pending);
+            let name = match self.question_target() {
+                Some(key) => crate::attachments::pasted_name(self.question_pending(&key)),
+                None => crate::attachments::pasted_name(&self.cs().pending),
+            };
             self.attach_bytes(name, text.as_bytes().to_vec());
             return true;
         }
@@ -2817,6 +2873,14 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// Whether a question has an answer: text, a pick, or (T3) attached files alone.
+    pub(crate) fn answered(&self, request_id: &RequestId, question: &str) -> bool {
+        !self.answer_text(request_id, question).is_empty()
+            || !self
+                .question_pending(&Self::answer_key(request_id, question))
+                .is_empty()
+    }
+
     /// Picks an option (T3's `togglePendingUserInputOptionSelection`): multi-select toggles it,
     /// single-select replaces the pick and moves on to the next question. Text typed for the
     /// question is set aside in the composer.
@@ -2873,16 +2937,13 @@ impl AppState {
         if step + 1 < questions.len() {
             if questions
                 .get(step)
-                .is_some_and(|q| !self.answer_text(&request_id, q).is_empty())
+                .is_some_and(|q| self.answered(&request_id, q))
             {
                 self.question_step.insert(request_id, step + 1);
             }
             return;
         }
-        if questions
-            .iter()
-            .all(|q| !self.answer_text(&request_id, q).is_empty())
-        {
+        if questions.iter().all(|q| self.answered(&request_id, q)) {
             self.submit_answers(request_id, questions);
         }
     }
@@ -2921,20 +2982,61 @@ impl AppState {
         }
     }
 
-    /// Sends every drafted answer of a questions request.
+    /// Sends every drafted answer of a questions request, with the files attached to them.
     pub(crate) fn submit_answers(&mut self, request_id: RequestId, questions: Vec<String>) {
-        let answers = questions
+        let answers: std::collections::BTreeMap<String, String> = questions
             .iter()
             .map(|q| (q.clone(), self.answer_text(&request_id, q)))
             .collect();
+        let files: std::collections::BTreeMap<
+            String,
+            Vec<ochre_engine::provider::attachments::AnswerFile>,
+        > = questions
+            .iter()
+            .filter_map(|q| {
+                let list = self.question_pending(&Self::answer_key(&request_id, q));
+                (!list.is_empty()).then(|| {
+                    (
+                        q.clone(),
+                        list.iter()
+                            .map(|p| ochre_engine::provider::attachments::AnswerFile {
+                                file: p.file.clone(),
+                                name: p.name.clone(),
+                            })
+                            .collect(),
+                    )
+                })
+            })
+            .collect();
+        // T3's error for a file that went missing while the answer was drafted; the answer stays.
+        let dir = self.ochre.attachments_dir();
+        if let Some(gone) = files
+            .values()
+            .flatten()
+            .find(|f| !dir.join(&f.file).is_file())
+        {
+            return self.say(t!(
+                "Attachment ''{name}'' is no longer available. Attach it again.",
+                name = gone.name.as_str()
+            ));
+        }
         let prefix = format!("{request_id}\u{1f}");
         self.question_answers.retain(|k, _| !k.starts_with(&prefix));
         self.question_picks.retain(|k, _| !k.starts_with(&prefix));
+        self.question_files.retain(|k, _| !k.starts_with(&prefix));
         self.question_step.remove(&request_id);
-        self.respond(request_id, RequestDecision::Answer { answers });
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            ochre
+                .respond_answer(&request_id, answers, files)
+                .await
+                .map_err(|error| error.to_string())
+        });
     }
 
     pub(crate) fn respond(&mut self, request_id: RequestId, decision: RequestDecision) {
+        let prefix = format!("{request_id}\u{1f}");
+        self.question_files.retain(|k, _| !k.starts_with(&prefix));
         let ochre = self.ochre.clone();
         self.spawn_unit(async move {
             ochre

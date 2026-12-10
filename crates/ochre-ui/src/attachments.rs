@@ -147,21 +147,35 @@ fn tile_close(label: String, on_press: impl Fn(&mut AppState) + 'static) -> El {
 
 /// The pending attachments above the composer input.
 pub(crate) fn strip(state: &AppState, kit: &Kit, pane: &crate::composer::Pane) -> Option<El> {
-    if state.cs().pending.is_empty() {
+    let pane = pane.clone();
+    strip_of(state, kit, &state.cs().pending, "", move |file| {
+        Box::new(crate::composer::act(&pane, move |state: &mut AppState| {
+            state.cs_mut().pending.retain(|x| x.file != file)
+        }))
+    })
+}
+
+/// A strip of `items`; `remove` makes the press handler that drops one by its file name, and
+/// `scope` keeps the tiles' keys apart from another strip's.
+pub(crate) fn strip_of(
+    state: &AppState,
+    kit: &Kit,
+    items: &[Pending],
+    scope: &str,
+    remove: impl Fn(String) -> Box<dyn Fn(&mut AppState)>,
+) -> Option<El> {
+    if items.is_empty() {
         return None;
     }
     let dir = state.ochre.attachments_dir();
     let mut media = row().w_full().gap(8.0).wrap();
     let mut files = col().w_full().gap(4.0);
-    for p in &state.cs().pending {
-        let file = p.file.clone();
-        let remove = crate::composer::act(pane, move |state: &mut AppState| {
-            state.cs_mut().pending.retain(|x| x.file != file)
-        });
+    for p in items {
+        let remove = remove(p.file.clone());
         if p.image() {
             let pixels = state.thumbs.get(&dir.join(&p.file), 256);
             media = media.child(
-                el().key(state.ckey(&format!("pending-{}", p.file)))
+                el().key(state.ckey(&format!("{scope}pending-{}", p.file)))
                     .size(64.0, 64.0)
                     .radius(8.0)
                     .border(1.0, kit.c.border_base)
@@ -175,7 +189,7 @@ pub(crate) fn strip(state: &AppState, kit: &Kit, pane: &crate::composer::Pane) -
         } else {
             files = files.child(
                 row()
-                    .key(state.ckey(&format!("pending-{}", p.file)))
+                    .key(state.ckey(&format!("{scope}pending-{}", p.file)))
                     .w_full()
                     .h(26.0)
                     .gap(8.0)

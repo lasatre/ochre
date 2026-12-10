@@ -342,6 +342,7 @@ fn core_definitions() -> Vec<Value> {
                 "request_id": { "type": "string" },
                 "decision": { "type": "string", "enum": ["allow", "deny", "answer"], "description": "answer for question requests (kind questions)" },
                 "answers": { "type": "object", "description": "With answer: question text -> answer (an option label or free text)" },
+                "attachments": { "type": "object", "description": "With answer: question text -> files to attach to that answer, each {path} of a file on this machine or {name, data} with base64 bytes (at most 100 in all). Their saved paths are appended to the answer after a blank line; a question may be answered with files alone.", "additionalProperties": { "type": "array", "items": { "type": "object" } } },
                 "message": { "type": "string", "description": "Reason shown to the agent on deny" },
             }),
             &["request_id", "decision"],
@@ -1374,10 +1375,56 @@ fn now_ms() -> i64 {
 const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
+/// Saves one `{path}` or `{name, data}` attachment argument into the attachments folder:
+/// its name and its saved file.
+fn save_attachment_arg(ochre: &Ochre, a: &Value) -> Result<(String, String, bool), ToolError> {
+    use base64::Engine as _;
+    let (name, bytes) = match (a["path"].as_str(), a["data"].as_str()) {
+        (Some(path), _) => {
+            let p = std::path::Path::new(path);
+            let name = a["name"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "file".into())
+            });
+            let bytes = std::fs::read(p).map_err(|e| ToolError(format!("{path}: {e}")))?;
+            (name, bytes)
+        }
+        (None, Some(data)) => {
+            let name = a["name"]
+                .as_str()
+                .ok_or_else(|| ToolError("an attachment with `data` needs a `name`".into()))?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data.trim())
+                .map_err(|_| ToolError(format!("{name}: `data` is not base64")))?;
+            (name.to_owned(), bytes)
+        }
+        _ => {
+            return Err(ToolError(
+                "each attachment needs `path`, or `name` and `data`".into(),
+            ));
+        }
+    };
+    let image = ochre_engine::provider::attachments::image_type(&name).is_some();
+    let cap = if image {
+        MAX_IMAGE_BYTES
+    } else {
+        MAX_FILE_BYTES
+    };
+    if bytes.is_empty() || bytes.len() as u64 > cap {
+        return Err(ToolError(format!(
+            "{name}: {} must be 1 byte to {} MiB",
+            if image { "an image" } else { "a file" },
+            cap / (1024 * 1024)
+        )));
+    }
+    let file = ochre.save_attachment(&name, &bytes)?;
+    Ok((name, file, image))
+}
+
 /// The message with each attachment saved and linked as the composer does: `{path}` of a file on
 /// this machine, or `{name, data}` with base64 bytes.
 fn with_attachments(ochre: &Ochre, text: &str, attachments: &Value) -> Result<String, ToolError> {
-    use base64::Engine as _;
     let Some(list) = attachments.as_array().filter(|a| !a.is_empty()) else {
         return Ok(text.to_owned());
     };
@@ -1386,46 +1433,7 @@ fn with_attachments(ochre: &Ochre, text: &str, attachments: &Value) -> Result<St
     }
     let mut links = vec![];
     for a in list {
-        let (name, bytes) = match (a["path"].as_str(), a["data"].as_str()) {
-            (Some(path), _) => {
-                let p = std::path::Path::new(path);
-                let name = a["name"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                    p.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "file".into())
-                });
-                let bytes = std::fs::read(p).map_err(|e| ToolError(format!("{path}: {e}")))?;
-                (name, bytes)
-            }
-            (None, Some(data)) => {
-                let name = a["name"]
-                    .as_str()
-                    .ok_or_else(|| ToolError("an attachment with `data` needs a `name`".into()))?;
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(data.trim())
-                    .map_err(|_| ToolError(format!("{name}: `data` is not base64")))?;
-                (name.to_owned(), bytes)
-            }
-            _ => {
-                return Err(ToolError(
-                    "each attachment needs `path`, or `name` and `data`".into(),
-                ));
-            }
-        };
-        let image = ochre_engine::provider::attachments::image_type(&name).is_some();
-        let cap = if image {
-            MAX_IMAGE_BYTES
-        } else {
-            MAX_FILE_BYTES
-        };
-        if bytes.is_empty() || bytes.len() as u64 > cap {
-            return Err(ToolError(format!(
-                "{name}: {} must be 1 byte to {} MiB",
-                if image { "an image" } else { "a file" },
-                cap / (1024 * 1024)
-            )));
-        }
-        let file = ochre.save_attachment(&name, &bytes)?;
+        let (name, file, image) = save_attachment_arg(ochre, a)?;
         let bang = if image { "!" } else { "" };
         links.push(format!(
             "{bang}[{}](attachment:{file})",
@@ -1437,6 +1445,38 @@ fn with_attachments(ochre: &Ochre, text: &str, attachments: &Value) -> Result<St
     } else {
         format!("{}\n\n{}", text.trim_end(), links.join(" "))
     })
+}
+
+/// A question response's files: question text -> `{path}` / `{name, data}` attachments, saved.
+async fn answer_files(
+    ochre: &Ochre,
+    attachments: &Value,
+) -> Result<
+    std::collections::BTreeMap<String, Vec<ochre_engine::provider::attachments::AnswerFile>>,
+    ToolError,
+> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(map) = attachments.as_object() else {
+        return Ok(out);
+    };
+    let total: usize = map.values().filter_map(Value::as_array).map(Vec::len).sum();
+    if total > ochre_engine::provider::attachments::MAX_ANSWER_FILES {
+        return Err(ToolError(
+            "You can attach up to 100 files per message or question response.".into(),
+        ));
+    }
+    for (question, list) in map {
+        let list = list.as_array().ok_or_else(|| {
+            ToolError("`attachments` must map each question to a list of attachments".into())
+        })?;
+        let mut files = Vec::new();
+        for a in list {
+            let (name, file, _) = save_attachment_arg(ochre, a)?;
+            files.push(ochre_engine::provider::attachments::AnswerFile { file, name });
+        }
+        out.insert(question.clone(), files);
+    }
+    Ok(out)
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
@@ -1910,22 +1950,31 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let decision = match str_arg(args, "decision")? {
                 "allow" => RequestDecision::Allow,
                 "answer" => {
-                    let answers = args["answers"]
+                    let answers: std::collections::BTreeMap<String, String> = args["answers"]
                         .as_object()
-                        .ok_or_else(|| {
-                            ToolError("`answers` must map each question to its answer".into())
-                        })?
-                        .iter()
-                        .map(|(q, a)| {
-                            (
-                                q.clone(),
-                                a.as_str()
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| a.to_string()),
-                            )
+                        .map(|answers| {
+                            answers
+                                .iter()
+                                .map(|(q, a)| {
+                                    (
+                                        q.clone(),
+                                        a.as_str()
+                                            .map(str::to_owned)
+                                            .unwrap_or_else(|| a.to_string()),
+                                    )
+                                })
+                                .collect()
                         })
-                        .collect();
-                    RequestDecision::Answer { answers }
+                        .unwrap_or_default();
+                    let files = answer_files(ochre, &args["attachments"]).await?;
+                    if answers.is_empty() && files.is_empty() {
+                        return Err(ToolError(
+                            "`answers` must map each question to its answer".into(),
+                        ));
+                    }
+                    let request_id: ochre_core::RequestId = str_arg(args, "request_id")?.into();
+                    ochre.respond_answer(&request_id, answers, files).await?;
+                    return Ok(json!({ "ok": true }));
                 }
                 "deny" => RequestDecision::Deny {
                     message: args["message"].as_str().map(str::to_owned),

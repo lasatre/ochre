@@ -360,6 +360,7 @@
   "e0f8ed69023b6dd5": "Nommez le nouveau projet",
   "e127b54439c8467d": "ACP local · {command}",
   "e18228b608e81e5b": "Vérifier la saisie",
+  "e1928ab462df64b3": "La pièce jointe ''{name}'' n’est plus disponible. Joignez-la à nouveau.",
   "e1dae36182266470": "{ref_name} mis à jour depuis {u}",
   "e41ad62dd69a1b35": "Ochre peut lire l’historique de sessions de {sources} pour trouver les dossiers dans lesquels vous avez travaillé, ainsi que leurs dépôts distants Git.",
   "e44aa1b58d7112d8": "Envoyez le premier message pour démarrer le fil",

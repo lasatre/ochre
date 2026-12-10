@@ -142,6 +142,62 @@ pub fn expand(text: &str, dir: &Path, inline_images: bool) -> Expanded {
     Expanded { text: body, images }
 }
 
+/// T3's limit of files per message or question response (`PROVIDER_SEND_TURN_MAX_ATTACHMENTS`).
+pub const MAX_ANSWER_FILES: usize = 100;
+
+/// A file attached to one question's answer: its name in the attachments folder and the name
+/// the user knows it by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnswerFile {
+    pub file: String,
+    pub name: String,
+}
+
+/// Appends T3's `Attached <type> "<name>": "<path>"` lines to each question's answer, after a
+/// blank line (or alone when the answer is empty), as `appendUserInputAttachmentPaths` does.
+/// A file that is gone is T3's error. Ochre has no document-text extraction, so the
+/// ` (text extracted to: ...)` suffix never appears.
+pub fn append_answer_files(
+    answers: &mut std::collections::BTreeMap<String, String>,
+    files: &std::collections::BTreeMap<String, Vec<AnswerFile>>,
+    dir: &Path,
+) -> Result<(), String> {
+    for (question, list) in files {
+        if list.is_empty() {
+            continue;
+        }
+        let mut lines = Vec::new();
+        for f in list {
+            let path = dir.join(&f.file);
+            if f.file.contains(['/', '\\']) || !path.is_file() {
+                return Err(format!(
+                    "Attachment '{}' is no longer available. Attach it again.",
+                    f.name
+                ));
+            }
+            let quote = |s: &str| serde_json::to_string(s).unwrap_or_default();
+            lines.push(format!(
+                "Attached {} {}: {}",
+                if image_type(&f.file).is_some() {
+                    "image"
+                } else {
+                    "file"
+                },
+                quote(&f.name),
+                quote(&path.display().to_string())
+            ));
+        }
+        let text = lines.join("\n");
+        let answer = answers.entry(question.clone()).or_default();
+        *answer = if answer.is_empty() {
+            text
+        } else {
+            format!("{answer}\n\n{text}")
+        };
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +233,64 @@ mod tests {
         assert!(e.text.starts_with(ATTACHMENTS_ONLY));
         assert!(e.text.contains("is unavailable"));
         assert_eq!(expand("plain", dir.path(), true).text, "plain");
+    }
+    #[test]
+    fn answer_files_append_t3s_lines() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join("a.png"), [1u8]).expect("write");
+        std::fs::write(dir.path().join("b.txt"), "x").expect("write");
+        let mut answers = std::collections::BTreeMap::from([
+            ("q1".to_owned(), "Yes".to_owned()),
+            ("q2".to_owned(), String::new()),
+        ]);
+        let files = std::collections::BTreeMap::from([
+            (
+                "q1".to_owned(),
+                vec![
+                    AnswerFile {
+                        file: "a.png".into(),
+                        name: "shot \"1\".png".into(),
+                    },
+                    AnswerFile {
+                        file: "b.txt".into(),
+                        name: "notes.txt".into(),
+                    },
+                ],
+            ),
+            (
+                "q2".to_owned(),
+                vec![AnswerFile {
+                    file: "b.txt".into(),
+                    name: "notes.txt".into(),
+                }],
+            ),
+        ]);
+        append_answer_files(&mut answers, &files, dir.path()).expect("append");
+        let p = |f: &str| {
+            serde_json::to_string(&dir.path().join(f).display().to_string()).expect("quote")
+        };
+        assert_eq!(
+            answers["q1"],
+            format!(
+                "Yes\n\nAttached image \"shot \\\"1\\\".png\": {}\nAttached file \"notes.txt\": {}",
+                p("a.png"),
+                p("b.txt")
+            )
+        );
+        assert_eq!(
+            answers["q2"],
+            format!("Attached file \"notes.txt\": {}", p("b.txt"))
+        );
+        let gone = std::collections::BTreeMap::from([(
+            "q1".to_owned(),
+            vec![AnswerFile {
+                file: "zz.txt".into(),
+                name: "zz.txt".into(),
+            }],
+        )]);
+        assert_eq!(
+            append_answer_files(&mut answers, &gone, dir.path()).expect_err("gone"),
+            "Attachment 'zz.txt' is no longer available. Attach it again."
+        );
     }
 }

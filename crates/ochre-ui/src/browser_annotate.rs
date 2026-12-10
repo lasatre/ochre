@@ -345,11 +345,14 @@ impl AppState {
         if let Some(png) = crop {
             let name = crate::annotation::screenshot_name(&annotation.id);
             match self.ochre.save_attachment(&name, &png) {
-                Ok(file) => self.attached(Ok(vec![crate::attachments::Pending {
-                    file,
-                    name,
-                    size: png.len() as u64,
-                }])),
+                Ok(file) => self.attached(
+                    None,
+                    Ok(vec![crate::attachments::Pending {
+                        file,
+                        name,
+                        size: png.len() as u64,
+                    }]),
+                ),
                 Err(error) => self.say(error.to_string()),
             }
         }

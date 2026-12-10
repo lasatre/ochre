@@ -1142,6 +1142,56 @@ async fn questions_are_answered_not_approved() {
 }
 
 #[tokio::test]
+async fn question_answers_carry_attached_files() {
+    use ochre_engine::provider::attachments::AnswerFile;
+    let e = env().await;
+    let (thread, _) = e.launch("ask").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    let saved = e.ochre.save_attachment("notes.txt", b"hello").unwrap();
+    let question = "Which color?".to_owned();
+    let gone = [(
+        question.clone(),
+        vec![AnswerFile {
+            file: "missing.txt".into(),
+            name: "missing.txt".into(),
+        }],
+    )]
+    .into_iter()
+    .collect();
+    let err = e
+        .ochre
+        .respond_answer(&request.id, Default::default(), gone)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Attachment 'missing.txt' is no longer available. Attach it again."),
+        "{err}"
+    );
+    // A file alone answers the question.
+    let files = [(
+        question,
+        vec![AnswerFile {
+            file: saved.clone(),
+            name: "notes.txt".into(),
+        }],
+    )]
+    .into_iter()
+    .collect();
+    e.ochre
+        .respond_answer(&request.id, Default::default(), files)
+        .await
+        .unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let path = e.ochre.attachments_dir().join(&saved);
+    let line = format!(
+        "Attached file \"notes.txt\": {}",
+        serde_json::to_string(&path.display().to_string()).unwrap()
+    );
+    assert_eq!(e.last_text(&thread), format!("you picked {line}"));
+}
+
+#[tokio::test]
 async fn a_provider_error_fails_the_turn_with_its_message() {
     let e = env().await;
     let (thread, _) = e.launch("fail").await;

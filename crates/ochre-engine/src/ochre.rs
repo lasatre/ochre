@@ -2442,6 +2442,26 @@ impl Ochre {
         .await
     }
 
+    /// Answers a questions request with files attached to some answers (T3's question-answer
+    /// attachments): each file's saved path is appended to its answer, after a blank line.
+    pub async fn respond_answer(
+        &self,
+        request_id: &RequestId,
+        mut answers: std::collections::BTreeMap<String, String>,
+        files: std::collections::BTreeMap<String, Vec<provider::attachments::AnswerFile>>,
+    ) -> Result<(), OchreError> {
+        if files.values().map(Vec::len).sum::<usize>() > provider::attachments::MAX_ANSWER_FILES {
+            return Err(CommandError::Invalid(
+                "You can attach up to 100 files per message or question response.".into(),
+            )
+            .into());
+        }
+        provider::attachments::append_answer_files(&mut answers, &files, &self.attachments_dir())
+            .map_err(CommandError::Invalid)?;
+        self.respond(request_id, RequestDecision::Answer { answers })
+            .await
+    }
+
     pub async fn rename_thread(&self, thread_id: &ThreadId, title: &str) -> Result<(), OchreError> {
         self.dispatch(Command::RenameThread {
             thread_id: thread_id.clone(),
