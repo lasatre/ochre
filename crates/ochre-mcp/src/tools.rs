@@ -45,6 +45,7 @@ pub fn definitions() -> Vec<Value> {
     defs.extend(crate::preview_tools::definitions());
     defs.extend(crate::html_tools::definitions());
     defs.extend(crate::pull_request_tools::definitions());
+    defs.extend(crate::issue_tools::definitions());
     defs
 }
 
@@ -882,7 +883,12 @@ pub const THREAD_ONLY: [&str; 8] = [
 ];
 
 // Tools whose `project_id` means "this thread's project" when a thread agent leaves it out.
-const PROJECT_DEFAULTS: [&str; 6] = [
+const PROJECT_DEFAULTS: [&str; 11] = [
+    "list_issues",
+    "read_issue",
+    "create_issue",
+    "comment_on_issue",
+    "set_issue_state",
     "list_scheduled_tasks",
     "thread_list",
     "thread_search",
@@ -1749,6 +1755,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
     }
     if crate::pull_request_tools::NAMES.contains(&name) {
         return crate::pull_request_tools::call(ochre, name, args).await;
+    }
+    if crate::issue_tools::NAMES.contains(&name) {
+        return crate::issue_tools::call(ochre, name, args).await;
     }
     Ok(match name {
         "project_list" => json!({ "projects": ochre.list_projects() }),

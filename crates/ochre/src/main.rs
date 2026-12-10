@@ -112,6 +112,9 @@ enum Cmd {
     /// Pull requests: a thread's links and watches, and T3's pull request and CI tools.
     #[command(subcommand)]
     Pr(PrCmd),
+    /// Issues: T3's issue tools (GitHub, Linear, Jira) and a thread's linked issues.
+    #[command(subcommand)]
+    Issue(IssueCmd),
     /// Inspect the administrator's managed policy.
     #[command(subcommand)]
     Policy(ochre::policy_cli::PolicyCmd),
@@ -206,6 +209,91 @@ fn line_comment(spec: &str, side: Option<&str>) -> anyhow::Result<Value> {
         v["side"] = json!(side);
     }
     Ok(v)
+}
+
+/// An issue by its URL, or its key within a project's tracker.
+#[derive(clap::Args)]
+struct IssueTarget {
+    /// The issue's web URL.
+    #[arg(long)]
+    url: Option<String>,
+    /// The issue's key in the project's tracker, such as its number.
+    #[arg(long)]
+    key: Option<String>,
+    #[arg(long)]
+    project: Option<String>,
+}
+
+impl IssueTarget {
+    fn args(&self) -> serde_json::Value {
+        json!({ "url": self.url, "key": self.key, "project_id": self.project })
+    }
+}
+
+#[derive(Subcommand)]
+enum IssueCmd {
+    /// A project's issues, newest updated first (`list_issues`).
+    List {
+        #[arg(long)]
+        project: Option<String>,
+        /// all, open (default) or closed.
+        #[arg(long)]
+        state: Option<String>,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        limit: Option<u64>,
+        /// `host scope=cursor` pairs from a previous `next_cursors` (repeatable).
+        #[arg(long = "cursor")]
+        cursors: Vec<String>,
+    },
+    /// An issue's body, state, comments and linked pull requests (`read_issue`).
+    Read {
+        #[command(flatten)]
+        target: IssueTarget,
+    },
+    /// File an issue.
+    Create {
+        title: String,
+        #[arg(long)]
+        project: Option<String>,
+        /// A bound team or repository; default: the project's first.
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long, default_value = "")]
+        body: String,
+        #[arg(long = "label")]
+        labels: Vec<String>,
+        #[arg(long = "assignee")]
+        assignees: Vec<String>,
+    },
+    /// Comment on an issue; on Jira Service Management it is an internal note unless --public.
+    Comment {
+        body: String,
+        #[command(flatten)]
+        target: IssueTarget,
+        #[arg(long)]
+        public: bool,
+    },
+    /// Move an issue to one of its states (`issue read` lists them).
+    State {
+        state: String,
+        #[command(flatten)]
+        target: IssueTarget,
+    },
+    /// Link an issue to a thread.
+    Link {
+        thread: String,
+        #[command(flatten)]
+        target: IssueTarget,
+    },
+    Unlink {
+        thread: String,
+        #[command(flatten)]
+        target: IssueTarget,
+    },
+    /// The issues linked to a thread.
+    Linked { thread: String },
 }
 
 #[derive(Subcommand)]
@@ -1345,6 +1433,83 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 json!({ "theme_id": theme })
             };
             (call("theme_set", args).await?, None)
+        }
+        Cmd::Issue(cmd) => {
+            let v = match cmd {
+                IssueCmd::List {
+                    project,
+                    state,
+                    query,
+                    limit,
+                    cursors,
+                } => {
+                    let mut args = json!({
+                        "project_id": project, "state": state, "query": query, "limit": limit,
+                    });
+                    if !cursors.is_empty() {
+                        let mut map = serde_json::Map::new();
+                        for c in cursors {
+                            let (k, v) = c
+                                .split_once('=')
+                                .ok_or_else(|| anyhow::anyhow!("--cursor takes `key=cursor`"))?;
+                            map.insert(k.to_owned(), json!(v));
+                        }
+                        args["cursors"] = serde_json::Value::Object(map);
+                    }
+                    call("list_issues", args).await?
+                }
+                IssueCmd::Read { target } => call("read_issue", target.args()).await?,
+                IssueCmd::Create {
+                    title,
+                    project,
+                    scope,
+                    body,
+                    labels,
+                    assignees,
+                } => {
+                    let mut args = json!({
+                        "project_id": project, "scope": scope, "title": title, "body": body,
+                    });
+                    if !labels.is_empty() {
+                        args["labels"] = json!(labels);
+                    }
+                    if !assignees.is_empty() {
+                        args["assignees"] = json!(assignees);
+                    }
+                    call("create_issue", args).await?
+                }
+                IssueCmd::Comment {
+                    body,
+                    target,
+                    public,
+                } => {
+                    let mut args = target.args();
+                    args["body"] = json!(body);
+                    if public {
+                        args["audience"] = json!("public");
+                    }
+                    call("comment_on_issue", args).await?
+                }
+                IssueCmd::State { state, target } => {
+                    let mut args = target.args();
+                    args["state"] = json!(state);
+                    call("set_issue_state", args).await?
+                }
+                IssueCmd::Link { thread, target } => {
+                    let mut args = target.args();
+                    args["thread_id"] = json!(thread);
+                    call("link_issue", args).await?
+                }
+                IssueCmd::Unlink { thread, target } => {
+                    let mut args = target.args();
+                    args["thread_id"] = json!(thread);
+                    call("unlink_issue", args).await?
+                }
+                IssueCmd::Linked { thread } => {
+                    call("list_thread_issues", json!({ "thread_id": thread })).await?
+                }
+            };
+            (v, None)
         }
         Cmd::Pr(cmd) => {
             let v = match cmd {
