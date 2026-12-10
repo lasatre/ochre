@@ -689,8 +689,9 @@ impl AppState {
         if self.git.loading || self.git.running.is_some() {
             return Some(self.clock + 1.0);
         }
-        let interval = self.settings.source_control.fetch_interval_secs as f64;
-        if interval > 0.0 && self.clock - self.git.remote_at >= interval {
+        let interval = self.background_resolved().git_fetch_secs as f64;
+        if interval > 0.0 && self.clock - self.git.remote_at >= interval && self.background_allows()
+        {
             self.refresh_git(true);
         } else if self.clock - self.git.local_at >= LOCAL_SECS {
             self.refresh_git(false);
@@ -706,8 +707,8 @@ impl AppState {
     /// Looks up the pull request of one listed thread folder that has gone stale (each one
     /// every Git fetch interval), so the sidebar shows each thread's PR as T3's does.
     fn refresh_one_folder_pr(&mut self) {
-        let interval = self.settings.source_control.fetch_interval_secs as f64;
-        if interval <= 0.0 || self.folder_pr_pending {
+        let interval = self.background_resolved().git_fetch_secs as f64;
+        if interval <= 0.0 || self.folder_pr_pending || !self.background_allows() {
             return;
         }
         let stale = self

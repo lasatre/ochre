@@ -1172,6 +1172,103 @@ async fn a_predicted_next_message_is_kept_when_the_setting_is_on() {
 }
 
 #[tokio::test]
+async fn a_newer_claude_is_found_and_installed() {
+    use std::io::{Read, Write};
+    // A release channel stand-in that answers every request with the latest version.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/latest", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            // The release channel's answer: the version alone.
+            let body = "99.0.0\n";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let e = env().await;
+    let version_file = e._dirs.0.path().join("claude-version.txt");
+    let mut settings = e.ochre.settings();
+    let mut claude = settings.provider(ProviderKind::ClaudeCode);
+    claude.env.extend([
+        ("OCHRE_CLAUDE_INSTALL".to_owned(), "native".to_owned()),
+        ("OCHRE_CLAUDE_LATEST_URL".to_owned(), url),
+        (
+            "OCHRE_FAKE_CLAUDE_VERSION_FILE".to_owned(),
+            version_file.display().to_string(),
+        ),
+    ]);
+    settings.providers.insert(ProviderKind::ClaudeCode, claude);
+    e.ochre.update_settings(settings.clone()).unwrap();
+
+    let found = e
+        .ochre
+        .provider_update(ProviderKind::ClaudeCode, false)
+        .await
+        .unwrap()
+        .expect("an update");
+    assert_eq!(
+        (found.current.as_str(), found.latest.as_str()),
+        ("2.1.0", "99.0.0")
+    );
+    assert!(found.command.ends_with(" update"), "{}", found.command);
+    // Other providers have none, and the switch turns the check off.
+    assert_eq!(
+        e.ochre.provider_update(ProviderKind::OpenCode, false).await,
+        Ok(None)
+    );
+    let mut off = settings.clone();
+    off.provider_update_checks = false;
+    e.ochre.update_settings(off).unwrap();
+    assert_eq!(
+        e.ochre
+            .provider_update(ProviderKind::ClaudeCode, false)
+            .await,
+        Ok(None)
+    );
+    e.ochre.update_settings(settings).unwrap();
+
+    e.ochre
+        .update_provider(ProviderKind::ClaudeCode)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre
+            .provider_status(ProviderKind::ClaudeCode, false)
+            .await
+            .version
+            .as_deref(),
+        Some("99.0.0 (Claude Code, fake)")
+    );
+    assert_eq!(
+        e.ochre
+            .provider_update(ProviderKind::ClaudeCode, true)
+            .await,
+        Ok(None)
+    );
+    // An unreachable registry is an error for the check asked for by hand.
+    let mut broken = e.ochre.settings();
+    let mut claude = broken.provider(ProviderKind::ClaudeCode);
+    claude.env.insert(
+        "OCHRE_CLAUDE_LATEST_URL".into(),
+        "http://127.0.0.1:1/latest".into(),
+    );
+    broken.providers.insert(ProviderKind::ClaudeCode, claude);
+    e.ochre.update_settings(broken).unwrap();
+    assert!(
+        e.ochre
+            .provider_update(ProviderKind::ClaudeCode, true)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn question_answers_carry_attached_files() {
     use ochre_engine::provider::attachments::AnswerFile;
     let e = env().await;

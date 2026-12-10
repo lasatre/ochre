@@ -2,11 +2,13 @@
 //! that the UI, MCP server and CLI all call (ADR-007).
 
 pub mod automation;
+pub mod background;
 pub mod browser_profile;
 pub mod checkpoints;
 pub mod doctor;
 pub mod favicon;
 pub mod github;
+pub mod host_power;
 pub mod host_pressure;
 pub mod host_resources;
 pub mod html_render;
@@ -23,6 +25,7 @@ pub mod process;
 pub mod process_monitor;
 pub mod project_file;
 pub mod provider;
+pub mod provider_updates;
 pub mod reclaim;
 pub mod recording;
 pub mod scm_text;

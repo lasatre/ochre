@@ -24,6 +24,8 @@
 //!   Every `mcp_call` and `mcp_read_resource` it gets is appended to `<file>.calls.jsonl`.
 //! - `--prompt-suggestions=true`: after every result, sends a `prompt_suggestion` message
 //!   ("Now add tests for it").
+//! - `update`: sets the version `--version` reports, in the file `OCHRE_FAKE_CLAUDE_VERSION_FILE`
+//!   (to `OCHRE_FAKE_CLAUDE_UPDATE_TO`, 99.0.0 by default).
 //! - `--version` and `auth status --json` answer for provider checks (`OCHRE_FAKE_CLAUDE_AUTH=out`
 //!   reports signed out).
 //! - anything else: replies `echo: <prompt> [resume-at=<id or none>]`.
@@ -645,8 +647,27 @@ fn call_ochre_raw(name: &str, arguments: Value) -> Result<Value, String> {
 fn main() {
     // `claude --version`, and `claude auth status --json`: signed in unless
     // `OCHRE_FAKE_CLAUDE_AUTH=out` (set it in the provider's environment settings).
+    // `OCHRE_FAKE_CLAUDE_VERSION_FILE` holds the version `update` installed.
+    let version_file = std::env::var("OCHRE_FAKE_CLAUDE_VERSION_FILE").ok();
     if std::env::args().nth(1).as_deref() == Some("--version") {
-        println!("2.1.0 (Claude Code, fake)");
+        let version = version_file
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map_or_else(|| "2.1.0".to_owned(), |v| v.trim().to_owned());
+        println!("{version} (Claude Code, fake)");
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("update") {
+        match version_file {
+            Some(file) => {
+                let to = std::env::var("OCHRE_FAKE_CLAUDE_UPDATE_TO").unwrap_or("99.0.0".into());
+                let _ = std::fs::write(file, to);
+                println!("Updated");
+            }
+            None => {
+                eprintln!("no version file to update");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     if std::env::args().skip(1).take(2).eq(["auth", "status"]) {

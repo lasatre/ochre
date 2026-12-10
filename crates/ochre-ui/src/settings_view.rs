@@ -90,11 +90,13 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .w_full()
             .gap(24.0)
             .child(providers_section(state, kit))
+            .child(crate::background_ui::updates_section(state, kit))
             .child(advanced_providers_section(state, kit)),
         "Connections" => connect_section(state, kit),
         "About" => about_section(kit),
         _ => import_section(state, kit),
     };
+    crate::background_ui::advanced_dialog(state, kit, overlays);
     let mut nav = col().w(180.0).gap(2.0).pt(20.0).px(10.0);
     for (index, name) in PAGES.iter().enumerate() {
         let selected = index == state.settings_page;
@@ -713,7 +715,11 @@ fn webhook_section(state: &AppState, kit: &Kit) -> El {
     )
 }
 
-fn switch_row(label: &str, checked: bool, on_toggle: impl Fn(&mut AppState) + 'static) -> Switch {
+pub(crate) fn switch_row(
+    label: &str,
+    checked: bool,
+    on_toggle: impl Fn(&mut AppState) + 'static,
+) -> Switch {
     Switch::new(checked)
         .web()
         .label(label)
@@ -1047,7 +1053,10 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 Button::new(t!("Refresh"))
                     .control_size(ControlSize::Small)
                     .variant(ButtonVariant::Outline)
-                    .on_press(|state: &mut AppState| state.check_providers(true))
+                    .on_press(|state: &mut AppState| {
+                        state.check_providers(true);
+                        state.check_provider_updates(true);
+                    })
                     .build(kit),
             );
         let mut compaction_row = None;
@@ -1089,7 +1098,13 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
             kind.label(),
             "",
             vec![
-                row().w_full().px(16.0).py(10.0).child(status_row.w_full()),
+                col()
+                    .w_full()
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(8.0)
+                    .child(status_row.w_full())
+                    .children(crate::background_ui::update_row(state, kit, kind)),
                 settings_row(
                     kit,
                     &t!("Enabled"),
@@ -1170,7 +1185,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
 // ---- Chat ----
 
 /// A compact select built on a native picker menu (T3's `Select size="sm"`).
-fn menu_select(
+pub(crate) fn menu_select(
     kit: &Kit,
     key: &'static str,
     label: &str,
@@ -1733,28 +1748,6 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
 // ---- Maintenance (T3's BackgroundActivitySettings) ----
 
 fn maintenance_section(state: &AppState, kit: &Kit) -> El {
-    let seconds = state.settings.source_control.fetch_interval_secs;
-    let step = |label: &str, key: &'static str, delta: i64| {
-        el().key(key)
-            .role("button")
-            .label(label)
-            .help(label)
-            .focusable(true)
-            .size(28.0, 28.0)
-            .center()
-            .radius(kit.radius.md)
-            .hover(kit.c.hover)
-            .on_press(move |state: &mut AppState| {
-                let s = &mut state.settings.source_control.fetch_interval_secs;
-                *s = (*s as i64 + delta).max(0) as u64;
-                state.save_settings();
-            })
-            .child(
-                text(if delta < 0 { "\u{2212}" } else { "+" })
-                    .font(kit.ty.ui)
-                    .color(kit.c.text_base),
-            )
-    };
     let keep_awake = state.settings.keep_awake_while_agents_work;
     let keep_awake_reset = (!keep_awake).then(|| {
         el().key("settings-keep-awake-reset")
@@ -1797,29 +1790,7 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
                     .key("settings-keep-awake"),
                 ),
             ),
-            settings_row(
-                kit,
-                &t!("Git fetch interval"),
-                Some(&jsx!("Refresh remote branch status in the background.")),
-                row()
-                    .gap(6.0)
-                    .center_y()
-                    .child(step(
-                        &t!("Decrease Git fetch interval"),
-                        "settings-fetch-less",
-                        -5,
-                    ))
-                    .child(
-                        readout(kit, &seconds.to_string())
-                            .label(t!("Git fetch interval in seconds")),
-                    )
-                    .child(step(
-                        &t!("Increase Git fetch interval"),
-                        "settings-fetch-more",
-                        5,
-                    ))
-                    .child(text("seconds").font(kit.ty.small).color(kit.c.text_muted)),
-            ),
+            crate::background_ui::activity_row(state, kit),
         ],
     )
 }

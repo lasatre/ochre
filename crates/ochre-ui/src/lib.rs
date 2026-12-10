@@ -9,6 +9,7 @@ mod app;
 mod appearance_ui;
 mod attachments;
 mod auth_ui;
+mod background_ui;
 mod branches;
 mod browser_agent;
 mod browser_annotate;
@@ -115,6 +116,8 @@ pub fn run(ochre: Ochre, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
         ..AppSpec::new("Ochre", (1280.0, 800.0), overridden_init, view::view)
     };
     rune::App::new(spec)
+        .on_focus(|state, focused, _| state.window_focus_changed(focused))
+        .on_visibility(|state, visible, _| state.window_visibility_changed(visible))
         .on_window(browser_ui::register_window)
         .on_close(|state, tx| state.browser_popouts_close_all(tx))
         .init(move || {

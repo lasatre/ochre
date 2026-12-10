@@ -395,6 +395,8 @@ struct Inner {
     catalog: Mutex<Option<provider::Catalog>>,
     /// Claude Code's predicted next messages, newest last; at most [`MAX_PROMPT_SUGGESTIONS`].
     prompt_suggestions: Mutex<Vec<(ThreadId, PromptSuggestion)>>,
+    /// The latest provider CLI versions found, by the URL they came from.
+    latest_versions: Mutex<crate::provider_updates::LatestCache>,
     catalog_probing: std::sync::atomic::AtomicBool,
     /// OpenCode's model display names, once probed.
     /// What each ACP agent's `session/new` offered: its models and session options.
@@ -517,6 +519,7 @@ impl Ochre {
                 outputs,
                 catalog: Mutex::new(None),
                 prompt_suggestions: Mutex::new(Vec::new()),
+                latest_versions: Mutex::new(Default::default()),
                 catalog_probing: std::sync::atomic::AtomicBool::new(false),
                 acp_registry: Mutex::new(crate::acp_registry::Source::from_env()),
                 acp_auth: Default::default(),
@@ -4246,6 +4249,149 @@ impl Ochre {
             .unwrap_or_else(|e| e.into_inner())
             .insert(kind, status.clone());
         status
+    }
+
+    /// The Claude Code install to check or update: where it is, how it was installed, the version
+    /// it reports and where the latest version is read (T3's provider update checks).
+    fn claude_install(&self) -> (std::path::PathBuf, crate::provider_updates::Install, String) {
+        use crate::provider_updates as updates;
+        let spec = self.launch_spec(ProviderKind::ClaudeCode);
+        let hook = |name: &str| {
+            spec.env
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        };
+        let binary = which::which(&spec.binary).unwrap_or(spec.binary.clone());
+        // The provider's environment can name the install and the version source, for installs
+        // T3 would find by other means and for tests.
+        let install = match hook("OCHRE_CLAUDE_INSTALL").as_deref() {
+            Some("native") => updates::Install::Native,
+            Some("npm") => updates::Install::Npm,
+            _ => updates::install_of(&binary),
+        };
+        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(|h| std::path::PathBuf::from(h).join(".claude"))
+            });
+        let settings =
+            config_dir.and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
+        let url = hook("OCHRE_CLAUDE_LATEST_URL").unwrap_or_else(|| {
+            updates::latest_url(install, updates::channel_of(settings.as_deref()))
+        });
+        (binary, install, url)
+    }
+
+    /// Whether a newer Claude Code is out (T3's provider update checks). `Ok(None)` when the check
+    /// is off, Claude Code is not installed, or it is current. An error is a lookup that failed
+    /// just now (a recent failure is kept a minute and answers `Ok(None)`); `force` looks again.
+    pub async fn provider_update(
+        &self,
+        kind: ProviderKind,
+        force: bool,
+    ) -> Result<Option<crate::provider_updates::Update>, String> {
+        use crate::provider_updates as updates;
+        if kind != ProviderKind::ClaudeCode || !self.settings().provider_update_checks {
+            return Ok(None);
+        }
+        let status = self.provider_status(kind, false).await;
+        let Some(current) = status.version.as_deref().and_then(updates::parse_current) else {
+            return Ok(None);
+        };
+        let (binary, install, url) = self.claude_install();
+        let now = provider::now_ms() as u64;
+        if force {
+            self.inner
+                .latest_versions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
+        let cached = self
+            .inner
+            .latest_versions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&url, now);
+        let latest = match cached {
+            Some(latest) => latest,
+            None => {
+                let lookup_url = url.clone();
+                let looked = tokio::task::spawn_blocking(move || {
+                    updates::fetch(&lookup_url).map(|body| updates::parse_latest(install, &body))
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                let latest = looked.clone().unwrap_or(None);
+                self.inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .put(&url, now, latest.clone());
+                looked?
+            }
+        };
+        let (program, args) = updates::update_command(install, &binary);
+        Ok(latest
+            .filter(|latest| updates::is_newer(&current, latest))
+            .map(|latest| updates::Update {
+                current,
+                latest,
+                command: updates::command_line(&program, &args),
+            }))
+    }
+
+    /// Runs the install's update command and checks that the version moved (T3's "Update now").
+    pub async fn update_provider(&self, kind: ProviderKind) -> Result<(), String> {
+        use crate::provider_updates as updates;
+        if kind != ProviderKind::ClaudeCode {
+            return Err("Only Claude Code can be updated from here.".into());
+        }
+        let before = self.provider_status(kind, false).await.version;
+        let (binary, install, _) = self.claude_install();
+        let (program, args) = updates::update_command(install, &binary);
+        let program = which::which(&program).unwrap_or_else(|_| program.into());
+        let mut cmd = tokio::process::Command::new(&program);
+        cmd.args(&args)
+            .envs(self.launch_spec(kind).env)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let out = tokio::time::timeout(Duration::from_secs(10 * 60), cmd.output())
+            .await
+            .map_err(|_| "The update did not finish in 10 minutes.".to_owned())?
+            .map_err(|e| format!("`{}` could not be started: {e}", program.display()))?;
+        if !out.status.success() {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stderr),
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            let tail = tail[tail.len().saturating_sub(3)..].join(" ");
+            return Err(if tail.is_empty() {
+                format!(
+                    "`{}` failed.",
+                    updates::command_line(&program.display().to_string(), &args)
+                )
+            } else {
+                tail
+            });
+        }
+        self.inner
+            .latest_versions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let after = self.provider_status(kind, true).await.version;
+        if after == before {
+            return Err("Provider update did not finish.".into());
+        }
+        Ok(())
     }
 
     /// Antigravity's health without running it (each start unpacks about 1 GB): the runtime

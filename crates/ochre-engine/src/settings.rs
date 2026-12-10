@@ -53,6 +53,12 @@ pub struct Settings {
     /// T3's `promptSuggestionsEnabled` (Labs, off by default): Claude Code predicts the next
     /// message after each turn, offered in the empty composer.
     pub prompt_suggestions: bool,
+    /// T3's `backgroundActivity`: the profile that sets how often Git and provider checks run
+    /// and when they pause.
+    pub background_activity: crate::background::BackgroundActivity,
+    /// T3's `enableProviderUpdateChecks` (on by default): look up newer versions of the
+    /// provider CLIs.
+    pub provider_update_checks: bool,
     /// T3's Source control writing settings and its Git fetch interval.
     pub source_control: SourceControl,
     /// T3's worktree cleanup rules.
@@ -306,8 +312,6 @@ pub struct SourceControl {
     /// runs it; the text generation model (Claude's Haiku) when `None`.
     pub writer_model: Option<String>,
     pub writer_provider: ProviderKind,
-    /// How often the remote branch status refreshes in the background; 0 turns it off.
-    pub fetch_interval_secs: u64,
 }
 
 impl Default for SourceControl {
@@ -318,7 +322,6 @@ impl Default for SourceControl {
             follow_templates: true,
             writer_model: None,
             writer_provider: ProviderKind::ClaudeCode,
-            fetch_interval_secs: 30,
         }
     }
 }
@@ -785,6 +788,8 @@ impl Default for Settings {
             confirm_terminal_close: true,
             keep_awake_while_agents_work: true,
             prompt_suggestions: false,
+            background_activity: Default::default(),
+            provider_update_checks: true,
             source_control: SourceControl::default(),
             worktree_cleanup: WorktreeCleanup::default(),
             browser_artifacts_after_days: None,
@@ -837,8 +842,21 @@ pub(crate) fn load(home: &Path) -> Settings {
     let Ok(bytes) = std::fs::read(&p) else {
         return Settings::default();
     };
-    match serde_json::from_slice(&bytes) {
-        Ok(s) => s,
+    match serde_json::from_slice::<Settings>(&bytes) {
+        Ok(mut s) => {
+            // Before profiles, the Git fetch interval was its own setting.
+            if let Some(secs) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .filter(|v| v.get("background_activity").is_none())
+                .and_then(|v| v["source_control"]["fetch_interval_secs"].as_u64())
+                .filter(|secs| *secs != 30)
+            {
+                s.background_activity = s
+                    .background_activity
+                    .with_overrides(|r| r.git_fetch_secs = secs);
+            }
+            s
+        }
         Err(e) => {
             tracing::warn!(error = %e, "settings.json does not parse; using defaults");
             let _ = std::fs::rename(&p, home.join("settings.invalid.json"));
@@ -896,5 +914,43 @@ mod browser_tests {
         // A settings file from before the browser page has none of it.
         let old: Settings = serde_json::from_str("{}").expect("parses");
         assert_eq!(old.browser, BrowserSettings::default());
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+
+    #[test]
+    fn an_old_git_fetch_interval_becomes_an_override() {
+        let home = tempfile::tempdir().expect("home");
+        std::fs::write(
+            path(home.path()),
+            r#"{"source_control":{"fetch_interval_secs":45}}"#,
+        )
+        .expect("write");
+        let loaded = load(home.path());
+        assert!(loaded.background_activity.is_custom());
+        assert_eq!(loaded.background_activity.resolve().git_fetch_secs, 45);
+        // The default value, and a file that already has a profile, change nothing.
+        std::fs::write(
+            path(home.path()),
+            r#"{"source_control":{"fetch_interval_secs":30}}"#,
+        )
+        .expect("write");
+        assert_eq!(load(home.path()).background_activity, Default::default());
+        std::fs::write(
+            path(home.path()),
+            r#"{"background_activity":{"profile":"performance"},"source_control":{"fetch_interval_secs":45}}"#,
+        )
+        .expect("write");
+        assert_eq!(
+            load(home.path())
+                .background_activity
+                .resolve()
+                .git_fetch_secs,
+            15
+        );
+        assert!(Settings::default().provider_update_checks);
     }
 }

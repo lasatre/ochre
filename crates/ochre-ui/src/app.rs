@@ -34,6 +34,19 @@ pub(crate) enum Incoming {
         Result<Vec<crate::attachments::Pending>, String>,
     ),
     Update(Update),
+    /// The machine's power and lock state was read.
+    HostPower(ochre_engine::background::Host),
+    /// A look for a newer provider version finished.
+    ProviderUpdate {
+        kind: ProviderKind,
+        manual: bool,
+        result: Result<Option<ochre_engine::provider_updates::Update>, String>,
+    },
+    /// "Update now" finished for these providers.
+    ProviderUpdated {
+        total: usize,
+        results: Vec<(ProviderKind, Result<(), String>)>,
+    },
     ImportFinished(String),
     /// A Welcome project scan finished (`seq` drops an answer to an older one).
     WelcomeScan {
@@ -394,7 +407,7 @@ pub(crate) struct AppState {
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
     pub(crate) project_scope: Option<ProjectId>,
     pub(crate) ochre: Ochre,
-    rt: Handle,
+    pub(crate) rt: Handle,
     pub(crate) sender: Sender<Incoming>,
     inbox: Option<Receiver<Incoming>>,
     pub(crate) wake: Waker,
@@ -420,6 +433,8 @@ pub(crate) struct AppState {
     /// answers.
     pub(crate) question_files: std::collections::BTreeMap<String, Vec<crate::attachments::Pending>>,
     pub(crate) question_folded: std::collections::HashSet<RequestId>,
+    /// What the window and the machine are doing, for T3's background activity profiles.
+    pub(crate) bg: Box<crate::background_ui::Background>,
     /// Turns whose predicted next message Esc dismissed.
     pub(crate) dismissed_suggestions: std::collections::HashSet<TurnId>,
     pub(crate) draft_project: Option<ProjectId>,
@@ -689,6 +704,7 @@ impl AppState {
             question_picks: Default::default(),
             question_step: Default::default(),
             question_files: Default::default(),
+            bg: Default::default(),
             dismissed_suggestions: Default::default(),
             question_folded: Default::default(),
             draft_project: None,
@@ -915,6 +931,7 @@ impl AppState {
         changed |= self.mcp_dialog_tick();
         self.html_images_sweep();
         changed |= self.pressure_notice_tick(tx);
+        self.background_tick(tx);
         if let Some(at) = self.git_tick() {
             tx.wake_at(at);
         }
@@ -1223,7 +1240,24 @@ impl AppState {
                 }
                 Incoming::ProviderStatus(status) => {
                     changed = true;
+                    let claude = status.provider == ProviderKind::ClaudeCode;
                     self.provider_status.insert(status.provider, status);
+                    if claude {
+                        self.check_provider_updates(false);
+                    }
+                }
+                Incoming::HostPower(host) => self.host_power_read(host),
+                Incoming::ProviderUpdate {
+                    kind,
+                    manual,
+                    result,
+                } => {
+                    changed = true;
+                    self.provider_update_checked(kind, manual, result);
+                }
+                Incoming::ProviderUpdated { total, results } => {
+                    changed = true;
+                    self.provider_updated(total, results);
                 }
                 Incoming::ImportFinished(line) => {
                     changed = true;
@@ -4131,6 +4165,7 @@ impl AppState {
     }
 
     pub(crate) fn handle_global_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        self.note_input();
         // T3's details popover closes on Escape unless a menu opened from it takes the key.
         if matches!(event.key, RuneKey::Escape)
             && self.details_popover
