@@ -48,6 +48,7 @@ mod keys;
 mod labels;
 mod links_ui;
 mod machine_load;
+mod mcp_app_ui;
 mod md;
 mod model_picker;
 mod palette;

@@ -53,6 +53,8 @@ pub(crate) enum Target {
     Capture,
     /// The live view of the full-screen dialog with this generation.
     Dialog(u64),
+    /// The live view of the MCP app dialog with this generation.
+    App(u64),
 }
 
 /// The capture view and where its protocol events go.
@@ -213,6 +215,7 @@ impl AppState {
                 let view = match target {
                     Target::Capture => self.browser.html.view.as_ref().map(|c| c.view.as_ref()),
                     Target::Dialog(generation) => self.html_dialog_view(generation),
+                    Target::App(generation) => self.mcp_dialog_view(generation),
                 };
                 match view {
                     Some(view) => view.cdp_send(

@@ -340,6 +340,20 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::mcp_app_ui::dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "mcp-app-dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::mcp_app_ui::confirm_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "mcp-app-confirm", true);
+    }
+    {
+        let from = overlays.len();
         crate::attachments::lightbox(state, &kit, &mut overlays);
         state
             .browser
@@ -355,6 +369,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     // A web view is a native window above this surface: it steps aside for what overlaps it.
     state.browser_sync_visibility();
     state.html_dialog_sync_visibility();
+    state.mcp_dialog_sync_visibility();
     rune_kit::root(root, overlays)
 }
 
@@ -902,6 +917,8 @@ enum TimelineRow {
     HtmlRender {
         item_id: ItemId,
         reference: ochre_engine::html_render::Reference,
+        /// Set when the row is an MCP app rather than a page.
+        app: Option<crate::mcp_app_ui::AppRow>,
     },
 }
 
@@ -972,9 +989,11 @@ impl TimelineRow {
                 false,
                 kit,
             ),
-            Self::HtmlRender { item_id, reference } => {
-                crate::html_row::render(state, item_id, reference, kit)
-            }
+            Self::HtmlRender {
+                item_id,
+                reference,
+                app,
+            } => crate::html_row::render(state, item_id, reference, app.as_ref(), kit),
             Self::Outcome { failed: None, .. } => text(t!("Stopped"))
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
@@ -993,6 +1012,7 @@ enum TimelineEntry {
     Html {
         item_id: ItemId,
         reference: ochre_engine::html_render::Reference,
+        app: Option<crate::mcp_app_ui::AppRow>,
     },
 }
 
@@ -1231,6 +1251,16 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                         inner.push(TimelineEntry::Html {
                             item_id: item.id.clone(),
                             reference,
+                            app: None,
+                        });
+                        continue;
+                    }
+                    // So does an MCP app a tool call carries.
+                    if let Some((reference, app)) = crate::mcp_app_ui::row_of(&item) {
+                        inner.push(TimelineEntry::Html {
+                            item_id: item.id.clone(),
+                            reference,
+                            app: Some(app),
                         });
                         continue;
                     }
@@ -1703,9 +1733,17 @@ fn group_rows(entries: Vec<TimelineEntry>, open: bool) -> Vec<TimelineRow> {
                 flush(&mut run, &mut rows);
                 rows.push(TimelineRow::Streaming { item_id, text });
             }
-            TimelineEntry::Html { item_id, reference } => {
+            TimelineEntry::Html {
+                item_id,
+                reference,
+                app,
+            } => {
                 flush(&mut run, &mut rows);
-                rows.push(TimelineRow::HtmlRender { item_id, reference });
+                rows.push(TimelineRow::HtmlRender {
+                    item_id,
+                    reference,
+                    app,
+                });
             }
         }
     }

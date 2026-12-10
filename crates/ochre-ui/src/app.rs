@@ -110,6 +110,11 @@ pub(crate) enum Incoming {
         generation: u64,
         event: crate::html_dialog::DialogEvent,
     },
+    /// An MCP app's dialog needs the window for something.
+    McpApp {
+        generation: u64,
+        event: crate::mcp_app_ui::AppEvent,
+    },
     HtmlSnapshot {
         key: ochre_engine::html_render::snapshot::SnapshotKey,
         result: Result<(std::path::PathBuf, u32), String>,
@@ -334,6 +339,10 @@ pub(crate) struct AppState {
     /// An HTML reply open full screen.
     pub(crate) html_dialog: Option<Box<crate::html_dialog::HtmlDialog>>,
     pub(crate) html_dialog_generation: u64,
+    /// An MCP app running live, and the questions it waits on.
+    pub(crate) mcp_dialog: Option<Box<crate::mcp_app_ui::McpAppDialog>>,
+    pub(crate) mcp_dialog_generation: u64,
+    pub(crate) app_waiting: Vec<crate::mcp_app_ui::Waiting>,
     /// Image files made for the viewer that were still open when their dialog closed.
     pub(crate) html_stale_images: Vec<std::path::PathBuf>,
     /// The lightbox: `(file, label)` of each image and the one shown.
@@ -626,6 +635,9 @@ impl AppState {
             html_rows: Default::default(),
             html_dialog: None,
             html_dialog_generation: 0,
+            mcp_dialog: None,
+            mcp_dialog_generation: 0,
+            app_waiting: Vec::new(),
             html_stale_images: Vec::new(),
             lightbox: None,
             drop_hover: false,
@@ -892,6 +904,7 @@ impl AppState {
         changed |= self.browser_tick(tx);
         changed |= self.html_rows_tick();
         changed |= self.html_dialog_tick();
+        changed |= self.mcp_dialog_tick();
         self.html_images_sweep();
         changed |= self.pressure_notice_tick(tx);
         if let Some(at) = self.git_tick() {
@@ -1067,6 +1080,10 @@ impl AppState {
                 Incoming::HtmlCapture(job) => self.html_capture_job(*job),
                 Incoming::HtmlDialog { generation, event } => {
                     self.html_dialog_event(generation, event, tx);
+                    changed = true;
+                }
+                Incoming::McpApp { generation, event } => {
+                    self.mcp_app_event(generation, event, Some(tx));
                     changed = true;
                 }
                 Incoming::HtmlSnapshot { key, result } => {

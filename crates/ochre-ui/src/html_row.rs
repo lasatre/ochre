@@ -15,12 +15,13 @@ use ochre_core::{Item, ItemId, ItemKind};
 use ochre_engine::html_render::snapshot::SnapshotKey;
 use ochre_engine::html_render::{COLUMN_WIDTH, Reference, frame_height, reference_from_tool_call};
 use ochre_engine::settings::HtmlPreviewWidth;
-use ochre_i18n::t;
+use ochre_i18n::{jsx, t};
 use rune::{El, Pixels, SurfaceFit, Tx, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
+use crate::mcp_app_ui::AppRow;
 use crate::view::glyph;
 
 /// T3's `MAX_MEASURED_CONTENT_HEIGHTS`: pages whose last height a remounted row opens at.
@@ -141,9 +142,23 @@ pub(crate) struct HtmlRows {
     debug_flipped: bool,
     /// Each row's column (its x and width) and the display scale, as last laid out.
     columns: HashMap<String, ([f32; 2], f32)>,
+    /// The rows that show an MCP app rather than a page, by the app's document.
+    apps: RefCell<HashMap<String, AppRow>>,
+    /// Apps that asked to be closed: their rows say so until "Show app".
+    closed: RefCell<HashSet<String>>,
 }
 
 impl HtmlRows {
+    /// An app asked to be closed (T3 swaps its frame for "The {server} app was closed").
+    pub(crate) fn close_app(&self, attachment_id: &str) {
+        self.closed.borrow_mut().insert(attachment_id.to_owned());
+    }
+
+    /// Whether the app of this document was closed and its row says so.
+    pub(crate) fn app_closed(&self, attachment_id: &str) -> bool {
+        self.closed.borrow().contains(attachment_id)
+    }
+
     /// Records where a row's column is; true when it moved, so the row is built again.
     pub(crate) fn set_column(
         &mut self,
@@ -220,9 +235,21 @@ fn lane_of(state: &AppState, x: f32, width: f32) -> Lane {
 }
 
 /// The row: the page's picture in its lane, as tall as the page is at that width.
-pub(crate) fn render(state: &AppState, item_id: &ItemId, reference: &Reference, kit: &Kit) -> El {
+pub(crate) fn render(
+    state: &AppState,
+    item_id: &ItemId,
+    reference: &Reference,
+    app: Option<&AppRow>,
+    kit: &Kit,
+) -> El {
     let rows = &*state.html_rows;
     let id = reference.attachment_id.clone();
+    if let Some(app) = app {
+        if rows.app_closed(&id) {
+            return closed_row(item_id, app, &id, kit);
+        }
+        rows.apps.borrow_mut().insert(id.clone(), app.clone());
+    }
     rows.wanted.borrow_mut().insert(id.clone(), state.clock);
     #[cfg(debug_assertions)]
     rows.debug_refs
@@ -251,14 +278,19 @@ pub(crate) fn render(state: &AppState, item_id: &ItemId, reference: &Reference, 
     };
     let broken = shown.is_none() && rows.broken.contains(&id);
     let frame = if broken {
-        col().w(lane.width).h(height).center().child(
-            text(t!(
-                "Unable to load {title}",
-                title = reference.title.as_str()
-            ))
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
-        )
+        let failed = if app.is_some() {
+            t!(
+                "Unable to load the {server} app",
+                server = reference.title.as_str()
+            )
+        } else {
+            t!("Unable to load {title}", title = reference.title.as_str())
+        };
+        col()
+            .w(lane.width)
+            .h(height)
+            .center()
+            .child(text(failed).font(kit.ty.small).color(kit.c.text_muted))
     } else if let Some(pixels) = pixels {
         el().w(picture_width)
             .h(height)
@@ -272,6 +304,7 @@ pub(crate) fn render(state: &AppState, item_id: &ItemId, reference: &Reference, 
     };
     let column_id = id.clone();
     let opened = reference.clone();
+    let opened_app = app.cloned();
     let open_label = t!("Open full screen");
     // The timeline puts its own layout callback on a row's root, so this one sits inside it.
     col()
@@ -314,11 +347,45 @@ pub(crate) fn render(state: &AppState, item_id: &ItemId, reference: &Reference, 
                         .border(1.0, kit.c.border_base)
                         .hover(kit.c.hover)
                         .group_opacity(0.0, 1.0)
-                        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                            state.open_html_dialog(opened.clone(), Some(tx))
+                        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| match &opened_app {
+                            Some(app) => state.open_mcp_app_dialog(app.clone(), Some(tx)),
+                            None => state.open_html_dialog(opened.clone(), Some(tx)),
                         })
                         .child(glyph(&icons::MAXIMIZE, 14.0, kit.c.icon_muted)),
                 ),
+        )
+}
+
+/// T3's closed app: a line saying so, and "Show app" to bring it back.
+fn closed_row(item_id: &ItemId, app: &AppRow, attachment_id: &str, kit: &Kit) -> El {
+    let id = attachment_id.to_owned();
+    row()
+        .key(format!("html-render-{item_id}"))
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_base)
+        .child(
+            text(t!(
+                "The {server} app was closed",
+                server = app.app.server.as_str()
+            ))
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+        )
+        .child(
+            Button::new(jsx!("Show app"))
+                .variant(ButtonVariant::Ghost)
+                .on_press(move |state: &mut AppState| {
+                    state.html_rows.closed.borrow_mut().remove(&id);
+                })
+                .build(kit),
         )
 }
 
@@ -423,12 +490,22 @@ impl AppState {
             }
             rows.pending.insert(key.clone());
             let (ochre, theme, width) = (self.ochre.clone(), theme.clone(), lane.width);
+            let app = self.html_rows.apps.borrow().get(&id).cloned();
             self.spawn_message(async move {
                 #[cfg(debug_assertions)]
                 debug_premade_picture(&ochre, &key);
-                let result = ochre
-                    .html_snapshot(&key.attachment_id, width, scale, &theme)
-                    .await;
+                let result = match app {
+                    Some(app) => {
+                        ochre
+                            .mcp_app_snapshot(&app.thread, &app.item, width, scale, &theme)
+                            .await
+                    }
+                    None => {
+                        ochre
+                            .html_snapshot(&key.attachment_id, width, scale, &theme)
+                            .await
+                    }
+                };
                 Incoming::HtmlSnapshot {
                     key,
                     result: result.map(|s| (s.path, s.content_height)),

@@ -294,7 +294,7 @@ pub(crate) struct HtmlDialog {
     images: Vec<PathBuf>,
 }
 
-fn theme_key(theme: &Theme) -> u64 {
+pub(crate) fn theme_key(theme: &Theme) -> u64 {
     let mut hasher = DefaultHasher::new();
     ochre_engine::html_render::snapshot::theme_hash(theme).hash(&mut hasher);
     hasher.finish()
@@ -321,6 +321,7 @@ impl AppState {
     /// Opens a page full screen (T3's "Open full screen").
     pub(crate) fn open_html_dialog(&mut self, reference: Reference, tx: Option<&mut Tx>) {
         self.close_html_dialog();
+        self.close_mcp_dialog();
         self.html_dialog_generation += 1;
         let generation = self.html_dialog_generation;
         let mut dialog = HtmlDialog {
