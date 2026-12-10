@@ -334,3 +334,11 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 ## Codex update check (2026-12-10)
 
 - With a real Codex install older than the latest release (npm install and a standalone install under `~/.codex/packages/standalone`), open Settings, Providers and press Refresh: the Codex card shows "Update available" with the version. Update now should run `npm install -g @openai/codex@latest` or `codex update` and the version should move.
+
+## Issue trackers (2026-12-10)
+
+- Real GitHub issues: with `gh auth login` done and a project whose origin is a real repository, open Issues (sidebar or Ctrl+K "Open issues"). Rows, labels, assignee avatars and comment counts should match github.com; open one, change its state (Open / Completed / Not planned / Duplicate), comment, add a label and an assignee (needs triage access, else the refusal toast), edit the title and description. On github.com with issue statuses enabled the state menu lists the repository's statuses; on a GitHub Enterprise Server it lists the four plain states.
+- Real Linear key: Settings, Source control, Issue trackers, Linear: paste a personal API key (https://linear.app/settings/account/security), Save: it should show "Connected as <handle>" and the workspace. Bind a project to a team; its issues list beside GitHub's. Change state (the team's own columns), comment, label, assign; an Linear issue URL pasted in a thread should open as a tab. Check a second account with Add account, and that Disconnect clears the bindings.
+- Real Jira site: Site `yourteam.atlassian.net`, the account email and an API token (https://id.atlassian.com/manage-profile/security/api-tokens). Bind a project; list, read (description and comments come back as Markdown), comment, move along a transition, create. On a Service Management project the composer offers "Internal note" / "Reply to customer": check an internal note stays hidden from the portal. A description with attachments or panels must refuse an edit with "Edit it in Jira.".
+- Agents against real trackers: `ochre issue list|read|create|comment|state|link` and an agent calling `link_issue`; the thread's sidebar row shows the "Linked issues" item and the details card lists the issue.
+- Rate limits (GitHub 403, Linear RATELIMITED, Jira 429) should show the tracker's message with the page still usable.
