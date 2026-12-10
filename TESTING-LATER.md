@@ -151,3 +151,25 @@ Use a scratch repository you own and a thread on it; `ochre pr ...` works from t
   `--request-reviewer <login>` and `org/team`; an unknown reviewer should say "No reviewer named ... can be requested on this PR."
 - `gh` itself: confirm the installed `gh api graphql -X POST --input -` reads the document from stdin and that `--hostname` with a
   Enterprise Server host works; there `isMergeQueueEnabled`, `includeStack` and the stacks endpoint may be missing (expect GitHub's text).
+
+## Pull request page (needs a real GitHub account)
+
+- List: open the page with several projects on GitHub (and one on GitHub Enterprise Server); expect one search per host with all
+  its repositories, rows grouped Authored / Review requested / Others, label colours, +/- counts and the checks and review glyphs.
+  Type `label:bug author:me review:required` and expect the host to narrow (and the typed words to override the Filters menu).
+  "Load more pull requests" past 99 rows grows the page; a search past 1,000 matches says to narrow it.
+- Detail: Summary, Timeline and Code of a PR with real bots, reviews with no body, outdated threads and a fork head. Mergeability
+  is `unknown` right after a push (GitHub computes it later): "Resolve conflicts" must not show for it.
+- Merge: Merge with each method the repository allows (the button label follows the pick; "Confirm merge?" expires after 3 s),
+  Enable auto-merge on a PR with pending required checks, Disable auto-merge, and "Merge now" from the ... menu. A head that moved
+  since the page loaded must refuse with "The head is now ..." and offer "Load new commits".
+- Branch: "N behind" -> Update with merge commit / rebase (GraphQL `updatePullRequestBranch`); Delete branch on a merged PR;
+  "Approve workflows to run" on a fork PR whose workflows wait for approval.
+- Review: add line comments in Code, submit Comment / Approve / Request changes (own PR: only Comment); a review of a moved head
+  is refused and keeps the draft. Viewed marks must show on github.com and a push after marking shows "Changed".
+- Checkout: "In a separate worktree" for a same-repo PR and a fork PR (`pr-N-<branch>`), then again (reuses the worktree);
+  "In this repository" with uncommitted tracked changes must refuse; "Resolve conflicts" opens a draft in the worktree with the prompt.
+- Links: with Settings > Source control > "Open pull requests in Ochre" on, click a PR link in a chat message and a terminal; a
+  `#issuecomment-` or `/files` link opens Timeline / Code; Ctrl-click opens the browser; a commit link of the thread's repository opens
+  its diff. Turned off, every link opens the browser.
+

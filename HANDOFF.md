@@ -1034,3 +1034,48 @@ Not ported:
   `visibility` (private PRs), and the timeline row labels T3 gives each of these tools (`t3McpToolPresentation.ts`; Ochre
   shows MCP calls as plain tool rows).
 - Other hosts (GitLab, Forgejo, Azure, Bitbucket): GitHub only, as everywhere in Ochre.
+
+## Pull request page (2026-12-10)
+
+T3's `/pull-requests` page and detail (`routes/_chat.pull-requests.tsx`, `components/pullRequest/*`), native.
+Opened from the sidebar footer (git-PR icon) and the palette ("Open pull requests"; T3 has no shortcut for it). Escape closes
+menus, then the page.
+
+Where it lives. Engine: `ochre-engine/src/pr_page.rs` (pure: T3's `parsePullRequestQuery`, filters, merge-readiness /
+blocked-on-me / size / date sorts, groups, `ListPrefs`, saved views and their name rules, link and commit-URL resolution; unit
+tests), `github_page.rs` (`impl Gh`: the rich GraphQL listing with repo qualifiers and filter qualifiers, detail with viewer
+permissions and merge methods, activity with commits and verdicts, viewed files, update-branch, approve-workflows, delete-branch,
+disable-auto-merge), `pr_page_ops.rs` (facade: `pr_page_list|detail|activity|diff|files_viewed|set_viewed|act|merge|comment|
+resolve_thread|review|edit|set_labels|checkout`; reviews, comments, merges and edits reuse the agent tools' operations). Git:
+`ochre-git/vcs.rs` `fetch_pull_request_head`, `checkout_branch_at`, `has_tracked_changes`. Settings: `pull_request_links_open_in_app`
+(default on) and `pull_requests {list, views}` (list controls and saved views, per device, in `settings.json`; T3 uses
+localStorage). UI: `pr_page.rs` (state, list, rows, link routing), `pr_filters.rs` (Sort / Filters / Views menus, view dialog),
+`pr_detail.rs` (header, actions, confirms, checkout), `pr_tabs.rs` (Summary, Timeline), `pr_code.rs` (Code tab, draft line comments,
+composer). `ochre-fake-gh` answers all of it. Tests: `ochre-engine/tests/pr_page.rs`, the `pr_page` unit tests.
+
+Behaviour worth knowing. The list is one GraphQL search per host over every project's repository (T3 does the same); typed
+qualifiers override the Filters menu per key, as T3's `{...menuFilters, ...typedFilters}`; the host gets the text after 300 ms, the
+rows narrow locally at once. Group order and ranking are T3's. Detail opens beside the list as tabs; from a thread a PR link opens
+a `Tab::PullRequest` in the right panel instead. The header's primary control is T3's `resolvePullRequestPrimaryControl`
+(Resolve conflicts / Ready for review / Merge / Enable auto-merge / armed badge / Merged / Closed); "Confirm ...?" arms for 3 s
+and Escape disarms. Merges and reviews are pinned to the head the reader was shown (`seen_head`), "Load new commits" moves it.
+Review line comments are a local draft (Add to review) until "Submit review"; per-file Viewed marks call GitHub's
+`markFileAsViewed` / `unmarkFileAsViewed` and show "Changed" for `DISMISSED`. "Check out" fetches `refs/pull/N/head`: in a
+worktree it reuses an existing worktree of the branch, else makes one (a fork or a taken name becomes `pr-N-<branch>`) and opens a
+draft thread there; "Resolve conflicts" does that with T3's prompt in the composer. Links go through `open_link` (chat, terminal,
+git actions, linked rows); Ctrl-click always goes external.
+
+Not ported, with reasons.
+- Review guides (the Guide tab; needs a reading agent and its own page: Phase 6 guides) - only the tab slot is left out.
+- Stack header/menu ("Merge stack", "Rebase stack"): the merge-stack call exists in `pr_page_merge(.., stack)` and the engine reads
+  stacks, but the page has no stack header yet; T3's rebase (`githubStackRebase.ts`) is GraphQL-heavy and untestable without GitHub.
+- Hover speed actions on list rows (merge/close), the stats batching and optimistic overrides, response caching, the
+  `Replay`/multi-environment/server and Host (non-GitHub) pickers: single environment, GitHub only (ADR-001).
+- Title/description editing, reactions, the reviewer and label pickers, "Allow edits from maintainers", revert, the Ask/Explain/
+  Fix-in-a-thread handoffs, "Add to chat"/"Add to agent" on comments, the checks popover and file tree filters (hide tests,
+  cut-line notes), "Load more files" for a diff past 10 pages (the page says the rest is not shown), the `#diff-` anchor reveal.
+- The Author and Label pickers list values from the rows read (type `author:` or `label:` for others; T3 also searches the host).
+- Review composer is a dialog, not T3's popover; the Views and Filters menus are Ochre's menus (checkmarks, not radios).
+- The Preview browser's link handler (T3's `DesktopWebLinkCoordinator`) does not route PR links.
+- A thread's "pull-requests" surface (the list of linked items); linked rows open the PR directly.
+
