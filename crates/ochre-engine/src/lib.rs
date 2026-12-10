@@ -33,6 +33,7 @@ pub mod provider;
 pub mod provider_updates;
 pub mod reclaim;
 pub mod recording;
+pub mod review_guide;
 pub mod scm_text;
 pub mod secrets;
 pub mod settings;

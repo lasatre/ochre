@@ -200,7 +200,7 @@ impl Ochre {
     }
 
     /// The folder `gh` runs in for a pull request: its project's, else any project on its host.
-    fn page_root(&self, r: &PageRef) -> Result<PathBuf, String> {
+    pub(crate) fn page_root(&self, r: &PageRef) -> Result<PathBuf, String> {
         if let Some(root) = self.workspace_root(None, Some(&r.project_id)) {
             return Ok(root);
         }

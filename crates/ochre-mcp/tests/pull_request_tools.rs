@@ -8,7 +8,7 @@ use ochre_mcp::tools::{Caller, call, call_as};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 11] = [
     "pull_request_list",
     "pull_request_read",
     "pull_request_create",
@@ -18,6 +18,8 @@ const TOOLS: [&str; 9] = [
     "pull_request_merge",
     "ci_logs",
     "ci_rerun",
+    "write_pull_request_guides",
+    "read_pull_request_guide",
 ];
 
 /// A fake the engine's own tests use, built beside this test's binary.

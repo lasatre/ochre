@@ -743,6 +743,87 @@ impl Ochre {
         Ok(v)
     }
 
+    /// The pull request a guide tool names, as the page reads it.
+    async fn guide_target(
+        &self,
+        scope: &PrScope,
+        input: &TargetInput,
+    ) -> Result<crate::pr_page_ops::PageRef, String> {
+        let input = input.clone();
+        let t = self.pr_job(scope, move |gh| locate(gh, &input)).await?;
+        let project_id = self
+            .project_of_folder(&scope.cwd)
+            .or_else(|| {
+                scope
+                    .thread
+                    .as_ref()
+                    .and_then(|t| self.read(|s| s.threads.get(t).map(|t| t.project_id.clone())))
+            })
+            .ok_or("No project reads this pull request.")?;
+        Ok(crate::pr_page_ops::PageRef {
+            project_id,
+            host: t.host,
+            repository: t.repository,
+            number: t.number,
+        })
+    }
+
+    /// `write_pull_request_guides`: starts a run per pull request and returns at once.
+    pub async fn pr_guides_write(
+        &self,
+        scope: &PrScope,
+        inputs: &[TargetInput],
+    ) -> Result<Value, String> {
+        let mut guides = vec![];
+        for input in inputs {
+            let r = match self.guide_target(scope, input).await {
+                Ok(r) => r,
+                Err(detail) => {
+                    guides.push(json!({
+                        "host": input.host.clone().unwrap_or_default(),
+                        "repository": input.repository.clone().unwrap_or_default(),
+                        "number": input.number.unwrap_or(0),
+                        "url": input.url.clone().unwrap_or_default(),
+                        "outcome": "failed",
+                        "detail": detail,
+                    }));
+                    continue;
+                }
+            };
+            let (outcome, detail) = match self.guide_generate(&r).await {
+                Ok((_, true)) => ("started", Value::Null),
+                Ok((_, false)) => ("running", Value::Null),
+                Err(detail) => ("failed", json!(detail)),
+            };
+            guides.push(json!({
+                "host": r.host, "repository": r.repository, "number": r.number, "url": r.url(),
+                "outcome": outcome, "detail": detail,
+            }));
+        }
+        Ok(json!({ "guides": guides }))
+    }
+
+    /// `read_pull_request_guide`: the stored guide and run state; never starts a run.
+    pub async fn pr_guide_read(
+        &self,
+        scope: &PrScope,
+        input: &TargetInput,
+    ) -> Result<Value, String> {
+        let r = self.guide_target(scope, input).await?;
+        let result = self.guide_get(&r).await?;
+        let stale = match (&result.guide, &result.current_head_sha) {
+            (Some(g), Some(head)) => g.head_sha != *head,
+            _ => false,
+        };
+        Ok(json!({
+            "host": r.host, "repository": r.repository, "number": r.number, "url": r.url(),
+            "guide": result.guide,
+            "run": result.run,
+            "current_head_sha": result.current_head_sha,
+            "stale": stale,
+        }))
+    }
+
     /// Forgets which way a thread's watches last found their checks (T3's
     /// `thread.pull-request-watch.checks-reopen`).
     pub async fn reopen_watch_checks(&self, thread: &ThreadId) -> Result<(), String> {

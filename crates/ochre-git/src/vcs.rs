@@ -803,6 +803,22 @@ pub fn github_repo(cwd: &Path, remote: &str) -> Result<Option<(String, String)>>
     Ok(parse_github_url(&url))
 }
 
+/// The remote whose URL is `host`'s repository `repository` (compared without case).
+pub fn remote_for_repo(cwd: &Path, host: &str, repository: &str) -> Result<Option<String>> {
+    for remote in run(cwd, &["remote"])?.lines().map(str::trim) {
+        if remote.is_empty() {
+            continue;
+        }
+        if let Some((h, r)) = github_repo(cwd, remote)?
+            && h.eq_ignore_ascii_case(host)
+            && r.eq_ignore_ascii_case(repository)
+        {
+            return Ok(Some(remote.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 /// `(host, owner/name)` of a GitHub-style remote URL.
 pub fn parse_github_url(url: &str) -> Option<(String, String)> {
     let url = url.trim().trim_end_matches('/');
@@ -1007,6 +1023,151 @@ pub fn fetch_pull_request_head(cwd: &Path, remote: &str, number: u64) -> Result<
         )));
     }
     run(cwd, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+}
+
+/// A scratch checkout of a pull request's head for an agent to read (T3's review guide
+/// checkout): a detached worktree in a folder of its own, the base branch fetched under a
+/// private ref. Dropping it removes the worktree and the ref.
+pub struct ReviewCheckout {
+    repo: PathBuf,
+    dir: PathBuf,
+    base_ref: String,
+    /// The checkout's folder.
+    pub path: PathBuf,
+    /// Where the change starts: the merge base of the base branch and the head.
+    pub base_commit: String,
+}
+
+impl Drop for ReviewCheckout {
+    fn drop(&mut self) {
+        let path = self.path.to_string_lossy().into_owned();
+        let _ = git(
+            &self.repo,
+            &os_args(&["worktree", "remove", "--force", &path]),
+            &[],
+            None,
+            true,
+        );
+        let _ = git(
+            &self.repo,
+            &os_args(&["update-ref", "-d", &self.base_ref]),
+            &[],
+            None,
+            true,
+        );
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Checks out the head of pull request `number` at `dir/checkout`, fetched from `remote`.
+/// `head_sha` is what the reader was shown (a hex prefix of 7 or more characters works); a head
+/// that has moved is refused. Repository hooks do not run (they only slow a scratch checkout).
+pub fn review_checkout(
+    repo: &Path,
+    remote: &str,
+    base_branch: &str,
+    number: u64,
+    head_sha: &str,
+    dir: &Path,
+    run_id: &str,
+) -> Result<ReviewCheckout> {
+    if base_branch.starts_with('+')
+        || base_branch.contains(':')
+        || run_ok(repo, &["check-ref-format", "--branch", base_branch])?.is_none()
+    {
+        return Err(VcsError(
+            "The pull request's base branch name is not one git can fetch.".into(),
+        ));
+    }
+    let wanted = head_sha.to_ascii_lowercase();
+    if wanted.len() < 7 || !wanted.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(VcsError(format!(
+            "The host reported a head for #{number} that is not a commit hash."
+        )));
+    }
+    let base_ref = format!("refs/ochre/review-guide/{run_id}/base");
+    let spec = format!("+refs/heads/{base_branch}:{base_ref}");
+    let fetched = git(
+        repo,
+        &os_args(&["fetch", "--quiet", "--no-tags", "--", remote, &spec]),
+        &[],
+        None,
+        true,
+    )?;
+    if fetched.code != 0 {
+        return Err(VcsError(format!(
+            "Could not fetch {base_branch} from {remote}: {}",
+            fetched.stderr_text()
+        )));
+    }
+    let mut checkout = ReviewCheckout {
+        repo: repo.to_path_buf(),
+        dir: dir.to_path_buf(),
+        base_ref: base_ref.clone(),
+        path: dir.join("checkout"),
+        base_commit: String::new(),
+    };
+    let head = fetch_pull_request_head(repo, remote, number)?;
+    if !head.starts_with(&wanted) {
+        return Err(VcsError(format!(
+            "Could not find head {wanted} of #{number}; the pull request now points at {head}."
+        )));
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let path = checkout.path.to_string_lossy().into_owned();
+    let added = git(
+        repo,
+        &os_args(&[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "worktree",
+            "add",
+            "--detach",
+            "--quiet",
+            &path,
+            &head,
+        ]),
+        &[],
+        None,
+        true,
+    )?;
+    if added.code != 0 {
+        return Err(VcsError(format!(
+            "Could not check out #{number}: {}",
+            added.stderr_text()
+        )));
+    }
+    checkout.base_commit = run(&checkout.path, &["merge-base", &base_ref, "HEAD"])?
+        .trim()
+        .to_owned();
+    Ok(checkout)
+}
+
+/// What an agent reading a checkout needs of its change: the changed paths (NUL separated) and
+/// a zero-context patch of `base...HEAD`.
+pub fn review_change(checkout: &Path, base_commit: &str) -> Result<(String, String)> {
+    let range = format!("{base_commit}...HEAD");
+    let diff = |extra: &[&str]| {
+        let mut args = vec![
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+        ];
+        args.extend_from_slice(extra);
+        args.push(&range);
+        run(checkout, &args)
+    };
+    Ok((
+        diff(&["--name-only", "-z"])?,
+        diff(&[
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+        ])?,
+    ))
 }
 
 /// Whether a local branch of this name exists.

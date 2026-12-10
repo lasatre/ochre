@@ -363,6 +363,14 @@ pub struct SourceControl {
     /// runs it; the text generation model (Claude's Haiku) when `None`.
     pub writer_model: Option<String>,
     pub writer_provider: ProviderKind,
+    /// T3's `reviewGuidesEnabled`: pull requests get a Guide tab an agent writes.
+    pub review_guides_enabled: bool,
+    /// T3's `reviewGuideModelSelection`: a Claude model for guides; the writer model (or
+    /// Claude's default) when `None`. Guides need an agent that reads the checkout, so only
+    /// Claude Code can write them.
+    pub review_guide_model: Option<String>,
+    /// T3's `reviewGuideInstructions`.
+    pub review_guide_instructions: String,
 }
 
 impl Default for SourceControl {
@@ -373,6 +381,9 @@ impl Default for SourceControl {
             follow_templates: true,
             writer_model: None,
             writer_provider: ProviderKind::ClaudeCode,
+            review_guides_enabled: false,
+            review_guide_model: None,
+            review_guide_instructions: String::new(),
         }
     }
 }

@@ -349,6 +349,16 @@ enum PrCmd {
         #[arg(long)]
         check: Option<String>,
     },
+    /// Start writing a PR's review guide (the Guide tab's tour); needs guides turned on.
+    GuideWrite {
+        #[command(flatten)]
+        target: PrTarget,
+    },
+    /// A PR's stored review guide and run state.
+    Guide {
+        #[command(flatten)]
+        target: PrTarget,
+    },
 }
 
 /// Scheduled tasks: a prompt that runs on an interval, at a time, once, or on a webhook.
@@ -1447,6 +1457,16 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                         args["check"] = json!(check);
                     }
                     call("ci_rerun", args).await?
+                }
+                PrCmd::Guide { target } => call("read_pull_request_guide", target.args()).await?,
+                PrCmd::GuideWrite { target } => {
+                    let mut args = target.args();
+                    let one: serde_json::Map<String, Value> = ["url", "repository", "number", "host"]
+                        .into_iter()
+                        .filter_map(|k| args.get(k).map(|v| (k.to_owned(), v.clone())))
+                        .collect();
+                    args["pull_requests"] = json!([one]);
+                    call("write_pull_request_guides", args).await?
                 }
             };
             (v, None)

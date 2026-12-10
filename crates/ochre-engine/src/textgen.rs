@@ -276,6 +276,35 @@ pub async fn generate(
     model: &str,
     timeout: Duration,
 ) -> Result<Value, String> {
+    run_claude(binary, env, cwd, prompt, schema, model, timeout, false).await
+}
+
+/// Like [`generate`], but the run may read the checkout in `cwd`: Read, Grep, Glob and the
+/// read-only git commands, nothing else (T3's investigation tools for review guides; in
+/// `dontAsk` mode every other call is refused).
+pub async fn generate_reading(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+    prompt: &str,
+    schema: &Value,
+    model: &str,
+    timeout: Duration,
+) -> Result<Value, String> {
+    run_claude(binary, env, cwd, prompt, schema, model, timeout, true).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_claude(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+    prompt: &str,
+    schema: &Value,
+    model: &str,
+    timeout: Duration,
+    reading: bool,
+) -> Result<Value, String> {
     let mut cmd = tokio::process::Command::new(binary);
     cmd.args([
         "-p",
@@ -285,10 +314,24 @@ pub async fn generate(
         "json",
         "--json-schema",
     ])
-    .arg(schema.to_string())
-    .args([
-        "--tools",
-        "",
+    .arg(schema.to_string());
+    if reading {
+        cmd.args([
+            "--tools",
+            "Read,Grep,Glob,Bash",
+            "--allowedTools",
+            "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)",
+            "--disallowedTools",
+            "Bash(git * --output*),Bash(git * -o *)",
+            "--setting-sources",
+            "",
+            "--permission-mode",
+            "dontAsk",
+        ]);
+    } else {
+        cmd.args(["--tools", ""]);
+    }
+    cmd.args([
         "--strict-mcp-config",
         "--no-session-persistence",
         "--disable-slash-commands",

@@ -6,6 +6,8 @@
 //!   `write:<file>=<text>` writes `<text>` instead (a backslash and n is a new line).
 //! - `ask`: asks an AskUserQuestion with options Red / Blue, then replies with the answer;
 //!   `ask2` adds a second, multi-select question.
+//! - `OCHRE_FAKE_CLAUDE_GUIDE=<file>`: the JSON a review guide run returns (one bare stop by default);
+//!   `OCHRE_FAKE_CLAUDE_ONESHOT_LOG=<file>` records the flags, folder and prompt of the last guide run.
 //! - `fail`: ends the turn with an error result.
 //! - `OCHRE_FAKE_CLAUDE_FAIL_FORK=1`: `--fork-session` exits at once, the way a missing session does.
 //! - `hang`: waits until it receives an interrupt.
@@ -748,7 +750,29 @@ fn main() {
         let mut prompt = String::new();
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt);
         // Branch names: the first message's first three words, so seeded names are readable.
-        let structured = if prompt.contains("You write concise git commit messages.") {
+        if let Some(file) = std::env::var_os("OCHRE_FAKE_CLAUDE_ONESHOT_LOG")
+            && prompt.contains("You prepare a guided tour of change request")
+        {
+            // What a test asserts on: the flags, the folder and the prompt of the last one-shot.
+            let log = json!({
+                "args": std::env::args().collect::<Vec<_>>(),
+                "cwd": std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+                "prompt": prompt,
+            });
+            let _ = std::fs::write(file, log.to_string());
+        }
+        let structured = if prompt.contains("You prepare a guided tour of change request") {
+            // A review guide: the file `OCHRE_FAKE_CLAUDE_GUIDE` names, else one bare stop.
+            std::env::var_os("OCHRE_FAKE_CLAUDE_GUIDE")
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_else(|| {
+                    json!({ "stops": [{
+                        "title": "The change", "summary": "A fake tour.", "attention": null,
+                        "excerpts": [], "files": [], "notes": [], "questions": [],
+                    }] })
+                })
+        } else if prompt.contains("You write concise git commit messages.") {
             json!({ "subject": "Fake commit subject", "body": "", "branch": "fake-change" })
         } else if prompt.contains("You write source control change request content.") {
             json!({ "title": "Fake PR title", "body": "## Summary

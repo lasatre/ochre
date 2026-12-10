@@ -43,6 +43,8 @@ pub mod pr_watch;
 pub mod pull_requests;
 #[path = "remote_key.rs"]
 pub(crate) mod remote_key;
+#[path = "review_guide_ops.rs"]
+pub mod review_guide_ops;
 #[path = "scheduled_tasks.rs"]
 pub mod scheduled_tasks;
 #[path = "scheduled_webhooks.rs"]
@@ -462,6 +464,8 @@ struct Inner {
     pub(crate) mcp_app_context: crate::mcp_app::context::Store,
     /// T3's browser history ("Recently used"), loaded on first use.
     browser_history: Mutex<Option<crate::preview::BrowserHistory>>,
+    /// Review guide runs in flight or failed, by pull request key.
+    guide_runs: Mutex<HashMap<String, crate::review_guide::Run>>,
 }
 
 /// The variant name of a derived `Debug` value, without formatting its fields: the writer
@@ -569,6 +573,7 @@ impl Ochre {
                     config_home.join("mcp-app-context"),
                 ),
                 browser_history: Mutex::new(None),
+                guide_runs: Mutex::new(HashMap::new()),
             }),
         };
         for cmd in recover {

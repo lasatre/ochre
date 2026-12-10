@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::tools::ToolError;
 
-pub const NAMES: [&str; 9] = [
+pub const NAMES: [&str; 11] = [
     "pull_request_read",
     "pull_request_list",
     "pull_request_create",
@@ -25,6 +25,8 @@ pub const NAMES: [&str; 9] = [
     "pull_request_merge",
     "ci_logs",
     "ci_rerun",
+    "write_pull_request_guides",
+    "read_pull_request_guide",
 ];
 
 #[allow(clippy::too_many_arguments)]
@@ -271,7 +273,46 @@ pub fn definitions() -> Vec<Value> {
             ),
             &[],
         ),
+        def(
+            "write_pull_request_guides",
+            "Write pull request guides",
+            "Write review guides for up to 20 PRs (the tour in the PR Guide tab). Returns once runs start. Each run takes minutes in a temporary checkout. A run for the same head is joined. Read with `read_pull_request_guide`. Fails while guides are off.",
+            false,
+            false,
+            false,
+            with(
+                scope_properties(),
+                json!({
+                    "pull_requests": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "items": { "type": "object", "properties": guide_target_properties() },
+                    },
+                }),
+            ),
+            &["pull_requests"],
+        ),
+        def(
+            "read_pull_request_guide",
+            "Read pull request guide",
+            "Read a PR's stored review guide and run state. `guide` is null when none exists. Never starts a run.",
+            true,
+            false,
+            true,
+            with(scope_properties(), guide_target_properties()),
+            &[],
+        ),
     ]
+}
+
+fn guide_target_properties() -> Value {
+    json!({
+        "url": { "type": "string", "description": "A PR's URL, instead of repository and number." },
+        "repository": { "type": "string", "description": "owner/name. Default: this thread's repository." },
+        "number": { "type": "integer", "minimum": 1, "description": "Default: the branch's PR." },
+        "host": { "type": "string", "description": "Default: this project's host." },
+    })
 }
 
 fn text(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
@@ -536,6 +577,15 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 .ci_rerun(&scope, &input, text(args, "check")?.as_deref())
                 .await?
         }
+        "read_pull_request_guide" => ochre.pr_guide_read(&scope, &input).await?,
+        "write_pull_request_guides" => {
+            let list = args["pull_requests"]
+                .as_array()
+                .filter(|l| (1..=20).contains(&l.len()))
+                .ok_or_else(|| ToolError("`pull_requests` takes 1 to 20 pull requests.".into()))?;
+            let inputs = list.iter().map(target).collect::<Result<Vec<_>, _>>()?;
+            ochre.pr_guides_write(&scope, &inputs).await?
+        }
         other => return Err(ToolError(format!("unknown tool {other}"))),
     })
 }
@@ -550,7 +600,13 @@ mod tests {
         assert_eq!(defs.len(), NAMES.len());
         for (d, n) in defs.iter().zip(NAMES) {
             assert_eq!(d["name"], n);
-            let read = ["pull_request_read", "pull_request_list", "ci_logs"].contains(&n);
+            let read = [
+                "pull_request_read",
+                "pull_request_list",
+                "ci_logs",
+                "read_pull_request_guide",
+            ]
+            .contains(&n);
             assert_eq!(d["annotations"]["readOnlyHint"], read, "{n}");
         }
         let merge = defs
