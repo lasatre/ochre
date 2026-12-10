@@ -25,6 +25,7 @@ tokio.workspace = true
 # Plain text of a message for the timeline minimap's preview card (already built for rune-kit).
 pulldown-cmark = { version = "0.13", default-features = false }
 # The two thread notification sounds (T3's mp3s) play through the default output device.
+ochre-os = { path = "../ochre-os" }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 
 [target.'cfg(windows)'.dependencies]

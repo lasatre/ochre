@@ -431,37 +431,48 @@ mod sound {
     use std::sync::mpsc::{Sender, channel};
     use std::time::{Duration, Instant};
 
+    /// A sound and the slot that coalesces bursts of it.
+    type Cue = (&'static [u8], usize);
+
     /// Plays on a thread of its own: it owns the output device for the life of the app.
     pub(super) fn play(kind: Kind) {
-        static PLAYER: OnceLock<Sender<Kind>> = OnceLock::new();
+        let bytes = if kind == Kind::Input {
+            INPUT_SOUND
+        } else {
+            COMPLETION_SOUND
+        };
+        play_cue((bytes, usize::from(kind == Kind::Input)));
+    }
+
+    /// A SnapShot's capture sound (T3's Whoosh or Click); slots 2 and 3.
+    pub(super) fn play_snap(bytes: &'static [u8], slot: usize) {
+        play_cue((bytes, 2 + slot));
+    }
+
+    fn play_cue(cue: Cue) {
+        static PLAYER: OnceLock<Sender<Cue>> = OnceLock::new();
         let sender = PLAYER.get_or_init(|| {
-            let (sender, receiver) = channel::<Kind>();
+            let (sender, receiver) = channel::<Cue>();
             let _ = std::thread::Builder::new()
                 .name("ochre-sound".into())
                 .spawn(move || run(receiver));
             sender
         });
-        let _ = sender.send(kind);
+        let _ = sender.send(cue);
     }
 
-    fn run(receiver: std::sync::mpsc::Receiver<Kind>) {
+    fn run(receiver: std::sync::mpsc::Receiver<Cue>) {
         let Ok(device) = rodio::DeviceSinkBuilder::open_default_sink() else {
             return;
         };
-        let mut playing_until: [Option<Instant>; 2] = [None, None];
+        let mut playing_until: [Option<Instant>; 4] = [None; 4];
         let mut players: Vec<rodio::Player> = Vec::new();
-        while let Ok(kind) = receiver.recv() {
+        while let Ok((bytes, slot)) = receiver.recv() {
             players.retain(|p| !p.empty());
-            let slot = usize::from(kind == Kind::Input);
-            // Same-sound bursts coalesce; input and completion keep separate slots.
+            // Same-sound bursts coalesce; every sound keeps its own slot.
             if playing_until[slot].is_some_and(|until| Instant::now() < until) {
                 continue;
             }
-            let bytes = if kind == Kind::Input {
-                INPUT_SOUND
-            } else {
-                COMPLETION_SOUND
-            };
             let Ok(source) = rodio::Decoder::new(Cursor::new(bytes)) else {
                 continue;
             };
@@ -471,6 +482,18 @@ mod sound {
             playing_until[slot] = Some(Instant::now() + length);
             players.push(player);
         }
+    }
+}
+
+const WHOOSH_SOUND: &[u8] = include_bytes!("../assets/sounds/snap-shot-whoosh.mp3");
+const CLICK_SOUND: &[u8] = include_bytes!("../assets/sounds/snap-shot-click.mp3");
+
+/// A SnapShot's sound, T3's own files (`apps/web/src/assets/snap-shot-*.mp3`, MIT).
+pub(crate) fn play_snap_shot_sound(sound: ochre_engine::snapshot::Sound) {
+    use ochre_engine::snapshot::Sound;
+    match sound {
+        Sound::SoftPop => sound::play_snap(WHOOSH_SOUND, 0),
+        Sound::CameraShutter => sound::play_snap(CLICK_SOUND, 1),
     }
 }
 

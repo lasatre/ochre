@@ -102,14 +102,11 @@ pub struct SessionConfig {
     pub extra_roots: Vec<PathBuf>,
     /// What MCP apps told the agent, read when a message is sent (Claude Code).
     pub app_context: AppContext,
-    /// Ask Claude Code for a predicted next message after each turn (T3's Labs setting; never
+    /// Ask Claude Code or Codex (`thread/sample`) for a predicted next message after each turn (T3's Labs setting; never
     /// for delegated threads or side chats).
     pub prompt_suggestions: bool,
     /// The goal the thread was pursuing when this session starts (T3's `/goal`).
     pub goal: Option<ochre_core::ProviderGoal>,
-    /// Ask the provider for the next prompt the user will probably send once a turn is done
-    /// (T3's "Suggest next prompt"; Codex's `thread/sample`).
-    pub prompt_suggestions: bool,
 }
 
 /// The notes MCP apps left for the agent (`ui/update-model-context`), read by the session each
@@ -221,11 +218,6 @@ pub enum SessionOutput {
     /// The provider's live subscription limit windows (Codex's `account/rateLimits/updated`),
     /// for the Usage page.
     RateLimits(crate::usage::limits::Limits),
-    /// The next prompt the user will probably send, after a finished turn.
-    PromptSuggestion {
-        turn_id: TurnId,
-        text: String,
-    },
     /// The provider's usage limit stopped the turn.
     UsageLimit {
         reset_at: Option<ochre_core::Millis>,
@@ -270,7 +262,7 @@ pub enum SessionOutput {
         tool_use_id: String,
         event: SubagentEvent,
     },
-    /// Claude Code's predicted next message, which arrives after the turn's result.
+    /// The predicted next message (Claude Code, Codex), which arrives after the turn's result.
     PromptSuggestion {
         turn_id: TurnId,
         text: String,
@@ -607,7 +599,6 @@ mod checkpoint_tests {
             goal: None,
             extra_roots: Default::default(),
             folders: Default::default(),
-            prompt_suggestions: false,
         }
     }
 

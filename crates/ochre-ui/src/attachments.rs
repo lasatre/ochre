@@ -173,6 +173,26 @@ pub(crate) fn strip_of(
     for p in items {
         let remove = remove(p.file.clone());
         if p.image() {
+            // A SnapShot is a wide tile with its window's details over the lower edge (T3's
+            // `SNAP_SHOT_ATTACHMENT_FRAME_CLASS`).
+            if let Some(source) = state.snap_source(&p.file) {
+                let pixels = state.thumbs.get(&dir.join(&p.file), 640);
+                media = media.child(
+                    el().key(state.ckey(&format!("pending-{}", p.file)))
+                        .size(208.0, 112.0)
+                        .radius(8.0)
+                        .clip_rounded(8.0)
+                        .border(1.0, kit.c.border_base)
+                        .fill(kit.c.bg_base)
+                        .pixels_fit(&pixels, SurfaceFit::Fill)
+                        .child(crate::snap_shot_ui::details_strip(&p.file, &source, kit))
+                        .child(el().absolute(186.0, 4.0).child(tile_close(
+                            t!("Remove {name}", name = p.name.as_str()),
+                            remove,
+                        ))),
+                );
+                continue;
+            }
             let pixels = state.thumbs.get(&dir.join(&p.file), 256);
             media = media.child(
                 el().key(state.ckey(&format!("{scope}pending-{}", p.file)))
@@ -269,7 +289,10 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
                     .radius(16.0)
                     .pixels_fit(&pixels, SurfaceFit::Fit)
                     .border(1.0, kit.c.text_base.alpha(0.12))
-                    .on_press_tx(open(0)),
+                    .on_press_tx(open(0))
+                    .children(state.snap_source(&gallery[0].0).map(|source| {
+                        crate::snap_shot_ui::details_strip(&gallery[0].0, &source, kit)
+                    })),
             );
         }
         n => {
@@ -286,7 +309,10 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
                             .h(if n == 2 { 192.0 } else { 96.0 })
                             .fill(kit.c.layer_02)
                             .pixels_fit(&pixels, SurfaceFit::Fill)
-                            .on_press_tx(open(i)),
+                            .on_press_tx(open(i))
+                            .children(state.snap_source(&gallery[i].0).map(|source| {
+                                crate::snap_shot_ui::details_strip(&gallery[i].0, &source, kit)
+                            })),
                     );
                 }
                 grid = grid.child(line);

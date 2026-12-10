@@ -1587,8 +1587,6 @@ impl Ochre {
                     && thread.delegated_from.is_none()
                     && thread.side_chat.is_none(),
                 goal: thread.goal.clone(),
-                // The Labs switch comes with the suggested-prompt feature.
-                prompt_suggestions: false,
             },
             self.inner.outputs.clone(),
         )
@@ -1684,8 +1682,6 @@ impl Ochre {
                     self.note_live_limits(crate::usage::Provider::Codex, limits);
                     continue;
                 }
-                // The suggested-prompt feature keeps these; it is not part of this build.
-                SessionOutput::PromptSuggestion { .. } => continue,
                 SessionOutput::UsageLimit { reset_at, label } => {
                     let command = Command::RecordUsageLimit {
                         thread_id: thread_id.clone(),

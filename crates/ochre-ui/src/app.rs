@@ -27,6 +27,10 @@ pub(crate) struct StreamingText {
 pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, DiffSource};
 
 pub(crate) enum Incoming {
+    /// The SnapShot shortcut was pressed.
+    SnapShotPressed,
+    /// A capture finished.
+    SnapShotTaken(Box<Result<ochre_engine::snapshot::Captured, ochre_engine::snapshot::Skipped>>),
     /// Files saved as attachments, or why not.
     Attached(
         crate::composer::Pane,
@@ -374,6 +378,8 @@ pub(crate) struct AppState {
     pub(crate) app_waiting: Vec<crate::mcp_app_ui::Waiting>,
     /// Image files made for the viewer that were still open when their dialog closed.
     pub(crate) html_stale_images: Vec<std::path::PathBuf>,
+    /// SnapShots: the keyboard watch, captured-window data and the dialogs.
+    pub(crate) snaps: crate::snap_shot_ui::SnapShots,
     /// The lightbox: `(file, label)` of each image and the one shown.
     pub(crate) lightbox: Option<(Vec<(String, String)>, usize)>,
     /// Files are being dragged over the chat (T3's drop overlay).
@@ -693,6 +699,7 @@ impl AppState {
             mcp_dialog_generation: 0,
             app_waiting: Vec::new(),
             html_stale_images: Vec::new(),
+            snaps: Default::default(),
             lightbox: None,
             drop_hover: false,
             memory,
@@ -927,6 +934,7 @@ impl AppState {
 
     pub(crate) fn setup(&mut self, wake: Waker) {
         self.wake = wake.clone();
+        self.sync_snap_shot_hook();
         self.register_agent_browser(wake.clone());
         self.register_html_host(wake.clone());
         let mut updates = self.ochre.subscribe();
@@ -1303,6 +1311,11 @@ impl AppState {
                             None => self.error = Some(error),
                         },
                     }
+                }
+                Incoming::SnapShotPressed => self.snap_shot_pressed(),
+                Incoming::SnapShotTaken(result) => {
+                    changed = true;
+                    self.snap_shot_taken(*result);
                 }
                 Incoming::Attached(pane, target, result) => {
                     changed = true;
@@ -3598,6 +3611,7 @@ impl AppState {
                 }
             }
         }
+        self.sync_snap_shot_hook();
         self.notify_settings_changed();
     }
 

@@ -58,6 +58,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         "Threads" => threads_page(state, kit),
         "Appearance" => appearance_section(state, kit),
         "Keybindings" => crate::keybindings_ui::page(state, kit),
+        "SnapShots" => crate::snap_shot_ui::page(state, kit),
         "Diffs" => diffs_section(state, kit),
         "Source control" => source_control_section(state, kit, overlays),
         "Worktrees" => worktrees_page(state, kit),
@@ -187,12 +188,13 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 18] = [
+pub(crate) const PAGES: [&str; 19] = [
     "General",
     "Threads",
     "Projects",
     "Appearance",
     "Keybindings",
+    "SnapShots",
     "Diffs",
     "Source control",
     "Worktrees",
@@ -216,6 +218,7 @@ fn page_label(page: &str) -> String {
         "Projects" => t!("Projects"),
         "Appearance" => t!("Appearance"),
         "Keybindings" => t!("Keybindings"),
+        "SnapShots" => t!("SnapShots"),
         "Diffs" => t!("Diffs"),
         "Source control" => t!("Source control"),
         "Worktrees" => t!("Worktrees"),

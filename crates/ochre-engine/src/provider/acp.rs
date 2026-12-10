@@ -2043,7 +2043,6 @@ mod tests {
             prompt_suggestions: false,
             goal: None,
             extra_roots: Default::default(),
-            prompt_suggestions: false,
             folders: Default::default(),
         }
     }

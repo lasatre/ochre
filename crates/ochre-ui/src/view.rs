@@ -364,6 +364,14 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::snap_shot_ui::setup_dialog(state, &kit, &mut overlays);
+        crate::snap_shot_ui::details_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "snap-shot-dialogs", true);
+    }
+    {
+        let from = overlays.len();
         crate::attachments::lightbox(state, &kit, &mut overlays);
         state
             .browser

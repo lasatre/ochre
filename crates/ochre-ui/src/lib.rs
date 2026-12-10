@@ -89,6 +89,7 @@ mod settings_view;
 mod shelf;
 mod side_chat_ui;
 mod sidebar;
+mod snap_shot_ui;
 mod terminal_view;
 mod terminals;
 mod theme;
