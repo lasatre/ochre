@@ -727,6 +727,84 @@ fn notifications_section(state: &AppState, kit: &Kit) -> El {
     section(kit, &t!("Notifications"), "", rows)
 }
 
+// ---- Labs ----
+
+/// The Labs page's boring sidebar row and its nested two-line switch (T3's `BoringSidebarRow`).
+/// Both are saved on this device.
+fn boring_sidebar_row(state: &AppState, kit: &Kit) -> El {
+    let on = state.settings.boring_sidebar;
+    let boring = plain_row(
+        kit,
+        &t!("Boring sidebar (group by project)"),
+        Some(&t!(
+            "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders."
+        )),
+        switch_row(
+            &t!("Boring sidebar (group by project)"),
+            on,
+            |state: &mut AppState| {
+                state.settings.boring_sidebar = !state.settings.boring_sidebar;
+                state.save_settings();
+            },
+        )
+        .build(kit),
+    );
+    // T3 nests the second switch under the first, shown only while the first is on.
+    let multiline = on.then(|| {
+        row().w_full().px(16.0).pb(12.0).child(
+            col()
+                .w_full()
+                .border_sides([0.0, 0.0, 0.0, 2.0], kit.c.border_muted)
+                .pl(12.0)
+                .child(
+                    row()
+                        .w_full()
+                        .py(8.0)
+                        .gap(24.0)
+                        .center_y()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(
+                                    text(t!("Two-line folder rows"))
+                                        .font(kit.ty.ui_medium)
+                                        .color(kit.c.text_base)
+                                        .truncate(),
+                                )
+                                .child(
+                                    text(t!(
+                                        "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance."
+                                    ))
+                                    .font(kit.ty.small)
+                                    .color(kit.c.text_muted)
+                                    .wrap(),
+                                ),
+                        )
+                        .child(
+                            switch_row(
+                                &t!("Two-line folder rows"),
+                                state.settings.boring_sidebar_multiline,
+                                |state: &mut AppState| {
+                                    state.settings.boring_sidebar_multiline =
+                                        !state.settings.boring_sidebar_multiline;
+                                    state.save_settings();
+                                },
+                            )
+                            .build(kit),
+                        ),
+                ),
+        )
+    });
+    col()
+        .w_full()
+        .child(boring)
+        .children(multiline)
+        .key("settings-boring-sidebar")
+}
+
 // ---- Webhook ----
 
 fn webhook_section(state: &AppState, kit: &Kit) -> El {
@@ -2378,27 +2456,31 @@ fn artifacts_section(state: &AppState, kit: &Kit) -> El {
     )
 }
 
-/// T3's Labs page: features still settling in.
+/// T3's Labs page (`LabsSettingsPanel.tsx`), "Features still settling in": one Beta section, the
+/// boring sidebar first, then the rows Ochre has of T3's others.
 fn labs_page(state: &AppState, kit: &Kit) -> El {
     let on = state.settings.prompt_suggestions;
     section(
         kit,
         &t!("Beta"),
         "",
-        vec![settings_row(
-            kit,
-            &t!("Suggest next prompt"),
-            // T3's text without its Codex parts: Ochre has no Codex provider.
-            Some(&t!(
-                "Show a predicted next message in the empty composer after a Claude turn. Tab uses it. Each is an extra cached request on your plan. Claude threads update on restart."
-            )),
-            switch_row(&t!("Suggest next prompt"), on, |state: &mut AppState| {
-                state.settings.prompt_suggestions = !state.settings.prompt_suggestions;
-                state.save_settings();
-            })
-            .build(kit)
-            .key("settings-prompt-suggestions"),
-        )],
+        vec![
+            boring_sidebar_row(state, kit),
+            settings_row(
+                kit,
+                &t!("Suggest next prompt"),
+                // T3's text without its Codex parts: Ochre has no Codex provider.
+                Some(&t!(
+                    "Show a predicted next message in the empty composer after a Claude turn. Tab uses it. Each is an extra cached request on your plan. Claude threads update on restart."
+                )),
+                switch_row(&t!("Suggest next prompt"), on, |state: &mut AppState| {
+                    state.settings.prompt_suggestions = !state.settings.prompt_suggestions;
+                    state.save_settings();
+                })
+                .build(kit)
+                .key("settings-prompt-suggestions"),
+            ),
+        ],
     )
 }
 

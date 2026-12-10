@@ -359,6 +359,10 @@ pub struct ThreadSummary {
     /// A turn completed since the user last looked at the thread (T3's unread).
     #[serde(default)]
     pub unread: bool,
+    /// When the user last sent a message (T3's `latestUserAuthoredMessageAt`): the newest turn
+    /// they started, not one Ochre resumed by itself.
+    #[serde(default)]
+    pub latest_user_message_at: Option<Millis>,
 }
 
 /// A thread with its history, for reading.
@@ -5020,6 +5024,11 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
         plan_ready: ready_plan(s, t).is_some(),
         woke_at: raised_hand(s, t),
         unread: ochre_core::merge::is_unread(s, t),
+        latest_user_message_at: s
+            .turns_of(&t.id)
+            .filter(|turn| !turn.continuation && turn.idle_compaction.is_none())
+            .map(|turn| turn.created_at)
+            .max(),
     }
 }
 

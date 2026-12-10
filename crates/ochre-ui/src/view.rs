@@ -1055,8 +1055,17 @@ pub(crate) fn timeline_in(
             .color(kit.c.text_muted),
         );
     }
+    // T3's minimap, beside the main timeline only.
+    let minimap = (!embedded)
+        .then(|| Rc::new(minimap_items(&rows, thread)))
+        .filter(|items| items.len() >= crate::timeline_minimap::MIN_ITEMS);
     let rows = Rc::new(rows);
     let key_rows = rows.clone();
+    let row_keys: Vec<String> = if minimap.is_some() {
+        rows.iter().map(|row| row.key()).collect()
+    } else {
+        Vec::new()
+    };
     let list_kit = kit.clone();
     let rect_key = key.to_owned();
     let (side_pad, inset) = if embedded {
@@ -1085,8 +1094,17 @@ pub(crate) fn timeline_in(
                 )
             },
         );
+    let list = match &minimap {
+        Some(items) => {
+            let row_indices: Vec<usize> = items.iter().map(|item| item.row_index).collect();
+            list.on_visible_rows(move |state: &mut AppState, range: std::ops::Range<usize>| {
+                state.minimap_visible_rows(&row_keys, &row_indices, range)
+            })
+        }
+        None => list,
+    };
     let rect_key = key.to_owned();
-    col()
+    let scroller = col()
         .key(key.to_owned())
         .w_full()
         .grow(1.0)
@@ -1094,15 +1112,61 @@ pub(crate) fn timeline_in(
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
         .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
-            state.row_rects.insert(rect_key.clone(), rect);
-            tx.live_only();
+            // A new size redraws the minimap, which is placed by it.
+            if state.row_rects.insert(rect_key.clone(), rect) == Some(rect) {
+                tx.live_only();
+            }
         })
         .scroll_edge_fade(12.0)
         .items_center()
         .pl(side_pad)
         .pr(side_pad + inset)
         .child(list)
-        .scroll_bar(kit)
+        .scroll_bar(kit);
+    let Some(items) = minimap else {
+        return scroller;
+    };
+    let rail = state.row_rects.get(key).map(|rect| {
+        // The lane is the chat column centred between the timeline's paddings.
+        let available = rect[2] - 2.0 * side_pad - inset;
+        let lane = available.min(chat_width(state));
+        let lane_left = side_pad + (available - lane) / 2.0;
+        crate::timeline_minimap::overlay(state, kit, &items, *rect, lane_left)
+    });
+    col()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(scroller)
+        .children(rail.unwrap_or_default())
+}
+
+/// What the timeline minimap shows for each user message, from the rows as drawn.
+fn minimap_items(rows: &[TimelineRow], thread: &ThreadView) -> Vec<crate::timeline_minimap::Item> {
+    use crate::timeline_minimap::RowRole;
+    // A message Ochre sent itself to resume work is no message of the user's.
+    let resumed: std::collections::HashSet<&TurnId> = thread
+        .turns
+        .iter()
+        .filter(|turn| turn.continuation)
+        .map(|turn| &turn.id)
+        .collect();
+    crate::timeline_minimap::derive_items(rows.iter().map(|row| {
+        let role = match row {
+            TimelineRow::Item(item) => match &item.kind {
+                ItemKind::UserMessage { text } if !resumed.contains(&item.turn_id) => {
+                    RowRole::User(text)
+                }
+                ItemKind::AssistantText { text } => RowRole::Assistant(text),
+                _ => RowRole::Other,
+            },
+            TimelineRow::Streaming { text, .. } => RowRole::Assistant(text),
+            _ => RowRole::Other,
+        };
+        (row.key(), role)
+    }))
 }
 
 /// The items the timeline shows as rows of their own, in order. With `unfold`, as if every
@@ -4216,6 +4280,7 @@ mod tests {
                 plan_ready: false,
                 woke_at: None,
                 unread: false,
+                latest_user_message_at: None,
             },
             turns: vec![turn(status)],
             items,

@@ -5,12 +5,13 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use ochre_core::{Millis, Project, ThreadActivity, ThreadId};
+use ochre_core::{Millis, Project, ProjectId, ThreadActivity, ThreadId};
 use ochre_engine::ThreadSummary;
 use rune::{Color, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{ScrollBar as _, Spinner, TextArea, TextInput};
 
 use crate::app::AppState;
+use crate::boring_sidebar::{self, Dot, Listing};
 use crate::icons;
 use crate::theme::{Look, Side};
 use crate::view::{
@@ -211,6 +212,11 @@ pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
         };
         shelves[index].push(summary);
     }
+    let boring = state.settings.boring_sidebar;
+    if boring {
+        let working = std::mem::take(&mut shelves[2]);
+        shelves[1].extend(working);
+    }
     let places = [
         Place::Pinned,
         Place::Active,
@@ -231,10 +237,126 @@ pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
                 continue;
             }
         }
+        if boring && place == Place::Active {
+            let active = list.into_iter().cloned().collect();
+            for folder in folder_views(state, active, scope) {
+                out.extend(folder.listing.shown.into_iter().map(|s| s.thread.id));
+            }
+            continue;
+        }
         crate::shelf::sort(place, &mut list, |s| s);
         out.extend(list.into_iter().map(|s| s.thread.id.clone()));
     }
     out
+}
+
+/// A boring-sidebar folder: a project and what it lists of its active threads.
+struct FolderView {
+    project: Project,
+    collapsed: bool,
+    listing: Listing<ThreadSummary>,
+}
+
+/// T3's `projectFolders`: the active threads newest message first, in a folder per project. The
+/// scoped project alone, else the open projects as the pickers order them and the archived
+/// ones last; a folder with no threads stays only for a pinned project or a scope, so it can
+/// start one.
+fn folder_views(
+    state: &AppState,
+    mut active: Vec<ThreadSummary>,
+    scope: Option<&ProjectId>,
+) -> Vec<FolderView> {
+    boring_sidebar::sort_by_send(&mut active);
+    let mut projects: Vec<&Project> = state.projects.iter().collect();
+    projects.sort_by_key(|p| (p.archived_at.is_some(), p.pinned_at.is_none()));
+    let order: Vec<ProjectId> = match scope {
+        Some(scope) => vec![scope.clone()],
+        None => projects.iter().map(|p| p.id.clone()).collect(),
+    };
+    // An open subagent keeps the thread it belongs to listed.
+    let open = state.selected.clone().map(|id| listed_ancestor(state, id));
+    boring_sidebar::group_by_project(
+        &order,
+        active,
+        |s| &s.thread.project_id,
+        |id| {
+            scope.is_some()
+                || state
+                    .projects
+                    .iter()
+                    .any(|p| &p.id == id && p.pinned_at.is_some() && p.archived_at.is_none())
+        },
+    )
+    .into_iter()
+    .filter_map(|(id, threads)| {
+        let project = state.projects.iter().find(|p| p.id == id)?.clone();
+        let key = id.to_string();
+        let collapsed = state.settings.boring_sidebar_closed.contains(&key);
+        let listing = boring_sidebar::list_folder(
+            &threads,
+            collapsed,
+            state.folder_show_all.contains(&key),
+            |s| open.as_ref() == Some(&s.thread.id),
+        );
+        Some(FolderView {
+            project,
+            collapsed,
+            listing,
+        })
+    })
+    .collect()
+}
+
+/// The rows of the boring sidebar's folders: a header, the threads it lists, and its "Show
+/// more" or "Show less".
+fn folder_rows(
+    state: &AppState,
+    active: Vec<ThreadSummary>,
+    scope: Option<&ProjectId>,
+) -> Vec<SidebarRow> {
+    let multiline = state.settings.boring_sidebar_multiline;
+    let mut rows = Vec::new();
+    for (index, folder) in folder_views(state, active, scope).into_iter().enumerate() {
+        let statuses: Vec<_> = folder
+            .listing
+            .hidden
+            .iter()
+            .map(|s| {
+                let rolled = crate::side_chat_ui::rolled_need(state, &s.thread.id).is_some();
+                boring_sidebar::row_status(s, rolled)
+            })
+            .collect();
+        let hidden = folder.listing.hidden.len();
+        let project = folder.project.clone();
+        rows.push(SidebarRow::Folder(Box::new(FolderHead {
+            project: folder.project.clone(),
+            collapsed: folder.collapsed,
+            hidden,
+            dot: boring_sidebar::folder_dot(&statuses),
+            first: index == 0,
+        })));
+        for summary in folder.listing.shown {
+            rows.push(SidebarRow::Thread(Box::new(SidebarThread {
+                summary,
+                project: project.clone(),
+                slim: false,
+                pin_index: None,
+                meta: false,
+                folder: Some(multiline),
+            })));
+        }
+        if (!folder.collapsed && hidden > 0) || folder.listing.can_show_less {
+            rows.push(SidebarRow::More {
+                project: project.id.clone(),
+                hidden: if folder.listing.can_show_less {
+                    0
+                } else {
+                    hidden
+                },
+            });
+        }
+    }
+    rows
 }
 
 pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
@@ -284,7 +406,12 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             };
             shelves[index].push(entry);
         }
-        let [pinned, active, working, snoozed, settled] = shelves;
+        let [pinned, mut active, mut working, snoozed, settled] = shelves;
+        let boring = state.settings.boring_sidebar;
+        // Folders already separate the work, so the Working section goes (T3's boring mode).
+        if boring {
+            active.append(&mut working);
+        }
         let sorted = |place, mut list: Vec<(ThreadSummary, Project)>| {
             crate::shelf::sort(place, &mut list, |(s, _)| s);
             list
@@ -308,11 +435,19 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         if dragging {
             rows.push(SidebarRow::Marker(Marker::Active));
         }
-        rows.extend(
-            active
-                .into_iter()
-                .map(|(summary, project)| SidebarRow::card(summary, project)),
-        );
+        if boring {
+            rows.extend(folder_rows(
+                state,
+                active.into_iter().map(|(summary, _)| summary).collect(),
+                scope,
+            ));
+        } else {
+            rows.extend(
+                active
+                    .into_iter()
+                    .map(|(summary, project)| SidebarRow::card(summary, project)),
+            );
+        }
         for (kind, list, slim) in [
             (SectionKind::Working, working, false),
             (SectionKind::Snoozed, snoozed, true),
@@ -376,6 +511,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     for row in &mut rows {
         if let SidebarRow::Thread(thread) = row
             && !thread.slim
+            && thread.folder != Some(false)
         {
             thread.meta = state.latest_diff(&thread.summary.thread.id).is_some();
         }
@@ -734,6 +870,8 @@ struct SidebarThread {
     pin_index: Option<usize>,
     /// A "+12 −3" line under the title (the latest run changed files).
     meta: bool,
+    /// A boring-sidebar folder row: `Some(multiline)`.
+    folder: Option<bool>,
 }
 
 /// T3's drag boundaries, shown only while a thread is dragged.
@@ -752,7 +890,33 @@ enum SidebarRow {
     /// Empty space that keeps the shelves at the bottom of a short list.
     Spacer(f32),
     Thread(Box<SidebarThread>),
+    /// A boring-sidebar project folder's header.
+    Folder(Box<FolderHead>),
+    /// A folder's "Show N more" or "Show less".
+    More {
+        project: ProjectId,
+        /// Threads "Show more" lists; zero on "Show less".
+        hidden: usize,
+    },
 }
+
+/// What a boring-sidebar folder header says.
+struct FolderHead {
+    project: Project,
+    collapsed: bool,
+    /// Threads the folder does not list.
+    hidden: usize,
+    dot: Option<Dot>,
+    first: bool,
+}
+
+/// Folder rows start under their header's name (`ps-9`): past its icon and gap.
+const FOLDER_ROW_INDENT: f32 = 36.0;
+/// The gap above every folder but the first (`mt-2`).
+const FOLDER_GAP: f32 = 8.0;
+/// A folder header (`h-8`), and its one-line thread rows and "Show more" (`h-9`).
+const FOLDER_HEIGHT: f32 = 32.0;
+const FOLDER_ROW_HEIGHT: f32 = 36.0;
 
 impl SidebarRow {
     fn card(summary: ThreadSummary, project: Project) -> Self {
@@ -762,6 +926,7 @@ impl SidebarRow {
             slim: false,
             pin_index: None,
             meta: false,
+            folder: None,
         }))
     }
 
@@ -772,6 +937,7 @@ impl SidebarRow {
             slim: true,
             pin_index: None,
             meta: false,
+            folder: None,
         }))
     }
 
@@ -786,6 +952,8 @@ impl SidebarRow {
             Self::Spacer(_) => "sidebar-spacer".into(),
             Self::Marker(Marker::Pinned) => "sidebar-marker-pinned".into(),
             Self::Marker(Marker::Active) => "sidebar-marker-active".into(),
+            Self::Folder(head) => format!("folder-{}", head.project.id),
+            Self::More { project, .. } => format!("folder-more-{project}"),
             Self::Thread(thread) => format!("thread-{}", thread.summary.thread.id),
         }
     }
@@ -796,6 +964,10 @@ impl SidebarRow {
             Self::Section { .. } => 32.0,
             Self::Marker(_) => MARKER_HEIGHT,
             Self::Spacer(height) => *height,
+            Self::Folder(head) => FOLDER_HEIGHT + if head.first { 0.0 } else { FOLDER_GAP },
+            Self::More { .. } => FOLDER_ROW_HEIGHT,
+            Self::Thread(thread) if thread.folder == Some(false) => FOLDER_ROW_HEIGHT,
+            Self::Thread(thread) if thread.folder == Some(true) => 54.0,
             Self::Thread(thread) if thread.slim => 38.0,
             Self::Thread(thread) if thread.meta => 82.0,
             Self::Thread(_) => 62.0,
@@ -809,10 +981,15 @@ impl SidebarRow {
                 kind: SectionKind::Settled,
                 ..
             } => Hit::Settled,
-            Self::Section { .. } | Self::Spacer(_) => Hit::Nothing,
+            Self::Section { .. } | Self::Spacer(_) | Self::Folder(_) | Self::More { .. } => {
+                Hit::Nothing
+            }
             Self::Marker(Marker::Pinned) => Hit::PinnedMarker,
             Self::Marker(Marker::Active) => Hit::Active,
-            Self::Thread(thread) if thread.summary.thread.archived => Hit::Nothing,
+            // Folders own their order, so nothing drops among their rows.
+            Self::Thread(thread) if thread.summary.thread.archived || thread.folder.is_some() => {
+                Hit::Nothing
+            }
             Self::Thread(thread) => {
                 match (thread.pin_index, crate::shelf::place(&thread.summary, now)) {
                     (Some(i), _) => Hit::PinnedRow(i),
@@ -845,6 +1022,8 @@ impl SidebarRow {
             Self::Marker(marker) => marker_row(*marker, drop, look),
             Self::Spacer(height) => el().w_full().h(*height),
             Self::Thread(thread) => thread_row(state, thread, selected, now, look),
+            Self::Folder(head) => folder_header(state, head, look),
+            Self::More { project, hidden } => more_row(project, *hidden, look),
         }
     }
 }
@@ -1033,6 +1212,7 @@ pub(crate) fn preview_rows(state: &AppState) -> Vec<El> {
                 slim: false,
                 pin_index: None,
                 meta: true,
+                folder: None,
             })
         })
         .take(3)
@@ -1102,6 +1282,7 @@ fn thread_row(
             .shrink()
             .min_w(0.0);
         let wraps = !thread.slim
+            && thread.folder.is_none()
             && state
                 .row_layout()
                 .lines
@@ -1414,12 +1595,33 @@ fn thread_row(
             branch,
             changes,
         };
-        col()
-            .w_full()
-            .px(ROW_INSET)
-            .py(INSET)
-            .gap(4.0)
-            .children(crate::row_layout::compose(&state.row_layout(), parts))
+        match thread.folder {
+            // T3's folder rows sit under their project's header, in line with its name.
+            Some(multiline) => {
+                let layout = crate::row_layout::folder_layout(&state.row_layout(), multiline);
+                row()
+                    .w_full()
+                    .min_h(FOLDER_ROW_HEIGHT)
+                    .pl(FOLDER_ROW_INDENT)
+                    .pr(ROW_INSET)
+                    .py(if multiline { 6.0 } else { 0.0 })
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .children(crate::row_layout::compose(&layout, parts)),
+                    )
+            }
+            None => col()
+                .w_full()
+                .px(ROW_INSET)
+                .py(INSET)
+                .gap(4.0)
+                .children(crate::row_layout::compose(&state.row_layout(), parts)),
+        }
     };
     surface = surface
         .on_hover_change({
@@ -1487,6 +1689,8 @@ fn thread_row(
         });
     // T3 drags any row but a working one: between Pinned, Active and Settled, or out of Snoozed.
     let draggable = !summary.thread.archived
+        && thread.folder.is_none()
+        && !state.settings.boring_sidebar
         && crate::shelf::place(summary, now) != crate::shelf::Place::Working;
     if draggable {
         if let Some(drag) = state.drag.as_ref().filter(|d| d.thread == thread_id) {
@@ -1543,4 +1747,225 @@ fn thread_row(
         surface = surface.opacity(0.7);
     }
     col().w_full().py(1.0).child(surface)
+}
+
+// ---- Boring-sidebar folders ----
+
+/// T3's `SidebarProjectFolderHeader`: the project's icon and name, a dot for the most urgent
+/// hidden thread, the count of hidden threads while closed, a chevron, and on hover (or focus)
+/// "New thread in {project}".
+fn folder_header(state: &AppState, head: &FolderHead, look: &Look) -> El {
+    let kit = &look.kit;
+    let side = &look.side;
+    let project = &head.project;
+    let id = project.id.clone();
+    let name = project.name.clone();
+    // Read after the name, as T3's screen-reader-only suffix is.
+    let suffix = match head.dot {
+        Some(Dot::Attention) => t!(
+            ", needs you",
+            context = "project folder status, read after its name"
+        ),
+        Some(Dot::Failed) => t!(
+            ", failed",
+            context = "project folder status, read after its name"
+        ),
+        Some(Dot::Unread) => t!(
+            ", done",
+            context = "project folder status, read after its name"
+        ),
+        Some(Dot::Working) => t!(
+            ", working",
+            context = "project folder status, read after its name"
+        ),
+        None => String::new(),
+    };
+    let dot = head.dot.map(|dot| {
+        let color = match dot {
+            Dot::Attention => kit.c.warning.icon,
+            Dot::Failed => kit.c.danger.icon,
+            Dot::Unread => kit.c.success.icon,
+            Dot::Working => kit.c.info.icon,
+        };
+        el().size(6.0, 6.0).radius(3.0).fill(color)
+    });
+    let pinned_scope = !project.archived_at.is_some();
+    let menu = {
+        use rune::PopupItem;
+        let menu = rune::PopupMenu::new()
+            .item(PopupItem::new("new-thread", t!("New thread")))
+            .item(PopupItem::new("copy-path", t!("Copy path")));
+        let menu = if !pinned_scope {
+            menu
+        } else if project.pinned_at.is_some() {
+            menu.item(PopupItem::new("unpin", t!("Unpin project")))
+        } else {
+            menu.item(PopupItem::new("pin", t!("Pin project")))
+        };
+        menu.item(PopupItem::new("project-settings", t!("Project settings")))
+    };
+    let root = project.root.clone();
+    let key = format!("folder-{id}");
+    let header = row()
+        .key(key.clone())
+        .role("button")
+        .label(format!("{name}{suffix}"))
+        .expanded(!head.collapsed)
+        .focusable(true)
+        .w_full()
+        .h(FOLDER_HEIGHT)
+        .px(ROW_INSET)
+        .gap(10.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .hover(side.row_hover)
+        .on_press_tx({
+            let id = id.clone();
+            let key = key.clone();
+            move |state: &mut AppState, tx: &mut Tx| {
+                state.toggle_folder(&id);
+                // The header stays under the pointer while the list moves.
+                tx.keep_on_screen(key.clone());
+            }
+        })
+        .on_secondary_press({
+            let id = id.clone();
+            move |_: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+                let (id, root) = (id.clone(), root.clone());
+                tx.popup_menu(
+                    menu.clone(),
+                    press,
+                    move |state: &mut AppState, picked, tx| match picked {
+                        Some("new-thread") => state.new_thread(id.clone()),
+                        Some("copy-path") => tx.copy(root.clone()),
+                        Some("pin" | "unpin") => state.toggle_project_pin(id.clone()),
+                        Some("project-settings") => state.open_project_settings(id.clone()),
+                        _ => {}
+                    },
+                );
+            }
+        })
+        .child(crate::view::project_chip(state, kit, project, 16.0))
+        .child(
+            text(name.clone())
+                .font(kit.ty.ui_medium)
+                .color(side.fg.alpha(0.9 * side.fg.a))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
+        .children(dot)
+        // The count gives way to the new-thread button while the header is hovered.
+        .children((head.collapsed && head.hidden > 0).then(|| {
+            text(head.hidden.to_string())
+                .font(kit.ty.small)
+                .color(side.muted)
+                .group_opacity(1.0, 0.0)
+        }))
+        .child(glyph(
+            if head.collapsed {
+                &icons::CHEVRON_RIGHT
+            } else {
+                &icons::CHEVRON_DOWN
+            },
+            12.0,
+            side.muted,
+        ));
+    let top = if head.first { 0.0 } else { FOLDER_GAP };
+    let new_thread = t!("New thread in {project}", project = name);
+    col()
+        .w_full()
+        .pt(top)
+        .hover_group()
+        .child(header)
+        // Over the count, left of the chevron.
+        .child(
+            row()
+                .pin(None, Some(top), Some(24.0), Some(0.0))
+                .center_y()
+                .child(
+                    el().key(format!("folder-new-{id}"))
+                        .role("button")
+                        .label(new_thread.clone())
+                        .help(new_thread)
+                        .size(24.0, 24.0)
+                        .center()
+                        .radius(6.0)
+                        .focusable(true)
+                        .hover(side.row_hover)
+                        .group_opacity(0.0, 1.0)
+                        .on_press(move |state: &mut AppState| state.new_thread(id.clone()))
+                        .child(glyph(&icons::COMPOSE, 14.0, side.muted)),
+                ),
+        )
+}
+
+/// T3's "Show N more" and "Show less" under a folder's threads.
+fn more_row(project: &ProjectId, hidden: usize, look: &Look) -> El {
+    let kit = &look.kit;
+    let side = &look.side;
+    let id = project.clone();
+    let label = if hidden > 0 {
+        t!(
+            "{count, plural, one {Show {count} more} other {Show {count} more}}",
+            count = hidden
+        )
+    } else {
+        t!("Show less")
+    };
+    row()
+        .key(format!("folder-more-{project}"))
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .w_full()
+        .h(FOLDER_ROW_HEIGHT)
+        .px(ROW_INSET)
+        .gap(10.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .hover(side.row_hover)
+        .on_press(move |state: &mut AppState| state.toggle_folder_show_all(&id))
+        .child(glyph(
+            if hidden > 0 {
+                &icons::CHEVRON_DOWN
+            } else {
+                &icons::CHEVRON_UP
+            },
+            16.0,
+            side.muted,
+        ))
+        .child(text(label).font(kit.ty.ui).color(side.muted))
+}
+
+impl AppState {
+    /// Opens or closes a boring-sidebar folder; the choice is kept (T3's `projectExpandedById`).
+    pub(crate) fn toggle_folder(&mut self, project: &ProjectId) {
+        let key = project.to_string();
+        if !self.settings.boring_sidebar_closed.remove(&key) {
+            self.settings.boring_sidebar_closed.insert(key);
+        }
+        self.save_settings();
+    }
+
+    /// "Show more" and "Show less" on a folder.
+    pub(crate) fn toggle_folder_show_all(&mut self, project: &ProjectId) {
+        let key = project.to_string();
+        if !self.folder_show_all.remove(&key) {
+            self.folder_show_all.insert(key);
+        }
+    }
+
+    /// "Project settings" on a folder: Settings → Projects scoped to the project.
+    pub(crate) fn open_project_settings(&mut self, project: ProjectId) {
+        self.open_settings();
+        if let Some(index) = crate::settings_view::PAGES
+            .iter()
+            .position(|page| *page == "Projects")
+        {
+            self.settings_page = index;
+        }
+        self.set_settings_project(Some(project));
+    }
 }

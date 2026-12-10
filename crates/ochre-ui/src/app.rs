@@ -466,6 +466,11 @@ pub(crate) struct AppState {
     pub(crate) drag: Option<crate::sidebar::Drag>,
     /// The sidebar row under the pointer, which shows T3's pin, snooze and settle buttons.
     pub(crate) hovered_row: Option<ThreadId>,
+    /// Boring-sidebar folders listing all their threads ("Show more"), by project id. Not kept
+    /// across runs, as in T3.
+    pub(crate) folder_show_all: std::collections::BTreeSet<String>,
+    /// The timeline minimap's pointer, focus and what is on screen.
+    pub(crate) minimap: Box<crate::timeline_minimap::Live>,
     /// Laid-out sidebar rows in window points, by key, for drops.
     pub(crate) row_rects: std::collections::HashMap<String, [f32; 4]>,
     /// What each sidebar row shown means to a drop, in order.
@@ -738,6 +743,8 @@ impl AppState {
             snooze_custom: None,
             drag: None,
             hovered_row: None,
+            folder_show_all: std::collections::BTreeSet::new(),
+            minimap: Box::default(),
             row_rects: std::collections::HashMap::new(),
             sidebar_hits: std::cell::RefCell::new(Vec::new()),
             find_cache: std::cell::RefCell::new(None),

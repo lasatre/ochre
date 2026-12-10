@@ -236,6 +236,57 @@ impl AppState {
     }
 }
 
+/// A boring-sidebar folder row's lines from the card's layout (T3's `SidebarThreadRow` in its
+/// `folder` and `folder-multiline` variants): the title's line keeps its other items and
+/// ends with the time and status, and every other line joins one line under it. The project
+/// icon and name are the folder's own, so they go. One line shows the title, the running
+/// terminals and the time alone.
+pub(crate) fn folder_layout(l: &Layout, multiline: bool) -> Layout {
+    let entry = |id: &str| Entry {
+        id: id.into(),
+        form: None,
+    };
+    let own = |e: &&Entry| {
+        !matches!(
+            e.id.as_str(),
+            "projectIcon" | "projectName" | "title" | "time"
+        )
+    };
+    let title_line = (0..3)
+        .find(|i| l.lines[*i].iter().any(|e| e.id == "title"))
+        .unwrap_or(1);
+    let mut middle = vec![entry("title")];
+    let mut bottom: Vec<Entry> = Vec::new();
+    if multiline {
+        middle.extend(l.lines[title_line].iter().filter(own).cloned());
+        let joined: Vec<&Entry> = (0..3)
+            .filter(|i| *i != title_line)
+            .flat_map(|i| l.lines[i].iter())
+            .filter(own)
+            .collect();
+        // Lines joined into one keep a spacer only where it separates two items.
+        bottom = joined
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| {
+                e.id != "spacer"
+                    || (*i > 0
+                        && *i < joined.len() - 1
+                        && joined[*i - 1].id != "spacer"
+                        && joined[*i + 1..].iter().any(|n| n.id != "spacer"))
+            })
+            .map(|(_, e)| (*e).clone())
+            .collect();
+    } else if l.lines[..3].iter().flatten().any(|e| e.id == "terminals") {
+        middle.push(entry("terminals"));
+    }
+    middle.push(entry("time"));
+    Layout {
+        lines: [Vec::new(), middle, bottom, Vec::new()],
+        keep: multiline && l.keep,
+    }
+}
+
 /// What a row's items are drawn as, given by the sidebar.
 pub(crate) struct RowParts {
     pub(crate) title: El,
@@ -700,5 +751,39 @@ mod tests {
         let p = layout(&partial);
         assert!(p.lines[1].iter().any(|e| e.id == "title"));
         assert!(p.lines[0].iter().any(|e| e.id == "projectIcon"));
+    }
+
+    #[test]
+    fn folder_rows_keep_the_title_line_and_join_the_rest_under_it() {
+        let ids = |l: &[Entry]| l.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        let d = default_layout();
+        let one = folder_layout(&d, false);
+        assert_eq!(ids(&one.lines[1]), ["title", "terminals", "time"]);
+        assert!(one.lines[2].is_empty());
+        let two = folder_layout(&d, true);
+        assert_eq!(ids(&two.lines[1]), ["title", "time"]);
+        // The top line's lone spacer and the bottom line's leading one are stray.
+        assert_eq!(
+            ids(&two.lines[2]),
+            ["terminals", "subagents", "pullRequest", "agents"]
+        );
+        // Terminals hidden from every line: the one-line row has none either.
+        let mut hidden = d.clone();
+        hidden.lines[3].push(Entry::parse("terminals"));
+        hidden.lines[2].retain(|e| e.id != "terminals");
+        assert_eq!(
+            ids(&folder_layout(&hidden, false).lines[1]),
+            ["title", "time"]
+        );
+        // A title on the bottom line: the top and middle lines are the ones joined.
+        let mut moved = d.clone();
+        moved.lines[1] = vec![Entry::parse("branch:wide")];
+        moved.lines[2].insert(0, Entry::parse("title"));
+        let line = folder_layout(&moved, true);
+        assert_eq!(ids(&line.lines[1])[0], "title");
+        assert_eq!(ids(&line.lines[2]), ["branch"]);
+        assert!(!line.keep);
+        moved.keep = true;
+        assert!(folder_layout(&moved, true).keep && !folder_layout(&moved, false).keep);
     }
 }

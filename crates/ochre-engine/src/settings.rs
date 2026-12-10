@@ -47,6 +47,14 @@ pub struct Settings {
     /// T3's `inAppNotificationsEnabled` (off by default): a toast when another thread finishes
     /// or needs you while Ochre has focus.
     pub in_app_notifications: bool,
+    /// T3's `boringSidebarEnabled` (off by default): the sidebar groups active threads into
+    /// project folders.
+    pub boring_sidebar: bool,
+    /// T3's `boringSidebarMultilineRows` (off by default): folder threads on two lines.
+    pub boring_sidebar_multiline: bool,
+    /// Project folders the boring sidebar has closed (T3's `projectExpandedById`, which
+    /// defaults to open): project ids.
+    pub boring_sidebar_closed: std::collections::BTreeSet<String>,
     /// T3's `t3code:last-editor`: the editor "Open in" and Ctrl+O use (an id of
     /// `editors::EDITORS`); the first installed one when unset or no longer installed.
     pub last_editor: Option<String>,
@@ -827,6 +835,9 @@ impl Default for Settings {
             thread_title_instructions: String::new(),
             notification_mode: crate::thread_notify::NotificationMode::Off,
             in_app_notifications: false,
+            boring_sidebar: false,
+            boring_sidebar_multiline: false,
+            boring_sidebar_closed: std::collections::BTreeSet::new(),
             last_editor: None,
             browser: BrowserSettings::default(),
             tool_calls: ToolCalls::ShowAll,

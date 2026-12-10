@@ -284,6 +284,7 @@ mod tests {
                 plan_ready: false,
                 woke_at: None,
                 unread: false,
+                latest_user_message_at: None,
             },
             turns: Vec::new(),
             items: Vec::new(),
