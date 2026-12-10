@@ -57,7 +57,7 @@ fn identity(t: &Target) -> Value {
 }
 
 /// The GitHub host and repository the checkout points at.
-fn default_repo(cwd: &Path) -> Option<(String, String)> {
+pub(crate) fn default_repo(cwd: &Path) -> Option<(String, String)> {
     if let Ok(Some((_, host, repo))) = vcs::pr_remote(cwd) {
         return Some((host, repo));
     }

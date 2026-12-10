@@ -35,6 +35,8 @@ pub mod keep_awake;
 pub mod keybinding_service;
 #[path = "mcp_app/facade.rs"]
 mod mcp_app_facade;
+#[path = "pr_page_ops.rs"]
+pub mod pr_page_ops;
 #[path = "pr_watch.rs"]
 pub mod pr_watch;
 #[path = "pull_requests.rs"]

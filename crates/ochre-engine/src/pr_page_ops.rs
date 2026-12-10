@@ -1,0 +1,687 @@
+//! The pull request page's operations on the facade: the list over the projects' repositories,
+//! the detail with its activity and diff, viewed marks, the branch actions and the checkout.
+//! Reviews, comments, merges and edits go through the agent tools' operations
+//! ([`crate::pull_requests`]), so the page and the agents act the same way.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use ochre_core::ProjectId;
+use ochre_git::vcs;
+
+use crate::github::Gh;
+use crate::github_page::{Activity, Detail, SearchInput, group_checks};
+use crate::pr_page::{
+    Involvement, ListEntry, ListFilters, ListState, RepositoryProject, matches_filters,
+    rank_matches,
+};
+use crate::pr_watch::TargetInput;
+use crate::pull_requests::{MergeArgs, PrScope, RespondArgs, ReviewArgs, ReviewLine, UpdateArgs};
+
+use super::Ochre;
+
+/// The most pages of a pull request's diff the page reads before it says the rest is not shown.
+const DIFF_PAGES: usize = 10;
+/// T3's `PAGE_SIZE` for the listing: GitHub serves a hundred per request, and one more than the
+/// page is its "is there more" probe.
+pub const PAGE_SIZE: u64 = 99;
+
+/// A project whose repository is on GitHub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageProject {
+    pub project_id: ProjectId,
+    pub title: String,
+    pub host: String,
+    pub repository: String,
+    pub root: PathBuf,
+}
+
+impl PageProject {
+    pub fn as_repository(&self) -> RepositoryProject {
+        RepositoryProject {
+            project_id: self.project_id.to_string(),
+            title: self.title.clone(),
+            host: self.host.clone(),
+            repository: self.repository.clone(),
+        }
+    }
+}
+
+/// What the list asks for.
+#[derive(Clone, Debug, Default)]
+pub struct PageListInput {
+    pub state: ListState,
+    pub involvement: Involvement,
+    pub project_id: Option<String>,
+    pub host: Option<String>,
+    pub text: String,
+    pub filters: ListFilters,
+    /// How many rows each host's page holds; defaults to [`PAGE_SIZE`].
+    pub limit: Option<u64>,
+    /// Where each host's next page starts (from [`PageList::next_cursors`]).
+    pub cursors: BTreeMap<String, String>,
+}
+
+/// An answer for the list.
+#[derive(Clone, Debug, Default)]
+pub struct PageList {
+    pub entries: Vec<ListEntry>,
+    /// The signed-in account per host.
+    pub viewers: BTreeMap<String, String>,
+    /// Hosts whose rows could not be read, with why.
+    pub errors: Vec<(String, String)>,
+    pub truncated: bool,
+    pub next_cursors: BTreeMap<String, String>,
+    /// Every host the projects are on, for the provider menu.
+    pub hosts: Vec<String>,
+    /// There are no projects on GitHub to list.
+    pub no_projects: bool,
+}
+
+/// A pull request the page works on: the project that reads it, and its repository.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PageRef {
+    pub project_id: ProjectId,
+    pub host: String,
+    pub repository: String,
+    pub number: u64,
+}
+
+impl PageRef {
+    pub fn url(&self) -> String {
+        format!(
+            "https://{}/{}/pull/{}",
+            self.host, self.repository, self.number
+        )
+    }
+
+    /// A stable key for caches and tabs.
+    pub fn key(&self) -> String {
+        format!("{}/{}#{}", self.host, self.repository, self.number)
+    }
+}
+
+/// The branch actions of the page's detail (T3's `PullRequestAction`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageAction {
+    Ready,
+    Draft,
+    Close,
+    Reopen,
+    DisableAutoMerge,
+    UpdateBranch { rebase: bool, expected_head: String },
+    DeleteBranch,
+    ApproveWorkflows { expected_head: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckoutMode {
+    /// A folder of its own (a worktree), for a new thread.
+    Worktree,
+    /// Switch the project's own checkout.
+    Local,
+}
+
+/// Where a checkout landed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    pub branch: String,
+    /// The worktree's folder (worktree mode).
+    pub worktree: Option<String>,
+}
+
+/// The pull request's diff as far as the page reads it.
+#[derive(Clone, Debug, Default)]
+pub struct PageDiff {
+    pub patch: String,
+    /// The diff is longer than the pages read.
+    pub more: bool,
+}
+
+/// The local branch a pull request is checked out as: its own head branch, or a `pr-N-` name
+/// when it comes from a fork or the name is taken by other work.
+pub fn local_branch_name(head_branch: &str, same_repository: bool, number: u64) -> String {
+    if same_repository {
+        head_branch.to_owned()
+    } else {
+        format!("pr-{number}-{head_branch}")
+    }
+}
+
+fn blocking_error(e: tokio::task::JoinError) -> String {
+    e.to_string()
+}
+
+impl Ochre {
+    /// The projects whose repository is on GitHub, in project order.
+    pub fn pr_page_projects(&self) -> Vec<PageProject> {
+        let projects: Vec<(ProjectId, String, String, bool)> = self.read(|s| {
+            s.projects
+                .values()
+                .map(|p| {
+                    (
+                        p.id.clone(),
+                        p.name.clone(),
+                        p.root.clone(),
+                        p.archived_at.is_some(),
+                    )
+                })
+                .collect()
+        });
+        let mut out = vec![];
+        for (id, name, root, archived) in projects {
+            if archived {
+                continue;
+            }
+            let root = PathBuf::from(root);
+            if let Some((host, repository)) = crate::pull_requests::default_repo(&root) {
+                out.push(PageProject {
+                    project_id: id,
+                    title: name,
+                    host,
+                    repository,
+                    root,
+                });
+            }
+        }
+        out
+    }
+
+    fn page_gh(&self, root: PathBuf) -> Gh {
+        Gh {
+            binary: self
+                .inner
+                .config
+                .gh_binary
+                .clone()
+                .or_else(|| which::which("gh").ok()),
+            cwd: root,
+        }
+    }
+
+    /// The folder `gh` runs in for a pull request: its project's, else any project on its host.
+    fn page_root(&self, r: &PageRef) -> Result<PathBuf, String> {
+        if let Some(root) = self.workspace_root(None, Some(&r.project_id)) {
+            return Ok(root);
+        }
+        self.pr_page_projects()
+            .into_iter()
+            .find(|p| p.host.eq_ignore_ascii_case(&r.host))
+            .map(|p| p.root)
+            .ok_or_else(|| "No project on this host can read this pull request.".to_owned())
+    }
+
+    fn page_scope(&self, r: &PageRef) -> Result<PrScope, String> {
+        Ok(PrScope {
+            cwd: self.page_root(r)?,
+            thread: None,
+        })
+    }
+
+    fn page_target(r: &PageRef) -> TargetInput {
+        TargetInput {
+            url: Some(r.url()),
+            repository: Some(r.repository.clone()),
+            number: Some(r.number),
+            host: Some(r.host.clone()),
+        }
+    }
+
+    /// The page's list: every project's repository on GitHub (or the one the scope names),
+    /// one search per host (T3's `pullRequests.list`).
+    pub async fn pr_page_list(&self, input: PageListInput) -> Result<PageList, String> {
+        let me = self.clone();
+        let (projects, hosts) = {
+            let me = me.clone();
+            tokio::task::spawn_blocking(move || {
+                let projects = me.pr_page_projects();
+                let mut hosts: Vec<String> = projects.iter().map(|p| p.host.clone()).collect();
+                hosts.sort();
+                hosts.dedup();
+                (projects, hosts)
+            })
+            .await
+            .map_err(blocking_error)?
+        };
+        if projects.is_empty() {
+            return Ok(PageList {
+                no_projects: true,
+                ..Default::default()
+            });
+        }
+        let in_scope: Vec<PageProject> = projects
+            .iter()
+            .filter(|p| {
+                input
+                    .project_id
+                    .as_deref()
+                    .is_none_or(|id| p.project_id.as_str() == id)
+                    && input
+                        .host
+                        .as_deref()
+                        .is_none_or(|h| p.host.eq_ignore_ascii_case(h))
+            })
+            .cloned()
+            .collect();
+        let mut by_host: BTreeMap<String, Vec<PageProject>> = BTreeMap::new();
+        for p in in_scope {
+            by_host.entry(p.host.clone()).or_default().push(p);
+        }
+        let jobs = by_host.into_iter().map(|(host, projects)| {
+            let (me, input) = (me.clone(), input.clone());
+            tokio::task::spawn_blocking(move || me.page_list_host(&host, &projects, &input))
+        });
+        let mut out = PageList {
+            hosts,
+            ..Default::default()
+        };
+        for job in jobs.collect::<Vec<_>>() {
+            let (host, result) = job.await.map_err(blocking_error)?;
+            match result {
+                Ok((viewer, entries, next, truncated)) => {
+                    out.viewers.insert(host.clone(), viewer);
+                    out.truncated |= truncated;
+                    if let Some(next) = next {
+                        out.next_cursors.insert(host, next);
+                    }
+                    out.entries.extend(entries);
+                }
+                Err(message) => out.errors.push((host, message)),
+            }
+        }
+        out.entries = rank_matches(out.entries, &input.text);
+        Ok(out)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn page_list_host(
+        &self,
+        host: &str,
+        projects: &[PageProject],
+        input: &PageListInput,
+    ) -> (
+        String,
+        Result<(String, Vec<ListEntry>, Option<String>, bool), String>,
+    ) {
+        let run = || -> Result<(String, Vec<ListEntry>, Option<String>, bool), String> {
+            let gh = self.page_gh(projects[0].root.clone());
+            let viewer = gh.login(host)?;
+            let repos: Vec<String> = projects.iter().map(|p| p.repository.clone()).collect();
+            let out = gh.page_search(
+                host,
+                &SearchInput {
+                    repos: &repos,
+                    state: input.state,
+                    involvement: input.involvement,
+                    text: &input.text,
+                    filters: &input.filters,
+                    viewer: &viewer,
+                    first: input.limit.unwrap_or(PAGE_SIZE),
+                    after: input.cursors.get(host).map(String::as_str),
+                },
+            )?;
+            let entries = out
+                .entries
+                .into_iter()
+                .filter(|e| matches_filters(e, &input.filters, Some(&viewer)))
+                .filter_map(|mut e| {
+                    let project = projects
+                        .iter()
+                        .find(|p| p.repository.eq_ignore_ascii_case(&e.repository))?;
+                    e.project_id = project.project_id.to_string();
+                    e.project_title = project.title.clone();
+                    Some(e)
+                })
+                .collect();
+            Ok((viewer, entries, out.next_cursor, out.truncated))
+        };
+        (host.to_owned(), run())
+    }
+
+    async fn page_job<T: Send + 'static>(
+        &self,
+        r: &PageRef,
+        job: impl FnOnce(&Gh) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let gh = self.page_gh(self.page_root(r)?);
+        tokio::task::spawn_blocking(move || job(&gh))
+            .await
+            .map_err(blocking_error)?
+    }
+
+    /// The detail the page's header, Summary and actions read.
+    pub async fn pr_page_detail(&self, r: &PageRef) -> Result<Detail, String> {
+        let r = r.clone();
+        self.page_job(&r.clone(), move |gh| {
+            gh.page_detail(&r.host, &r.repository, r.number)
+        })
+        .await
+    }
+
+    /// The comments, review threads and commits (Summary conversation and Timeline).
+    pub async fn pr_page_activity(&self, r: &PageRef) -> Result<Activity, String> {
+        let r = r.clone();
+        self.page_job(&r.clone(), move |gh| {
+            gh.page_activity(&r.host, &r.repository, r.number)
+        })
+        .await
+    }
+
+    /// The diff, read page by page up to what the page shows.
+    pub async fn pr_page_diff(&self, r: &PageRef) -> Result<PageDiff, String> {
+        let r = r.clone();
+        self.page_job(&r.clone(), move |gh| {
+            let mut out = PageDiff::default();
+            let mut cursor: Option<String> = None;
+            for _ in 0..DIFF_PAGES {
+                let page = gh.pr_diff(&r.host, &r.repository, r.number, cursor.as_deref())?;
+                out.patch.push_str(&page.patch);
+                match page.next_cursor {
+                    Some(next) => cursor = Some(next),
+                    None => return Ok(out),
+                }
+            }
+            out.more = cursor.is_some();
+            Ok(out)
+        })
+        .await
+    }
+
+    /// GitHub's viewed marks: path to `VIEWED`, `UNVIEWED` or `DISMISSED`.
+    pub async fn pr_page_files_viewed(
+        &self,
+        r: &PageRef,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let r = r.clone();
+        self.page_job(&r.clone(), move |gh| {
+            gh.files_viewed(&r.host, &r.repository, r.number)
+        })
+        .await
+    }
+
+    pub async fn pr_page_set_viewed(
+        &self,
+        r: &PageRef,
+        path: &str,
+        viewed: bool,
+    ) -> Result<(), String> {
+        let (r, path) = (r.clone(), path.to_owned());
+        self.page_job(&r.clone(), move |gh| {
+            gh.set_file_viewed(&r.host, &r.repository, r.number, &path, viewed)
+        })
+        .await
+    }
+
+    /// A branch action of the detail.
+    pub async fn pr_page_act(&self, r: &PageRef, action: PageAction) -> Result<(), String> {
+        let (target, scope) = (Self::page_target(r), self.page_scope(r)?);
+        match action {
+            PageAction::Ready | PageAction::Draft => self
+                .pr_update(
+                    &scope,
+                    &target,
+                    &UpdateArgs {
+                        ready: Some(action == PageAction::Ready),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map(drop),
+            PageAction::Close | PageAction::Reopen => self
+                .pr_update(
+                    &scope,
+                    &target,
+                    &UpdateArgs {
+                        state: Some(
+                            if action == PageAction::Close {
+                                "closed"
+                            } else {
+                                "open"
+                            }
+                            .into(),
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map(drop),
+            PageAction::DisableAutoMerge => {
+                let r = r.clone();
+                self.page_job(&r.clone(), move |gh| {
+                    gh.disable_auto_merge(&r.host, &r.repository, r.number)
+                })
+                .await
+            }
+            PageAction::UpdateBranch {
+                rebase,
+                expected_head,
+            } => {
+                let r = r.clone();
+                self.page_job(&r.clone(), move |gh| {
+                    gh.update_branch(&r.host, &r.repository, r.number, &expected_head, rebase)
+                })
+                .await
+            }
+            PageAction::DeleteBranch => {
+                let r = r.clone();
+                self.page_job(&r.clone(), move |gh| {
+                    gh.delete_branch(&r.host, &r.repository, r.number)
+                })
+                .await
+            }
+            PageAction::ApproveWorkflows { expected_head } => {
+                let r = r.clone();
+                self.page_job(&r.clone(), move |gh| {
+                    gh.approve_workflows(&r.host, &r.repository, r.number, &expected_head)
+                        .map(drop)
+                })
+                .await
+            }
+        }
+    }
+
+    /// Merges, arms auto-merge, or merges the stack too (`pull_request_merge`).
+    pub async fn pr_page_merge(
+        &self,
+        r: &PageRef,
+        expected_head: &str,
+        method: &str,
+        auto: bool,
+        stack: bool,
+    ) -> Result<(), String> {
+        let scope = self.page_scope(r)?;
+        self.pr_merge(
+            &scope,
+            &Self::page_target(r),
+            &MergeArgs {
+                expected_head_sha: expected_head.to_owned(),
+                method: Some(method.to_owned()),
+                auto,
+                stack,
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// A comment on the pull request, or a reply to a thread.
+    pub async fn pr_page_comment(
+        &self,
+        r: &PageRef,
+        body: &str,
+        thread: Option<&str>,
+    ) -> Result<(), String> {
+        let scope = self.page_scope(r)?;
+        self.pr_respond(
+            &scope,
+            &Self::page_target(r),
+            &RespondArgs {
+                review_thread_id: thread.map(str::to_owned),
+                body: Some(body.to_owned()),
+                resolved: None,
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Resolves or reopens a review thread.
+    pub async fn pr_page_resolve_thread(
+        &self,
+        r: &PageRef,
+        thread: &str,
+        resolved: bool,
+    ) -> Result<(), String> {
+        let scope = self.page_scope(r)?;
+        self.pr_respond(
+            &scope,
+            &Self::page_target(r),
+            &RespondArgs {
+                review_thread_id: Some(thread.to_owned()),
+                body: None,
+                resolved: Some(resolved),
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// A review: the verdict, a summary and the line comments, pinned to the head the reviewer
+    /// saw.
+    pub async fn pr_page_review(
+        &self,
+        r: &PageRef,
+        verdict: &str,
+        body: &str,
+        comments: Vec<ReviewLine>,
+        expected_head: Option<String>,
+    ) -> Result<(), String> {
+        let scope = self.page_scope(r)?;
+        self.pr_review(
+            &scope,
+            &Self::page_target(r),
+            &ReviewArgs {
+                verdict: verdict.to_owned(),
+                expected_head_sha: expected_head,
+                body: (!body.trim().is_empty()).then(|| body.to_owned()),
+                comments,
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Title and description edits.
+    pub async fn pr_page_edit(
+        &self,
+        r: &PageRef,
+        title: Option<String>,
+        body: Option<String>,
+    ) -> Result<(), String> {
+        let scope = self.page_scope(r)?;
+        self.pr_update(
+            &scope,
+            &Self::page_target(r),
+            &UpdateArgs {
+                title,
+                body,
+                ..Default::default()
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Labels and reviewers.
+    pub async fn pr_page_set_labels(
+        &self,
+        r: &PageRef,
+        add: Vec<String>,
+        remove: Vec<String>,
+    ) -> Result<(), String> {
+        let scope = self.page_scope(r)?;
+        self.pr_update(
+            &scope,
+            &Self::page_target(r),
+            &UpdateArgs {
+                add_labels: (!add.is_empty()).then_some(add),
+                remove_labels: (!remove.is_empty()).then_some(remove),
+                ..Default::default()
+            },
+        )
+        .await
+        .map(drop)
+    }
+
+    /// T3's `preparePullRequestThread`: the pull request's head as a local branch, either in a
+    /// worktree of its own or in the project's checkout.
+    pub async fn pr_page_checkout(
+        &self,
+        r: &PageRef,
+        mode: CheckoutMode,
+    ) -> Result<Checkout, String> {
+        let detail = self.pr_page_detail(r).await?;
+        let root = self.page_root(r)?;
+        let worktrees_dir = self
+            .settings()
+            .worktrees_dir
+            .unwrap_or_else(|| self.inner.config.home.join("worktrees"));
+        let number = r.number;
+        let same_repository = detail
+            .head_repository
+            .as_deref()
+            .is_none_or(|h| h.eq_ignore_ascii_case(&r.repository));
+        let mut branch = local_branch_name(&detail.head_branch, same_repository, number);
+        tokio::task::spawn_blocking(move || {
+            let remote = vcs::primary_remote(&root)
+                .map_err(|e| e.0)?
+                .ok_or("This project has no remote to fetch the pull request from.")?;
+            if mode == CheckoutMode::Local && vcs::has_tracked_changes(&root).map_err(|e| e.0)? {
+                return Err(format!(
+                    "This repository has uncommitted changes. Commit or stash them before checking out pull request #{number} here, or check it out in its own folder."
+                ));
+            }
+            let sha = vcs::fetch_pull_request_head(&root, &remote, number).map_err(|e| e.0)?;
+            match mode {
+                CheckoutMode::Local => {
+                    vcs::checkout_branch_at(&root, &branch, &sha).map_err(|e| e.0)?;
+                    Ok(Checkout {
+                        branch,
+                        worktree: None,
+                    })
+                }
+                CheckoutMode::Worktree => {
+                    let existing = ochre_git::list_worktrees(&root)
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .find(|w| w.branch.as_deref() == Some(branch.as_str()));
+                    if let Some(w) = existing {
+                        return Ok(Checkout {
+                            branch,
+                            worktree: Some(w.path.to_string_lossy().into_owned()),
+                        });
+                    }
+                    if vcs::local_branch_exists(&root, &branch).map_err(|e| e.0)? {
+                        // The name is taken by work that is not in a worktree.
+                        branch = format!("pr-{number}-{branch}");
+                    }
+                    let made = ochre_git::create_worktree(&root, &worktrees_dir, &sha, Some(&branch))
+                        .map_err(|e| e.to_string())?;
+                    Ok(Checkout {
+                        branch: made.branch,
+                        worktree: Some(made.path.to_string_lossy().into_owned()),
+                    })
+                }
+            }
+        })
+        .await
+        .map_err(blocking_error)?
+    }
+}
+
+/// Counts for the checks line: failed, running and passed (T3's `describePullRequestChecks`
+/// groups).
+pub fn check_counts(checks: &[crate::github::WatchCheck]) -> (usize, usize, usize) {
+    let (attention, running, done) = group_checks(checks);
+    (attention.len(), running.len(), done.len())
+}

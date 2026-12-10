@@ -984,6 +984,59 @@ pub fn pr_template(cwd: &Path, base: &str) -> Option<String> {
     None
 }
 
+/// T3's `ensureNoTrackedChanges`: whether tracked files have uncommitted changes.
+pub fn has_tracked_changes(cwd: &Path) -> Result<bool> {
+    Ok(!run(cwd, &["status", "--porcelain", "--untracked-files=no"])?.is_empty())
+}
+
+/// The commit of a pull request's head, fetched from `remote` (`refs/pull/N/head`); the commit
+/// stays reachable through `FETCH_HEAD` until the next fetch, so callers name it by sha.
+pub fn fetch_pull_request_head(cwd: &Path, remote: &str, number: u64) -> Result<String> {
+    let refspec = format!("refs/pull/{number}/head");
+    let out = git(
+        cwd,
+        &os_args(&["fetch", "--quiet", remote, &refspec]),
+        &[],
+        None,
+        true,
+    )?;
+    if out.code != 0 {
+        return Err(VcsError(format!(
+            "Could not fetch pull request #{number} from {remote}: {}",
+            out.stderr_text()
+        )));
+    }
+    run(cwd, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+}
+
+/// Whether a local branch of this name exists.
+pub fn local_branch_exists(cwd: &Path, branch: &str) -> Result<bool> {
+    ref_exists(cwd, &format!("refs/heads/{branch}"))
+}
+
+/// Puts `branch` at `sha` in the checkout: a new branch there, or an existing one moved forward
+/// to it (fast-forward only, so nothing of the user's is lost).
+pub fn checkout_branch_at(cwd: &Path, branch: &str, sha: &str) -> Result<()> {
+    if local_branch_exists(cwd, branch)? {
+        run(cwd, &["switch", "--quiet", branch])?;
+        let merged = git(
+            cwd,
+            &os_args(&["merge", "--ff-only", "--quiet", sha]),
+            &[],
+            None,
+            true,
+        )?;
+        if merged.code != 0 {
+            return Err(VcsError(format!(
+                "The local branch {branch} has commits the pull request does not. Rename or reset it first."
+            )));
+        }
+        return Ok(());
+    }
+    run(cwd, &["switch", "--quiet", "-c", branch, sha])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

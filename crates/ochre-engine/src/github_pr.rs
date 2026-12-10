@@ -19,7 +19,7 @@ pub fn is_head_sha(head: &str, expected: &str) -> bool {
     }
 }
 
-fn split_repo(repo: &str) -> (&str, &str) {
+pub(crate) fn split_repo(repo: &str) -> (&str, &str) {
     repo.split_once('/').unwrap_or((repo, ""))
 }
 
@@ -259,7 +259,7 @@ pub fn tail_log_lines(text: &str, lines: usize) -> (String, bool) {
     (log.chars().skip(skip).collect(), true)
 }
 
-fn rollup_checks_state(state: Option<&str>) -> Option<&'static str> {
+pub(crate) fn rollup_checks_state(state: Option<&str>) -> Option<&'static str> {
     match state?.to_uppercase().as_str() {
         "SUCCESS" => Some("passing"),
         "FAILURE" | "ERROR" => Some("failing"),
@@ -268,7 +268,7 @@ fn rollup_checks_state(state: Option<&str>) -> Option<&'static str> {
     }
 }
 
-fn review_decision(value: Option<&str>, reviews: &[Value]) -> Option<&'static str> {
+pub(crate) fn review_decision(value: Option<&str>, reviews: &[Value]) -> Option<&'static str> {
     let summarized = match value.map(|v| v.trim().to_uppercase()).as_deref() {
         Some("APPROVED") => Some("approved"),
         Some("CHANGES_REQUESTED") => Some("changes-requested"),
@@ -293,7 +293,7 @@ fn review_decision(value: Option<&str>, reviews: &[Value]) -> Option<&'static st
 }
 
 /// A search phrase GitHub cannot read as qualifiers (T3's `searchPhrase`).
-fn search_phrase(query: &str) -> String {
+pub(crate) fn search_phrase(query: &str) -> String {
     format!("\"{}\"", query.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -741,7 +741,7 @@ impl Gh {
         })
     }
 
-    fn node_id(&self, host: &str, repo: &str, number: u64) -> Result<String, String> {
+    pub(crate) fn node_id(&self, host: &str, repo: &str, number: u64) -> Result<String, String> {
         let (owner, name) = split_repo(repo);
         let data = self.graphql(
             host,
@@ -857,7 +857,7 @@ impl Gh {
     }
 
     /// The head commit now, for a write pinned to what the caller reviewed.
-    fn pin_head(
+    pub(crate) fn pin_head(
         &self,
         host: &str,
         repo: &str,

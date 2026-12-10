@@ -134,6 +134,19 @@ pub struct Settings {
     /// T3's `timestampFormat`: `locale` (the clock of the formatting locale), `12-hour` or
     /// `24-hour`.
     pub timestamp_format: String,
+    /// T3's `pullRequestLinksOpenInApp`: a pull request link opens its page instead of the
+    /// browser (Ctrl-click and middle-click always use the browser).
+    pub pull_request_links_open_in_app: bool,
+    /// The pull request page's list controls and saved views, kept per device.
+    pub pull_requests: PullRequestPagePrefs,
+}
+
+/// What the pull request page remembers (T3 keeps these in the browser's local storage).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PullRequestPagePrefs {
+    pub list: crate::pr_page::ListPrefs,
+    pub views: Vec<crate::pr_page::SavedView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -871,6 +884,8 @@ impl Default for Settings {
             onboarding_completed_at: None,
             language: "en".to_owned(),
             timestamp_format: "locale".to_owned(),
+            pull_request_links_open_in_app: true,
+            pull_requests: PullRequestPagePrefs::default(),
         }
     }
 }
