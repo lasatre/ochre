@@ -1,0 +1,245 @@
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+use crate::*;
+use ochre_core::*;
+use serde::{Serialize, de::DeserializeOwned};
+
+fn roundtrip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: &T) {
+    let text = serde_json::to_string(value).unwrap();
+    let back: T = serde_json::from_str(&text).unwrap();
+    assert_eq!(&back, value, "{text}");
+}
+
+fn sample() -> (State, ThreadId) {
+    let mut state = State::default();
+    let project = ProjectId::new();
+    let thread = ThreadId::new();
+    for command in [
+        Command::CreateProject {
+            project_id: project.clone(),
+            name: "app".into(),
+            root: "C:\\code\\app".into(),
+        },
+        Command::CreateThread {
+            thread_id: thread.clone(),
+            project_id: project,
+            title: "t".into(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            permission_mode: PermissionMode::Supervised,
+            worktree: None,
+            model_options: Default::default(),
+            delegated_from: None,
+        },
+    ] {
+        for event in decide(&state, &command, 1).unwrap().events {
+            state.apply(&event);
+        }
+    }
+    (state, thread)
+}
+
+fn summary(state: &State, id: &ThreadId) -> ThreadSummary {
+    ThreadSummary {
+        thread: state.threads[id].clone(),
+        activity: ThreadActivity::Idle,
+        pending_requests: 0,
+        pending_questions: 0,
+        plan_ready: false,
+        woke_at: None,
+        latest_user_message_at: None,
+    }
+}
+
+fn frame(thread: &ThreadId) -> TerminalFrame {
+    TerminalFrame {
+        thread_id: thread.clone(),
+        terminal_id: "term-1".into(),
+        cols: 80,
+        rows: 24,
+        cursor: Cursor {
+            row: 1,
+            col: 2,
+            shape: CursorShape::Beam,
+            visible: true,
+        },
+        display_offset: 0,
+        title: "sh".into(),
+        exit_status: None,
+        lines: vec![vec![Run {
+            text: "$ ".into(),
+            fg: [1, 2, 3],
+            bg: [0, 0, 0],
+            flags: FLAG_BOLD,
+        }]],
+    }
+}
+
+#[test]
+fn every_message_round_trips() {
+    let (state, thread) = sample();
+    let shell = ShellState {
+        projects: state.projects.values().cloned().collect(),
+        threads: vec![summary(&state, &thread)],
+    };
+    let event = Event::ThreadUpserted {
+        thread: state.threads[&thread].clone(),
+    };
+    let view = ThreadView {
+        summary: summary(&state, &thread),
+        turns: vec![],
+        items: vec![],
+        requests: vec![],
+    };
+    let servers = [
+        ServerMessage::Hello {
+            protocol: PROTOCOL,
+            host_id: "h".into(),
+            home_id: "o".into(),
+            features: vec!["terminal".into()],
+        },
+        ServerMessage::Snapshot { seq: 7, shell },
+        ServerMessage::Events {
+            seq: 8,
+            events: vec![event],
+        },
+        ServerMessage::ThreadSnapshot {
+            seq: 8,
+            thread: Box::new(view),
+        },
+        ServerMessage::Synchronized { seq: 8 },
+        ServerMessage::ThreadSummaries {
+            summaries: vec![summary(&state, &thread)],
+        },
+        ServerMessage::ok(1, serde_json::json!({ "a": 1 })),
+        ServerMessage::err(2, WireError::new("forbidden", "no")),
+        ServerMessage::Push {
+            push: Push::TextDelta {
+                thread_id: thread.clone(),
+                turn_id: TurnId::new(),
+                item_id: ItemId::new(),
+                text: "hi".into(),
+            },
+        },
+        ServerMessage::Push {
+            push: Push::Terminal {
+                frame: Box::new(frame(&thread)),
+            },
+        },
+        ServerMessage::Push {
+            push: Push::Reread {
+                topic: Reread::AcpAuth("claude".into()),
+            },
+        },
+        ServerMessage::Push {
+            push: Push::Reread {
+                topic: Reread::Themes,
+            },
+        },
+    ];
+    for message in &servers {
+        roundtrip(message);
+    }
+    let clients = [
+        ClientMessage::Subscribe { since: Some(3) },
+        ClientMessage::Subscribe { since: None },
+        ClientMessage::SubscribeThread {
+            thread_id: thread.clone(),
+            since: None,
+        },
+        ClientMessage::UnsubscribeThread {
+            thread_id: thread.clone(),
+        },
+        ClientMessage::Request {
+            id: 4,
+            method: "send".into(),
+            params: serde_json::to_value(SendParams {
+                thread_id: thread,
+                text: "go".into(),
+            })
+            .unwrap(),
+        },
+    ];
+    for message in &clients {
+        roundtrip(message);
+    }
+}
+
+#[test]
+fn a_response_carries_a_result_or_an_error_never_both() {
+    let ok = serde_json::to_value(ServerMessage::ok(1, serde_json::json!(true))).unwrap();
+    assert!(ok.get("error").is_none() && ok["result"] == true);
+    let bad = serde_json::to_value(ServerMessage::err(1, WireError::new("invalid", "x"))).unwrap();
+    assert!(bad.get("result").is_none() && bad["error"]["code"] == "invalid");
+}
+
+#[test]
+fn messages_use_t3_style_tags() {
+    let text = serde_json::to_string(&ClientMessage::Subscribe { since: None }).unwrap();
+    assert!(text.contains(r#""type":"subscribe""#));
+    let text = serde_json::to_string(&ServerMessage::Synchronized { seq: 1 }).unwrap();
+    assert!(text.contains(r#""type":"synchronized""#));
+}
+
+#[test]
+fn the_scope_table_has_no_duplicates() {
+    let mut names: Vec<_> = METHODS.iter().map(|(name, _)| *name).collect();
+    names.sort_unstable();
+    let before = names.len();
+    names.dedup();
+    assert_eq!(before, names.len());
+    assert_eq!(scope_of("send"), Some(Scope::Operate));
+    assert_eq!(scope_of("file_read"), Some(Scope::Files));
+    assert_eq!(scope_of("nope"), None);
+}
+
+#[test]
+fn the_shell_stream_leaves_item_events_to_thread_subscriptions() {
+    let (state, thread) = sample();
+    let upsert = Event::ThreadUpserted {
+        thread: state.threads[&thread].clone(),
+    };
+    assert!(is_shell_event(&upsert));
+    assert_eq!(event_thread(&upsert), Some(&thread));
+    let removed = Event::TurnsRemoved {
+        thread_id: thread.clone(),
+        turn_ids: vec![],
+    };
+    assert!(!is_shell_event(&removed));
+    assert_eq!(event_thread(&removed), Some(&thread));
+}
+
+#[test]
+fn a_replica_follows_snapshot_then_events_and_ignores_replays() {
+    let (state, thread) = sample();
+    let mut replica = Replica::default();
+    replica.apply(&ServerMessage::Snapshot {
+        seq: 5,
+        shell: ShellState {
+            projects: state.projects.values().cloned().collect(),
+            threads: vec![summary(&state, &thread)],
+        },
+    });
+    assert_eq!(replica.seq, 5);
+    assert_eq!(replica.state.threads.len(), 1);
+    assert!(!replica.synchronized);
+    let gone = ServerMessage::Events {
+        seq: 6,
+        events: vec![Event::ThreadDeleted {
+            thread_id: thread.clone(),
+        }],
+    };
+    replica.apply(&gone);
+    assert!(replica.state.threads.is_empty() && replica.summaries.is_empty());
+    // A batch at or below the cursor is a replay: nothing changes.
+    replica.apply(&ServerMessage::Events {
+        seq: 6,
+        events: vec![Event::ThreadUpserted {
+            thread: state.threads[&thread].clone(),
+        }],
+    });
+    assert!(replica.state.threads.is_empty());
+    replica.apply(&ServerMessage::Synchronized { seq: 6 });
+    assert!(replica.synchronized);
+}

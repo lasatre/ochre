@@ -1,0 +1,376 @@
+//! One client's conversation with the host: what it subscribed to, how far it has been sent, and
+//! what it may call. Sockets pump bytes into [`Session::client_message`] and [`Session::update`]
+//! and send what comes out of the channel; tests drive it directly.
+
+use crate::methods::{Attached, Ctx, call};
+use crate::terminal;
+use ochre_core::ThreadId;
+use ochre_engine::{EventsSince, Ochre, Update};
+use ochre_wire::{
+    ClientMessage, PROTOCOL, Push, Reread, Scope, ServerMessage, WireError, event_thread,
+    is_shell_event, scope_of,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+use tokio::sync::mpsc;
+
+/// Events read from the log per step; a client far behind is caught up a page at a time.
+const PAGE: usize = 500;
+
+/// What a session may call: T3's scopes, held per session (7.2 pairs them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scopes(BTreeSet<Scope>);
+
+impl Scopes {
+    pub fn owner() -> Self {
+        Self(BTreeSet::from([
+            Scope::Read,
+            Scope::Operate,
+            Scope::Files,
+            Scope::Admin,
+        ]))
+    }
+
+    pub fn only(scopes: impl IntoIterator<Item = Scope>) -> Self {
+        Self(scopes.into_iter().collect())
+    }
+
+    pub fn allows(&self, scope: Scope) -> bool {
+        self.0.contains(&scope)
+    }
+}
+
+/// Changes with every owner start, so a client can tell the process restarted.
+fn host_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
+}
+
+/// Names the data folder; kept in it, so it survives restarts and moves with the folder.
+fn home_id(home: &std::path::Path) -> String {
+    let path = home.join("home-id");
+    if let Ok(id) = std::fs::read_to_string(&path)
+        && !id.trim().is_empty()
+    {
+        return id.trim().to_owned();
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    if let Err(e) = std::fs::write(&path, &id) {
+        tracing::warn!(error = %e, "could not save home-id");
+    }
+    id
+}
+
+pub struct Session {
+    ctx: Ctx,
+    scopes: Scopes,
+    out: mpsc::Sender<ServerMessage>,
+    /// How far the shell stream has been sent; `None` before `Subscribe`.
+    cursor: Option<u64>,
+    /// Subscribed threads, each with the seq its history is current to: the thread's events at or
+    /// below it are in what was sent, so the stream skips them.
+    threads: BTreeMap<ThreadId, u64>,
+    dirty_terminals: BTreeSet<(ThreadId, String)>,
+}
+
+impl Session {
+    pub fn new(ochre: Ochre, scopes: Scopes, out: mpsc::Sender<ServerMessage>) -> Self {
+        Self {
+            ctx: Ctx {
+                ochre,
+                attached: Attached::default(),
+            },
+            scopes,
+            out,
+            cursor: None,
+            threads: BTreeMap::new(),
+            dirty_terminals: BTreeSet::new(),
+        }
+    }
+
+    /// The first message of a socket.
+    pub fn hello(&self) -> ServerMessage {
+        ServerMessage::Hello {
+            protocol: PROTOCOL,
+            host_id: host_id().to_owned(),
+            home_id: home_id(&self.ctx.ochre.config().home),
+            features: ["shell-stream", "thread-stream", "terminal", "files"]
+                .map(String::from)
+                .to_vec(),
+        }
+    }
+
+    async fn send(&self, message: ServerMessage) {
+        // A closed channel means the socket is gone; the pump notices and drops the session.
+        let _ = self.out.send(message).await;
+    }
+
+    pub async fn client_message(&mut self, message: ClientMessage) {
+        match message {
+            ClientMessage::Subscribe { since } => {
+                if !self.scopes.allows(Scope::Read) {
+                    return;
+                }
+                self.subscribe(since).await;
+            }
+            ClientMessage::SubscribeThread { thread_id, since } => {
+                if !self.scopes.allows(Scope::Read) {
+                    return;
+                }
+                self.subscribe_thread(thread_id, since).await;
+            }
+            ClientMessage::UnsubscribeThread { thread_id } => {
+                self.threads.remove(&thread_id);
+            }
+            ClientMessage::Request { id, method, params } => self.request(id, method, params),
+        }
+    }
+
+    fn request(&self, id: u64, method: String, params: serde_json::Value) {
+        let denied = match scope_of(&method) {
+            None => Some(WireError::new("unknown-method", method.as_str())),
+            Some(scope) if !self.scopes.allows(scope) => Some(WireError::new(
+                "forbidden",
+                format!("{method} needs the {scope:?} scope"),
+            )),
+            Some(_) => None,
+        };
+        let (ctx, out) = (self.ctx.clone(), self.out.clone());
+        // Requests run beside the stream, so a slow one blocks nothing.
+        tokio::spawn(async move {
+            let message = match denied {
+                Some(error) => ServerMessage::err(id, error),
+                None => match call(&ctx, &method, params).await {
+                    Ok(result) => ServerMessage::ok(id, result),
+                    Err(error) => ServerMessage::err(id, error),
+                },
+            };
+            let _ = out.send(message).await;
+        });
+    }
+
+    async fn subscribe(&mut self, since: Option<u64>) {
+        self.cursor = None;
+        if let Some(since) = since {
+            // A cursor the log still covers resumes; anything else starts over.
+            if let Ok(EventsSince::Events { .. }) = self.ctx.ochre.events_since(since, 1).await {
+                self.cursor = Some(since);
+            }
+        }
+        if self.cursor.is_none() {
+            self.resync().await;
+        }
+        self.drain().await;
+        let seq = self.cursor.unwrap_or_default();
+        self.send(ServerMessage::Synchronized { seq }).await;
+    }
+
+    /// A snapshot of the shell, and of each thread the client follows, replacing what it holds.
+    async fn resync(&mut self) {
+        let followed: Vec<ThreadId> = std::mem::take(&mut self.threads).into_keys().collect();
+        let Ok((head, shell)) = self.ctx.ochre.shell_at_head().await else {
+            tracing::warn!("could not read the shell for a snapshot");
+            return;
+        };
+        self.cursor = Some(head);
+        self.send(ServerMessage::Snapshot { seq: head, shell })
+            .await;
+        for thread_id in followed {
+            self.thread_snapshot(thread_id).await;
+        }
+    }
+
+    async fn thread_snapshot(&mut self, thread_id: ThreadId) {
+        if let Ok(Some((seq, view))) = self.ctx.ochre.thread_at_head(&thread_id).await {
+            self.threads.insert(thread_id, seq);
+            self.send(ServerMessage::ThreadSnapshot {
+                seq,
+                thread: Box::new(view),
+            })
+            .await;
+        }
+    }
+
+    async fn subscribe_thread(&mut self, thread_id: ThreadId, since: Option<u64>) {
+        let Some(cursor) = self.cursor else {
+            tracing::warn!(%thread_id, "SubscribeThread before Subscribe is ignored");
+            return;
+        };
+        if let Some(since) = since
+            && since <= cursor
+            && self.replay_thread(&thread_id, since, cursor).await
+        {
+            self.threads.insert(thread_id, cursor);
+            return;
+        }
+        self.thread_snapshot(thread_id).await;
+    }
+
+    /// Sends the thread's events in `(since, upto]`; false when the log no longer holds them.
+    async fn replay_thread(&self, thread_id: &ThreadId, since: u64, upto: u64) -> bool {
+        let mut at = since;
+        let mut events = Vec::new();
+        while at < upto {
+            match self.ctx.ochre.events_since(at, PAGE).await {
+                Ok(EventsSince::Events { events: page, .. }) if !page.is_empty() => {
+                    for (seq, event) in page {
+                        if seq > upto {
+                            at = upto;
+                            break;
+                        }
+                        at = seq;
+                        if event_thread(&event) == Some(thread_id) {
+                            events.push(event);
+                        }
+                    }
+                }
+                _ => return false,
+            }
+        }
+        if !events.is_empty() {
+            self.send(ServerMessage::ThreadEvents {
+                thread_id: thread_id.clone(),
+                seq: upto,
+                events,
+            })
+            .await;
+        }
+        true
+    }
+
+    /// Sends the committed events after the cursor that the client subscribed to, a page at a
+    /// time, and the summaries of the threads they touched.
+    pub async fn drain(&mut self) {
+        while let Some(cursor) = self.cursor {
+            let page = match self.ctx.ochre.events_since(cursor, PAGE).await {
+                Ok(EventsSince::Events { events, .. }) => events,
+                Ok(EventsSince::Gone { .. }) | Err(_) => {
+                    self.resync().await;
+                    continue;
+                }
+            };
+            let Some(last) = page.last().map(|(seq, _)| *seq) else {
+                return;
+            };
+            let mut events = Vec::new();
+            let mut touched = BTreeSet::new();
+            for (seq, event) in page {
+                if let Some(thread_id) = event_thread(&event) {
+                    touched.insert(thread_id.clone());
+                    if matches!(event, ochre_core::Event::ThreadDeleted { .. }) {
+                        self.threads.remove(thread_id);
+                    } else if !is_shell_event(&event)
+                        && !self
+                            .threads
+                            .get(thread_id)
+                            .is_some_and(|floor| seq > *floor)
+                    {
+                        continue;
+                    }
+                }
+                events.push(event);
+            }
+            self.cursor = Some(last);
+            if !events.is_empty() {
+                self.send(ServerMessage::Events { seq: last, events }).await;
+            }
+            let ids: Vec<_> = touched.into_iter().collect();
+            let summaries = self.ctx.ochre.thread_summaries(&ids);
+            if !summaries.is_empty() {
+                self.send(ServerMessage::ThreadSummaries { summaries })
+                    .await;
+            }
+        }
+    }
+
+    /// What the engine just announced, for this client if it asked for it.
+    pub async fn update(&mut self, update: Update) {
+        match update {
+            Update::Committed(_) => self.drain().await,
+            Update::TextDelta {
+                thread_id,
+                turn_id,
+                item_id,
+                text,
+            } => {
+                if self.threads.contains_key(&thread_id) {
+                    let push = Push::TextDelta {
+                        thread_id,
+                        turn_id,
+                        item_id,
+                        text,
+                    };
+                    self.send(ServerMessage::Push { push }).await;
+                }
+            }
+            Update::Terminal {
+                thread_id,
+                terminal_id,
+            } => {
+                let key = (thread_id, terminal_id);
+                let attached = self
+                    .ctx
+                    .attached
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&key);
+                if attached {
+                    self.dirty_terminals.insert(key);
+                }
+            }
+            Update::Catalog => self.reread(Reread::Catalog).await,
+            Update::Cleanup => self.reread(Reread::Cleanup).await,
+            Update::ScheduledTasks => self.reread(Reread::ScheduledTasks).await,
+            Update::Workflows => self.reread(Reread::Workflows).await,
+            Update::AcpAuth(key) => self.reread(Reread::AcpAuth(key)).await,
+            Update::Antigravity => self.reread(Reread::Antigravity).await,
+            Update::UsageLimits => self.reread(Reread::UsageLimits).await,
+            Update::Themes => self.reread(Reread::Themes).await,
+            Update::Keybindings => self.reread(Reread::Keybindings).await,
+            // The window's own: links wait for it, not for a remote client.
+            Update::PromptLink => {}
+        }
+    }
+
+    async fn reread(&self, topic: Reread) {
+        if self.scopes.allows(Scope::Read) {
+            self.send(ServerMessage::Push {
+                push: Push::Reread { topic },
+            })
+            .await;
+        }
+    }
+
+    /// The updates channel overflowed: events come from the log, so only the terminals are
+    /// unsure what they missed.
+    pub async fn lagged(&mut self) {
+        let attached = self
+            .ctx
+            .attached
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        self.dirty_terminals.extend(attached);
+        self.drain().await;
+    }
+
+    pub fn has_dirty_terminals(&self) -> bool {
+        !self.dirty_terminals.is_empty()
+    }
+
+    /// Sends the screen of every terminal that changed since the last call. The pump calls it a
+    /// few times a second, so a busy shell is one frame per tick.
+    pub async fn flush_terminals(&mut self) {
+        for (thread_id, terminal_id) in std::mem::take(&mut self.dirty_terminals) {
+            if let Some(term) = self.ctx.ochre.terminal(&thread_id, &terminal_id) {
+                let frame = terminal::frame(&thread_id, &terminal_id, &term);
+                self.send(ServerMessage::Push {
+                    push: Push::Terminal {
+                        frame: Box::new(frame),
+                    },
+                })
+                .await;
+            }
+        }
+    }
+}

@@ -25,6 +25,7 @@ ui = ["dep:ochre-ui"]
 ochre-core.workspace = true
 ochre-engine.workspace = true
 ochre-mcp.workspace = true
+ochre-host.workspace = true
 ochre-ui = { path = "../ochre-ui", optional = true }
 anyhow.workspace = true
 clap.workspace = true

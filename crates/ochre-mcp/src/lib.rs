@@ -351,6 +351,16 @@ pub async fn serve_on(
     ochre: Ochre,
     listener: tokio::net::TcpListener,
 ) -> std::io::Result<Endpoint> {
+    serve_on_with(ochre, listener, |_| axum::Router::new()).await
+}
+
+/// [`serve_on`] with more routes on the same listener, built from the owner's bearer token (the
+/// host API's `/rpc` and ticket routes).
+pub async fn serve_on_with(
+    ochre: Ochre,
+    listener: tokio::net::TcpListener,
+    extra: impl FnOnce(&str) -> axum::Router,
+) -> std::io::Result<Endpoint> {
     let home = ochre.config().home.clone();
     let token = load_or_create_token(&home)?;
     let endpoint = Endpoint {
@@ -368,7 +378,11 @@ pub async fn serve_on(
         .route("/api/hooks/{id}/{token}", axum::routing::any(post_hook))
         // A webhook body may be up to 1 MiB; one byte more is how a larger one is told apart.
         .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
-        .with_state(Ctx { ochre, token });
+        .with_state(Ctx {
+            ochre,
+            token: token.clone(),
+        })
+        .merge(extra(&token));
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             tracing::error!(error = %e, "MCP server stopped");

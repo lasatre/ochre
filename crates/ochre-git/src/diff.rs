@@ -7,27 +7,7 @@ use crate::capture::{Checkpoint, ensure_cone_sparse, stage_working_tree};
 use crate::error::CheckpointError;
 use crate::process::{RepoInfo, TempIndex, git, index_config_args, os_args};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FileStatus {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct FileDiff {
-    /// Repository-relative path (the new path, for renames).
-    pub path: String,
-    pub status: FileStatus,
-    /// The old path, for renames and copies.
-    pub previous_path: Option<String>,
-    pub additions: u64,
-    pub deletions: u64,
-    /// The file's unified diff; empty for binary files and pure mode changes.
-    pub patch: String,
-}
+pub use ochre_wire::{FileDiff, FileStatus};
 
 /// Diffs `from` against `to`, or against the current working tree when `to` is None. Paths are
 /// repository-relative; the working tree comparison includes untracked non-ignored files and

@@ -1,0 +1,25 @@
+//! The wire contract between an Ochre host and its clients (ADR-020, ADR-031).
+//!
+//! No I/O and no engine dependency, so the browser build links it. The state a client replicates is
+//! the engine's own [`ochre_core::State`], fed by the same [`ochre_core::Event`] stream; this crate
+//! adds the envelopes around it, the request and push shapes, and the DTOs the UI reads that used
+//! to live in `ochre-engine`.
+
+mod dto;
+mod message;
+mod replica;
+mod scope;
+mod terminal;
+
+pub use dto::*;
+pub use message::*;
+pub use replica::Replica;
+pub use scope::{METHODS, Scope, scope_of};
+pub use terminal::*;
+
+/// Bumped when a message changes shape. The host sends it in [`ServerMessage::Hello`]; a client
+/// that does not know it stops.
+pub const PROTOCOL: u32 = 1;
+
+#[cfg(test)]
+mod tests;

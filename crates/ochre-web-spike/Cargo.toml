@@ -16,6 +16,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc80
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "95ec635eff0aa2e4cdc807bb490f7335ff44be6f", features = ["markdown", "mermaid", "math"] }
 ochre-core.workspace = true
 ochre-i18n.workspace = true
+ochre-wire.workspace = true
 # The two the desktop UI links beyond rune (ADR-031 checks they build for the browser).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
 resvg = { version = "0.45", default-features = false }

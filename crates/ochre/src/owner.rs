@@ -31,7 +31,11 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     config.mcp_port = listener.local_addr()?.port();
     let ochre = Ochre::open(config).await?;
     ochre.start_keep_awake();
-    let endpoint = ochre_mcp::serve_on(ochre.clone(), listener).await?;
+    let host = ochre.clone();
+    let endpoint = ochre_mcp::serve_on_with(ochre.clone(), listener, move |token| {
+        ochre_host::router(host, token.to_owned())
+    })
+    .await?;
     tracing::info!(url = %endpoint.url(), "MCP listening");
     Ok((ochre, lock))
 }

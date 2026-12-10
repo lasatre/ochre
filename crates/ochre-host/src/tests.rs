@@ -1,0 +1,663 @@
+#![expect(clippy::unwrap_used, reason = "tests")]
+
+use crate::methods::{Attached, Ctx, DISPATCHED, call};
+use crate::{Scopes, Session, router};
+use ochre_core::{
+    Command, Event, ItemId, PermissionMode, ProjectId, ProviderKind, ThreadId, TurnId,
+};
+use ochre_engine::{Config, EventsSince, Ochre, Update};
+use ochre_wire::{
+    ClientMessage, METHODS, Push, Replica, Scope, SendParams, ServerMessage, ThreadParams,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+/// An engine on a throwaway home. The Claude path is one that does not exist: a test that sends a
+/// message must never reach a real agent.
+async fn engine() -> (tempfile::TempDir, Ochre) {
+    let home = tempfile::tempdir().unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().to_path_buf(),
+        claude_binary: Some(home.path().join("no-such-claude")),
+        opencode_binary: Some(home.path().join("no-such-opencode")),
+        gh_binary: Some(home.path().join("no-such-gh")),
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    (home, ochre)
+}
+
+fn session(ochre: &Ochre, scopes: Scopes) -> (Session, mpsc::Receiver<ServerMessage>) {
+    let (out, rx) = mpsc::channel(1024);
+    (Session::new(ochre.clone(), scopes, out), rx)
+}
+
+fn take(rx: &mut mpsc::Receiver<ServerMessage>) -> Vec<ServerMessage> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+fn feed(replica: &mut Replica, messages: &[ServerMessage]) {
+    for message in messages {
+        replica.apply(message);
+    }
+}
+
+async fn project(ochre: &Ochre, name: &str) -> ProjectId {
+    let id = ProjectId::new();
+    ochre
+        .dispatch(Command::CreateProject {
+            project_id: id.clone(),
+            name: name.into(),
+            root: std::env::temp_dir()
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+        })
+        .await
+        .unwrap();
+    id
+}
+
+async fn thread(ochre: &Ochre, project_id: &ProjectId) -> ThreadId {
+    let id = ThreadId::new();
+    ochre
+        .dispatch(Command::CreateThread {
+            thread_id: id.clone(),
+            project_id: project_id.clone(),
+            title: "remote".into(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            permission_mode: PermissionMode::Supervised,
+            worktree: None,
+            model_options: Default::default(),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    id
+}
+
+async fn say(ochre: &Ochre, thread_id: &ThreadId) {
+    ochre
+        .dispatch(Command::SendMessage {
+            thread_id: thread_id.clone(),
+            turn_id: TurnId::new(),
+            item_id: ItemId::new(),
+            text: "hello".into(),
+            scheduled_task_id: None,
+            notification: None,
+            selection: None,
+        })
+        .await
+        .unwrap();
+}
+
+fn kinds(messages: &[ServerMessage]) -> Vec<&'static str> {
+    messages
+        .iter()
+        .map(|m| match m {
+            ServerMessage::Hello { .. } => "hello",
+            ServerMessage::Snapshot { .. } => "snapshot",
+            ServerMessage::Events { .. } => "events",
+            ServerMessage::ThreadEvents { .. } => "thread-events",
+            ServerMessage::ThreadSnapshot { .. } => "thread-snapshot",
+            ServerMessage::Synchronized { .. } => "synchronized",
+            ServerMessage::ThreadSummaries { .. } => "summaries",
+            ServerMessage::Response { .. } => "response",
+            ServerMessage::Push { .. } => "push",
+        })
+        .collect()
+}
+
+fn has_item_event(messages: &[ServerMessage]) -> bool {
+    messages.iter().any(|m| {
+        matches!(m, ServerMessage::Events { events, .. }
+            if events.iter().any(|e| matches!(e, Event::ItemUpserted { .. })))
+    })
+}
+
+#[tokio::test]
+async fn a_new_client_gets_a_snapshot_then_the_stream() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    let mut replica = Replica::default();
+
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    let first = take(&mut rx);
+    assert_eq!(kinds(&first), ["snapshot", "synchronized"]);
+    feed(&mut replica, &first);
+    assert!(replica.synchronized);
+    assert_eq!(replica.state.projects.len(), 1);
+    assert!(replica.summaries.contains_key(&t));
+
+    let second = project(&ochre, "two").await;
+    s.update(Update::Committed(Default::default())).await;
+    let next = take(&mut rx);
+    feed(&mut replica, &next);
+    assert!(replica.state.projects.contains_key(&second));
+    assert_eq!(replica.seq, ochre.shell_at_head().await.unwrap().0);
+}
+
+#[tokio::test]
+async fn a_client_resumes_from_its_cursor_without_a_snapshot() {
+    let (_home, ochre) = engine().await;
+    project(&ochre, "one").await;
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    let mut replica = Replica::default();
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    feed(&mut replica, &take(&mut rx));
+    drop(s);
+
+    // Commits while the client is away.
+    let missed = project(&ochre, "while away").await;
+    project(&ochre, "and another").await;
+
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    s.client_message(ClientMessage::Subscribe {
+        since: Some(replica.seq),
+    })
+    .await;
+    let resumed = take(&mut rx);
+    assert_eq!(kinds(&resumed), ["events", "synchronized"], "{resumed:?}");
+    feed(&mut replica, &resumed);
+    assert!(replica.state.projects.contains_key(&missed));
+    assert_eq!(replica.state.projects.len(), 3);
+    assert_eq!(replica.seq, ochre.shell_at_head().await.unwrap().0);
+}
+
+#[tokio::test]
+async fn a_cursor_the_log_no_longer_holds_gets_a_snapshot() {
+    let (_home, ochre) = engine().await;
+    project(&ochre, "one").await;
+    let old = ochre.shell_at_head().await.unwrap().0;
+    for n in 0..4 {
+        project(&ochre, &format!("later {n}")).await;
+    }
+    ochre.trim_event_log(2).await.unwrap();
+    assert!(matches!(
+        ochre.events_since(old, 10).await.unwrap(),
+        EventsSince::Gone { .. }
+    ));
+    // The newest events are still there for a client that is only slightly behind.
+    let head = ochre.shell_at_head().await.unwrap().0;
+    assert!(matches!(
+        ochre.events_since(head - 1, 10).await.unwrap(),
+        EventsSince::Events { .. }
+    ));
+    // Ahead of the log is as unusable as behind it.
+    assert!(matches!(
+        ochre.events_since(head + 5, 10).await.unwrap(),
+        EventsSince::Gone { .. }
+    ));
+
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    s.client_message(ClientMessage::Subscribe { since: Some(old) })
+        .await;
+    let messages = take(&mut rx);
+    assert_eq!(kinds(&messages), ["snapshot", "synchronized"]);
+    let mut replica = Replica::default();
+    feed(&mut replica, &messages);
+    assert_eq!(replica.state.projects.len(), 5);
+}
+
+#[tokio::test]
+async fn a_client_that_falls_behind_the_log_while_connected_is_resent_the_snapshot() {
+    let (_home, ochre) = engine().await;
+    project(&ochre, "one").await;
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    let mut replica = Replica::default();
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    feed(&mut replica, &take(&mut rx));
+
+    // Several commits the stalled client never saw, then the log is trimmed past its cursor.
+    for n in 0..4 {
+        project(&ochre, &format!("missed {n}")).await;
+    }
+    ochre.trim_event_log(1).await.unwrap();
+    s.lagged().await;
+    let messages = take(&mut rx);
+    assert_eq!(kinds(&messages), ["snapshot"], "{messages:?}");
+    feed(&mut replica, &messages);
+    assert_eq!(replica.state.projects.len(), 5);
+    assert_eq!(replica.seq, ochre.shell_at_head().await.unwrap().0);
+}
+
+#[tokio::test]
+async fn items_reach_only_clients_that_subscribed_to_the_thread() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+
+    let (mut phone, mut phone_rx) = session(&ochre, Scopes::owner());
+    phone
+        .client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    let (mut desk, mut desk_rx) = session(&ochre, Scopes::owner());
+    desk.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    desk.client_message(ClientMessage::SubscribeThread {
+        thread_id: t.clone(),
+        since: None,
+    })
+    .await;
+    let mut desk_replica = Replica::default();
+    let mut phone_replica = Replica::default();
+    feed(&mut desk_replica, &take(&mut desk_rx));
+    feed(&mut phone_replica, &take(&mut phone_rx));
+    assert!(desk_replica.thread_seqs.contains_key(&t));
+
+    say(&ochre, &t).await;
+    phone.update(Update::Committed(Default::default())).await;
+    desk.update(Update::Committed(Default::default())).await;
+    let phone_got = take(&mut phone_rx);
+    let desk_got = take(&mut desk_rx);
+    assert!(!has_item_event(&phone_got), "{phone_got:?}");
+    assert!(has_item_event(&desk_got), "{desk_got:?}");
+    // The phone still learns the thread changed, from its summary.
+    assert!(kinds(&phone_got).contains(&"summaries"));
+    feed(&mut phone_replica, &phone_got);
+    feed(&mut desk_replica, &desk_got);
+    assert!(phone_replica.state.items.is_empty());
+    assert!(!desk_replica.state.items.is_empty());
+    assert!(phone_replica.summaries[&t].latest_user_message_at.is_some());
+}
+
+#[tokio::test]
+async fn a_thread_resumes_from_its_own_cursor_and_snapshots_when_it_cannot() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+    say(&ochre, &t).await;
+
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    let mut replica = Replica::default();
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    s.client_message(ClientMessage::SubscribeThread {
+        thread_id: t.clone(),
+        since: None,
+    })
+    .await;
+    feed(&mut replica, &take(&mut rx));
+    let at = replica.thread_seqs[&t];
+    let items = replica.state.items.len();
+    assert!(items > 0);
+    s.client_message(ClientMessage::UnsubscribeThread {
+        thread_id: t.clone(),
+    })
+    .await;
+
+    say(&ochre, &t).await;
+    s.drain().await;
+    let quiet = take(&mut rx);
+    assert!(!has_item_event(&quiet), "unsubscribed: {quiet:?}");
+    // Subscribing again from the old seq replays only what happened since, as thread events.
+    s.client_message(ClientMessage::SubscribeThread {
+        thread_id: t.clone(),
+        since: Some(at),
+    })
+    .await;
+    let resumed = take(&mut rx);
+    assert!(kinds(&resumed).contains(&"thread-events"), "{resumed:?}");
+    assert!(!kinds(&resumed).contains(&"thread-snapshot"));
+    feed(&mut replica, &resumed);
+    assert!(replica.state.items.len() > items);
+
+    // With the log trimmed past the cursor, the same request falls back to a snapshot.
+    s.client_message(ClientMessage::UnsubscribeThread {
+        thread_id: t.clone(),
+    })
+    .await;
+    say(&ochre, &t).await;
+    ochre.trim_event_log(1).await.unwrap();
+    s.client_message(ClientMessage::SubscribeThread {
+        thread_id: t.clone(),
+        since: Some(at),
+    })
+    .await;
+    assert!(kinds(&take(&mut rx)).contains(&"thread-snapshot"));
+}
+
+#[tokio::test]
+async fn text_deltas_and_pings_are_pushed_to_the_right_clients() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    s.client_message(ClientMessage::Subscribe { since: None })
+        .await;
+    take(&mut rx);
+    let delta = || Update::TextDelta {
+        thread_id: t.clone(),
+        turn_id: TurnId::new(),
+        item_id: ItemId::new(),
+        text: "hi".into(),
+    };
+    s.update(delta()).await;
+    assert!(take(&mut rx).is_empty(), "not subscribed to the thread yet");
+    s.client_message(ClientMessage::SubscribeThread {
+        thread_id: t.clone(),
+        since: None,
+    })
+    .await;
+    take(&mut rx);
+    s.update(delta()).await;
+    let got = take(&mut rx);
+    assert!(matches!(
+        &got[..],
+        [ServerMessage::Push { push: Push::TextDelta { text, .. } }] if text == "hi"
+    ));
+    s.update(Update::Themes).await;
+    assert!(matches!(
+        &take(&mut rx)[..],
+        [ServerMessage::Push {
+            push: Push::Reread { .. }
+        }]
+    ));
+    s.update(Update::PromptLink).await;
+    assert!(take(&mut rx).is_empty());
+}
+
+async fn answer(rx: &mut mpsc::Receiver<ServerMessage>) -> ServerMessage {
+    loop {
+        let message = rx.recv().await.unwrap();
+        if matches!(message, ServerMessage::Response { .. }) {
+            return message;
+        }
+    }
+}
+
+fn request(id: u64, method: &str, params: Value) -> ClientMessage {
+    ClientMessage::Request {
+        id,
+        method: method.into(),
+        params,
+    }
+}
+
+#[tokio::test]
+async fn requests_run_the_facade_and_are_checked_against_the_scope_table() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+
+    let (mut reader, mut rx) = session(&ochre, Scopes::only([Scope::Read]));
+    reader
+        .client_message(request(
+            1,
+            "read_thread",
+            serde_json::to_value(ThreadParams {
+                thread_id: t.clone(),
+            })
+            .unwrap(),
+        ))
+        .await;
+    let ServerMessage::Response { id, result, error } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!((id, error), (1, None));
+    assert_eq!(result.unwrap()["id"], t.as_str());
+
+    let send = serde_json::to_value(SendParams {
+        thread_id: t.clone(),
+        text: "x".into(),
+    })
+    .unwrap();
+    reader
+        .client_message(request(2, "send", send.clone()))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+
+    reader
+        .client_message(request(3, "no_such_method", Value::Null))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "unknown-method");
+
+    let (mut owner, mut rx) = session(&ownerless(&ochre), Scopes::owner());
+    owner.client_message(request(4, "send", send)).await;
+    let ServerMessage::Response { result, error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert!(error.is_none() && result.unwrap()["turn_id"].is_string());
+    owner
+        .client_message(request(5, "read_thread", json!({ "thread_id": "nope" })))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "not-found");
+    owner
+        .client_message(request(6, "read_thread", json!({})))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "invalid");
+}
+
+fn ownerless(ochre: &Ochre) -> Ochre {
+    ochre.clone()
+}
+
+#[tokio::test]
+async fn files_and_diffs_stay_inside_the_thread_workspace() {
+    let (home, ochre) = engine().await;
+    let root = home.path().join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a.txt"), "hello").unwrap();
+    let p = ProjectId::new();
+    ochre
+        .dispatch(Command::CreateProject {
+            project_id: p.clone(),
+            name: "w".into(),
+            root: root.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    let t = thread(&ochre, &p).await;
+    let ctx = Ctx {
+        ochre: ochre.clone(),
+        attached: Attached::default(),
+    };
+    let read = call(
+        &ctx,
+        "file_read",
+        json!({ "thread_id": t, "path": "a.txt" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["contents"], "hello");
+    let list = call(&ctx, "file_list", json!({ "thread_id": t }))
+        .await
+        .unwrap();
+    assert_eq!(list[0]["path"], "a.txt");
+    let outside = call(
+        &ctx,
+        "file_read",
+        json!({ "thread_id": t, "path": "../secret" }),
+    )
+    .await;
+    assert!(outside.is_err(), "{outside:?}");
+}
+
+#[tokio::test]
+async fn a_terminal_opens_resizes_and_reports_a_frame() {
+    let (home, ochre) = engine().await;
+    let root = home.path().join("term");
+    std::fs::create_dir_all(&root).unwrap();
+    let p = ProjectId::new();
+    ochre
+        .dispatch(Command::CreateProject {
+            project_id: p.clone(),
+            name: "t".into(),
+            root: root.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    let t = thread(&ochre, &p).await;
+    let ctx = Ctx {
+        ochre: ochre.clone(),
+        attached: Attached::default(),
+    };
+    let open = json!({ "thread_id": t, "terminal_id": "term-1", "cols": 60, "rows": 12 });
+    let frame = call(&ctx, "terminal_open", open.clone()).await.unwrap();
+    assert_eq!(
+        (frame["cols"].clone(), frame["rows"].clone()),
+        (json!(60), json!(12))
+    );
+    assert_eq!(ctx.attached.lock().unwrap().len(), 1);
+    call(
+        &ctx,
+        "terminal_resize",
+        json!({ "thread_id": t, "terminal_id": "term-1", "cols": 90, "rows": 20 }),
+    )
+    .await
+    .unwrap();
+    let frame = call(
+        &ctx,
+        "terminal_read",
+        json!({ "thread_id": t, "terminal_id": "term-1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(frame["cols"], 90);
+    let missing = call(
+        &ctx,
+        "terminal_read",
+        json!({ "thread_id": t, "terminal_id": "term-9" }),
+    )
+    .await;
+    assert_eq!(missing.unwrap_err().code, "not-found");
+
+    // The shell's output reaches an attached client as a coalesced frame.
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    s.update(Update::Terminal {
+        thread_id: t.clone(),
+        terminal_id: "term-1".into(),
+    })
+    .await;
+    assert!(!s.has_dirty_terminals(), "this socket attached nothing");
+    s.client_message(request(
+        1,
+        "terminal_read",
+        json!({ "thread_id": t, "terminal_id": "term-1" }),
+    ))
+    .await;
+    answer(&mut rx).await;
+    s.update(Update::Terminal {
+        thread_id: t.clone(),
+        terminal_id: "term-1".into(),
+    })
+    .await;
+    assert!(s.has_dirty_terminals());
+    s.flush_terminals().await;
+    assert!(matches!(
+        &take(&mut rx)[..],
+        [ServerMessage::Push {
+            push: Push::Terminal { .. }
+        }]
+    ));
+    ochre.close_terminal(&t, "term-1");
+}
+
+#[test]
+fn every_wire_method_has_a_scope_and_a_handler() {
+    let mut scoped: Vec<_> = METHODS.iter().map(|(name, _)| *name).collect();
+    let mut handled = DISPATCHED.to_vec();
+    scoped.sort_unstable();
+    handled.sort_unstable();
+    assert_eq!(scoped, handled);
+}
+
+#[tokio::test]
+async fn no_scoped_method_is_unknown_to_the_dispatcher() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx {
+        ochre,
+        attached: Attached::default(),
+    };
+    for (method, _) in METHODS {
+        if let Err(e) = call(&ctx, method, Value::Null).await {
+            assert_ne!(e.code, "unknown-method", "{method}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_socket_needs_a_ticket_that_works_once() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = router(ochre.clone(), "secret".into());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let mint = |token: &'static str| {
+        tokio::task::spawn_blocking(move || {
+            ureq::post(format!("http://127.0.0.1:{port}/api/ws-ticket"))
+                .header("Authorization", format!("Bearer {token}"))
+                .send_empty()
+        })
+    };
+    assert!(
+        mint("wrong").await.unwrap().is_err(),
+        "a bad token mints nothing"
+    );
+    let body: Value = serde_json::from_str(
+        &mint("secret")
+            .await
+            .unwrap()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap(),
+    )
+    .unwrap();
+    let ticket = body["ticket"].as_str().unwrap().to_owned();
+
+    let url = format!("ws://127.0.0.1:{port}/rpc?ticket={ticket}");
+    let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let next = async |socket: &mut tokio_tungstenite::WebSocketStream<_>| -> ServerMessage {
+        loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                return serde_json::from_str(text.as_str()).unwrap();
+            }
+        }
+    };
+    assert!(
+        matches!(next(&mut socket).await, ServerMessage::Hello { protocol, .. } if protocol == ochre_wire::PROTOCOL)
+    );
+    let subscribe = serde_json::to_string(&ClientMessage::Subscribe { since: None }).unwrap();
+    socket.send(Message::text(subscribe)).await.unwrap();
+    let mut replica = Replica::default();
+    while !replica.synchronized {
+        let message = next(&mut socket).await;
+        replica.apply(&message);
+    }
+    assert!(replica.state.projects.contains_key(&p));
+
+    // The same ticket is spent.
+    assert!(tokio_tungstenite::connect_async(&url).await.is_err());
+    // A change after the sync reaches the live socket.
+    let second = project(&ochre, "two").await;
+    while !replica.state.projects.contains_key(&second) {
+        let message = next(&mut socket).await;
+        replica.apply(&message);
+    }
+}

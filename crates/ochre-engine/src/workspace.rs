@@ -23,35 +23,11 @@ pub const MAX_READ_BYTES: usize = 1 << 20;
 /// How long an index is trusted before the next search builds it again.
 const STALE_AFTER: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum EntryKind {
-    File,
-    Directory,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Entry {
-    /// `/`-separated, relative to the workspace.
-    pub path: String,
-    pub kind: EntryKind,
-    /// Git ignores it (listed by folder only; the index leaves ignored files out).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub ignored: bool,
-}
+pub use ochre_wire::{Entry, EntryKind, ReadFile};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Search {
     pub entries: Vec<Entry>,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ReadFile {
-    pub relative_path: String,
-    pub contents: String,
-    pub byte_length: u64,
-    /// Only the first [`MAX_READ_BYTES`] were read.
     pub truncated: bool,
 }
 

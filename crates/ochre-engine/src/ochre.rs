@@ -149,6 +149,19 @@ impl Config {
     }
 }
 
+/// What [`Ochre::events_since`] found.
+#[derive(Clone, Debug)]
+pub enum EventsSince {
+    /// The events after the cursor, with the seq of the newest one in the log.
+    Events {
+        head: u64,
+        events: Vec<(u64, Event)>,
+    },
+    /// The log no longer holds the event after the cursor (trimmed, or the cursor is ahead of it):
+    /// start from a snapshot.
+    Gone { head: u64 },
+}
+
 /// A change the UI, MCP and CLI can follow.
 #[derive(Clone, Debug)]
 pub enum Update {
@@ -367,40 +380,7 @@ pub struct ImportSummary {
     pub skipped_in_source: u64,
 }
 
-/// A thread with what it is doing, for lists.
-#[derive(Clone, Debug, Serialize)]
-pub struct ThreadSummary {
-    #[serde(flatten)]
-    pub thread: Thread,
-    pub activity: ThreadActivity,
-    pub pending_requests: usize,
-    /// Pending requests that ask the user questions (T3's "Input" status, not "Approval").
-    pub pending_questions: usize,
-    /// The thread is in plan mode, idle, and its latest turn proposed a plan (T3's "Plan Ready").
-    #[serde(default)]
-    pub plan_ready: bool,
-    /// A snoozed thread raised its hand (T3's `threadRaisedHandWhileSnoozed`): when an
-    /// approval, a question asked after the snooze, or a failure after it woke the thread.
-    #[serde(default)]
-    pub woke_at: Option<Millis>,
-    /// A turn completed since the user last looked at the thread (T3's unread).
-    #[serde(default)]
-    pub unread: bool,
-    /// When the user last sent a message (T3's `latestUserAuthoredMessageAt`): the newest turn
-    /// they started, not one Ochre resumed by itself.
-    #[serde(default)]
-    pub latest_user_message_at: Option<Millis>,
-}
-
-/// A thread with its history, for reading.
-#[derive(Clone, Debug, Serialize)]
-pub struct ThreadView {
-    #[serde(flatten)]
-    pub summary: ThreadSummary,
-    pub turns: Vec<Turn>,
-    pub items: Vec<Item>,
-    pub requests: Vec<Request>,
-}
+pub use ochre_wire::{ThreadSummary, ThreadView};
 
 /// The service facade. Cheap to clone. Every user capability is a method here (ADR-007).
 #[derive(Clone)]
@@ -1149,6 +1129,58 @@ impl Ochre {
 
     pub fn subscribe(&self) -> broadcast::Receiver<Update> {
         self.inner.updates.subscribe()
+    }
+
+    /// Committed events with a seq above `since`, oldest first, at most `limit`. Remote clients
+    /// follow the log by seq (ADR-020); [`Update::Committed`] only says there is more.
+    pub async fn events_since(&self, since: u64, limit: usize) -> Result<EventsSince, OchreError> {
+        let store = self.inner.store.lock().await;
+        let head = store.head_seq()?;
+        Ok(match store.events_since(since, limit)? {
+            Some(events) => EventsSince::Events { head, events },
+            None => EventsSince::Gone { head },
+        })
+    }
+
+    /// The projects and thread summaries with the seq they are current to: no commit runs between
+    /// reading the head and the state.
+    pub async fn shell_at_head(&self) -> Result<(u64, ochre_wire::ShellState), OchreError> {
+        let store = self.inner.store.lock().await;
+        let head = store.head_seq()?;
+        Ok((
+            head,
+            self.read(|s| ochre_wire::ShellState {
+                projects: s.projects.values().cloned().collect(),
+                threads: s.threads.values().map(|t| summary(s, t)).collect(),
+            }),
+        ))
+    }
+
+    /// One thread's history with the seq it is current to, as [`Self::shell_at_head`].
+    pub async fn thread_at_head(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<Option<(u64, ThreadView)>, OchreError> {
+        let store = self.inner.store.lock().await;
+        let head = store.head_seq()?;
+        Ok(self.read_thread(thread_id).map(|view| (head, view)))
+    }
+
+    /// The current summary of each listed thread that still exists.
+    pub fn thread_summaries(&self, ids: &[ThreadId]) -> Vec<ThreadSummary> {
+        self.read(|s| {
+            ids.iter()
+                .filter_map(|id| s.threads.get(id))
+                .map(|t| summary(s, t))
+                .collect()
+        })
+    }
+
+    /// Keeps only the newest `keep` events in the log, so a resume from before them has to
+    /// start from a snapshot.
+    pub async fn trim_event_log(&self, keep: u64) -> Result<(), OchreError> {
+        self.inner.store.lock().await.trim_events_to(keep)?;
+        Ok(())
     }
 
     /// Decides, commits and applies one command, then hands its effects to the worker.

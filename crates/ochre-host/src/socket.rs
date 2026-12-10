@@ -1,0 +1,77 @@
+use crate::session::Session;
+use crate::{Host, session::Scopes};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use ochre_wire::{ClientMessage, ServerMessage};
+use std::collections::HashMap;
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc};
+
+/// Frames the host holds for a client that reads slowly before it waits for it.
+const OUTBOX: usize = 256;
+/// A busy terminal is one frame per this.
+const TERMINAL_TICK: Duration = Duration::from_millis(50);
+
+pub async fn upgrade(
+    State(host): State<Host>,
+    Query(query): Query<HashMap<String, String>>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(scopes) = query.get("ticket").and_then(|t| host.tickets.redeem(t)) else {
+        return (StatusCode::UNAUTHORIZED, "invalid or used ticket").into_response();
+    };
+    ws.max_message_size(8 * 1024 * 1024)
+        .on_upgrade(move |socket| serve(host, scopes, socket))
+}
+
+async fn serve(host: Host, scopes: Scopes, socket: WebSocket) {
+    use futures_util::{SinkExt, StreamExt};
+    let (mut sink, mut stream) = socket.split();
+    let (out, mut outbox) = mpsc::channel::<ServerMessage>(OUTBOX);
+    let mut session = Session::new(host.ochre.clone(), scopes, out.clone());
+    let mut updates = host.ochre.subscribe();
+    // Subscribed before the hello, so nothing committed after it is missed.
+    let writer = tokio::spawn(async move {
+        while let Some(message) = outbox.recv().await {
+            let Ok(text) = serde_json::to_string(&message) else {
+                continue;
+            };
+            if sink.send(Message::text(text)).await.is_err() {
+                return;
+            }
+        }
+        let _ = sink
+            .send(Message::Close(Some(CloseFrame {
+                code: 1000,
+                reason: "".into(),
+            })))
+            .await;
+    });
+    let _ = out.send(session.hello()).await;
+    let mut tick = tokio::time::interval(TERMINAL_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            frame = stream.next() => match frame {
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientMessage>(&text) {
+                    Ok(message) => session.client_message(message).await,
+                    Err(e) => tracing::debug!(error = %e, "ignoring an unreadable client message"),
+                },
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => {}
+            },
+            update = updates.recv() => match update {
+                Ok(update) => session.update(update).await,
+                Err(broadcast::error::RecvError::Lagged(_)) => session.lagged().await,
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
+            _ = tick.tick(), if session.has_dirty_terminals() => session.flush_terminals().await,
+            _ = out.closed() => break,
+        }
+    }
+    drop(session);
+    drop(out);
+    writer.abort();
+}

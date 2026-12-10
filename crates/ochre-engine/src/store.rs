@@ -107,13 +107,68 @@ impl Store {
         Ok(())
     }
 
-    /// Trims the event log to its window.
-    pub fn compact(&self) -> Result<(), StoreError> {
+    /// The seq of the newest event ever committed (0 for none). Survives trimming of the log.
+    pub fn head_seq(&self) -> Result<u64, StoreError> {
+        let seq: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'events'",
+                [],
+                |r| r.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })?;
+        Ok(seq.unwrap_or(0).max(0) as u64)
+    }
+
+    /// Up to `limit` events with a seq above `since`, oldest first, or `None` when the log no
+    /// longer holds the event right after `since` (trimmed away) or `since` is ahead of the log.
+    /// A client resumes from the seq it last applied, so a gap means it needs a snapshot.
+    pub fn events_since(
+        &self,
+        since: u64,
+        limit: usize,
+    ) -> Result<Option<Vec<(u64, Event)>>, StoreError> {
+        let head = self.head_seq()?;
+        if since > head {
+            return Ok(None);
+        }
+        if since == head {
+            return Ok(Some(Vec::new()));
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT seq, body FROM events WHERE seq > ?1 ORDER BY seq LIMIT ?2")?;
+        let rows = stmt.query_map(params![since as i64, limit as i64], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (seq, body) = row?;
+            events.push((seq as u64, serde_json::from_str(&body)?));
+        }
+        // Seqs are consecutive, so the first one is `since + 1` unless the log was trimmed.
+        if events.first().is_none_or(|(seq, _)| *seq != since + 1) {
+            return Ok(None);
+        }
+        Ok(Some(events))
+    }
+
+    /// Keeps the newest `keep` events of the log.
+    pub fn trim_events_to(&self, keep: u64) -> Result<(), StoreError> {
         self.conn.execute(
             "DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events) - ?1",
-            params![EVENT_LOG_WINDOW],
+            params![keep as i64],
         )?;
         Ok(())
+    }
+
+    /// Trims the event log to its window.
+    pub fn compact(&self) -> Result<(), StoreError> {
+        self.trim_events_to(EVENT_LOG_WINDOW as u64)
     }
 }
 
@@ -278,5 +333,52 @@ mod tests {
         d.events.iter().for_each(|e| state.apply(e));
         assert_eq!(store.load().unwrap(), state);
         assert!(state.items.is_empty());
+    }
+
+    fn project_event(name: &str) -> Event {
+        Event::ProjectCreated {
+            project: Project {
+                id: ProjectId::new(),
+                name: name.into(),
+                root: "/w".into(),
+                created_at: 1,
+                scripts: vec![],
+                pinned_at: None,
+                archived_at: None,
+                icon: None,
+                favicon_path: None,
+                tracked_folders: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn events_since_resumes_within_the_log_and_refuses_a_gap() {
+        let mut store = Store::in_memory().unwrap();
+        assert_eq!(store.head_seq().unwrap(), 0);
+        assert_eq!(store.events_since(0, 10).unwrap(), Some(vec![]));
+        for n in 0..5 {
+            store
+                .commit(1, &[project_event(&n.to_string())], &[])
+                .unwrap();
+        }
+        assert_eq!(store.head_seq().unwrap(), 5);
+        let after_two = store.events_since(2, 10).unwrap().unwrap();
+        assert_eq!(
+            after_two.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            [3, 4, 5]
+        );
+        assert_eq!(store.events_since(0, 2).unwrap().unwrap().len(), 2);
+        assert_eq!(store.events_since(5, 10).unwrap(), Some(vec![]));
+        assert_eq!(store.events_since(6, 10).unwrap(), None, "ahead of the log");
+
+        store.trim_events_to(2).unwrap();
+        assert_eq!(store.head_seq().unwrap(), 5, "the head outlives trimming");
+        assert_eq!(
+            store.events_since(1, 10).unwrap(),
+            None,
+            "event 2 was trimmed"
+        );
+        assert_eq!(store.events_since(3, 10).unwrap().unwrap().len(), 2);
     }
 }

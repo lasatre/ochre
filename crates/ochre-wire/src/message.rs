@@ -1,0 +1,268 @@
+//! The envelopes a host and a client exchange, one JSON text frame each.
+
+use crate::dto::{ThreadSummary, ThreadView};
+use crate::terminal::TerminalFrame;
+use ochre_core::{Command, Event, ItemId, Project, RequestDecision, RequestId, ThreadId, TurnId};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What a client sends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ClientMessage {
+    /// Starts the shell stream: projects and thread summaries, no items. `since` is the last seq
+    /// the client applied; the host resumes from it when it still has the events, else sends a
+    /// [`ServerMessage::Snapshot`].
+    Subscribe {
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    /// Starts one thread's stream: its turns, items and requests, and its text deltas. `since` is
+    /// the last seq the client applied for it.
+    SubscribeThread {
+        thread_id: ThreadId,
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    UnsubscribeThread {
+        thread_id: ThreadId,
+    },
+    Request {
+        id: u64,
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+}
+
+/// What a host sends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum ServerMessage {
+    /// First message on every socket.
+    Hello {
+        protocol: u32,
+        /// This machine's Ochre, the same across restarts.
+        host_id: String,
+        /// This data folder; seqs are only comparable within one.
+        home_id: String,
+        /// Optional abilities, so a newer host and an older client can agree.
+        features: Vec<String>,
+    },
+    /// The shell as of `seq`, replacing whatever the client held.
+    Snapshot {
+        seq: u64,
+        shell: ShellState,
+    },
+    /// Committed events in order, filtered to what the client subscribed to. `seq` is the last
+    /// seq the batch covers; a batch every event of which was filtered out is not sent.
+    Events {
+        seq: u64,
+        events: Vec<Event>,
+    },
+    /// A subscribed thread's events a resume missed, up to `seq`. The shell stream's own cursor is
+    /// not touched.
+    ThreadEvents {
+        thread_id: ThreadId,
+        seq: u64,
+        events: Vec<Event>,
+    },
+    /// One thread's history as of `seq`.
+    ThreadSnapshot {
+        seq: u64,
+        thread: Box<ThreadView>,
+    },
+    /// Everything asked for so far has been sent; the client is live.
+    Synchronized {
+        seq: u64,
+    },
+    /// Threads whose summary changed, for those the client has no items of.
+    ThreadSummaries {
+        summaries: Vec<ThreadSummary>,
+    },
+    Response {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<WireError>,
+    },
+    Push {
+        push: Push,
+    },
+}
+
+impl ServerMessage {
+    pub fn ok(id: u64, result: Value) -> Self {
+        Self::Response {
+            id,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    pub fn err(id: u64, error: WireError) -> Self {
+        Self::Response {
+            id,
+            result: None,
+            error: Some(error),
+        }
+    }
+}
+
+/// Projects and thread summaries, the part of the state every client keeps. Items, turns and
+/// requests come per thread with [`ClientMessage::SubscribeThread`], so a phone does not pull a
+/// whole history to show a list.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShellState {
+    pub projects: Vec<Project>,
+    pub threads: Vec<ThreadSummary>,
+}
+
+/// Something that happened and is not in the event log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Push {
+    /// Streaming assistant text; the item is recorded in full later under the same `item_id`.
+    TextDelta {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
+    /// A terminal the client opened or read changed.
+    Terminal { frame: Box<TerminalFrame> },
+    /// Something outside the event log changed; read it again with its own request.
+    Reread { topic: Reread },
+}
+
+/// The engine's "read it again" pings (`Update` variants that carry no data).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "topic", content = "key", rename_all = "kebab-case")]
+pub enum Reread {
+    Catalog,
+    Cleanup,
+    ScheduledTasks,
+    Workflows,
+    AcpAuth(String),
+    Antigravity,
+    UsageLimits,
+    Themes,
+    Keybindings,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireError {
+    /// `forbidden`, `unknown-method`, `invalid`, `not-found`, `conflict` or `internal`.
+    pub code: String,
+    pub message: String,
+}
+
+impl WireError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: message.into(),
+        }
+    }
+}
+
+/// The thread a stored event belongs to; `None` for project events, which every client gets.
+pub fn event_thread(event: &Event) -> Option<&ThreadId> {
+    match event {
+        Event::ProjectCreated { .. }
+        | Event::ProjectDeleted { .. }
+        | Event::ProjectUpdated { .. }
+        | Event::ProjectScriptsSet { .. } => None,
+        Event::ThreadUpserted { thread } => Some(&thread.id),
+        Event::ThreadDeleted { thread_id } | Event::TurnsRemoved { thread_id, .. } => {
+            Some(thread_id)
+        }
+        Event::TurnUpserted { turn } => Some(&turn.thread_id),
+        Event::ItemUpserted { item } => Some(&item.thread_id),
+        Event::RequestUpserted { request } => Some(&request.thread_id),
+    }
+}
+
+/// Whether the shell stream carries the event itself (the rest only reach a client that
+/// subscribed to the thread, and change its summary otherwise).
+pub fn is_shell_event(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::ProjectCreated { .. }
+            | Event::ProjectDeleted { .. }
+            | Event::ProjectUpdated { .. }
+            | Event::ProjectScriptsSet { .. }
+            | Event::ThreadUpserted { .. }
+            | Event::ThreadDeleted { .. }
+    )
+}
+
+// Request parameters, one struct per method that takes any.
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListThreadsParams {
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DispatchParams {
+    pub command: Command,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendParams {
+    pub thread_id: ThreadId,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RespondParams {
+    pub request_id: RequestId,
+    pub decision: RequestDecision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadDiffParams {
+    pub thread_id: ThreadId,
+    #[serde(default)]
+    pub turn_id: Option<TurnId>,
+    #[serde(default)]
+    pub ignore_whitespace: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalParams {
+    pub thread_id: ThreadId,
+    pub terminal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalOpenParams {
+    pub thread_id: ThreadId,
+    pub terminal_id: String,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalWriteParams {
+    pub thread_id: ThreadId,
+    pub terminal_id: String,
+    /// Typed text and escape sequences, UTF-8.
+    pub data: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePathParams {
+    pub thread_id: ThreadId,
+    /// `/`-separated, relative to the thread's workspace; empty is its root.
+    #[serde(default)]
+    pub path: String,
+}
