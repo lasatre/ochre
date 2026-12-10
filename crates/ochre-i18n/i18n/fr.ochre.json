@@ -45,6 +45,7 @@
   "148df825cbc89e9f": "Copie les projets et fils de T3 Code présents sur cette machine. Lit une copie de sa base de données ; une nouvelle importation n’ajoute que les nouveautés.",
   "1585979e23e89225": "Publication du dépôt sur GitHub...",
   "15daf5f067855271": "Recherche de projets",
+  "1659c532af686749": "Par exemple, ochre ou ochre/ donne ochre/add-search. Laissez vide pour n'utiliser aucun préfixe.",
   "16ce2ab2ec27e982": "{label} ; {shortcut} pour mettre en file à la place",
   "1803ee9b2a9ff470": "Binaire",
   "18c3d4b9b39a80d7": "Ochre ne reconnaît pas encore cette condition. Elle peut quand même être enregistrée, mais risque de ne pas correspondre si l’environnement d’exécution ne la fournit pas.",

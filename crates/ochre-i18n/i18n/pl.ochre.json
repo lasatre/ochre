@@ -45,6 +45,7 @@
   "148df825cbc89e9f": "Kopiuje projekty i wątki z T3 Code na tym komputerze. Odczytuje kopię jego bazy danych; ponowny import dodaje tylko to, co nowe.",
   "1585979e23e89225": "Publikowanie repozytorium na GitHubie...",
   "15daf5f067855271": "Wyszukiwanie projektów",
+  "1659c532af686749": "Na przykład ochre lub ochre/ daje ochre/add-search. Zostaw puste, aby nie używać prefiksu.",
   "16ce2ab2ec27e982": "{label}; {shortcut}, aby zamiast tego dodać do kolejki",
   "1803ee9b2a9ff470": "Plik binarny",
   "18c3d4b9b39a80d7": "Ochre jeszcze nie rozpoznaje tego warunku. Można go zapisać, ale może nie pasować, jeśli środowisko uruchomieniowe go nie udostępnia.",

@@ -295,6 +295,11 @@ pub(crate) struct SettingsEdits {
     pub(crate) providers: BTreeMap<ProviderKind, [TextEdit; 3]>,
     /// T3's custom commit and pull request instructions, and the source control writer model.
     pub(crate) custom_instructions: TextEdit,
+    /// T3's branch prefix, branch naming instructions and thread title instructions; they show
+    /// the picked scope's values.
+    pub(crate) branch_prefix: TextEdit,
+    pub(crate) branch_instructions: TextEdit,
+    pub(crate) title_instructions: TextEdit,
 }
 
 fn provider_edits(settings: &Settings) -> BTreeMap<ProviderKind, [TextEdit; 3]> {
@@ -762,6 +767,9 @@ impl AppState {
                 custom_instructions: seeded_edit(Some(
                     settings.source_control.custom_instructions.as_str(),
                 )),
+                branch_prefix: seeded_edit(Some(settings.branch_name_prefix.as_str())),
+                branch_instructions: seeded_edit(Some(settings.branch_name_instructions.as_str())),
+                title_instructions: seeded_edit(Some(settings.thread_title_instructions.as_str())),
 
                 webhook_url: seeded_edit(settings.webhook.as_ref().map(|hook| hook.url.as_str())),
                 webhook_token: seeded_edit(
@@ -3350,6 +3358,18 @@ impl AppState {
         if after.browser.agent_access != before.browser.agent_access {
             o.agent_browser_access = Some(after.browser.agent_access);
         }
+        if after.branch_naming_mode != before.branch_naming_mode {
+            o.branch_naming_mode = Some(after.branch_naming_mode);
+        }
+        if after.branch_name_prefix != before.branch_name_prefix {
+            o.branch_name_prefix = Some(after.branch_name_prefix.clone());
+        }
+        if after.branch_name_instructions != before.branch_name_instructions {
+            o.branch_name_instructions = Some(after.branch_name_instructions.clone());
+        }
+        if after.thread_title_instructions != before.thread_title_instructions {
+            o.thread_title_instructions = Some(after.thread_title_instructions.clone());
+        }
         if o.is_empty() {
             self.settings.project_overrides.remove(p.as_str());
         }
@@ -3378,6 +3398,10 @@ impl AppState {
                 Scoped::SettleKeepPrs => o.auto_settle_keep_prs = None,
                 Scoped::StartFromOrigin => o.start_from_origin = None,
                 Scoped::AgentBrowserAccess => o.agent_browser_access = None,
+                Scoped::BranchNaming => o.branch_naming_mode = None,
+                Scoped::BranchPrefix => o.branch_name_prefix = None,
+                Scoped::BranchInstructions => o.branch_name_instructions = None,
+                Scoped::TitleInstructions => o.thread_title_instructions = None,
             }
             if o.is_empty() {
                 self.settings.project_overrides.remove(p.as_str());
@@ -3393,12 +3417,39 @@ impl AppState {
         self.settings_edits
             .model
             .replace_text(s.default_model.as_deref().unwrap_or(""));
+        self.settings_edits
+            .branch_prefix
+            .replace_text(&s.branch_name_prefix);
+        self.settings_edits
+            .branch_instructions
+            .replace_text(&s.branch_name_instructions);
+        self.settings_edits
+            .title_instructions
+            .replace_text(&s.thread_title_instructions);
     }
 
     /// Folds the text fields into the saved settings and writes them at once.
     pub(crate) fn save_settings(&mut self) {
         let model = non_empty(self.settings_edits.model.text.trim());
-        self.apply_scoped(|s| s.default_model = model);
+        let prefix = self.settings_edits.branch_prefix.text.trim().to_owned();
+        let branch_instructions = self
+            .settings_edits
+            .branch_instructions
+            .text
+            .trim()
+            .to_owned();
+        let title_instructions = self
+            .settings_edits
+            .title_instructions
+            .text
+            .trim()
+            .to_owned();
+        self.apply_scoped(|s| {
+            s.default_model = model;
+            s.branch_name_prefix = prefix;
+            s.branch_name_instructions = branch_instructions;
+            s.thread_title_instructions = title_instructions;
+        });
         self.settings.worktrees_dir =
             non_empty(self.settings_edits.worktrees.text.trim()).map(std::path::PathBuf::from);
         self.settings.webhook = self.webhook_from_edits();

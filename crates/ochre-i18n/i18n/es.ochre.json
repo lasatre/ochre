@@ -45,6 +45,7 @@
   "148df825cbc89e9f": "Copia proyectos y hilos de T3 Code en esta máquina. Lee una copia de su base de datos; importar de nuevo solo añade lo nuevo.",
   "1585979e23e89225": "Publicando el repositorio en GitHub...",
   "15daf5f067855271": "Búsqueda de proyectos",
+  "1659c532af686749": "Por ejemplo, ochre u ochre/ produce ochre/add-search. Déjalo vacío para no usar prefijo.",
   "16ce2ab2ec27e982": "{label}; {shortcut} para poner en cola en su lugar",
   "1803ee9b2a9ff470": "Binario",
   "18c3d4b9b39a80d7": "Ochre aún no reconoce esta condición. Se puede guardar igualmente, pero puede que no coincida si el runtime no la proporciona.",

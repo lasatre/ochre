@@ -45,6 +45,7 @@
   "148df825cbc89e9f": "Kopierar projekt och trådar från T3 Code på den här datorn. Läser en kopia av dess databas; en ny import lägger bara till det som är nytt.",
   "1585979e23e89225": "Publicerar repot på GitHub...",
   "15daf5f067855271": "Projektsökning",
+  "1659c532af686749": "Till exempel ger ochre eller ochre/ namnet ochre/add-search. Lämna tomt för inget prefix.",
   "16ce2ab2ec27e982": "{label}; {shortcut} för att köa i stället",
   "1803ee9b2a9ff470": "Binärfil",
   "18c3d4b9b39a80d7": "Ochre känner inte igen det här villkoret ännu. Det kan ändå sparas, men det matchar kanske inte om körmiljön inte tillhandahåller det.",

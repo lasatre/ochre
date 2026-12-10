@@ -57,12 +57,13 @@ pub use vcs::{
     ChangedFile, CommitEvent, CommitOutcome, LocalStatus, PullOutcome, PushOutcome, VcsError,
 };
 pub use worktrees::{
-    GitRef, SelectionTarget, Worktree, WorktreeInfo, build_temporary_branch_name, check_base,
-    checked_out_branch, create_ref, create_worktree, default_base, fetch_worktree_base,
-    flatten_temporary_branch_name, fold_latin_diacritics, generated_branch_name,
-    is_linked_worktree_of, is_temporary_branch, list_refs, list_worktrees, remove_worktree,
-    rename_branch, same_folder, sanitize_branch_fragment, sanitize_new_ref_name, selection_target,
-    switch_ref,
+    BranchNamingMode, GitRef, SelectionTarget, Worktree, WorktreeInfo, build_temporary_branch_name,
+    check_base, checked_out_branch, create_ref, create_worktree, create_worktree_with_prefix,
+    default_base, fetch_worktree_base, flatten_temporary_branch_name, fold_latin_diacritics,
+    format_generated_branch_name, generated_branch_name, is_linked_worktree_of,
+    is_temporary_branch, list_refs, list_worktrees, remove_worktree, rename_branch,
+    rename_branch_exact, same_folder, sanitize_branch_fragment, sanitize_new_ref_name,
+    selection_target, switch_ref,
 };
 
 /// The hidden ref for one checkpoint: `refs/ochre/checkpoints/<thread>/<turn>`.

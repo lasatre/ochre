@@ -45,6 +45,7 @@
   "148df825cbc89e9f": "Kopiert Projekte und Threads aus T3 Code auf diesem Rechner. Liest eine Kopie der Datenbank; ein erneuter Import fügt nur Neues hinzu.",
   "1585979e23e89225": "Repository wird auf GitHub veröffentlicht...",
   "15daf5f067855271": "Projektsuche",
+  "1659c532af686749": "Zum Beispiel erzeugt ochre oder ochre/ den Namen ochre/add-search. Leer lassen für kein Präfix.",
   "16ce2ab2ec27e982": "{label}; {shortcut}, um stattdessen einzureihen",
   "1803ee9b2a9ff470": "Binärdatei",
   "18c3d4b9b39a80d7": "Ochre erkennt diese Bedingung noch nicht. Sie kann trotzdem gespeichert werden, passt aber womöglich nicht, solange die Laufzeit sie nicht bereitstellt.",

@@ -1875,6 +1875,10 @@ impl Ochre {
         };
         let reused =
             worktree.as_ref().is_some_and(|w| w.path.is_some()) || scratch_folder.is_some();
+        let generated_branch = scratch_folder.is_none()
+            && worktree
+                .as_ref()
+                .is_some_and(|w| w.path.is_none() && w.branch.is_none());
         let worktree = match (worktree, scratch_folder) {
             (_, Some(folder)) => Some(WorktreeRef {
                 path: folder.to_string_lossy().into_owned(),
@@ -1902,20 +1906,24 @@ impl Ochre {
                     .get(&args.project_id)
                     .map(|p| (p.name.clone(), p.root.clone()))
             });
+            let instructions = self
+                .settings_for(&args.project_id)
+                .thread_title_instructions;
             let (ochre, id, placeholder) = (self.clone(), thread_id.clone(), title.clone());
             tokio::spawn(async move {
                 let (name, root) = project.unwrap_or_default();
-                let prompt = crate::textgen::initial_title_prompt(Some(&name), &prompt);
+                let prompt =
+                    crate::textgen::initial_title_prompt(Some(&name), &prompt, &instructions);
                 ochre
                     .apply_generated_title(&id, &placeholder, &root, &prompt)
                     .await;
             });
         }
         // T3 names the worktree's branch from the first message once the agent is under way;
-        // until then it works on a temporary `ochre/<hex>` branch.
+        // until then it works on a temporary `ochre/<hex>` branch (static mode: the prefix).
         if let (Some(w), Some(prompt)) = (&worktree, &args.prompt)
             && !reused
-            && ochre_git::is_temporary_branch(&w.branch)
+            && (generated_branch || ochre_git::is_temporary_branch(&w.branch))
         {
             let (ochre, id, path, prompt) = (
                 self.clone(),
@@ -1923,7 +1931,12 @@ impl Ochre {
                 w.path.clone(),
                 prompt.clone(),
             );
-            tokio::spawn(async move { ochre.name_worktree_branch(&id, &path, &prompt).await });
+            let naming = self.settings_for(&args.project_id);
+            tokio::spawn(async move {
+                ochre
+                    .name_worktree_branch(&id, &path, &prompt, &naming)
+                    .await
+            });
         }
         let new_worktree = worktree.is_some() && !reused;
         self.dispatch(Command::CreateThread {
@@ -1956,21 +1969,36 @@ impl Ochre {
 
     /// Renames a new worktree's temporary branch to one generated from the first message. On
     /// any failure the temporary name stays, as in T3.
-    async fn name_worktree_branch(&self, thread_id: &ThreadId, path: &str, message: &str) {
+    async fn name_worktree_branch(
+        &self,
+        thread_id: &ThreadId,
+        path: &str,
+        message: &str,
+        naming: &crate::settings::Settings,
+    ) {
         let spec = self.launch_spec(ProviderKind::ClaudeCode);
         if !spec.enabled {
             return;
         }
-        let prompt = crate::textgen::branch_name_prompt(message);
+        let mode = naming.branch_naming_mode;
+        let prompt =
+            crate::textgen::branch_name_prompt(message, mode, &naming.branch_name_instructions);
         let cwd = std::path::PathBuf::from(path);
         let Some(fragment) =
             crate::textgen::branch_name(&spec.binary, &spec.env, &cwd, &prompt).await
         else {
             return;
         };
-        let wanted = ochre_git::generated_branch_name(&fragment);
-        let renamed =
-            tokio::task::spawn_blocking(move || ochre_git::rename_branch(&cwd, &wanted)).await;
+        let wanted =
+            ochre_git::format_generated_branch_name(&fragment, mode, &naming.branch_name_prefix);
+        let renamed = tokio::task::spawn_blocking(move || {
+            if mode == ochre_git::BranchNamingMode::Custom {
+                ochre_git::rename_branch_exact(&cwd, &wanted)
+            } else {
+                ochre_git::rename_branch(&cwd, &wanted)
+            }
+        })
+        .await;
         match renamed {
             Ok(Ok(branch)) => {
                 let _ = self
@@ -2160,8 +2188,16 @@ impl Ochre {
                 ))
             })
             .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
-        let prompt =
-            crate::textgen::regenerate_title_prompt(Some(&project), &previous, &transcript);
+        let instructions = self
+            .read(|s| s.threads.get(thread_id).map(|t| t.project_id.clone()))
+            .map(|p| self.settings_for(&p).thread_title_instructions)
+            .unwrap_or_default();
+        let prompt = crate::textgen::regenerate_title_prompt(
+            Some(&project),
+            &previous,
+            &transcript,
+            &instructions,
+        );
         self.apply_generated_title(thread_id, &previous, &root, &prompt)
             .await
             .ok_or_else(|| {
@@ -2208,6 +2244,9 @@ impl Ochre {
             .map_err(|e| std::io::Error::other(e.to_string()))?
             .map_err(Into::into);
         }
+        let naming = self.settings_for(project_id);
+        let static_prefix = (naming.branch_naming_mode == ochre_git::BranchNamingMode::Static)
+            .then_some(naming.branch_name_prefix);
         let created = tokio::task::spawn_blocking(move || {
             let repo = std::path::Path::new(&repo);
             let base = match w.base_ref {
@@ -2220,7 +2259,13 @@ impl Ochre {
                 base
             };
             ochre_git::check_base(repo, &base)?;
-            ochre_git::create_worktree(repo, &dir, &base, w.branch.as_deref())
+            ochre_git::create_worktree_with_prefix(
+                repo,
+                &dir,
+                &base,
+                w.branch.as_deref(),
+                static_prefix.as_deref(),
+            )
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?
@@ -2474,7 +2519,7 @@ impl Ochre {
     /// T3's title rule for a side chat: its first message replaces the title it started with,
     /// unless someone renamed it.
     async fn title_side_chat_from(&self, thread_id: &ThreadId, message: &str) {
-        let Some((placeholder, project)) = self.read(|s| {
+        let Some((placeholder, project, instructions)) = self.read(|s| {
             let t = s.threads.get(thread_id)?;
             t.side_chat
                 .as_ref()?
@@ -2484,6 +2529,7 @@ impl Ochre {
             Some((
                 title_from_prompt(message),
                 (p.name.clone(), s.thread_cwd(thread_id)?),
+                self.settings_for(&t.project_id).thread_title_instructions,
             ))
         }) else {
             return;
@@ -2496,7 +2542,7 @@ impl Ochre {
         let (ochre, id, message) = (self.clone(), thread_id.clone(), message.to_owned());
         tokio::spawn(async move {
             let (name, root) = project;
-            let prompt = crate::textgen::initial_title_prompt(Some(&name), &message);
+            let prompt = crate::textgen::initial_title_prompt(Some(&name), &message, &instructions);
             ochre
                 .apply_generated_title(&id, &placeholder, &root, &prompt)
                 .await;

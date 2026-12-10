@@ -32,6 +32,15 @@ pub struct Settings {
     pub auto_titles: bool,
     /// How the desktop app looks (T3's Appearance settings).
     pub appearance: Appearance,
+    /// T3's `branchNamingMode`, `branchNamePrefix` and `branchNameInstructions`: how a new
+    /// worktree's branch is named from the first message.
+    pub branch_naming_mode: ochre_git::BranchNamingMode,
+    /// The prefix of the `static` mode (T3's default is `t3`).
+    pub branch_name_prefix: String,
+    /// What the `custom` mode's prompt appends.
+    pub branch_name_instructions: String,
+    /// T3's `threadTitleInstructions`: appended to the prompts for new and regenerated titles.
+    pub thread_title_instructions: String,
     /// T3's Browser settings page.
     pub browser: BrowserSettings,
     /// T3's "Tool calls in chat".
@@ -199,6 +208,9 @@ impl BrowserSettings {
     }
 }
 
+/// T3 prefixes branches with `t3`; Ochre's own default is `ochre`.
+pub const DEFAULT_BRANCH_PREFIX: &str = "ochre";
+
 fn retention_default() -> Option<u32> {
     Some(92)
 }
@@ -239,6 +251,15 @@ pub struct ProjectOverrides {
     /// T3's `enableAgentBrowserAccess` for this project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_browser_access: Option<bool>,
+    /// T3's branch naming settings and `threadTitleInstructions` for this project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_naming_mode: Option<ochre_git::BranchNamingMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_name_prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_name_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_title_instructions: Option<String>,
     /// T3's per-name `mcpServers`: a server of the project's own, or a switch on an inherited
     /// one.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -760,6 +781,18 @@ impl Settings {
         if let Some(v) = o.agent_browser_access {
             s.browser.agent_access = v;
         }
+        if let Some(v) = o.branch_naming_mode {
+            s.branch_naming_mode = v;
+        }
+        if let Some(v) = &o.branch_name_prefix {
+            s.branch_name_prefix = v.clone();
+        }
+        if let Some(v) = &o.branch_name_instructions {
+            s.branch_name_instructions = v.clone();
+        }
+        if let Some(v) = &o.thread_title_instructions {
+            s.thread_title_instructions = v.clone();
+        }
         s.worktree_cleanup = self.cleanup_for(project_id);
         s
     }
@@ -779,6 +812,10 @@ impl Default for Settings {
             antigravity: AntigravitySettings::default(),
             auto_titles: true,
             appearance: Appearance::default(),
+            branch_naming_mode: ochre_git::BranchNamingMode::Static,
+            branch_name_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
+            branch_name_instructions: String::new(),
+            thread_title_instructions: String::new(),
             browser: BrowserSettings::default(),
             tool_calls: ToolCalls::ShowAll,
             hidden_tools: HiddenTools::default(),
@@ -952,5 +989,38 @@ mod background_tests {
             15
         );
         assert!(Settings::default().provider_update_checks);
+    }
+}
+
+#[cfg(test)]
+mod naming_tests {
+    use super::*;
+
+    #[test]
+    fn branch_naming_defaults_and_project_overrides() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.branch_naming_mode,
+            ochre_git::BranchNamingMode::Static
+        );
+        assert_eq!(settings.branch_name_prefix, "ochre");
+        assert!(settings.thread_title_instructions.is_empty());
+        settings.project_overrides.insert(
+            "p1".into(),
+            ProjectOverrides {
+                branch_naming_mode: Some(ochre_git::BranchNamingMode::Custom),
+                branch_name_instructions: Some("Use the issue id.".into()),
+                thread_title_instructions: Some("Short.".into()),
+                ..ProjectOverrides::default()
+            },
+        );
+        let p = settings.for_project("p1");
+        assert_eq!(p.branch_naming_mode, ochre_git::BranchNamingMode::Custom);
+        assert_eq!(p.branch_name_instructions, "Use the issue id.");
+        assert_eq!(p.thread_title_instructions, "Short.");
+        assert_eq!(p.branch_name_prefix, "ochre");
+        let back: Settings =
+            serde_json::from_str(&serde_json::to_string(&settings).expect("json")).expect("parses");
+        assert_eq!(back, settings);
     }
 }

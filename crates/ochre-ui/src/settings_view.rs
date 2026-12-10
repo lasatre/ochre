@@ -296,6 +296,10 @@ pub(crate) enum Scoped {
     SettleKeepPrs,
     StartFromOrigin,
     AgentBrowserAccess,
+    BranchNaming,
+    BranchPrefix,
+    BranchInstructions,
+    TitleInstructions,
 }
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
@@ -344,6 +348,10 @@ fn overridden(state: &AppState, project: &str, key: Scoped) -> bool {
         Scoped::SettleKeepPrs => o.auto_settle_keep_prs.is_some(),
         Scoped::StartFromOrigin => o.start_from_origin.is_some(),
         Scoped::AgentBrowserAccess => o.agent_browser_access.is_some(),
+        Scoped::BranchNaming => o.branch_naming_mode.is_some(),
+        Scoped::BranchPrefix => o.branch_name_prefix.is_some(),
+        Scoped::BranchInstructions => o.branch_name_instructions.is_some(),
+        Scoped::TitleInstructions => o.thread_title_instructions.is_some(),
     }
 }
 
@@ -606,6 +614,29 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                         state.save_settings();
                     })
                     .build(kit),
+            ),
+            scoped_row(
+                state,
+                kit,
+                Scoped::TitleInstructions,
+                &t!("Thread title instructions"),
+                Some(&t!(
+                    "Appended to the prompt for new and regenerated thread titles."
+                )),
+                el(),
+            ),
+            col().w_full().px(16.0).py(12.0).child(
+                rune_kit::TextArea::new(&state.settings_edits.title_instructions)
+                    .label(t!("Thread title instructions"))
+                    .placeholder(t!(
+                        "Keep titles to a few words. Lead with the main subject."
+                    ))
+                    .width(None)
+                    .auto_grow(3, 10)
+                    .on_edit(|state: &mut AppState| &mut state.settings_edits.title_instructions)
+                    .on_change(|state: &mut AppState, _| state.save_settings())
+                    .build(kit)
+                    .key("settings-title-instructions"),
             ),
             settings_row(
                 kit,
@@ -1977,7 +2008,99 @@ fn worktrees_page(state: &AppState, kit: &Kit) -> El {
                 folder,
             ), start_from_remote_row(state, kit)],
         ))
+        .child(branches_section(state, kit))
         .child(cleanup_rules_section(state, kit))
+}
+
+/// T3's `BranchNamingSettings`: how a new worktree's branch is named from the first message.
+fn branches_section(state: &AppState, kit: &Kit) -> El {
+    use ochre_git::BranchNamingMode as Mode;
+    let scoped = state.scoped();
+    let mode = scoped.branch_naming_mode;
+    let description = if mode == Mode::Semantic {
+        t!(
+            "The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth."
+        )
+    } else {
+        t!("Choose how new worktree branches are named from your first message.")
+    };
+    let current = match mode {
+        Mode::Static => "static",
+        Mode::Semantic => "semantic",
+        Mode::Custom => "custom",
+    };
+    let mut rows = vec![scoped_row(
+        state,
+        kit,
+        Scoped::BranchNaming,
+        &t!("Worktree branch naming"),
+        Some(&description),
+        menu_select(
+            kit,
+            "settings-branch-naming",
+            &t!("Worktree branch naming"),
+            &[
+                ("static", &t!("Static prefix")),
+                ("semantic", &t!("Semantic prefix")),
+                ("custom", &t!("Custom instructions")),
+            ],
+            current,
+            |state, id| {
+                let mode = match id {
+                    "semantic" => Mode::Semantic,
+                    "custom" => Mode::Custom,
+                    _ => Mode::Static,
+                };
+                state.edit_scoped(|s| s.branch_naming_mode = mode);
+            },
+        ),
+    )];
+    if mode == Mode::Static {
+        rows.push(scoped_row(
+            state,
+            kit,
+            Scoped::BranchPrefix,
+            &t!("Branch prefix"),
+            Some(&t!(
+                "For example, ochre or ochre/ produces ochre/add-search. Leave empty for no prefix."
+            )),
+            TextInput::new(&state.settings_edits.branch_prefix)
+                .label(t!("Branch prefix"))
+                .placeholder(t!("No prefix"))
+                .width(Some(200.0))
+                .on_edit(|state: &mut AppState| &mut state.settings_edits.branch_prefix)
+                .on_change(|state: &mut AppState, _| state.save_settings())
+                .build(kit),
+        ));
+    }
+    if mode == Mode::Custom {
+        rows.push(scoped_row(
+            state,
+            kit,
+            Scoped::BranchInstructions,
+            &t!("Branch naming instructions"),
+            Some(&t!(
+                "Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added."
+            )),
+            el(),
+        ));
+        rows.push(
+            col().w_full().px(16.0).py(12.0).child(
+                rune_kit::TextArea::new(&state.settings_edits.branch_instructions)
+                    .label(t!("Branch naming instructions"))
+                    .placeholder(t!(
+                        "Use julius/ followed by the issue ID and a short description."
+                    ))
+                    .width(None)
+                    .auto_grow(3, 10)
+                    .on_edit(|state: &mut AppState| &mut state.settings_edits.branch_instructions)
+                    .on_change(|state: &mut AppState, _| state.save_settings())
+                    .build(kit)
+                    .key("settings-branch-instructions"),
+            ),
+        );
+    }
+    section(kit, &t!("Branches"), "", rows)
 }
 
 fn start_from_remote_row(state: &AppState, kit: &Kit) -> El {
@@ -3192,5 +3315,36 @@ mod tests {
             "page moved from {before} to {}",
             top(&ui)
         );
+    }
+}
+
+#[cfg(test)]
+mod naming_tests {
+    use super::Scoped;
+    use ochre_git::BranchNamingMode;
+
+    #[test]
+    fn naming_text_fields_save_per_scope_and_reset() {
+        let mut state = crate::browser_ui::tests::state();
+        state
+            .settings_edits
+            .title_instructions
+            .replace_text(" Be brief. ");
+        state.save_settings();
+        assert_eq!(state.settings.thread_title_instructions, "Be brief.");
+        state.settings_project = Some(ochre_core::ProjectId::from("project-a"));
+        state.reseed_scoped_edits();
+        assert_eq!(state.settings_edits.title_instructions.text, "Be brief.");
+        state.settings_edits.branch_prefix.replace_text("team");
+        state.edit_scoped(|s| s.branch_naming_mode = BranchNamingMode::Semantic);
+        let o = &state.settings.project_overrides["project-a"];
+        assert_eq!(o.branch_name_prefix.as_deref(), Some("team"));
+        assert_eq!(o.branch_naming_mode, Some(BranchNamingMode::Semantic));
+        assert_eq!(o.thread_title_instructions, None);
+        assert_eq!(state.settings.branch_name_prefix, "ochre");
+        state.reset_override(Scoped::BranchPrefix);
+        assert_eq!(state.settings_edits.branch_prefix.text, "ochre");
+        state.reset_override(Scoped::BranchNaming);
+        assert!(!state.settings.project_overrides.contains_key("project-a"));
     }
 }

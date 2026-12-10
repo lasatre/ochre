@@ -122,6 +122,18 @@ pub fn create_worktree(
     base_ref: &str,
     branch: Option<&str>,
 ) -> Result<Worktree, WorktreeError> {
+    create_worktree_with_prefix(repo, worktrees_dir, base_ref, branch, None)
+}
+
+/// [create_worktree] where a generated temporary name may take `static_prefix` (T3's static
+/// branch naming, `<prefix>/<hex>`; an empty prefix gives a bare `<hex>`) instead of `ochre/`.
+pub fn create_worktree_with_prefix(
+    repo: &Path,
+    worktrees_dir: &Path,
+    base_ref: &str,
+    branch: Option<&str>,
+    static_prefix: Option<&str>,
+) -> Result<Worktree, WorktreeError> {
     refuse_option_like_base(base_ref)?;
     if let Some(branch) = branch {
         refuse_option_like_branch(branch)?;
@@ -142,7 +154,14 @@ pub fn create_worktree(
     let generated_temporary = branch.is_none();
     let mut branch_name = match branch {
         Some(name) => name.to_owned(),
-        None => build_temporary_branch_name(scratch_hex),
+        None => match static_prefix {
+            Some(prefix) => {
+                let token = build_temporary_branch_name(scratch_hex);
+                let token = token.rsplit('/').next().unwrap_or_default().to_owned();
+                format_generated_branch_name(&token, BranchNamingMode::Static, prefix)
+            }
+            None => build_temporary_branch_name(scratch_hex),
+        },
     };
     let temporary = generated_temporary || is_temporary_branch(&branch_name);
 
@@ -248,6 +267,20 @@ pub fn create_worktree(
 /// with T3's conflict handling: a name blocked by a parent ref flattens to a sibling, a taken
 /// name takes the first free `-<n>` suffix.
 pub fn rename_branch(worktree: &Path, new_name: &str) -> Result<String, WorktreeError> {
+    rename_branch_with(worktree, new_name, false)
+}
+
+/// [rename_branch] for T3's custom branch naming: `new_name` is taken exactly, so a taken name
+/// is an error instead of getting a `-<n>` suffix.
+pub fn rename_branch_exact(worktree: &Path, new_name: &str) -> Result<String, WorktreeError> {
+    rename_branch_with(worktree, new_name, true)
+}
+
+fn rename_branch_with(
+    worktree: &Path,
+    new_name: &str,
+    exact: bool,
+) -> Result<String, WorktreeError> {
     if new_name.is_empty() || new_name.starts_with('-') {
         return Err(WorktreeError::InvalidRef {
             name: new_name.to_owned(),
@@ -260,7 +293,11 @@ pub fn rename_branch(worktree: &Path, new_name: &str) -> Result<String, Worktree
     if old == new_name {
         return Ok(old);
     }
-    let target = resolve_available_branch_name(worktree, new_name)?;
+    let target = if exact {
+        new_name.to_owned()
+    } else {
+        resolve_available_branch_name(worktree, new_name)?
+    };
     let renamed = git(
         worktree,
         &os_args(&["branch", "-m", "--", &old, &target]),
@@ -992,6 +1029,67 @@ pub fn generated_branch_name(raw: &str) -> String {
         .strip_prefix(&format!("{WORKTREE_BRANCH_PREFIX}/"))
         .unwrap_or(&slug);
     format!("{WORKTREE_BRANCH_PREFIX}/{slug}")
+}
+
+/// T3's `branchNamingMode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BranchNamingMode {
+    /// The app adds the configured prefix to a short generated fragment.
+    #[default]
+    Static,
+    /// The model picks a prefix such as `feat/` or `fix/`.
+    Semantic,
+    /// The model follows the user's instructions and its answer is the whole name.
+    Custom,
+}
+
+impl BranchNamingMode {
+    pub const ALL: [Self; 3] = [Self::Static, Self::Semantic, Self::Custom];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::Semantic => "semantic",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+/// T3's `formatGeneratedBranchName`: custom keeps the model's answer, semantic sanitizes it,
+/// static also puts the sanitized `prefix` (segments cleaned, empty ones dropped) before it.
+pub fn format_generated_branch_name(raw: &str, mode: BranchNamingMode, prefix: &str) -> String {
+    if mode == BranchNamingMode::Custom {
+        return raw.trim().to_owned();
+    }
+    let branch = sanitize_branch_fragment(raw);
+    if mode != BranchNamingMode::Static {
+        return branch;
+    }
+    let prefix: Vec<String> = prefix
+        .split('/')
+        .map(|part| {
+            let mut out = String::new();
+            for c in part.chars() {
+                let c = if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                    c
+                } else {
+                    '-'
+                };
+                if c == '-' && out.ends_with('-') {
+                    continue;
+                }
+                out.push(c);
+            }
+            out.trim_matches('-').to_owned()
+        })
+        .filter(|part| !part.is_empty())
+        .collect();
+    if prefix.is_empty() {
+        branch
+    } else {
+        format!("{}/{branch}", prefix.join("/"))
+    }
 }
 
 /// T3's `foldLatinDiacritics`: letters NFKD cannot split are mapped by hand, then combining

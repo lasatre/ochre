@@ -797,3 +797,54 @@ fn picking_a_ref_moves_like_t3s_branch_picker() {
     let t = selection_target(root, None, &r("dev", false, None));
     assert_eq!((t.checkout_cwd.as_path(), t.next_worktree), (root, None));
 }
+
+#[test]
+fn branch_naming_modes_format_like_t3() {
+    use ochre_git::{BranchNamingMode as Mode, format_generated_branch_name as format};
+    assert_eq!(
+        format("Add Search!", Mode::Static, "ochre"),
+        "ochre/add-search"
+    );
+    assert_eq!(
+        format("add search", Mode::Static, "team//fx/"),
+        "team/fx/add-search"
+    );
+    assert_eq!(format("add search", Mode::Static, "  "), "add-search");
+    assert_eq!(
+        format("add search", Mode::Static, "a b$c"),
+        "a-b-c/add-search"
+    );
+    assert_eq!(
+        format("Feat/Add Search", Mode::Semantic, "ochre"),
+        "feat/add-search"
+    );
+    assert_eq!(
+        format("  jv/ABC-12 Add_Search ", Mode::Custom, "x"),
+        "jv/ABC-12 Add_Search"
+    );
+}
+
+#[test]
+fn a_static_prefix_names_the_temporary_branch_and_custom_renames_exactly() {
+    let (dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    let worktrees_dir = dir.path().join("worktrees");
+
+    let prefixed =
+        ochre_git::create_worktree_with_prefix(&ws, &worktrees_dir, "main", None, Some("team"))
+            .expect("create");
+    let token = prefixed.branch.strip_prefix("team/").expect("prefixed");
+    assert_eq!(token.len(), 8, "{}", prefixed.branch);
+    let bare = ochre_git::create_worktree_with_prefix(&ws, &worktrees_dir, "main", None, Some(""))
+        .expect("create");
+    assert_eq!(bare.branch.len(), 8, "{}", bare.branch);
+
+    run_git(&ws, &["branch", "taken"]);
+    let error = ochre_git::rename_branch_exact(&prefixed.path, "taken").expect_err("exact");
+    assert!(!error.to_string().is_empty());
+    assert_eq!(
+        ochre_git::rename_branch_exact(&prefixed.path, "jv/ABC-12-add-search").expect("rename"),
+        "jv/ABC-12-add-search"
+    );
+}
