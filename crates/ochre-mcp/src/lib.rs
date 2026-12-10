@@ -6,6 +6,7 @@ pub mod client;
 pub mod events;
 pub mod html_tools;
 pub mod preview_tools;
+pub mod pull_request_tools;
 pub mod tools;
 pub mod webhooks;
 
@@ -99,6 +100,12 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
                 })
             {
                 defs.retain(|d| !tools::HIDDEN_FROM_SUBAGENTS.iter().any(|n| d["name"] == *n));
+            }
+            // T3's `hiddenWithoutForge`: a thread whose project is not on GitHub has no PR tools.
+            if let tools::Caller::Thread(me) = caller
+                && !ochre.thread_has_forge(me)
+            {
+                defs.retain(|d| !pull_request_tools::NAMES.iter().any(|n| d["name"] == *n));
             }
             Ok(json!({ "tools": defs }))
         }

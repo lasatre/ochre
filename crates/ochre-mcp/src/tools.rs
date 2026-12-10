@@ -44,6 +44,7 @@ pub fn definitions() -> Vec<Value> {
     let mut defs = core_definitions();
     defs.extend(crate::preview_tools::definitions());
     defs.extend(crate::html_tools::definitions());
+    defs.extend(crate::pull_request_tools::definitions());
     defs
 }
 
@@ -924,6 +925,9 @@ pub async fn call_as(
         }
         return crate::preview_tools::call(ochre, name, args, me).await;
     }
+    if crate::pull_request_tools::NAMES.contains(&name) && !ochre.thread_has_forge(me) {
+        return Err(ToolError(format!("unknown tool {name}")));
+    }
     if crate::html_tools::NAMES.contains(&name) {
         let live = ochre.read(|s| {
             s.threads
@@ -981,9 +985,11 @@ pub async fn call_as(
                 .get(me)
                 .is_some_and(|t| t.delegated_from.is_some())
         });
+        let no_forge = !ochre.thread_has_forge(me);
         return Ok(tool_search(
             args["query"].as_str().unwrap_or_default(),
             subagent,
+            no_forge,
         ));
     }
     if def["annotations"]["readOnlyHint"] == true {
@@ -1607,7 +1613,7 @@ fn source_point(args: &Value) -> Result<ochre_core::merge::SourcePoint, ToolErro
 /// T3's `tool_search`: the tools whose name or description fits the query, best first (an exact
 /// name 100, a name part 3, a description part 1), at most 10 with their input schemas kept
 /// under 8,000 bytes in all. Ochre lists every tool up front, so nothing is loaded by it.
-fn tool_search(query: &str, hidden_from_subagent: bool) -> Value {
+fn tool_search(query: &str, hidden_from_subagent: bool, no_forge: bool) -> Value {
     const MAX_RESULTS: usize = 10;
     const MAX_BYTES: usize = 8_000;
     let terms: Vec<String> = query
@@ -1620,6 +1626,12 @@ fn tool_search(query: &str, hidden_from_subagent: bool) -> Value {
         .into_iter()
         .filter(|d| d["name"] != "tool_search")
         .filter(|d| !hidden_from_subagent || !HIDDEN_FROM_SUBAGENTS.iter().any(|n| d["name"] == *n))
+        .filter(|d| {
+            !no_forge
+                || !crate::pull_request_tools::NAMES
+                    .iter()
+                    .any(|n| d["name"] == *n)
+        })
         .filter_map(|d| {
             let name = d["name"].as_str()?.to_lowercase();
             let description = d["description"].as_str().unwrap_or("").to_lowercase();
@@ -1690,6 +1702,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         return Err(ToolError(
             "HTML visual reply tools are for an agent inside a thread.".into(),
         ));
+    }
+    if crate::pull_request_tools::NAMES.contains(&name) {
+        return crate::pull_request_tools::call(ochre, name, args).await;
     }
     Ok(match name {
         "project_list" => json!({ "projects": ochre.list_projects() }),
@@ -3001,10 +3016,10 @@ mod outside_agent_tests {
 
     #[test]
     fn tool_search_ranks_by_name_then_description_and_caps_results() {
-        let found = tool_search("thread_shelve", false);
+        let found = tool_search("thread_shelve", false, false);
         assert_eq!(found["tools"][0]["name"], "thread_shelve");
         assert!(found["tools"][0]["inputSchema"].is_object());
-        let many = tool_search("thread", false);
+        let many = tool_search("thread", false, false);
         assert!(many["tools"].as_array().is_some_and(|t| t.len() == 10));
         assert!(
             many["tools"]
@@ -3014,10 +3029,10 @@ mod outside_agent_tests {
                 .iter()
                 .all(|t| t["name"] != "tool_search")
         );
-        assert_eq!(tool_search("qqqqzzzz", false)["tools"], json!([]));
+        assert_eq!(tool_search("qqqqzzzz", false, false)["tools"], json!([]));
         assert!(json!(found).to_string().len() < 8_100);
         // A subagent is not shown what T3 hides from it.
-        let watch = tool_search("watch_pull_request", true);
+        let watch = tool_search("watch_pull_request", true, false);
         assert!(
             watch["tools"]
                 .as_array()
