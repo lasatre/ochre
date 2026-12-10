@@ -1364,3 +1364,7 @@ Ported from T3's `apps/server/src/workflows`, `skills/t3-workflows`, `docs/user/
 - Hooks are not blocked by the managed policy's webhook switch.
 - Tick granularity is 2 s; a `resumeAfter` shorter than that acts as 2 s (T3: 15 s).
 - Test environment: in this sandbox `cargo test` hands tests a `PATH` over 8,191 characters, and `cmd.exe` then loses its `PATH`, so the four `task_folders` layout tests and one `multi_repo` test fail with "git/ping is not recognized" (unrelated to workflows; everything else passes).
+
+## Dictation in the pull request and issue composers (2026-12-10)
+
+The microphone and recording pill sit in the pull request comment box, the review summary box and the issue comment box (T3's `PullRequestCommentForm`, `PullRequestReviewForm`, `IssueCommentComposer`), as `voice_ui::Target::{PrComment, PrReview, IssueComment}`; `composer.dictation` follows the focused box. Gap, not done: T3's `PullRequestReviewAnnotation` also dictates into a line comment draft in the PR diff; Ochre's PR line drafts have no mic yet (small, the same pattern).

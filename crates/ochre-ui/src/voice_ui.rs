@@ -44,6 +44,12 @@ pub(crate) enum Target {
     Cite,
     /// A diff or file comment draft.
     Review,
+    /// A pull request's comment box (T3's `PullRequestCommentForm`), by the detail's key.
+    PrComment(String),
+    /// A pull request's review summary (T3's `PullRequestReviewForm`).
+    PrReview(String),
+    /// An issue's comment box (T3's `IssueCommentComposer`), by the issue's key.
+    IssueComment(String),
     /// The Voice page's "Test model": the words appear in its box and go nowhere else.
     ModelTest,
 }
@@ -256,6 +262,21 @@ impl AppState {
                 .as_ref()
                 .map(|c| format!("cite:{}", c.link)),
             Target::Review => self.review_draft.as_ref().map(|_| REVIEW_OWNER.to_owned()),
+            Target::PrComment(k) => self
+                .pr
+                .details
+                .contains_key(k)
+                .then(|| format!("pr-comment:{k}")),
+            Target::PrReview(k) => self
+                .pr
+                .details
+                .contains_key(k)
+                .then(|| format!("pr-review:{k}")),
+            Target::IssueComment(k) => self
+                .issues
+                .details
+                .contains_key(k)
+                .then(|| format!("issue-comment:{k}")),
             Target::ModelTest => Some(MODEL_TEST_OWNER.to_owned()),
         }
     }
@@ -275,6 +296,9 @@ impl AppState {
             Target::Composer(pane) => self.as_pane(pane, |s| Some(snapshot(&s.cs().edit))),
             Target::Cite => self.cite_editor.as_ref().map(|c| snapshot(&c.edit)),
             Target::Review => self.review_draft.as_ref().map(|d| snapshot(&d.edit)),
+            Target::PrComment(k) => self.pr_view_mut(k).map(|v| snapshot(&v.composer.comment)),
+            Target::PrReview(k) => self.pr_view_mut(k).map(|v| snapshot(&v.composer.summary)),
+            Target::IssueComment(k) => self.issue_view_mut(k).map(|v| snapshot(&v.comment)),
             Target::ModelTest => Some(DraftSnapshot {
                 owner,
                 text: String::new(),
@@ -318,6 +342,24 @@ impl AppState {
                     place(&mut draft.edit);
                 }
                 tx.focus(crate::review_ui::INPUT, false);
+            }
+            Target::PrComment(k) => {
+                if let Some(v) = self.pr_view_mut(k) {
+                    place(&mut v.composer.comment);
+                }
+                tx.focus("pr-comment-input", false);
+            }
+            Target::PrReview(k) => {
+                if let Some(v) = self.pr_view_mut(k) {
+                    place(&mut v.composer.summary);
+                }
+                tx.focus("pr-review-summary", false);
+            }
+            Target::IssueComment(k) => {
+                if let Some(v) = self.issue_view_mut(k) {
+                    place(&mut v.comment);
+                }
+                tx.focus("issue-comment-input", false);
             }
             Target::ModelTest => {
                 self.voice.page.test.transcript = Some(insertion.trim().to_owned());
@@ -774,9 +816,36 @@ impl AppState {
         match tx.focused() {
             Some(key) if key == crate::review_ui::CITE_INPUT => Target::Cite,
             Some(key) if key == crate::review_ui::INPUT => Target::Review,
+            Some("pr-comment-input") if self.open_pr_composer().is_some() => {
+                Target::PrComment(self.open_pr_composer().unwrap_or_default())
+            }
+            Some("pr-review-summary") if self.open_pr_composer().is_some() => {
+                Target::PrReview(self.open_pr_composer().unwrap_or_default())
+            }
+            Some("issue-comment-input") if self.shown_issue().is_some() => {
+                Target::IssueComment(self.shown_issue().unwrap_or_default())
+            }
             Some(key) => Target::Composer(crate::composer::pane_of_focus(key)),
             None => Target::Composer(None),
         }
+    }
+
+    /// The pull request whose comment and review composer is open.
+    fn open_pr_composer(&self) -> Option<String> {
+        self.pr
+            .details
+            .iter()
+            .find(|(_, v)| v.composer.open)
+            .map(|(k, _)| k.clone())
+    }
+
+    /// The issue whose comment box is on screen: the one beside the list, else any mounted.
+    fn shown_issue(&self) -> Option<String> {
+        self.issues
+            .selected
+            .clone()
+            .filter(|k| self.issues.details.contains_key(k))
+            .or_else(|| self.issues.details.keys().next().cloned())
     }
 
     /// Notes which key a `composer.dictation` press used, for Hold mode (read while the

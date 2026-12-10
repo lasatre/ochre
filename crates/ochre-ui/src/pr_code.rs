@@ -363,6 +363,7 @@ fn can_submit(verdict: Verdict, summary: &str, comments: usize) -> bool {
 
 /// The Code tab's controls in the tab bar: layout, and the review button.
 pub(crate) fn tab_bar_extras(
+    state: &AppState,
     bar: El,
     view: &DetailView,
     detail: &Detail,
@@ -420,7 +421,7 @@ pub(crate) fn tab_bar_extras(
         })
         .build(kit)
         .key("pr-review-open");
-    let review = composer_popover(view, detail, key, kit, overlays, review);
+    let review = composer_popover(state, view, detail, key, kit, overlays, review);
     bar.child(el().grow(1.0)).child(layout).child(review)
 }
 
@@ -853,6 +854,7 @@ fn draft_card(view: &DetailView, key: &str, kit: &Kit) -> El {
 /// The comment and review composer (T3's `PullRequestComposer`, a dialog here).
 /// T3's composer popover, anchored to the Review button: Comment and Review in one surface.
 fn composer_popover(
+    state: &AppState,
     view: &DetailView,
     detail: &Detail,
     key: &str,
@@ -893,8 +895,8 @@ fn composer_popover(
     .build(kit)
     .key("pr-composer-mode");
     let body = match composer.mode {
-        ComposerMode::Comment => comment_form(view, detail, key, kit),
-        ComposerMode::Review => review_form(view, can_verdict, key, kit),
+        ComposerMode::Comment => comment_form(state, view, detail, key, kit),
+        ComposerMode::Review => review_form(state, view, can_verdict, key, kit),
     };
     // T3's popover is 520 points wide; the kit's default clamps at 320.
     let mut wide = kit.clone();
@@ -925,7 +927,7 @@ fn composer_popover(
         .build(&wide, overlays)
 }
 
-fn comment_form(view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El {
+fn comment_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El {
     let c = &view.composer;
     let empty = c.comment.text.trim().is_empty();
     let k_edit = key.to_owned();
@@ -933,7 +935,16 @@ fn comment_form(view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El 
     let open = detail.state == PrState::Open;
     let closed = detail.state == PrState::Closed;
     let armed = view.armed.is_some_and(|(a, _)| a == "comment-close");
-    let mut actions = row().w_full().gap(8.0).center_y().justify_end();
+    let mut actions = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .children(crate::voice_pill::controls(
+            state,
+            kit,
+            &crate::voice_ui::Target::PrComment(key.to_owned()),
+        ))
+        .child(el().grow(1.0));
     if open || closed {
         let then: &'static str = if open { "close" } else { "reopen" };
         actions = actions.child(
@@ -1017,7 +1028,7 @@ fn comment_form(view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El 
         .child(actions)
 }
 
-fn review_form(view: &DetailView, can_verdict: bool, key: &str, kit: &Kit) -> El {
+fn review_form(state: &AppState, view: &DetailView, can_verdict: bool, key: &str, kit: &Kit) -> El {
     let c = &view.composer;
     let pending = view.code.drafts.len();
     let verdict = if can_verdict {
@@ -1042,7 +1053,17 @@ fn review_form(view: &DetailView, can_verdict: bool, key: &str, kit: &Kit) -> El
         t!("Approve", context = "review verdict"),
         t!("Request changes"),
     ];
-    let mut actions = row().w_full().gap(8.0).center_y().justify_end();
+    let mut actions =
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .justify_end()
+            .children(crate::voice_pill::controls(
+                state,
+                kit,
+                &crate::voice_ui::Target::PrReview(key.to_owned()),
+            ));
     if pending > 0 {
         actions = actions.child(
             el().key("pr-review-discard")

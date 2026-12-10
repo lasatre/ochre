@@ -1038,6 +1038,7 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
     };
     let header = header(state, view, detail, key, kit, overlays);
     let tabs = tab_bar(
+        state,
         view,
         detail,
         key,
@@ -1112,6 +1113,7 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
 }
 
 fn tab_bar(
+    state: &AppState,
     view: &DetailView,
     detail: &Detail,
     key: &str,
@@ -1259,7 +1261,7 @@ fn tab_bar(
         }
         DetailTab::Guide => {}
         DetailTab::Code => {
-            bar = crate::pr_code::tab_bar_extras(bar, view, detail, key, kit, overlays);
+            bar = crate::pr_code::tab_bar_extras(state, bar, view, detail, key, kit, overlays);
         }
     }
     bar

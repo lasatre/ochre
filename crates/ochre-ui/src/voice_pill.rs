@@ -24,6 +24,9 @@ fn target_key(target: &Target) -> String {
         Target::Composer(Some(id)) => format!("side-{id}"),
         Target::Cite => "cite".into(),
         Target::Review => "review".into(),
+        Target::PrComment(k) => format!("pr-comment-{k}"),
+        Target::PrReview(k) => format!("pr-review-{k}"),
+        Target::IssueComment(k) => format!("issue-comment-{k}"),
         Target::ModelTest => "model-test".into(),
     }
 }

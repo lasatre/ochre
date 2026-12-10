@@ -1253,7 +1253,7 @@ pub(crate) fn detail_body(
             _ => None,
         })
         .child(scroll)
-        .child(composer(key, view, detail, &access, kit, overlays))
+        .child(composer(state, key, view, detail, &access, kit, overlays))
 }
 
 fn labels_row(
@@ -1610,6 +1610,7 @@ fn activity(state: &AppState, key: &str, view: &DetailView, d: &Detail, kit: &Ki
 /// The comment composer (T3's `IssueCommentComposer`): a text box, the audience on a tracker
 /// with customers, and the send button.
 fn composer(
+    state: &AppState,
     key: &str,
     view: &DetailView,
     d: &Detail,
@@ -1630,7 +1631,16 @@ fn composer(
     let empty = view.comment.text.trim().is_empty();
     let k_edit = key.to_owned();
     let k_send = key.to_owned();
-    let mut controls = row().w_full().gap(8.0).center_y().justify_end();
+    let mut controls = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .children(crate::voice_pill::controls(
+            state,
+            kit,
+            &crate::voice_ui::Target::IssueComment(key.to_owned()),
+        ))
+        .child(el().grow(1.0));
     if d.comment_audiences {
         let trigger = row()
             .key("issue-audience-trigger")
