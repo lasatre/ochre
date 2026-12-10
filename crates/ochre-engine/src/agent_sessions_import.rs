@@ -862,6 +862,7 @@ fn history_of(
         worktree,
         context: None,
         usage_limit: None,
+        goal: None,
         // Imported history is settled until it is used again.
         shelf: Shelf {
             settled_at: Some(session.updated_ms),

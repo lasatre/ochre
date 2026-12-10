@@ -429,6 +429,12 @@ icon!(
     r#"<path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M4.268 21a2 2 0 0 0 1.727 1H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v3"/><path d="m9 18-1.5-1.5"/><circle cx="5" cy="14" r="3"/>"#
 );
 
+// lucide target: T3's goal row.
+icon!(
+    TARGET,
+    r#"<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>"#
+);
+
 // lucide folder-tree: T3's "Show file explorer".
 icon!(
     FOLDER_TREE,

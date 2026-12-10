@@ -462,6 +462,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             worktree: None,
             context: None,
             usage_limit: None,
+            goal: None,
             shelf: Default::default(),
             tool_overrides: Default::default(),
             delegated_from: None,

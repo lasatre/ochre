@@ -170,6 +170,113 @@ pub struct Translator {
     continuation: bool,
     /// The turn that finished last and whether it was a continuation: a prediction follows it.
     settled: Option<(TurnId, bool)>,
+    /// The thread's goal as the CLI's transcript last showed it (T3's `/goal`).
+    pub goal: Option<ProviderGoal>,
+    /// The CLI replied as the model (not as itself) while the goal was active this turn: its
+    /// Stop hook has checked the goal, so a turn that ends now met it.
+    goal_checked: bool,
+}
+
+// T3 reads `/goal` from the transcript: the CLI answers it with replies of its own, and its Stop
+// hook reports an unmet check back to the model.
+const GOAL_SET_PREFIX: &str = "Goal set: ";
+
+/// The text of a message's content, blocks joined.
+fn message_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+/// A reply the CLI made up itself: a root assistant message from the `<synthetic>` model.
+fn synthetic_reply(v: &Value) -> Option<String> {
+    (v["type"] == "assistant"
+        && v["parent_tool_use_id"].is_null()
+        && v["message"]["model"] == "<synthetic>")
+        .then(|| message_text(&v["message"]["content"]).trim().to_owned())
+}
+
+/// `Goal active: <objective> (not yet evaluated | N turns)`: the objective and the count.
+fn parse_goal_active(text: &str) -> Option<(String, u32)> {
+    let rest = text.strip_prefix("Goal active: ")?;
+    for (at, _) in rest.match_indices(" (") {
+        let tail = &rest[at + 2..];
+        let count = if tail.starts_with("not yet evaluated)") {
+            Some(0)
+        } else {
+            let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+            let after = &tail[digits.len()..];
+            (!digits.is_empty() && (after.starts_with(" turn)") || after.starts_with(" turns)")))
+                .then(|| digits.parse().unwrap_or(0))
+        };
+        if let Some(count) = count
+            && at > 0
+        {
+            return Some((rest[..at].to_owned(), count));
+        }
+    }
+    None
+}
+
+/// What a blocking Stop hook told Claude when it continued the turn.
+fn stop_hook_feedback(v: &Value) -> Option<String> {
+    if v["type"] != "user" || !v["parent_tool_use_id"].is_null() || v["isSynthetic"] != true {
+        return None;
+    }
+    message_text(&v["message"]["content"])
+        .strip_prefix("Stop hook feedback:\n")
+        .map(str::to_owned)
+}
+
+/// The CLI's confirmation of a goal change, which the goal row shows instead.
+fn is_goal_acknowledgement(v: &Value) -> bool {
+    synthetic_reply(v)
+        .is_some_and(|t| t.starts_with(GOAL_SET_PREFIX) || t.starts_with("Goal cleared: "))
+}
+
+/// T3's `nextClaudeGoal`: the goal after this message, `None` when it changes nothing.
+fn next_goal(current: Option<&ProviderGoal>, v: &Value) -> Option<Option<ProviderGoal>> {
+    // The CLI drops a goal on a context-limit, auth or billing failure and says so only here.
+    if v["type"] == "system"
+        && v["subtype"] == "informational"
+        && v["content"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("Goal cleared after an unrecoverable error ("))
+    {
+        return Some(None);
+    }
+    if v["type"] == "assistant" {
+        let text = synthetic_reply(v)?;
+        if let Some(objective) = text.strip_prefix(GOAL_SET_PREFIX) {
+            let objective = objective.trim();
+            return (!objective.is_empty()).then(|| Some(ProviderGoal::active(objective, 0)));
+        }
+        if text.starts_with("Goal cleared: ") || text.starts_with("No goal set") {
+            return Some(None);
+        }
+        let (objective, checks) = parse_goal_active(&text)?;
+        let mut goal = current
+            .filter(|c| c.objective == objective)
+            .cloned()
+            .unwrap_or_else(|| ProviderGoal::active(&objective, 0));
+        goal.status = GoalStatus::Active;
+        goal.checks = checks;
+        return Some(Some(goal));
+    }
+    let current = current?;
+    let feedback = stop_hook_feedback(v)?;
+    let check = feedback.strip_prefix(&format!("[{}]: ", current.objective))?;
+    let mut goal = current.clone();
+    goal.status = GoalStatus::Active;
+    goal.checks += 1;
+    goal.last_check = Some(check.trim().to_owned());
+    Some(Some(goal))
 }
 
 /// Claude Code's subagent tool (`Agent`, `Task` in older versions).
@@ -274,6 +381,42 @@ impl Translator {
             capabilities: Default::default(),
             continuation: false,
             settled: None,
+            goal: None,
+            goal_checked: false,
+        }
+    }
+
+    /// Follows the goal through the transcript and reports each change.
+    fn track_goal(&mut self, v: &Value, out: &mut Vec<Action>) {
+        if self
+            .goal
+            .as_ref()
+            .is_some_and(|g| g.status == GoalStatus::Active)
+            && v["type"] == "assistant"
+            && v["parent_tool_use_id"].is_null()
+            && v["message"]["model"] != "<synthetic>"
+        {
+            self.goal_checked = true;
+        }
+        if let Some(next) = next_goal(self.goal.as_ref(), v)
+            && next != self.goal
+        {
+            self.goal = next.clone();
+            out.push(Action::Out(SessionOutput::Goal(next)));
+        }
+    }
+
+    /// A turn that ended after the Stop hook checked the goal, with no subagent left running,
+    /// met it (T3 marks the goal complete at the end of that turn).
+    fn finish_goal(&mut self, out: &mut Vec<Action>) {
+        let checked = std::mem::take(&mut self.goal_checked);
+        if checked
+            && self.subagents.is_empty()
+            && let Some(goal) = self.goal.as_mut()
+            && goal.status == GoalStatus::Active
+        {
+            goal.status = GoalStatus::Complete;
+            out.push(Action::Out(SessionOutput::Goal(Some(goal.clone()))));
         }
     }
 
@@ -462,6 +605,7 @@ impl Translator {
             }
             _ => {}
         }
+        self.track_goal(&v, &mut out);
         let Some(turn_id) = self.turn.clone() else {
             return out;
         };
@@ -698,7 +842,7 @@ impl Translator {
                 }
             }
             // Subagent traffic (non-null parent_tool_use_id) stays inside its Task tool call.
-            "assistant" if v["parent_tool_use_id"].is_null() => {
+            "assistant" if v["parent_tool_use_id"].is_null() && !is_goal_acknowledgement(&v) => {
                 if let Some(uuid) = v["uuid"].as_str() {
                     self.cursor = Some(uuid.to_owned());
                 }
@@ -844,6 +988,11 @@ impl Translator {
                     }));
                 }
                 let failed = v["is_error"].as_bool().unwrap_or(false) || v["subtype"] != "success";
+                if failed {
+                    self.goal_checked = false;
+                } else {
+                    self.finish_goal(&mut out);
+                }
                 if failed && let Some((reset_at, label)) = self.limit.take() {
                     out.push(Action::Out(SessionOutput::UsageLimit { reset_at, label }));
                     self.turn = None;
@@ -1084,7 +1233,13 @@ fn content(
         .map(|(media_type, data)| {
             json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } })
         }));
-    for part in skill_blocks(&expanded.text, skills) {
+    // Claude runs `/goal` only when it opens the prompt, so a goal stays one block.
+    let parts = if blocks.is_empty() && ochre_core::parse_goal_command(&expanded.text).is_some() {
+        vec![expanded.text.clone()]
+    } else {
+        skill_blocks(&expanded.text, skills)
+    };
+    for part in parts {
         blocks.push(json!({ "type": "text", "text": part }));
     }
     Value::Array(blocks)
@@ -1274,6 +1429,7 @@ async fn run(
     };
     let mut queue: VecDeque<(TurnId, String)> = VecDeque::new();
     let mut tr = Translator::new(thread_id.clone());
+    tr.goal = config.goal.clone();
     let mut proc: Option<Proc> = None;
     let mut controls: Controls = HashMap::new();
     // The app notes the agent has seen, and the ones this turn sent (seen once it completes).
@@ -1691,6 +1847,150 @@ mod tests {
         );
     }
 
+    fn synthetic(text: &str) -> String {
+        json!({ "type": "assistant", "uuid": "u", "parent_tool_use_id": null,
+            "message": { "role": "assistant", "model": "<synthetic>",
+                "content": [{ "type": "text", "text": text }] } })
+        .to_string()
+    }
+
+    fn goals(acts: &[Action]) -> Vec<Option<ProviderGoal>> {
+        acts.iter()
+            .filter_map(|a| match a {
+                Action::Out(SessionOutput::Goal(g)) => Some(g.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const RESULT: &str =
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#;
+
+    #[test]
+    fn goals_follow_the_transcript_and_the_acknowledgements_stay_out_of_the_chat() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let acts = tr.on_line(&synthetic("Goal set: all tests pass"), 1);
+        assert_eq!(
+            goals(&acts),
+            [Some(ProviderGoal::active("all tests pass", 0))]
+        );
+        assert!(
+            !acts
+                .iter()
+                .any(|a| matches!(a, Action::Out(SessionOutput::Item(_)))),
+            "the CLI's own confirmation is not a message"
+        );
+        // Showing it: the count of checks comes from the CLI.
+        let acts = tr.on_line(&synthetic("Goal active: all tests pass (3 turns)"), 2);
+        assert_eq!(
+            goals(&acts),
+            [Some(ProviderGoal::active("all tests pass", 3))]
+        );
+        // The same state again changes nothing (the CLI's answer is shown as a message).
+        assert!(
+            goals(&tr.on_line(&synthetic("Goal active: all tests pass (3 turns)"), 3)).is_empty()
+        );
+        let acts = tr.on_line(&synthetic("Goal active: other (not yet evaluated)"), 4);
+        assert_eq!(goals(&acts), [Some(ProviderGoal::active("other", 0))]);
+        // An objective that holds parentheses reads up to the count.
+        assert_eq!(
+            parse_goal_active("Goal active: fix (the) bug (1 turn)"),
+            Some(("fix (the) bug".into(), 1))
+        );
+        let acts = tr.on_line(&synthetic("Goal cleared: other"), 5);
+        assert_eq!(goals(&acts), [None]);
+        assert_eq!(
+            goals(&tr.on_line(&synthetic("No goal set"), 6)),
+            Vec::<Option<ProviderGoal>>::new()
+        );
+        // A message from the model that starts like the CLI's is not its reply.
+        let real = json!({ "type": "assistant", "uuid": "u", "parent_tool_use_id": null,
+            "message": { "role": "assistant", "model": "claude-x",
+                "content": [{ "type": "text", "text": "Goal set: nothing" }] } })
+        .to_string();
+        assert!(goals(&tr.on_line(&real, 7)).is_empty());
+    }
+
+    #[test]
+    fn an_unmet_check_counts_and_a_checked_turn_that_ends_completes_the_goal() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.goal = Some(ProviderGoal::active("ship it", 0));
+        tr.begin_turn(TurnId::new());
+        let feedback = json!({ "type": "user", "isSynthetic": true, "parent_tool_use_id": null,
+            "message": { "role": "user", "content": [{ "type": "text",
+                "text": "Stop hook feedback:\n[ship it]: tests still fail" }] } })
+        .to_string();
+        let acts = tr.on_line(&feedback, 1);
+        let updates = goals(&acts);
+        let [Some(goal)] = updates.as_slice() else {
+            panic!("one goal update");
+        };
+        assert_eq!(
+            (goal.checks, goal.last_check.as_deref()),
+            (1, Some("tests still fail"))
+        );
+        // Feedback for another objective is not this goal's.
+        let other = feedback.replace("[ship it]", "[else]");
+        assert!(goals(&tr.on_line(&other, 2)).is_empty());
+        // The model answered while the goal was active, and the turn ended: the hook let it.
+        tr.on_line(
+            r#"{"type":"assistant","uuid":"a","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#,
+            3,
+        );
+        let acts = tr.on_line(RESULT, 4);
+        let done = goals(&acts);
+        assert_eq!(done.len(), 1);
+        assert_eq!(
+            done[0].as_ref().map(|g| g.status),
+            Some(GoalStatus::Complete)
+        );
+        assert_eq!(done[0].as_ref().map(|g| g.checks), Some(1));
+    }
+
+    #[test]
+    fn a_turn_without_a_check_or_with_a_running_subagent_keeps_the_goal_active() {
+        let mut tr = Translator::new(ThreadId::new());
+        tr.goal = Some(ProviderGoal::active("ship it", 0));
+        tr.begin_turn(TurnId::new());
+        assert!(goals(&tr.on_line(RESULT, 1)).is_empty());
+        tr.begin_turn(TurnId::new());
+        tr.subagents.insert("call".into());
+        tr.on_line(
+            r#"{"type":"assistant","uuid":"a","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"waiting"}]}}"#,
+            2,
+        );
+        assert!(goals(&tr.on_line(RESULT, 3)).is_empty());
+        assert_eq!(tr.goal.as_ref().map(|g| g.status), Some(GoalStatus::Active));
+        // A failed turn checks nothing.
+        tr.begin_turn(TurnId::new());
+        tr.subagents.clear();
+        tr.on_line(
+            r#"{"type":"assistant","uuid":"b","parent_tool_use_id":null,"message":{"role":"assistant","content":[{"type":"text","text":"oops"}]}}"#,
+            4,
+        );
+        let failed =
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"x"}"#;
+        assert!(goals(&tr.on_line(failed, 5)).is_empty());
+        // An unrecoverable error drops the goal.
+        let dropped = json!({ "type": "system", "subtype": "informational",
+            "content": "Goal cleared after an unrecoverable error (context limit)" })
+        .to_string();
+        assert_eq!(goals(&tr.on_line(&dropped, 6)), [None]);
+    }
+
+    #[test]
+    fn a_goal_command_goes_to_the_cli_as_one_block() {
+        let dir = std::env::temp_dir();
+        let skills = vec!["review".to_owned()];
+        let goal = content("/goal fix it with $review", &dir, &skills, &[]);
+        assert_eq!(goal.as_array().map(Vec::len), Some(1));
+        assert_eq!(goal[0]["text"], "/goal fix it with $review");
+        // Anything else still splits before the last skill.
+        let plain = content("fix it with $review", &dir, &skills, &[]);
+        assert_eq!(plain.as_array().map(Vec::len), Some(2));
+    }
+
     #[test]
     fn a_result_waits_for_a_steer_to_land() {
         let mut tr = Translator::new(ThreadId::new());
@@ -1976,6 +2276,7 @@ mod tests {
             checkpoints: true,
             app_context: Default::default(),
             prompt_suggestions: false,
+            goal: None,
         };
         let a = tool_args(&c);
         assert_eq!(a[0], "--verbose");
@@ -2007,6 +2308,7 @@ mod tests {
             checkpoints: true,
             app_context: Default::default(),
             prompt_suggestions: false,
+            goal: None,
         };
         let a = args(&c).join(" ");
         assert!(

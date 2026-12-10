@@ -2885,6 +2885,9 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 ),
         );
     }
+    if let Some(goal) = crate::goal_ui::banner(state, kit) {
+        panel = panel.child(goal);
+    }
     if let Some(panel_el) = crate::usage_page::composer_limits(state, kit) {
         panel = panel.child(panel_el);
     }

@@ -362,6 +362,7 @@ impl Import<'_> {
                 worktree: None,
                 context: None,
                 usage_limit: None,
+                goal: None,
                 shelf: t3_shelf(&payload),
                 // T3's `toolOverrides` has the same shape, in camelCase.
                 tool_overrides: payload

@@ -3,6 +3,7 @@
 
 mod decide;
 mod event;
+pub mod goal;
 pub mod handoff;
 pub mod merge;
 mod model;
@@ -11,6 +12,7 @@ mod state;
 
 pub use decide::{CONTINUE_PROMPT, decide, recovery, same_path};
 pub use event::{Command, CommandError, Decision, Effect, Event, HandoffDeliveryRecord};
+pub use goal::*;
 pub use model::*;
 pub use state::State;
 

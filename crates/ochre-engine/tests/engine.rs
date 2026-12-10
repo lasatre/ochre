@@ -4914,3 +4914,91 @@ async fn the_notifier_sees_completions_and_approvals_and_ignores_child_threads()
             .is_none()
     );
 }
+
+fn goal_of(e: &Env, thread: &ThreadId) -> Option<ProviderGoal> {
+    e.ochre
+        .read(|s| s.threads.get(thread).and_then(|t| t.goal.clone()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn goals_are_set_checked_completed_and_cleared_from_the_transcript() {
+    let e = env().await;
+    let (thread, activity) = e.launch("/goal ship it").await;
+    assert_eq!(activity, ThreadActivity::Idle);
+    // The CLI's confirmation is not a chat message, and the check passed: the goal is done.
+    let texts: Vec<String> = e.ochre.read(|s| {
+        s.items_of(&thread)
+            .filter_map(|i| match &i.kind {
+                ItemKind::AssistantText { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(texts, ["working on the goal"]);
+    let goal = goal_of(&e, &thread).unwrap();
+    assert_eq!(
+        (goal.objective.as_str(), goal.status),
+        ("ship it", GoalStatus::Complete)
+    );
+
+    // An unmet check counts and keeps what the check said; the turn ends once it passes.
+    e.send(&thread, "/goal all unmet tests pass").await;
+    let goal = goal_of(&e, &thread).unwrap();
+    assert_eq!(goal.objective, "all unmet tests pass");
+    assert_eq!(
+        (goal.checks, goal.last_check.as_deref()),
+        (1, Some("tests still fail"))
+    );
+    assert_eq!(goal.status, GoalStatus::Complete);
+
+    // Showing it answers in the chat; clearing removes it.
+    e.send(&thread, "/goal").await;
+    assert_eq!(goal_of(&e, &thread).unwrap().checks, 1);
+    e.send(&thread, "/goal clear").await;
+    assert_eq!(goal_of(&e, &thread), None);
+
+    // Claude cannot pause or resume a goal; the message is refused and nothing is sent.
+    let turns = e.ochre.read_thread(&thread).unwrap().turns.len();
+    let refused = e
+        .ochre
+        .send(&thread, "/goal pause")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("cannot be paused or resumed"), "{refused}");
+    assert_eq!(e.ochre.read_thread(&thread).unwrap().turns.len(), turns);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_sent_into_running_work_stops_it_first_and_never_steers() {
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread(LaunchThread {
+            project_id: e.project.clone(),
+            title: String::new(),
+            provider: ProviderKind::ClaudeCode,
+            provider_instance: None,
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            prompt: Some("hang".into()),
+            delegated_from: None,
+        })
+        .await
+        .unwrap();
+    until_running(&e, &thread).await;
+    e.ochre
+        .steer(&thread, "/goal finish the port")
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    let turns = e.ochre.read_thread(&thread).unwrap().turns;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].status, TurnStatus::Interrupted);
+    assert_eq!(turns[1].status, TurnStatus::Completed);
+    assert_eq!(goal_of(&e, &thread).unwrap().objective, "finish the port");
+}

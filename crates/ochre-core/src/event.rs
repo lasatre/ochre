@@ -69,6 +69,11 @@ pub enum Command {
         thread_id: ThreadId,
         on: bool,
     },
+    /// The provider's goal changed (`None`: it has none now).
+    RecordProviderGoal {
+        thread_id: ThreadId,
+        goal: Option<crate::goal::ProviderGoal>,
+    },
     /// A message that joins the thread's running turn (T3's steer).
     SteerMessage {
         thread_id: ThreadId,

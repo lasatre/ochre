@@ -342,6 +342,9 @@ pub struct Thread {
     /// The provider's usage limit stopped the thread; cleared by the next message.
     #[serde(default)]
     pub usage_limit: Option<UsageLimit>,
+    /// The goal the provider is pursuing across turns (T3's `/goal`), as it last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::goal::ProviderGoal>,
     /// Where the thread sits in the sidebar: pinned, settled or snoozed.
     #[serde(default)]
     pub shelf: Shelf,

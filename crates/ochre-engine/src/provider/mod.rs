@@ -103,6 +103,8 @@ pub struct SessionConfig {
     /// Ask Claude Code for a predicted next message after each turn (T3's Labs setting; never
     /// for delegated threads or side chats).
     pub prompt_suggestions: bool,
+    /// The goal the thread was pursuing when this session starts (T3's `/goal`).
+    pub goal: Option<ochre_core::ProviderGoal>,
 }
 
 /// The notes MCP apps left for the agent (`ui/update-model-context`), read by the session each
@@ -185,6 +187,8 @@ pub enum SessionOutput {
     },
     /// How long the provider keeps the prompt cached, from the latest request.
     CacheTtl(u64),
+    /// The provider's goal changed (`None`: it has none now).
+    Goal(Option<ochre_core::ProviderGoal>),
     /// The provider's usage limit stopped the turn.
     UsageLimit {
         reset_at: Option<ochre_core::Millis>,
@@ -546,6 +550,7 @@ mod checkpoint_tests {
             checkpoints,
             app_context: Default::default(),
             prompt_suggestions: false,
+            goal: None,
         }
     }
 

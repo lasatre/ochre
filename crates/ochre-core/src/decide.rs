@@ -228,6 +228,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     worktree: worktree.clone(),
                     context: None,
                     usage_limit: None,
+                    goal: None,
                     shelf: Default::default(),
                     tool_overrides: Default::default(),
                     delegated_from: delegated_from.clone(),
@@ -366,6 +367,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     c.forked_from = None;
                     c.context = None;
                     c.usage_limit = None;
+                    c.goal = None;
                     c.shelf = Default::default();
                     c.tool_overrides = Default::default();
                     c.delegated_from = None;
@@ -791,6 +793,8 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 t.parked_sessions.clear();
                 t.recover_context = false;
                 t.pending_context = None;
+                // The goal lived in the session that was dropped.
+                t.goal = None;
             } else {
                 t.recover_context = state.turns_of(thread_id).any(|x| !x.status.is_open());
             }
@@ -851,6 +855,13 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 auto_resume,
             });
             d.events.push(Event::ThreadUpserted { thread: t });
+        }
+        Command::RecordProviderGoal { thread_id, goal } => {
+            let mut t = thread(state, thread_id)?.clone();
+            if t.goal != *goal {
+                t.goal = goal.clone();
+                d.events.push(Event::ThreadUpserted { thread: t });
+            }
         }
         Command::SetAutoResume { thread_id, on } => {
             let mut t = thread(state, thread_id)?.clone();
@@ -1357,6 +1368,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     worktree: src.worktree.clone(),
                     context: None,
                     usage_limit: None,
+                    goal: None,
                     shelf: Default::default(),
                     tool_overrides: src.tool_overrides.clone(),
                     delegated_from: None,
@@ -1469,6 +1481,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     worktree: src.worktree.clone(),
                     context: None,
                     usage_limit: None,
+                    goal: None,
                     shelf: Default::default(),
                     tool_overrides: src.tool_overrides.clone(),
                     delegated_from: None,

@@ -1048,6 +1048,7 @@ pub(crate) mod tests {
             worktree: None,
             context: None,
             usage_limit: None,
+            goal: None,
             shelf: Default::default(),
             tool_overrides: Default::default(),
             delegated_from: None,

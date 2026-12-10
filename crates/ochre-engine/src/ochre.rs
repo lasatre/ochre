@@ -1446,6 +1446,7 @@ impl Ochre {
                 prompt_suggestions: self.settings().prompt_suggestions
                     && thread.delegated_from.is_none()
                     && thread.side_chat.is_none(),
+                goal: thread.goal.clone(),
             },
             self.inner.outputs.clone(),
         )
@@ -1532,6 +1533,10 @@ impl Ochre {
                     thread_id,
                     used,
                     window,
+                },
+                SessionOutput::Goal(goal) => Command::RecordProviderGoal {
+                    thread_id: thread_id.clone(),
+                    goal,
                 },
                 SessionOutput::UsageLimit { reset_at, label } => {
                     let command = Command::RecordUsageLimit {
@@ -2367,6 +2372,7 @@ impl Ochre {
         selection: Option<ProviderSelection>,
         output_schema: Option<serde_json::Value>,
     ) -> Result<TurnId, OchreError> {
+        self.goal_command(thread_id, text)?;
         if let Some(selection) = &selection {
             self.check_selection(thread_id, selection)?;
         }
@@ -2553,7 +2559,60 @@ impl Ochre {
 
     /// T3's steer: the message joins the running turn when the provider can take it there;
     /// otherwise (or with nothing running) it is sent as a follow-up.
+    /// A `/goal` message on a thread whose provider runs goals (Claude Code; T3's
+    /// `goalDriverFor`), else `None`: elsewhere it is ordinary text. Claude cannot pause or
+    /// resume a goal, which T3 refuses up front.
+    fn goal_command(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+    ) -> Result<Option<GoalCommand>, OchreError> {
+        let Some(command) = parse_goal_command(text) else {
+            return Ok(None);
+        };
+        let provider = self.read(|s| s.threads.get(thread_id).map(|t| t.provider));
+        if provider != Some(ProviderKind::ClaudeCode) {
+            return Ok(None);
+        }
+        if matches!(command, GoalCommand::Pause | GoalCommand::Resume) {
+            return Err(CommandError::Invalid(
+                "Claude goals cannot be paused or resumed. Send /goal clear to remove the goal."
+                    .into(),
+            )
+            .into());
+        }
+        Ok(Some(command))
+    }
+
+    /// Stops the running turn first when `command` replaces or ends the goal driving it
+    /// (T3's `goalCommandStopsActiveRun`).
+    async fn stop_for_goal(
+        &self,
+        thread_id: &ThreadId,
+        command: &GoalCommand,
+    ) -> Result<(), OchreError> {
+        let (running, status) = self.read(|s| {
+            (
+                s.turns_of(thread_id)
+                    .any(|t| t.status == TurnStatus::Running),
+                s.threads
+                    .get(thread_id)
+                    .and_then(|t| t.goal.as_ref())
+                    .map(|g| g.status),
+            )
+        });
+        if running && goal_command_stops_active_run(command, status) {
+            self.interrupt(thread_id).await?;
+        }
+        Ok(())
+    }
+
     pub async fn steer(&self, thread_id: &ThreadId, text: &str) -> Result<(), OchreError> {
+        // A goal command opens its own turn: it never joins the running one.
+        if let Some(command) = self.goal_command(thread_id, text)? {
+            self.stop_for_goal(thread_id, &command).await?;
+            return self.send(thread_id, text).await.map(|_| ());
+        }
         let (provider, running) = self
             .read(|s| {
                 let t = s.threads.get(thread_id)?;
@@ -2577,6 +2636,24 @@ impl Ochre {
 
     /// T3's "Send now" on a queued message: into the running turn, or started at once.
     pub async fn send_queued_now(&self, turn_id: &TurnId) -> Result<(), OchreError> {
+        let queued = self.read(|s| {
+            let turn = s.turns.get(turn_id)?;
+            let text = s.items_of(&turn.thread_id).find_map(|i| match &i.kind {
+                ItemKind::UserMessage { text } if &i.turn_id == turn_id => Some(text.clone()),
+                _ => None,
+            })?;
+            Some((turn.thread_id.clone(), text))
+        });
+        if let Some((thread_id, text)) = queued
+            && let Some(command) = self.goal_command(&thread_id, &text)?
+        {
+            self.stop_for_goal(&thread_id, &command).await?;
+            return self
+                .dispatch(Command::StartQueuedTurn {
+                    turn_id: turn_id.clone(),
+                })
+                .await;
+        }
         let (provider, running) = self
             .read(|s| {
                 let turn = s.turns.get(turn_id)?;

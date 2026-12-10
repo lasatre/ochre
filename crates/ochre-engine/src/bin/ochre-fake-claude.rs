@@ -160,6 +160,8 @@ fn control_response(id: &Value, request: &Value) -> Value {
 struct Fake {
     session: String,
     lines: Input,
+    /// The goal `/goal` set and how many times its Stop hook has found it unmet.
+    goal: Option<(String, u32)>,
 }
 
 impl Fake {
@@ -191,6 +193,57 @@ impl Fake {
             }));
         }
         self.assistant(json!({ "type": "text", "text": text }));
+    }
+
+    /// A reply the CLI makes up itself, as `/goal` does (`model` is `<synthetic>`).
+    fn synthetic(&self, text: &str) {
+        emit(&json!({
+            "type": "assistant",
+            "uuid": uuid(),
+            "parent_tool_use_id": null,
+            "session_id": self.session,
+            "message": { "role": "assistant", "model": "<synthetic>",
+                "content": [{ "type": "text", "text": text }] },
+        }));
+    }
+
+    /// `/goal`: `/goal <objective>` sets it (an objective naming `unmet` fails its Stop hook
+    /// once, as a real check can), `/goal` shows it, `/goal clear` clears it.
+    fn goal_turn(&mut self, argument: &str) {
+        match argument {
+            "" | "edit" => match &self.goal {
+                Some((objective, 0)) => {
+                    self.synthetic(&format!("Goal active: {objective} (not yet evaluated)"))
+                }
+                Some((objective, n)) => {
+                    self.synthetic(&format!("Goal active: {objective} ({n} turns)"))
+                }
+                None => self.synthetic("No goal set"),
+            },
+            "clear" => match self.goal.take() {
+                Some((objective, _)) => self.synthetic(&format!("Goal cleared: {objective}")),
+                None => self.synthetic("No goal set"),
+            },
+            objective => {
+                self.synthetic(&format!("Goal set: {objective}"));
+                self.goal = Some((objective.to_owned(), 0));
+                self.text("working on the goal");
+                if objective.contains("unmet") {
+                    emit(&json!({
+                        "type": "user",
+                        "isSynthetic": true,
+                        "parent_tool_use_id": null,
+                        "message": { "role": "user", "content": [{ "type": "text",
+                            "text": format!("Stop hook feedback:\n[{objective}]: tests still fail") }] },
+                    }));
+                    if let Some((_, checks)) = self.goal.as_mut() {
+                        *checks += 1;
+                    }
+                    self.text("trying again");
+                }
+            }
+        }
+        self.result(None);
     }
 
     fn result(&self, error: Option<&str>) {
@@ -447,6 +500,10 @@ impl Fake {
             let answer = ask_secret().unwrap_or_else(|e| format!("no answer: {e}"));
             self.text(&answer);
             self.result(None);
+        } else if let Some(argument) = prompt.trim().strip_prefix("/goal")
+            && (argument.is_empty() || argument.starts_with(char::is_whitespace))
+        {
+            self.goal_turn(argument.trim());
         } else if prompt.trim() == "fail" {
             self.result(Some("boom"));
         } else if prompt.trim() == "hang" {
@@ -735,6 +792,7 @@ fn main() {
     let mut fake = Fake {
         session,
         lines: Input::spawn(),
+        goal: None,
     };
     let mut init = json!({
         "type": "system",

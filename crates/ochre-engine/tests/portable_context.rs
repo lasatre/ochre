@@ -411,6 +411,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         worktree: None,
         context: None,
         usage_limit: None,
+        goal: None,
         shelf: Default::default(),
         tool_overrides: Default::default(),
         delegated_from: None,

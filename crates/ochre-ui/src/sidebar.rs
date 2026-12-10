@@ -953,6 +953,23 @@ fn status(
         };
     }
     match summary.activity {
+        // T3 names the work a goal drives "Goal" instead of "Working".
+        ThreadActivity::Running
+            if summary
+                .thread
+                .goal
+                .as_ref()
+                .is_some_and(|g| g.status == ochre_core::GoalStatus::Active) =>
+        {
+            (
+                format!(
+                    "{} {}",
+                    t!("Goal", context = "thread status: working on a goal"),
+                    compact_elapsed(now.saturating_sub(summary.thread.updated_at))
+                ),
+                c.info.fg,
+            )
+        }
         ThreadActivity::Running => (
             t!(
                 "Working {elapsed}",
