@@ -568,6 +568,12 @@ impl Platform for App {
                             &[("state", "open".into())],
                         )?;
                     }
+                    action @ ("ready" | "draft") => {
+                        let number: u64 = n
+                            .parse()
+                            .map_err(|_| "Not a pull request number.".to_owned())?;
+                        gh.set_ready(&host, &repo, number, action == "ready")?;
+                    }
                     "update-branch" => {
                         gh.request(
                             &host,
@@ -578,7 +584,7 @@ impl Platform for App {
                     }
                     other => {
                         return Err(format!(
-                            "\"{other}\" is not an action on a pull request here: merge, close, reopen, update-branch."
+                            "\"{other}\" is not an action on a pull request here: merge, ready, draft, close, reopen, update-branch."
                         ));
                     }
                 }
