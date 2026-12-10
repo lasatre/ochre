@@ -445,5 +445,21 @@
   "543bce93ec8f95c4": "Ta rozmowa została załadowana tylko częściowo.",
   "dd313ca4d36816b5": "_Nie podano opisu._",
   "9e8730ae5c37e2ea": "zrecenzował",
-  "9a3dc46486155549": "skomentował"
+  "9a3dc46486155549": "skomentował",
+  "3f8048ddd7e7cde8": "Sprawdź model przewodnika po przeglądzie w Ustawienia → Commity i pull requesty.",
+  "bc4cbfe2ec6e7504": "Przyjrzyj się",
+  "ea88e89a5a3e15e3": "Nie udało się ponownie napisać tego przewodnika. Sprawdź model przewodnika po przeglądzie w Ustawienia → Commity i pull requesty.",
+  "c0f3331e6f13c289": "Ta zmiana nie ma plików do przejrzenia.",
+  "12348ad5c1deef71": "Przystanek {index} z {total}",
+  "0beb7a8d5b8c3572": "Uwagi do tego przystanku",
+  "c395b13f0252fb5c": "Pytania do rozważenia",
+  "87bf13521b37e7bc": "Zapytaj o ten przystanek",
+  "1bb48d8ad67e218b": "Dalej: {title}",
+  "cef0b7c7c84b9713": "Zakończ przegląd",
+  "212e1ecc1ed11f09": "usunięty kod",
+  "b1f0e692783d3c87": "Wczytywanie {path}...",
+  "6216dde2e828fbe0": "Wiersze {start}-{end} pliku {path} nie są w załadowanym diffie.",
+  "0faa2004c97893c8": "Przegląd diffa i tego, co warto przeczytać uważnie.",
+  "7d1390cc266d9279": "Musi to być agent programistyczny: czyta pull request w wielu krokach. Wyłączone używa modelu piszącego, jeśli to model Claude, w przeciwnym razie Claude Sonnet.",
+  "851d16c6be8ab0c1": "Zacznij od testów. Pomiń pliki generowane."
 }

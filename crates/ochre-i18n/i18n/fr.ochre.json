@@ -445,5 +445,21 @@
   "543bce93ec8f95c4": "Cette conversation n'est que partiellement chargée.",
   "dd313ca4d36816b5": "_Aucune description fournie._",
   "9e8730ae5c37e2ea": "a relu",
-  "9a3dc46486155549": "a commenté"
+  "9a3dc46486155549": "a commenté",
+  "3f8048ddd7e7cde8": "Vérifie le modèle du guide de revue dans Paramètres → Commits et pull requests.",
+  "bc4cbfe2ec6e7504": "À examiner de près",
+  "ea88e89a5a3e15e3": "Ce guide n'a pas pu être réécrit. Vérifie le modèle du guide de revue dans Paramètres → Commits et pull requests.",
+  "c0f3331e6f13c289": "Ce changement n'a aucun fichier à parcourir.",
+  "12348ad5c1deef71": "Étape {index} sur {total}",
+  "0beb7a8d5b8c3572": "Notes sur cette étape",
+  "c395b13f0252fb5c": "Questions à se poser",
+  "87bf13521b37e7bc": "Poser une question sur cette étape",
+  "1bb48d8ad67e218b": "Suivant : {title}",
+  "cef0b7c7c84b9713": "Terminer la revue",
+  "212e1ecc1ed11f09": "code supprimé",
+  "b1f0e692783d3c87": "Chargement de {path}...",
+  "6216dde2e828fbe0": "Les lignes {start}-{end} de {path} ne sont pas dans le diff chargé.",
+  "0faa2004c97893c8": "Un tour du diff et de ce qu'il faut lire de près.",
+  "7d1390cc266d9279": "Doit être un agent de code : il lit la pull request en de nombreuses étapes. Désactivé, il utilise le modèle de rédaction s'il s'agit d'un modèle Claude, sinon Claude Sonnet.",
+  "851d16c6be8ab0c1": "Commencer par les tests. Ignorer les fichiers générés."
 }

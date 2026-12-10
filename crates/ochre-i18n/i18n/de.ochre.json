@@ -445,5 +445,21 @@
   "543bce93ec8f95c4": "Diese Unterhaltung ist nur teilweise geladen.",
   "dd313ca4d36816b5": "_Keine Beschreibung angegeben._",
   "9e8730ae5c37e2ea": "hat geprüft",
-  "9a3dc46486155549": "hat kommentiert"
+  "9a3dc46486155549": "hat kommentiert",
+  "3f8048ddd7e7cde8": "Prüfe das Review-Guide-Modell unter Einstellungen → Commits & Pull Requests.",
+  "bc4cbfe2ec6e7504": "Genau hinsehen",
+  "ea88e89a5a3e15e3": "Dieser Guide konnte nicht neu geschrieben werden. Prüfe das Review-Guide-Modell unter Einstellungen → Commits & Pull Requests.",
+  "c0f3331e6f13c289": "Diese Änderung hat keine Dateien für eine Tour.",
+  "12348ad5c1deef71": "Station {index} von {total}",
+  "0beb7a8d5b8c3572": "Anmerkungen zu dieser Station",
+  "c395b13f0252fb5c": "Fragen zum Nachdenken",
+  "87bf13521b37e7bc": "Zu dieser Station fragen",
+  "1bb48d8ad67e218b": "Weiter: {title}",
+  "cef0b7c7c84b9713": "Review abschließen",
+  "212e1ecc1ed11f09": "entfernter Code",
+  "b1f0e692783d3c87": "{path} wird geladen ...",
+  "6216dde2e828fbe0": "{path}, Zeilen {start}–{end}, sind nicht im geladenen Diff.",
+  "0faa2004c97893c8": "Ein Rundgang durch den Diff und das, was man genau lesen sollte.",
+  "7d1390cc266d9279": "Muss ein Coding-Agent sein: Er liest den Pull Request in vielen Schritten. Aus verwendet das Schreibmodell, wenn es ein Claude-Modell ist, sonst Claudes Sonnet.",
+  "851d16c6be8ab0c1": "Mit den Tests beginnen. Generierte Dateien überspringen."
 }

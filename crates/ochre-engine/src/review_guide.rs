@@ -731,6 +731,105 @@ pub fn settled_review_summary(threads: &[crate::github_pr::ReviewThread]) -> Str
         .join("\n")
 }
 
+/// What a line of an excerpt is in the diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// One line of an excerpt, numbered on the excerpt's side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExcerptLine {
+    pub number: u64,
+    pub kind: LineKind,
+    pub text: String,
+}
+
+/// The lines of `excerpt` as the pull request's diff (`patch`) shows them: a `new` excerpt reads
+/// added and context lines by new-side number, an `old` one removed and context lines by
+/// old-side number. `None` when the diff does not hold that file or those lines.
+pub fn excerpt_lines(patch: &str, excerpt: &Excerpt) -> Option<Vec<ExcerptLine>> {
+    let mut lines = patch.split('\n').peekable();
+    let (mut old_path, mut in_file, mut in_hunks) = (None::<String>, false, false);
+    let (mut old_at, mut new_at) = (0u64, 0u64);
+    let mut out = vec![];
+    for line in &mut lines {
+        if line.starts_with("diff --git ") {
+            if in_file && !out.is_empty() {
+                break;
+            }
+            (old_path, in_file, in_hunks) = (None, false, false);
+        } else if !in_hunks && line.starts_with("--- ") {
+            old_path = header_path(line, "a/");
+        } else if !in_hunks && line.starts_with("+++ ") {
+            let path = header_path(line, "b/").or_else(|| old_path.clone());
+            in_file = path.as_deref() == Some(excerpt.path.as_str());
+        } else if in_file {
+            if let Some((removed, added)) = parse_hunk_header(line) {
+                in_hunks = true;
+                old_at = removed.map_or_else(|| header_start(line, '-'), |r| r.start);
+                new_at = added.map_or_else(|| header_start(line, '+'), |r| r.start);
+                continue;
+            }
+            if !in_hunks {
+                continue;
+            }
+            let text = line.get(1..).unwrap_or("").to_owned();
+            match line.as_bytes().first() {
+                Some(b'+') => {
+                    if excerpt.side == "new" && (excerpt.start..=excerpt.end).contains(&new_at) {
+                        out.push(ExcerptLine {
+                            number: new_at,
+                            kind: LineKind::Added,
+                            text,
+                        });
+                    }
+                    new_at += 1;
+                }
+                Some(b'-') => {
+                    if excerpt.side == "old" && (excerpt.start..=excerpt.end).contains(&old_at) {
+                        out.push(ExcerptLine {
+                            number: old_at,
+                            kind: LineKind::Removed,
+                            text,
+                        });
+                    }
+                    old_at += 1;
+                }
+                Some(b' ') => {
+                    let at = if excerpt.side == "old" {
+                        old_at
+                    } else {
+                        new_at
+                    };
+                    if (excerpt.start..=excerpt.end).contains(&at) {
+                        out.push(ExcerptLine {
+                            number: at,
+                            kind: LineKind::Context,
+                            text,
+                        });
+                    }
+                    old_at += 1;
+                    new_at += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The start of the `-`/`+` side of a hunk header whose count is zero.
+fn header_start(line: &str, sign: char) -> u64 {
+    line.split_whitespace()
+        .find(|w| w.starts_with(sign) && w.len() > 1)
+        .and_then(|w| w[1..].split(',').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,5 +1018,51 @@ mod tests {
             serde_json::to_value(&run).expect("serializes"),
             json!({ "_tag": "Failed", "headSha": "a", "failedAt": "t", "detail": "d" })
         );
+    }
+
+    #[test]
+    fn an_excerpt_reads_its_lines_from_the_pull_requests_diff() {
+        let patch = "diff --git a/a.rs b/a.rs\nindex 1..2 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,5 @@\n one\n-two\n+TWO\n+two and a half\n three\n four\ndiff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-x\n+y\n";
+        let new = Excerpt {
+            path: "a.rs".into(),
+            side: "new".into(),
+            start: 2,
+            end: 3,
+            caption: String::new(),
+        };
+        let lines = excerpt_lines(patch, &new).expect("lines");
+        assert_eq!(
+            lines
+                .iter()
+                .map(|l| (l.number, l.kind, l.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (2, LineKind::Added, "TWO"),
+                (3, LineKind::Added, "two and a half")
+            ]
+        );
+        let old = Excerpt {
+            side: "old".into(),
+            start: 1,
+            end: 2,
+            ..new.clone()
+        };
+        let lines = excerpt_lines(patch, &old).expect("lines");
+        assert_eq!(
+            lines.iter().map(|l| l.kind).collect::<Vec<_>>(),
+            [LineKind::Context, LineKind::Removed]
+        );
+        let other = Excerpt {
+            path: "b.rs".into(),
+            start: 1,
+            end: 1,
+            ..new.clone()
+        };
+        assert_eq!(excerpt_lines(patch, &other).expect("lines")[0].text, "y");
+        let gone = Excerpt {
+            path: "c.rs".into(),
+            ..new
+        };
+        assert!(excerpt_lines(patch, &gone).is_none());
     }
 }

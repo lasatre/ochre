@@ -24,6 +24,7 @@ mod ochre;
 pub mod output;
 pub mod paths;
 pub mod port_scanner;
+pub mod pr_handoff;
 pub mod pr_page;
 pub mod preview;
 pub mod process;

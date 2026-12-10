@@ -445,5 +445,21 @@
   "543bce93ec8f95c4": "Den här konversationen är bara delvis inläst.",
   "dd313ca4d36816b5": "_Ingen beskrivning angiven._",
   "9e8730ae5c37e2ea": "granskade",
-  "9a3dc46486155549": "kommenterade"
+  "9a3dc46486155549": "kommenterade",
+  "3f8048ddd7e7cde8": "Kontrollera modellen för granskningsguiden i Inställningar → Commits och pull requests.",
+  "bc4cbfe2ec6e7504": "Titta noga",
+  "ea88e89a5a3e15e3": "Guiden kunde inte skrivas om. Kontrollera modellen för granskningsguiden i Inställningar → Commits och pull requests.",
+  "c0f3331e6f13c289": "Ändringen har inga filer att gå igenom.",
+  "12348ad5c1deef71": "Stopp {index} av {total}",
+  "0beb7a8d5b8c3572": "Anteckningar om det här stoppet",
+  "c395b13f0252fb5c": "Frågor att fundera på",
+  "87bf13521b37e7bc": "Fråga om det här stoppet",
+  "1bb48d8ad67e218b": "Nästa: {title}",
+  "cef0b7c7c84b9713": "Slutför granskningen",
+  "212e1ecc1ed11f09": "borttagen kod",
+  "b1f0e692783d3c87": "Läser in {path}...",
+  "6216dde2e828fbe0": "Raderna {start}-{end} i {path} finns inte i den inlästa diffen.",
+  "0faa2004c97893c8": "En genomgång av diffen och vad som är värt att läsa noga.",
+  "7d1390cc266d9279": "Måste vara en kodningsagent: den läser pull requesten i många steg. Av använder skrivmodellen om den är en Claude-modell, annars Claude Sonnet.",
+  "851d16c6be8ab0c1": "Börja med testerna. Hoppa över genererade filer."
 }

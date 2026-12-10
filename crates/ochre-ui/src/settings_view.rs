@@ -1938,12 +1938,136 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         )),
         writer,
     ));
+    rows.extend(review_guide_rows(state, kit, overlays));
     section(
         kit,
         &t!("Commits & pull requests"),
         &t!("How Ochre writes commits and pull requests."),
         rows,
     )
+}
+
+/// T3's review guide settings: the switch, the model (a coding agent that reads the checkout,
+/// so Claude Code) and the maintainer's preferences.
+fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec<El> {
+    let sc = &state.settings.source_control;
+    let mut rows = vec![settings_row(
+        kit,
+        &t!("Review guides"),
+        Some(&t!(
+            "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review."
+        )),
+        switch_row(
+            &t!("Review guides"),
+            sc.review_guides_enabled,
+            |state: &mut AppState| {
+                state.settings.source_control.review_guides_enabled =
+                    !state.settings.source_control.review_guides_enabled;
+                state.save_settings();
+            },
+        )
+        .build(kit),
+    )];
+    if !sc.review_guides_enabled {
+        return rows;
+    }
+    let separate = sc.review_guide_model.is_some();
+    let mut control = row().gap(12.0).center_y();
+    if separate {
+        let picks: Vec<(String, String)> = state
+            .ochre
+            .model_names(ochre_core::ProviderKind::ClaudeCode)
+            .iter()
+            .map(|m| (m.name.clone(), m.slug.clone()))
+            .collect();
+        let grouped: Vec<(&str, &str)> = picks
+            .iter()
+            .map(|(name, _)| (ochre_core::ProviderKind::ClaudeCode.label(), name.as_str()))
+            .collect();
+        let current = picks
+            .iter()
+            .find(|(_, slug)| sc.review_guide_model.as_deref() == Some(slug))
+            .map(|(name, _)| name.as_str())
+            .or(sc.review_guide_model.as_deref());
+        control = control.child(
+            Select::grouped("settings-guide-model", &grouped)
+                .appearance(SelectAppearance::Field)
+                .width(220.0)
+                .menu_width(260.0)
+                .label(t!("Review guide model"))
+                .current(current)
+                .open(state.guide_select_open)
+                .on_toggle(|state: &mut AppState| {
+                    state.guide_select_open = !state.guide_select_open;
+                })
+                .on_close(|state: &mut AppState| state.guide_select_open = false)
+                .on_choose(move |state: &mut AppState, option, _| {
+                    if let Some((_, slug)) = picks.iter().find(|(name, _)| name == option) {
+                        state.settings.source_control.review_guide_model = Some(slug.clone());
+                        state.save_settings();
+                    }
+                })
+                .build(kit, overlays),
+        );
+    }
+    control = control.child(
+        switch_row(
+            &t!("Use a separate review guide model"),
+            separate,
+            |state: &mut AppState| {
+                let sonnet = state
+                    .ochre
+                    .model_names(ochre_core::ProviderKind::ClaudeCode)
+                    .iter()
+                    .find(|m| m.slug.contains("sonnet"))
+                    .map_or_else(|| "sonnet".to_owned(), |m| m.slug.clone());
+                let sc = &mut state.settings.source_control;
+                sc.review_guide_model = match sc.review_guide_model {
+                    Some(_) => None,
+                    None => Some(sonnet),
+                };
+                state.save_settings();
+            },
+        )
+        .build(kit),
+    );
+    rows.push(settings_row(
+        kit,
+        &t!("Review guide model"),
+        Some(&t!(
+            "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model when that is a Claude model, else Claude's Sonnet."
+        )),
+        control,
+    ));
+    rows.push(
+        col()
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(6.0)
+            .child(
+                text(t!(
+                    "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same."
+                ))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap(),
+            )
+            .child(
+                rune_kit::TextArea::new(&state.settings_edits.review_guide_instructions)
+                    .label(t!("Review guide instructions"))
+                    .placeholder(t!("Lead with the tests. Skip generated files."))
+                    .width(None)
+                    .auto_grow(3, 10)
+                    .on_edit(|state: &mut AppState| {
+                        &mut state.settings_edits.review_guide_instructions
+                    })
+                    .on_change(|state: &mut AppState, _| state.save_settings())
+                    .build(kit)
+                    .key("settings-guide-instructions"),
+            ),
+    );
+    rows
 }
 
 // ---- Maintenance (T3's BackgroundActivitySettings) ----

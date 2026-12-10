@@ -445,5 +445,21 @@
   "543bce93ec8f95c4": "Esta conversación solo se cargó parcialmente.",
   "dd313ca4d36816b5": "_No se proporcionó descripción._",
   "9e8730ae5c37e2ea": "revisó",
-  "9a3dc46486155549": "comentó"
+  "9a3dc46486155549": "comentó",
+  "3f8048ddd7e7cde8": "Revisa el modelo de la guía de revisión en Ajustes → Commits y pull requests.",
+  "bc4cbfe2ec6e7504": "Míralo con atención",
+  "ea88e89a5a3e15e3": "No se pudo reescribir esta guía. Revisa el modelo de la guía de revisión en Ajustes → Commits y pull requests.",
+  "c0f3331e6f13c289": "Este cambio no tiene archivos que recorrer.",
+  "12348ad5c1deef71": "Parada {index} de {total}",
+  "0beb7a8d5b8c3572": "Notas de esta parada",
+  "c395b13f0252fb5c": "Preguntas a considerar",
+  "87bf13521b37e7bc": "Preguntar sobre esta parada",
+  "1bb48d8ad67e218b": "Siguiente: {title}",
+  "cef0b7c7c84b9713": "Terminar la revisión",
+  "212e1ecc1ed11f09": "código eliminado",
+  "b1f0e692783d3c87": "Cargando {path}...",
+  "6216dde2e828fbe0": "Las líneas {start}-{end} de {path} no están en el diff cargado.",
+  "0faa2004c97893c8": "Un recorrido por el diff y lo que conviene leer con atención.",
+  "7d1390cc266d9279": "Debe ser un agente de programación: lee el pull request en muchos pasos. Desactivado usa el modelo de escritura si es un modelo de Claude; si no, Claude Sonnet.",
+  "851d16c6be8ab0c1": "Empieza por las pruebas. Omite los archivos generados."
 }

@@ -61,6 +61,8 @@ mod plan_card;
 mod pr_code;
 mod pr_detail;
 mod pr_filters;
+mod pr_guide;
+mod pr_handoffs;
 mod pr_page;
 mod pr_tabs;
 mod pr_watch_ui;

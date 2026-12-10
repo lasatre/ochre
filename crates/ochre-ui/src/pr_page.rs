@@ -96,6 +96,14 @@ pub(crate) enum Reply {
         result: Result<ochre_engine::pr_page_ops::Checkout, String>,
     },
     Projects(Vec<PageProject>),
+    Guide {
+        key: String,
+        result: Result<Box<ochre_engine::review_guide::GuideResult>, String>,
+    },
+    GuideStarted {
+        key: String,
+        result: Result<Box<ochre_engine::review_guide::GuideResult>, String>,
+    },
 }
 
 /// The page's state, boxed in the app.

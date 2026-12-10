@@ -301,6 +301,8 @@ pub(crate) struct SettingsEdits {
     pub(crate) providers: BTreeMap<ProviderKind, [TextEdit; 3]>,
     /// T3's custom commit and pull request instructions, and the source control writer model.
     pub(crate) custom_instructions: TextEdit,
+    /// T3's review guide instructions.
+    pub(crate) review_guide_instructions: TextEdit,
     /// T3's branch prefix, branch naming instructions and thread title instructions; they show
     /// the picked scope's values.
     pub(crate) branch_prefix: TextEdit,
@@ -414,6 +416,8 @@ pub(crate) struct AppState {
     pub(crate) folder_pr_pending: bool,
     /// The Source control writer model picker, while open.
     pub(crate) writer_select_open: bool,
+    /// The review guide model picker, while open.
+    pub(crate) guide_select_open: bool,
     /// A drag down a file's line numbers: the file, where it started and where it is.
     pub(crate) file_line_drag: Option<(String, usize, usize)>,
     /// T3's project content search dialog, while open.
@@ -708,6 +712,7 @@ impl AppState {
             folder_prs: Default::default(),
             folder_pr_pending: false,
             writer_select_open: false,
+            guide_select_open: false,
             project_scope: None,
             ochre,
             rt,
@@ -787,6 +792,9 @@ impl AppState {
                 providers: provider_edits(&settings),
                 custom_instructions: seeded_edit(Some(
                     settings.source_control.custom_instructions.as_str(),
+                )),
+                review_guide_instructions: seeded_edit(Some(
+                    settings.source_control.review_guide_instructions.as_str(),
                 )),
                 branch_prefix: seeded_edit(Some(settings.branch_name_prefix.as_str())),
                 branch_instructions: seeded_edit(Some(settings.branch_name_instructions.as_str())),
@@ -3503,6 +3511,12 @@ impl AppState {
         self.settings.source_control.custom_instructions = self
             .settings_edits
             .custom_instructions
+            .text
+            .trim()
+            .to_owned();
+        self.settings.source_control.review_guide_instructions = self
+            .settings_edits
+            .review_guide_instructions
             .text
             .trim()
             .to_owned();

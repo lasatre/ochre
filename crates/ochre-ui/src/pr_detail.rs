@@ -26,12 +26,17 @@ const ARMED_FOR: f64 = 3.0;
 pub(crate) enum DetailTab {
     #[default]
     Summary,
+    Guide,
     Timeline,
     Code,
 }
 
-const TABS: [(DetailTab, Msg); 3] = [
+const TABS: [(DetailTab, Msg); 4] = [
     (DetailTab::Summary, msg!("Summary")),
+    (
+        DetailTab::Guide,
+        msg!("Guide", context = "pull request tab"),
+    ),
     (DetailTab::Timeline, msg!("Timeline")),
     (DetailTab::Code, msg!("Code")),
 ];
@@ -89,6 +94,10 @@ pub(crate) struct DetailView {
     /// A reply being written under a review thread, by thread id.
     pub(crate) reply: Option<(String, TextEdit)>,
     pub(crate) seq: u64,
+    pub(crate) guide: Slot<Box<ochre_engine::review_guide::GuideResult>>,
+    pub(crate) guide_ui: crate::pr_guide::GuideUi,
+    /// What the thread a checkout opens starts with.
+    pub(crate) handoff_prompt: Option<String>,
 }
 
 pub(crate) const MERGE_LABELS: [(&str, Msg); 3] = [
@@ -323,6 +332,18 @@ impl AppState {
                     self.load_pr_diff(key);
                 }
             }
+            DetailTab::Guide => {
+                let (need_diff, need_guide) = (
+                    view.diff.data.is_none() && !view.diff.loading,
+                    !view.guide.loading,
+                );
+                if need_guide {
+                    self.load_pr_guide(key);
+                }
+                if need_diff {
+                    self.load_pr_diff(key);
+                }
+            }
         }
     }
 
@@ -418,9 +439,7 @@ impl AppState {
                 result,
             } => self.pr_acted(&key, action, result),
             Reply::Checkout { key, mode, result } => self.pr_checked_out(&key, mode, result),
-            other => {
-                let _ = other;
-            }
+            other => self.pr_guide_reply(other),
         }
     }
 
@@ -573,11 +592,13 @@ impl AppState {
                 }
             }
         }
+        self.pr_guide_tick(clock, tx);
         changed
     }
 
     /// "Check out": the branch in a worktree of its own (with a thread) or in this repository.
-    pub(crate) fn pr_checkout(&mut self, key: &str, mode: CheckoutMode, prompt: bool) {
+    /// `prompt` is what the new thread's composer starts with (a handoff).
+    pub(crate) fn pr_checkout(&mut self, key: &str, mode: CheckoutMode, prompt: Option<String>) {
         let Some(target) = self.pr_target(key) else {
             return;
         };
@@ -587,7 +608,12 @@ impl AppState {
         if view.pending.is_some() {
             return;
         }
-        view.pending = Some(if prompt { "conflicts" } else { "checkout" });
+        view.pending = Some(if prompt.is_some() {
+            "conflicts"
+        } else {
+            "checkout"
+        });
+        view.handoff_prompt = prompt;
         let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Checkout {
@@ -599,19 +625,7 @@ impl AppState {
     }
 
     fn pr_checked_out(&mut self, key: &str, mode: CheckoutMode, result: Result<Checkout, String>) {
-        let resolving = self
-            .pr
-            .details
-            .get(key)
-            .is_some_and(|v| v.pending == Some("conflicts"));
-        let prompt = resolving
-            .then(|| {
-                self.pr
-                    .details
-                    .get(key)
-                    .and_then(|v| v.detail.data.as_deref().map(resolve_conflicts_prompt))
-            })
-            .flatten();
+        let prompt = self.pr_view_mut(key).and_then(|v| v.handoff_prompt.take());
         if let Some(view) = self.pr_view_mut(key) {
             view.pending = None;
         }
@@ -707,7 +721,7 @@ fn failure_label(action: &str) -> String {
 
 // ---- Views ----
 
-fn xs_button(
+pub(crate) fn xs_button(
     key: String,
     icon: Option<&'static rune::Icon>,
     label: String,
@@ -745,7 +759,7 @@ fn xs_button(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tone {
+pub(crate) enum Tone {
     Primary,
     Outline,
     Danger,
@@ -913,9 +927,16 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
             .child(message);
     };
     let header = header(state, view, detail, key, kit, overlays);
-    let tabs = tab_bar(view, detail, key, kit);
+    let tabs = tab_bar(
+        view,
+        detail,
+        key,
+        state.settings.source_control.review_guides_enabled,
+        kit,
+    );
     let content = match view.tab {
         DetailTab::Summary => crate::pr_tabs::summary(state, view, detail, key, kit, overlays),
+        DetailTab::Guide => crate::pr_guide::guide_tab(state, view, key, kit, overlays),
         DetailTab::Timeline => crate::pr_tabs::timeline(state, view, detail, key, kit),
         DetailTab::Code => crate::pr_code::code_tab(state, view, detail, key, kit, overlays),
     };
@@ -979,16 +1000,23 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
     body.child(tabs).child(content)
 }
 
-fn tab_bar(view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El {
-    let labels: Vec<String> = TABS.iter().map(|(_, m)| m.text()).collect();
+fn tab_bar(view: &DetailView, detail: &Detail, key: &str, guides: bool, kit: &Kit) -> El {
+    // T3 shows the Guide tab only while review guides are on.
+    let tabs: Vec<(DetailTab, &Msg)> = TABS
+        .iter()
+        .filter(|(t, _)| *t != DetailTab::Guide || guides)
+        .map(|(t, m)| (*t, m))
+        .collect();
+    let labels: Vec<String> = tabs.iter().map(|(_, m)| m.text()).collect();
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let selected = TABS.iter().position(|(t, _)| *t == view.tab);
+    let selected = tabs.iter().position(|(t, _)| *t == view.tab);
+    let picks: Vec<DetailTab> = tabs.iter().map(|(t, _)| *t).collect();
     let key_owned = key.to_owned();
     let seg = SegmentedControl::new(&labels, selected)
         .label(t!("Pull request tabs"))
         .fit()
         .on_pick(move |state: &mut AppState, i, _| {
-            state.select_pr_tab(&key_owned, TABS[i].0);
+            state.select_pr_tab(&key_owned, picks[i]);
         })
         .build(kit)
         .key("pr-detail-tabs");
@@ -1111,6 +1139,7 @@ fn tab_bar(view: &DetailView, detail: &Detail, key: &str, kit: &Kit) -> El {
                     ),
             );
         }
+        DetailTab::Guide => {}
         DetailTab::Code => {
             bar = crate::pr_code::tab_bar_extras(bar, view, detail, key, kit);
         }
@@ -1189,7 +1218,12 @@ fn header(
                     kit,
                 )
                 .on_press(move |state: &mut AppState| {
-                    state.pr_checkout(&key_owned, CheckoutMode::Worktree, true)
+                    let prompt = state
+                        .pr
+                        .details
+                        .get(&key_owned)
+                        .and_then(|v| v.detail.data.as_deref().map(resolve_conflicts_prompt));
+                    state.pr_checkout(&key_owned, CheckoutMode::Worktree, prompt)
                 }),
             );
         }
@@ -1583,7 +1617,7 @@ fn checkout_menu(
                 .disabled(!has_project)
                 .on_select(move |state: &mut AppState| {
                     state.pr.menu = Dropdown::None;
-                    state.pr_checkout(&key_a, CheckoutMode::Worktree, false)
+                    state.pr_checkout(&key_a, CheckoutMode::Worktree, None)
                 }),
         )
         .item(
@@ -1594,7 +1628,7 @@ fn checkout_menu(
                 .disabled(!has_project)
                 .on_select(move |state: &mut AppState| {
                     state.pr.menu = Dropdown::None;
-                    state.pr_checkout(&key_b, CheckoutMode::Local, false)
+                    state.pr_checkout(&key_b, CheckoutMode::Local, None)
                 }),
         )
         .build(kit, overlays)
@@ -1639,6 +1673,13 @@ fn actions_menu(
         .on_close(|state: &mut AppState| state.pr.menu = Dropdown::None)
         .min_width(240.0);
     let item = |label: String, key_: &str| MenuItem::new(label).key(key_.to_owned());
+    menu = crate::pr_handoffs::add_items(
+        menu,
+        view,
+        key,
+        state.settings.source_control.review_guides_enabled,
+        state.pr_target_has_project(key),
+    );
     if open {
         if detail.is_draft {
             if write || detail.permissions.author {

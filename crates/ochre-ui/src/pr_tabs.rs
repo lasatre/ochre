@@ -183,6 +183,10 @@ fn labels_row(detail: &Detail, kit: &Kit) -> Option<El> {
     Some(meta_row(&icons::PIN, jsx!("Labels"), chips, kit))
 }
 
+pub(crate) fn markdown_pub(source: &str, kit: &Kit) -> El {
+    markdown(source, kit)
+}
+
 fn markdown(source: &str, kit: &Kit) -> El {
     Markdown::new(source)
         .selectable(true)
