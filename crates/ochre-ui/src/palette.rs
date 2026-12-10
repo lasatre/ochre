@@ -41,6 +41,7 @@ pub(crate) enum PaletteAction {
     ToggleDiff,
     ToggleSettings,
     OpenUsage,
+    OpenPullRequests,
     ToggleThemeEditor,
     ArchiveCurrent,
     UnarchiveCurrent,
@@ -269,6 +270,14 @@ fn actions(state: &AppState) -> Vec<Row> {
         )
         .keywords("usage use tokens cost spend limits stats analytics")
         .bound(state, "usage.open"),
+    );
+    list.push(
+        row_of(
+            t!("Open pull requests"),
+            Glyph::Icon(&icons::GIT_PR),
+            Target::Action(PaletteAction::OpenPullRequests),
+        )
+        .keywords("pull requests pull request prs pr review merge branch"),
     );
     if let Some(project) = current_project(state) {
         list.push(

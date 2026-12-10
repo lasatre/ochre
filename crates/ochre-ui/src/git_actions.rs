@@ -1018,7 +1018,7 @@ impl AppState {
     pub(crate) fn run_cta(&mut self, cta: &Cta, tx: &mut Tx) {
         match cta {
             Cta::OpenPr { url, .. } => {
-                let _ = tx.open_url(url);
+                self.open_link(url, false, tx);
             }
             Cta::RunAction { action, .. } => {
                 self.request_git_action(*action, StackedRequest::default())
@@ -1235,8 +1235,8 @@ pub(crate) fn details_rows(state: &AppState, kit: &Kit) -> Option<El> {
                 .on_hover_change(|state: &mut AppState, over, _tx: &mut Tx| {
                     state.git_hover(HoverOn::Pr, over)
                 })
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(&url);
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_link(&url, false, tx);
                 })
                 .child(glyph(icon, 16.0, color))
                 .child(row_label(

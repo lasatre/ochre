@@ -112,8 +112,8 @@ pub(crate) fn linked_rows(state: &AppState, kit: &Kit, branch_pr: Option<&str>) 
                 ))
                 .focusable(true)
                 .hover(hover)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(&url);
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_link(&url, false, tx);
                 })
                 .child(state_glyph(link))
                 .child(

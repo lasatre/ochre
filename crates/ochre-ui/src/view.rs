@@ -31,7 +31,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let look = theme::look(&state.settings.appearance, cx.system_dark());
     let kit = look.kit.clone();
     // T3 shows no sidebar on Welcome (`showSidebar={!isWelcome}`); Settings opened from it does.
-    let welcome_shown = state.welcome.is_some() && !state.settings_open && !state.usage_page.open;
+    let welcome_shown =
+        state.welcome.is_some() && !state.settings_open && !state.usage_page.open && !state.pr.open;
     let mut root = row()
         .key("app-root")
         .w_full()
@@ -58,6 +59,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let mut overlays = Vec::new();
     root = if state.usage_page.open {
         root.child(crate::usage_page::page(state, &kit, &mut overlays))
+    } else if state.pr.open {
+        root.child(crate::pr_page::page(state, &kit, &mut overlays))
     } else if state.settings_open {
         root.child(crate::settings_view::settings_page(
             state,
@@ -69,7 +72,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         root.child(main_area(state, &kit))
     };
-    if !state.settings_open && !state.usage_page.open && !welcome_shown {
+    if !state.settings_open && !state.usage_page.open && !state.pr.open && !welcome_shown {
         if state.right_panel_open() {
             let from = overlays.len();
             let panel = crate::files::right_panel(state, &kit, &mut overlays);

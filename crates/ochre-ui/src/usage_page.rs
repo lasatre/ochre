@@ -2231,6 +2231,8 @@ impl AppState {
 
     pub(crate) fn open_usage(&mut self) {
         self.settings_open = false;
+        self.close_pr_page();
+        self.close_pr_page();
         self.usage_page.open = true;
         self.usage_page.limits_now = chrono::Utc::now().timestamp_millis();
         self.load_usage();

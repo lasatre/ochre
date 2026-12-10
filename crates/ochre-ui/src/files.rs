@@ -27,6 +27,8 @@ pub(crate) enum Tab {
     Side(ochre_core::ThreadId),
     /// A browser tab of the open thread (T3's `preview` surface), by the registry's id.
     Browser(String),
+    /// A pull request of the open thread (T3's `pull-request` surface), by `PageRef::key`.
+    PullRequest(String),
 }
 
 impl Tab {
@@ -37,6 +39,7 @@ impl Tab {
             Tab::File(path) => format!("file:{path}"),
             Tab::Side(id) => format!("side:{id}"),
             Tab::Browser(id) => format!("browser:{id}"),
+            Tab::PullRequest(key) => format!("pr:{key}"),
         }
     }
 
@@ -47,6 +50,7 @@ impl Tab {
             Tab::File(path) => path.rsplit('/').next().unwrap_or(path).to_owned(),
             Tab::Side(_) => crate::side_chat_ui::DEFAULT_TITLE.text(),
             Tab::Browser(_) => t!("Browser"),
+            Tab::PullRequest(key) => format!("#{}", key.rsplit('#').next().unwrap_or(key)),
         }
     }
 }
@@ -382,6 +386,7 @@ impl AppState {
                 self.close_side_tab(id.clone());
             }
             Tab::Browser(id) => self.close_browser_tab(id),
+            Tab::PullRequest(_) => {}
         }
         if self.files.active >= index && self.files.active > 0 {
             self.files.active -= 1;
@@ -611,6 +616,7 @@ impl AppState {
                     }
                 }
                 Tab::Browser(id) => self.reopen_browser_tab(&id, tx),
+                Tab::PullRequest(key) => self.show_tab(Tab::PullRequest(key)),
             }
             break;
         }
@@ -717,6 +723,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             Tab::File(path) => rune_kit::file_icon(path),
             Tab::Side(_) => &icons::MESSAGES_SQUARE,
             Tab::Browser(_) => &icons::GLOBE,
+            Tab::PullRequest(_) => &icons::GIT_PR,
         };
         let favicon = match tab {
             Tab::Browser(browser) => state.browser_favicon_el(browser),
@@ -858,6 +865,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::File(path)) => file_surface(state, path, kit),
         Some(Tab::Side(id)) => crate::side_chat_ui::pane(state, id, kit),
         Some(Tab::Browser(id)) => crate::browser_view::surface(state, id, kit, overlays),
+        Some(Tab::PullRequest(key)) => crate::pr_detail::detail_body(state, key, kit, overlays),
         None => el(),
     };
     col()

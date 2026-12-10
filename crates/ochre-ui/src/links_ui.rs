@@ -69,6 +69,9 @@ impl AppState {
 
     /// A link in the chat or a terminal. `force_system` is the Ctrl or ⌘ click.
     pub(crate) fn open_link(&mut self, url: &str, force_system: bool, tx: &mut Tx) {
+        if !force_system && self.open_pull_request_link(url, tx) {
+            return;
+        }
         if self.link_goes_to_app(url, force_system) {
             self.open_in_browser_tab(url.trim(), tx);
             return;

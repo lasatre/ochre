@@ -1829,6 +1829,23 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         )
         .build(kit),
     ));
+    rows.push(settings_row(
+        kit,
+        &t!("Open pull requests in Ochre"),
+        Some(&t!(
+            "Clicking a pull request link opens it in Ochre. Turn off to open pull request links like any other link, on your git host."
+        )),
+        switch_row(
+            &t!("Open pull requests in Ochre"),
+            state.settings.pull_request_links_open_in_app,
+            |state: &mut AppState| {
+                state.settings.pull_request_links_open_in_app =
+                    !state.settings.pull_request_links_open_in_app;
+                state.save_settings();
+            },
+        )
+        .build(kit),
+    ));
     let separate = sc.writer_model.is_some();
     let mut writer = row().gap(12.0).center_y();
     if separate {

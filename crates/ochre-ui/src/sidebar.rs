@@ -810,6 +810,17 @@ fn footer(state: &AppState, look: &Look) -> El {
             })
             .key("open-usage"),
         )
+        .child(
+            side_button(
+                &icons::GIT_PR,
+                &t!("Pull requests"),
+                32.0,
+                16.0,
+                side,
+                |state, _| state.toggle_pr_page(),
+            )
+            .key("open-pull-requests"),
+        )
         .children(crate::shelf::notice(state, look))
 }
 
@@ -1485,8 +1496,8 @@ fn thread_row(
                 .label(crate::git_actions::pr_lead(pr))
                 .help(crate::git_actions::pr_tooltip(pr))
                 .focusable(true)
-                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(&url);
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    state.open_link(&url, false, tx);
                 })
                 .child(glyph(icon, 12.0, color))
         });
