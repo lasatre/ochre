@@ -131,8 +131,9 @@ pub(crate) fn folder_dot(statuses: &[RowStatus]) -> Option<Dot> {
     has(|s| *s == RowStatus::Working).then_some(Dot::Working)
 }
 
-/// What the folder dot reads for a thread. Ochre does not track when the user last opened a
-/// thread, so a finished or failed thread is never "unread" or "failed" here.
+/// What the folder dot reads for a thread. A thread whose latest turn finished since the user
+/// last opened it (the row's "Completed") is unread. Ochre has no failed-turn status, so there
+/// is no "failed" dot.
 pub(crate) fn row_status(summary: &ThreadSummary, rolled_need: bool) -> RowStatus {
     use ochre_core::ThreadActivity;
     if rolled_need {
@@ -143,6 +144,9 @@ pub(crate) fn row_status(summary: &ThreadSummary, rolled_need: bool) -> RowStatu
         ThreadActivity::WaitingOnRequest => RowStatus::Approval,
         _ if summary.thread.usage_limit.is_some() => RowStatus::Limited,
         ThreadActivity::Running => RowStatus::Working,
+        ThreadActivity::Idle if summary.unread && !summary.plan_ready => {
+            RowStatus::Ready { unseen: true }
+        }
         ThreadActivity::Idle => RowStatus::Quiet,
     }
 }
@@ -260,5 +264,31 @@ mod tests {
         assert_eq!(folder_dot(&[Failed, Input]), Some(Dot::Attention));
         assert_eq!(folder_dot(&[Request]), Some(Dot::Attention));
         assert_eq!(folder_dot(&[Approval]), Some(Dot::Attention));
+    }
+
+    #[test]
+    fn a_completed_unvisited_thread_reads_as_unread_unless_a_plan_waits() {
+        use ochre_core::ThreadActivity;
+        let mut summary = ThreadSummary {
+            thread: crate::side_chat_ui::tests::fixture("t"),
+            activity: ThreadActivity::Idle,
+            pending_requests: 0,
+            pending_questions: 0,
+            plan_ready: false,
+            woke_at: None,
+            unread: false,
+            latest_user_message_at: None,
+        };
+        assert_eq!(row_status(&summary, false), RowStatus::Quiet);
+        summary.unread = true;
+        assert_eq!(
+            folder_dot(&[row_status(&summary, false)]),
+            Some(Dot::Unread)
+        );
+        summary.plan_ready = true;
+        assert_eq!(row_status(&summary, false), RowStatus::Quiet);
+        summary.plan_ready = false;
+        summary.activity = ThreadActivity::Running;
+        assert_eq!(row_status(&summary, false), RowStatus::Working);
     }
 }

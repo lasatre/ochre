@@ -969,9 +969,9 @@ folders, sorted by `ThreadSummary.latest_user_message_at` (new engine field: new
 and the Working section are off in this mode.
 
 Not ported:
-- Dots "failed" and "unread" (and the ", failed" and ", done" screen-reader suffixes): Ochre does not track when a
-  thread was last opened, so only "needs you" (approval, question, usage limit, side-chat need) and "working" occur.
-  The logic and tests cover all four.
+- The folder dot's "failed" state (and the ", failed" screen-reader suffix): Ochre has no failed-latest-turn status for a
+  thread, so only "needs you", "unread" (a turn finished since the thread was last opened; the row's "Completed"),
+  and "working" occur. The logic and tests cover all four.
 - The folder's drag-to-composer and the sidebar tree-navigation ids (`data-sidebar-parent`).
 - Folders per project group across environments (Ochre has one environment); the legacy per-cwd expansion keys.
 - `workflowSkippedRunsKept` and the other Labs rows (guest links, linked environments, workflows, simlock,
