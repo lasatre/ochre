@@ -11,6 +11,7 @@ pub mod host_pressure;
 pub mod host_resources;
 pub mod html_render;
 pub mod keybindings;
+pub mod mcp_app;
 pub mod milestones;
 pub mod models;
 mod notify;
