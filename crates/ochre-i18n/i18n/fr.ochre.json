@@ -71,6 +71,7 @@
   "2731ae6ddb989a0f": "Échec de {subject}",
   "2882f8fa47578af2": "Portée du diff",
   "28cd6fa42928d05b": "Impossible de récupérer l’espace",
+  "2935eb0157d7a51c": "Un KEY=VALUE par ligne ; PI_CODING_AGENT_DIR choisit un autre dossier Pi.",
   "29a568be4898c37b": "En cours… {elapsed}",
   "29cb6818666c600d": "Impossible d’enregistrer {path} : {error}",
   "29cd12979dfdf522": "Mis à jour {time}",

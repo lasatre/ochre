@@ -89,7 +89,7 @@ pub(crate) fn agent_state(enabled: bool, report: Option<Report>) -> AgentState {
 fn installable(target: &Target) -> bool {
     matches!(
         target,
-        Target::Builtin(ProviderKind::ClaudeCode | ProviderKind::Codex)
+        Target::Builtin(ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Pi)
     )
 }
 

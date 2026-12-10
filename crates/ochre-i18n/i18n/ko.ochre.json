@@ -71,6 +71,7 @@
   "2731ae6ddb989a0f": "{subject} 실패",
   "2882f8fa47578af2": "변경 사항 범위",
   "28cd6fa42928d05b": "공간을 회수하지 못했습니다",
+  "2935eb0157d7a51c": "한 줄에 KEY=VALUE 하나. PI_CODING_AGENT_DIR로 다른 Pi 폴더를 고를 수 있습니다.",
   "29a568be4898c37b": "작업 중… {elapsed}",
   "29cb6818666c600d": "{path}을(를) 저장하지 못했습니다: {error}",
   "29cd12979dfdf522": "업데이트: {time}",

@@ -71,6 +71,7 @@
   "2731ae6ddb989a0f": "Falló {subject}",
   "2882f8fa47578af2": "Alcance del diff",
   "28cd6fa42928d05b": "No se pudo recuperar el espacio",
+  "2935eb0157d7a51c": "Un KEY=VALUE por línea; PI_CODING_AGENT_DIR elige otra carpeta de Pi.",
   "29a568be4898c37b": "Trabajando… {elapsed}",
   "29cb6818666c600d": "No se pudo guardar {path}: {error}",
   "29cd12979dfdf522": "Actualizado {time}",

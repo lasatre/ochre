@@ -176,6 +176,7 @@ fn provider_icon(p: Provider) -> (&'static rune::Icon, Option<Color>) {
         Provider::Grok => (&icons::BOLT, None),
         Provider::Opencode => (&icons::OPENCODE, None),
         Provider::Codex => (&icons::CODE, None),
+        Provider::Pi => (&icons::PI, None),
     }
 }
 

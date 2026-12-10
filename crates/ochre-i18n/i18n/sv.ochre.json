@@ -71,6 +71,7 @@
   "2731ae6ddb989a0f": "Misslyckades: {subject}",
   "2882f8fa47578af2": "Diff-omfång",
   "28cd6fa42928d05b": "Det gick inte att frigöra utrymme",
+  "2935eb0157d7a51c": "En KEY=VALUE per rad; PI_CODING_AGENT_DIR väljer en annan Pi-mapp.",
   "29a568be4898c37b": "Arbetar… {elapsed}",
   "29cb6818666c600d": "Det gick inte att spara {path}: {error}",
   "29cd12979dfdf522": "Uppdaterad {time}",

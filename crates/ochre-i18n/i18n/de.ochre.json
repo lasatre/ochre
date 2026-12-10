@@ -71,6 +71,7 @@
   "2731ae6ddb989a0f": "{subject} fehlgeschlagen",
   "2882f8fa47578af2": "Diff-Bereich",
   "28cd6fa42928d05b": "Speicherplatz konnte nicht freigegeben werden",
+  "2935eb0157d7a51c": "Ein KEY=VALUE pro Zeile; mit PI_CODING_AGENT_DIR wählst du ein anderes Pi-Verzeichnis.",
   "29a568be4898c37b": "Arbeitet… {elapsed}",
   "29cb6818666c600d": "{path} konnte nicht gespeichert werden: {error}",
   "29cd12979dfdf522": "Aktualisiert {time}",

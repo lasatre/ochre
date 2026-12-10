@@ -20,6 +20,7 @@ pub(crate) fn provider_of(name: &str) -> Option<ProviderKind> {
         .collect();
     match key.as_str() {
         "claude" | "claudeagent" | "claudecode" => Some(ProviderKind::ClaudeCode),
+        "pi" => Some(ProviderKind::Pi),
         "opencode" => Some(ProviderKind::OpenCode),
         "kiro" => Some(ProviderKind::Kiro),
         "grok" => Some(ProviderKind::Grok),

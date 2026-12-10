@@ -71,6 +71,7 @@
   "2731ae6ddb989a0f": "{subject} 失败",
   "2882f8fa47578af2": "差异范围",
   "28cd6fa42928d05b": "无法回收空间",
+  "2935eb0157d7a51c": "每行一个 KEY=VALUE；PI_CODING_AGENT_DIR 可指定另一个 Pi 目录。",
   "29a568be4898c37b": "工作中… {elapsed}",
   "29cb6818666c600d": "无法保存 {path}：{error}",
   "29cd12979dfdf522": "更新于 {time}",

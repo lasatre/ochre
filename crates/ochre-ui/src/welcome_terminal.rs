@@ -71,6 +71,8 @@ fn install_command(kind: ProviderKind, os: Os) -> Option<&'static str> {
             Some("irm https://chatgpt.com/codex/install.ps1 | iex")
         }
         (ProviderKind::Codex, _) => Some("curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
+        // Pi has no native installer: it is an npm package that needs Node.js 22.19 or newer.
+        (ProviderKind::Pi, _) => Some(ochre_engine::provider::pi_wire::INSTALL_COMMAND),
         _ => None,
     }
 }
@@ -89,6 +91,8 @@ fn login_command(kind: ProviderKind, binary: Option<&Path>, os: Os) -> Option<St
     match kind {
         ProviderKind::ClaudeCode => Some(t!("{binary} auth login", binary = binary("claude"))),
         ProviderKind::Codex => Some(t!("{binary} login", binary = binary("codex"))),
+        // Pi signs in from inside: `pi`, then /login.
+        ProviderKind::Pi => Some(binary("pi")),
         _ => None,
     }
 }

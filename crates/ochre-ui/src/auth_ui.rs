@@ -489,6 +489,7 @@ impl AppState {
         for kind in [
             ProviderKind::ClaudeCode,
             ProviderKind::Codex,
+            ProviderKind::Pi,
             ProviderKind::Antigravity,
             ProviderKind::Kiro,
             ProviderKind::Grok,

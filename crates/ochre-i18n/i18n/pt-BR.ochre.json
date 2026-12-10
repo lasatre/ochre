@@ -71,6 +71,7 @@
   "2731ae6ddb989a0f": "Falhou {subject}",
   "2882f8fa47578af2": "Escopo do diff",
   "28cd6fa42928d05b": "Não foi possível recuperar o espaço",
+  "2935eb0157d7a51c": "Um KEY=VALUE por linha; PI_CODING_AGENT_DIR escolhe outra pasta do Pi.",
   "29a568be4898c37b": "Trabalhando… {elapsed}",
   "29cb6818666c600d": "Não foi possível salvar {path}: {error}",
   "29cd12979dfdf522": "Atualizado {time}",

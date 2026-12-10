@@ -71,6 +71,7 @@
   "2731ae6ddb989a0f": "{subject} に失敗",
   "2882f8fa47578af2": "差分の範囲",
   "28cd6fa42928d05b": "領域を回収できませんでした",
+  "2935eb0157d7a51c": "1 行に 1 つの KEY=VALUE。PI_CODING_AGENT_DIR で別の Pi のフォルダーを選べます。",
   "29a568be4898c37b": "作業中… {elapsed}",
   "29cb6818666c600d": "{path} を保存できませんでした: {error}",
   "29cd12979dfdf522": "更新: {time}",
