@@ -30,40 +30,6 @@ pub fn definitions_dir(home: &std::path::Path) -> PathBuf {
         .unwrap_or_else(|| home.join("workflows"))
 }
 
-/// What an agent is told so a program can read its result. T3 hands it a `t3_submit_output`
-/// tool; Ochre asks for a final fenced JSON block until the submit tool is wired in.
-pub fn output_instructions(schema: &Value) -> String {
-    [
-        "A program reads the result of this turn, not a person.".to_owned(),
-        "When the work is done, end your final message with one fenced ```json block holding only JSON that matches this JSON Schema:".to_owned(),
-        schema.to_string(),
-        "If you could not finish, still give the block, with the fields that say so. A rejected result names what did not fit: correct it and give the block again.".to_owned(),
-    ]
-    .join("\n")
-}
-
-/// The last fenced ```json block of a reply, parsed.
-pub fn last_json_block(reply: &str) -> Option<Value> {
-    let mut found = None;
-    let mut rest = reply;
-    while let Some(start) = rest.find("```") {
-        let after = &rest[start + 3..];
-        let Some(nl) = after.find('\n') else { break };
-        let lang = after[..nl].trim().to_ascii_lowercase();
-        let body_start = &after[nl + 1..];
-        let Some(end) = body_start.find("```") else {
-            break;
-        };
-        if (lang == "json" || lang.is_empty())
-            && let Ok(v) = serde_json::from_str::<Value>(body_start[..end].trim())
-        {
-            found = Some(v);
-        }
-        rest = &body_start[end + 3..];
-    }
-    found
-}
-
 struct App {
     ochre: Ochre,
 }
@@ -71,6 +37,24 @@ struct App {
 impl App {
     fn block<F: std::future::Future>(&self, f: F) -> F::Output {
         self.ochre.inner.runtime.block_on(f)
+    }
+
+    /// A message to an agent; with a schema, its turn is asked for the result as data and the
+    /// agent hands it in through `submit_output`.
+    async fn ask(
+        &self,
+        thread: &ThreadId,
+        text: &str,
+        schema: Option<&Value>,
+    ) -> Result<(), OchreError> {
+        match schema {
+            Some(schema) => self
+                .ochre
+                .send_for_output(thread, text, schema.clone())
+                .await
+                .map(|_| ()),
+            None => self.ochre.send(thread, text).await.map(|_| ()),
+        }
     }
 
     fn project_of(&self, text: &str) -> Option<ochre_core::ProjectId> {
@@ -218,17 +202,15 @@ impl Platform for App {
     }
 
     fn start_agent(&self, r: &AgentStart) -> Result<String, StartError> {
-        let mut brief = r.brief.clone();
-        if let Some(schema) = &r.returns {
-            brief = format!("{brief}\n\n{}", output_instructions(schema));
-        }
+        let brief = r.brief.clone();
         let fail = |e: OchreError| StartError::Failed(e.to_string());
         if let Some(thread) = &r.thread {
             let id = ThreadId::from(thread.as_str());
             if !self.ochre.read(|s| s.threads.contains_key(&id)) {
                 return Err(StartError::Unavailable(format!("thread {thread} is gone")));
             }
-            self.block(self.ochre.send(&id, &brief)).map_err(fail)?;
+            self.block(self.ask(&id, &brief, r.returns.as_ref()))
+                .map_err(fail)?;
             return Ok(thread.clone());
         }
         let project = r
@@ -309,12 +291,20 @@ impl Platform for App {
             },
         }))
         .map_err(fail)?;
-        self.block(self.ochre.send(&thread, &brief)).map_err(fail)?;
+        self.block(self.ask(&thread, &brief, r.returns.as_ref()))
+            .map_err(fail)?;
         Ok(thread.to_string())
     }
 
     fn send_to_agent(&self, thread: &str, text: &str) -> Result<(), String> {
-        self.block(self.ochre.send(&ThreadId::from(thread), text))
+        // A correction is owed the same result, so it carries the schema the step declared.
+        let id = ThreadId::from(thread);
+        let schema = self.ochre.read(|s| {
+            s.turns_of(&id)
+                .filter_map(|t| t.output.schema.clone())
+                .last()
+        });
+        self.block(self.ask(&id, text, schema.as_ref()))
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -346,7 +336,8 @@ impl Platform for App {
                         })
                         .next_back()
                         .unwrap_or_default();
-                    let output = last_json_block(&reply);
+                    // T3's `t3_submit_output`: the accepted value rides on the turn.
+                    let output = last.output.value.clone();
                     AgentStatus::Finished { reply, output }
                 }
             }
@@ -681,20 +672,22 @@ impl Ochre {
     /// A request to a workflow hook; `None` when `id` is not one.
     pub fn workflow_hook(&self, id: &str, token: &str, request: HookRequest) -> Option<HookAnswer> {
         let engine = self.workflows()?;
-        id.contains('.')
-            .then(|| engine.webhook(id, token, &request))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_last_json_block_is_the_result() {
-        let reply = "Done.\n```json\n{\"a\": 1}\n```\nOops, fixed:\n```json\n{\"a\": 2}\n```\nbye";
-        assert_eq!(last_json_block(reply), Some(json!({ "a": 2 })));
-        assert_eq!(last_json_block("no block"), None);
-        assert_eq!(last_json_block("```json\nnot json\n```"), None);
+        if !id.contains('.') {
+            return None;
+        }
+        // T3 refuses a workflow hook under the same `webhookTasks` limit as a task's, before
+        // looking the hook up, so a blocked hook neither runs nor records a delivery.
+        if self
+            .managed_policy()
+            .denied_by(crate::policy::Capability::WebhookTasks)
+            .is_some()
+        {
+            return Some(HookAnswer {
+                status: 403,
+                body: json!({ "error": "blocked_by_policy" }),
+                outcome: "blocked_by_policy",
+            });
+        }
+        Some(engine.webhook(id, token, &request))
     }
 }

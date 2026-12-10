@@ -14,7 +14,7 @@ Use a workflow for multi-stage work that must not be lost or repeated (triage â†
 - `agent`'s `environment` (linked environments) is not available; `issues` and `pullRequests` talk to GitHub through `gh` only (issue triggers poll GitHub's issues API; other trackers are not supported).
 - A signal's value is checked against the wait's Schema when the run reads it, not when it is sent.
 - `store.transaction` undoes its writes if the effect fails; it does not isolate other runs meanwhile.
-- An agent hands back `returns` data as a final fenced `json` block in its last message.
+- An agent hands back `returns` data with the `submit_output` tool; a result that does not fit the schema is rejected with what did not.
 
 ## Quick start
 
