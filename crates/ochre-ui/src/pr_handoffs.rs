@@ -128,6 +128,63 @@ impl AppState {
         }
     }
 
+    /// "Add to chat" on a remark or a thread: a new thread in the pull request's project with the
+    /// pull request and the remark in the composer. A remark on a line travels as its whole
+    /// thread, as T3 does.
+    pub(crate) fn pr_add_to_chat(&mut self, key: &str, id: &str) {
+        use ochre_engine::pr_handoff::{Finding, add_comment};
+        let Some(pr) = self.handoff_pr(key) else {
+            return;
+        };
+        let Some(activity) = self
+            .pr
+            .details
+            .get(key)
+            .and_then(|v| v.activity.data.as_deref())
+        else {
+            return;
+        };
+        let rest = id.strip_prefix("review-comment:");
+        let thread = activity.threads.iter().find(|t| {
+            t.id == id
+                || rest.is_some_and(|n| {
+                    t.comments
+                        .iter()
+                        .any(|c| c.id.is_some_and(|c| c.to_string() == n))
+                })
+        });
+        let prompt = match (thread, activity.comments.iter().find(|c| c.id == id)) {
+            (Some(thread), _) => add_comment(&pr, &Finding::Thread(thread)),
+            (None, Some(c)) => add_comment(
+                &pr,
+                &Finding::Remark {
+                    author: c.author.as_deref().unwrap_or("ghost"),
+                    path: c.path.as_deref(),
+                    body: &c.body,
+                },
+            ),
+            (None, None) => None,
+        };
+        if let Some(prompt) = prompt {
+            self.pr_handoff(key, prompt);
+        }
+    }
+
+    /// "Add to agent" on the selected lines of the diff: the lines and the request in a new thread.
+    pub(crate) fn pr_add_selection(
+        &mut self,
+        key: &str,
+        path: &str,
+        lines: &str,
+        code: &str,
+        request: &str,
+    ) {
+        if let Some(pr) = self.handoff_pr(key) {
+            let prompt = ochre_engine::pr_handoff::add_selection(&pr, path, lines, code, request);
+            self.pr_handoff(key, prompt);
+        }
+    }
+
     /// "Fix in a thread" on one review thread.
     pub(crate) fn pr_fix_thread(&mut self, key: &str, thread_id: &str) {
         let Some(pr) = self.handoff_pr(key) else {

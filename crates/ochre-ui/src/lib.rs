@@ -148,6 +148,12 @@ pub fn run(ochre: Ochre, rt: Handle, args: Vec<String>) -> anyhow::Result<()> {
             state.window_focus_changed(focused);
             state.notify_focus_changed(focused);
         })
+        .on_modifiers(|state, mods, _| {
+            let speed = mods.shift && !mods.cmd && !mods.ctrl && !mods.alt && !mods.logo;
+            if state.pr.speed_mode != speed {
+                state.pr.speed_mode = speed;
+            }
+        })
         .on_visibility(|state, visible, _| state.window_visibility_changed(visible))
         .on_window(browser_ui::register_window)
         .on_close(|state, tx| state.browser_popouts_close_all(tx))

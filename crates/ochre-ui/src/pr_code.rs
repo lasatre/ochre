@@ -209,7 +209,38 @@ impl AppState {
         self.sync_pr_annotations(key);
     }
 
-    fn remove_pr_comment(&mut self, key: &str, id: &str) {
+    /// "Add to agent": the lines under the open draft and its text go to a new thread.
+    fn add_pr_selection_to_agent(&mut self, key: &str) {
+        let Some(view) = self.pr_view_mut(key) else {
+            return;
+        };
+        let Some(open) = view.code.open.take() else {
+            return;
+        };
+        let request = open.edit.text.trim().to_owned();
+        let picked = view
+            .code
+            .view
+            .files()
+            .get(open.range.file)
+            .and_then(|file| {
+                crate::review::ReviewComment::for_diff("selection", "", file, open.range, "")
+            });
+        let Some(picked) = picked else {
+            view.code.open = Some(open);
+            return;
+        };
+        self.sync_pr_annotations(key);
+        self.pr_add_selection(
+            key,
+            &picked.file_path,
+            &picked.range_label,
+            &picked.diff,
+            &request,
+        );
+    }
+
+    pub(crate) fn remove_pr_comment(&mut self, key: &str, id: &str) {
         if let Some(view) = self.pr_view_mut(key) {
             view.code.drafts.retain(|d| d.id != id);
         }
@@ -775,7 +806,8 @@ fn draft_card(state: &AppState, view: &DetailView, key: &str, kit: &Kit) -> El {
         None => format!("L{line}"),
     };
     let empty = open.edit.text.trim().is_empty();
-    let (k_edit, k_key, k_cancel, k_add) = (
+    let (k_edit, k_key, k_cancel, k_add, k_agent) = (
+        key.to_owned(),
         key.to_owned(),
         key.to_owned(),
         key.to_owned(),
@@ -848,6 +880,15 @@ fn draft_card(state: &AppState, view: &DetailView, key: &str, kit: &Kit) -> El {
                         .on_press(move |state: &mut AppState| state.cancel_pr_comment(&k_cancel))
                         .build(kit)
                         .key("pr-draft-cancel"),
+                )
+                .child(
+                    Button::new(t!("Add to agent"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |state: &mut AppState| {
+                            state.add_pr_selection_to_agent(&k_agent)
+                        })
+                        .build(kit)
+                        .key("pr-draft-agent"),
                 )
                 .child(
                     Button::new(t!("Add to review"))

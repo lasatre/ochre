@@ -172,6 +172,11 @@ pub(crate) struct PrPage {
     /// The subject whose reaction picker is open.
     pub(crate) react_menu: Option<String>,
     pub(crate) quick_pending: Option<String>,
+    /// Shift is held alone: every row shows its quick actions (T3's speed mode).
+    pub(crate) speed_mode: bool,
+    /// Where the reader was in each guide, kept when its tab closes (T3's `guideRunStore`
+    /// progress, keyed by the pull request and the head the guide is for).
+    pub(crate) guide_progress: BTreeMap<String, (usize, std::collections::BTreeSet<usize>)>,
     pub(crate) author_search: Option<Box<crate::pr_filters::AuthorSearch>>,
 }
 
@@ -522,7 +527,19 @@ impl AppState {
             return;
         }
         let gone = self.pr.tabs.remove(index);
-        self.pr.details.remove(&gone.key());
+        if let Some(view) = self.pr.details.remove(&gone.key())
+            && let Some(head) = view
+                .guide
+                .data
+                .as_ref()
+                .and_then(|g| g.guide.as_ref())
+                .map(|g| g.head_sha.clone())
+        {
+            let at = (view.guide_ui.position, view.guide_ui.seen.clone());
+            self.pr
+                .guide_progress
+                .insert(format!("{}:{head}", gone.key()), at);
+        }
         self.pr.active = match self.pr.active {
             _ if self.pr.tabs.is_empty() => None,
             Some(a) if a > index || a >= self.pr.tabs.len() => Some(a.saturating_sub(1)),
@@ -898,7 +915,7 @@ fn list_body(state: &AppState, kit: &Kit) -> El {
             block = block.child(row_view(
                 entry,
                 selected.as_deref() == Some(key.as_str()),
-                state.pr.hovered.as_deref() == Some(key.as_str()),
+                state.pr.speed_mode || state.pr.hovered.as_deref() == Some(key.as_str()),
                 state.pr.quick_pending.as_deref() == Some(key.as_str()),
                 &prefs.q.clone().unwrap_or_default(),
                 now,

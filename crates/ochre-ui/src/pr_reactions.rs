@@ -19,6 +19,13 @@ pub(crate) const DESCRIPTION: &str = "";
 /// The most comments whose reactions are read at once.
 const MAX_SUBJECTS: usize = 30;
 
+/// What a reaction can be put on: comments, review comments and reviews.
+pub(crate) fn can_react(id: &str) -> bool {
+    ["comment:", "review-comment:", "review:"]
+        .iter()
+        .any(|p| id.starts_with(p))
+}
+
 fn emoji(content: &str) -> &'static str {
     match content {
         "+1" => "👍",
@@ -29,6 +36,92 @@ fn emoji(content: &str) -> &'static str {
         "heart" => "❤️",
         "rocket" => "🚀",
         _ => "👀",
+    }
+}
+
+/// T3's `pullRequestReactionName`.
+fn name(content: &str) -> String {
+    match content {
+        "+1" => t!("thumbs up", context = "reaction emoji name"),
+        "-1" => t!("thumbs down", context = "reaction emoji name"),
+        "laugh" => t!("laugh", context = "reaction emoji name"),
+        "hooray" => t!("hooray", context = "reaction emoji name"),
+        "confused" => t!("confused", context = "reaction emoji name"),
+        "heart" => t!("heart", context = "reaction emoji name"),
+        "rocket" => t!("rocket", context = "reaction emoji name"),
+        _ => t!("eyes", context = "reaction emoji name"),
+    }
+}
+
+/// T3's `formatConjunctionList`, joined with the catalog's list phrases.
+fn conjunction(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => t!(
+            "{first} and {second}",
+            context = "list of two",
+            first = first.as_str(),
+            second = second.as_str()
+        ),
+        _ => {
+            let mut list = t!(
+                "{first}, and {last}",
+                context = "last two items of a list of three or more",
+                first = items[items.len() - 2].as_str(),
+                last = items[items.len() - 1].as_str()
+            );
+            for item in items[..items.len() - 2].iter().rev() {
+                list = t!(
+                    "{first}, {rest}",
+                    context = "an item followed by the rest of a list",
+                    first = item.as_str(),
+                    rest = list
+                );
+            }
+            list
+        }
+    }
+}
+
+/// T3's `pullRequestReactionTooltip`: who reacted, the viewer first when the host left them
+/// out of the names, at most three names and then a count of the rest.
+fn tooltip(reaction: &Reaction) -> String {
+    let count = reaction.count as usize;
+    let mut names: Vec<String> = Vec::new();
+    if reaction.mine.is_some() && reaction.actors.len() < count {
+        names.push(t!(
+            "You",
+            context = "the viewer, in a list of people who reacted"
+        ));
+    }
+    names.extend(reaction.actors.iter().cloned());
+    names.truncate(3.min(count));
+    let others = count.saturating_sub(names.len());
+    if others > 0 {
+        let others = others as u64;
+        names.push(if names.is_empty() {
+            t!(
+                "{count, plural, one {{count} person} other {{count} people}}",
+                count = others
+            )
+        } else {
+            t!(
+                "{count, plural, one {{count} other} other {{count} others}}",
+                count = others
+            )
+        });
+    }
+    let names = conjunction(&names);
+    match reaction.content.as_str() {
+        "+1" => t!("{names} reacted with thumbs up emoji", names = names),
+        "-1" => t!("{names} reacted with thumbs down emoji", names = names),
+        "laugh" => t!("{names} reacted with laugh emoji", names = names),
+        "hooray" => t!("{names} reacted with hooray emoji", names = names),
+        "confused" => t!("{names} reacted with confused emoji", names = names),
+        "heart" => t!("{names} reacted with heart emoji", names = names),
+        "rocket" => t!("{names} reacted with rocket emoji", names = names),
+        _ => t!("{names} reacted with eyes emoji", names = names),
     }
 }
 
@@ -50,10 +143,24 @@ impl AppState {
             subjects.extend(
                 a.comments
                     .iter()
-                    .filter(|c| c.id.starts_with("comment:") || c.id.starts_with("review-comment:"))
+                    .filter(|c| can_react(&c.id))
                     .take(MAX_SUBJECTS)
                     .map(|c| Some(c.id.clone())),
             );
+            for id in a
+                .threads
+                .iter()
+                .flat_map(|t| &t.comments)
+                .filter_map(|c| c.id)
+                .map(|id| format!("review-comment:{id}"))
+            {
+                if subjects.len() > MAX_SUBJECTS * 2 {
+                    break;
+                }
+                if !subjects.contains(&Some(id.clone())) {
+                    subjects.push(Some(id));
+                }
+            }
         }
         let (ochre, k) = (self.ochre.clone(), key.to_owned());
         self.spawn_message(async move {
@@ -130,7 +237,13 @@ pub(crate) fn bar(
             row()
                 .key(format!("pr-reaction-{subject}-{i}"))
                 .role("button")
-                .label(format!("{}, {}", emoji(&reaction.content), reaction.count))
+                .label(t!(
+                    "{reaction}, {count}",
+                    context = "reaction button: reaction name and how many people used it",
+                    reaction = name(&reaction.content),
+                    count = reaction.count
+                ))
+                .help(tooltip(reaction))
                 .focusable(true)
                 .h(24.0)
                 .px(8.0)
@@ -196,6 +309,7 @@ pub(crate) fn bar(
             let (k, s) = (key.to_owned(), subject.to_owned());
             menu = menu.item(
                 MenuItem::new(emoji(content))
+                    .a11y_label(name(content))
                     .key(format!("pr-react-{subject}-{content}"))
                     .checked(on)
                     .on_select(move |state: &mut AppState| state.react(&k, &s, content, !on)),

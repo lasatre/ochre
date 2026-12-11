@@ -437,7 +437,20 @@ fn remark_card(
     if let Some(body) = visible_body(&remark.body) {
         inner.push(markdown(&body, kit));
     }
-    if remark.id.starts_with("comment:") || remark.id.starts_with("review-comment:") {
+    if visible_body(&remark.body).is_some() {
+        let (kc, idc) = (key.to_owned(), remark.id.clone());
+        inner.push(
+            row().w_full().child(
+                Button::new(t!("Add to chat"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |state: &mut AppState| state.pr_add_to_chat(&kc, &idc))
+                    .build(kit)
+                    .key(format!("pr-chat-{}", remark.id)),
+            ),
+        );
+    }
+    if crate::pr_reactions::can_react(&remark.id) {
         inner.extend(crate::pr_reactions::bar(
             state,
             view,
@@ -450,7 +463,14 @@ fn remark_card(
     card(inner, format!("pr-comment-{}", remark.id), kit)
 }
 
-fn thread_card(thread: &ReviewThread, key: &str, view: &DetailView, kit: &Kit) -> El {
+fn thread_card(
+    state: &AppState,
+    thread: &ReviewThread,
+    key: &str,
+    view: &DetailView,
+    overlays: &mut Vec<El>,
+    kit: &Kit,
+) -> El {
     let mut inner: Vec<El> = vec![];
     let place = thread
         .line
@@ -491,6 +511,16 @@ fn thread_card(thread: &ReviewThread, key: &str, view: &DetailView, kit: &Kit) -
         piece = piece.child(comment_head(&login, at, None, kit));
         if let Some(body) = visible_body(&c.body) {
             piece = piece.child(markdown(&body, kit));
+        }
+        if let Some(id) = c.id {
+            piece = piece.children(crate::pr_reactions::bar(
+                state,
+                view,
+                key,
+                &format!("review-comment:{id}"),
+                Some(overlays),
+                kit,
+            ));
         }
         inner.push(piece);
     }
@@ -544,6 +574,21 @@ fn thread_card(thread: &ReviewThread, key: &str, view: &DetailView, kit: &Kit) -
                 .on_press(move |state: &mut AppState| state.pr_fix_thread(&kf, &idf))
                 .build(kit)
                 .key(format!("pr-fix-{}", thread.id)),
+        );
+    }
+    if thread
+        .comments
+        .iter()
+        .any(|c| visible_body(&c.body).is_some())
+    {
+        let (kc, idc) = (key.to_owned(), thread.id.clone());
+        actions = actions.child(
+            Button::new(t!("Add to chat"))
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |state: &mut AppState| state.pr_add_to_chat(&kc, &idc))
+                .build(kit)
+                .key(format!("pr-chat-{}", thread.id)),
         );
     }
     inner.push(actions);
@@ -796,7 +841,7 @@ fn comments_section(
             for item in all {
                 body = body.child(match item {
                     Item::Comment(r) => remark_card(state, view, key, r, overlays, kit),
-                    Item::Thread(t) => thread_card(t, key, view, kit),
+                    Item::Thread(t) => thread_card(state, t, key, view, overlays, kit),
                 });
             }
             if activity.threads_truncated {
@@ -847,7 +892,20 @@ pub(crate) fn summary(
     let desc = if description.trim().is_empty() {
         markdown(&jsx!("_No description provided._"), kit)
     } else {
-        markdown(&description, kit)
+        let k = key.to_owned();
+        let editable = crate::pr_edit::can_edit(detail);
+        let md = Markdown::new(&description)
+            .selectable(true)
+            .wrap_anywhere(true);
+        // T3 lets the checkboxes of the description toggle for someone who can edit it.
+        if editable {
+            md.on_task(move |state: &mut AppState, _, offset, checked| {
+                state.toggle_description_task(&k, offset, checked)
+            })
+        } else {
+            md
+        }
+        .build(kit)
     };
     let desc = crate::pr_edit::description_view(view, detail, key, desc, kit);
     let desc = col()

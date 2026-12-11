@@ -102,6 +102,37 @@ impl AppState {
         }
     }
 
+    /// A task checkbox of the description was pressed (T3's `toggleTask`): the marker at
+    /// `offset` of the shown text flips and the description saves. The shown text is the body
+    /// without its leading blank space.
+    pub(crate) fn toggle_description_task(&mut self, key: &str, offset: usize, checked: bool) {
+        let Some(target) = self.pr_edit_target(key) else {
+            return;
+        };
+        let Some(view) = self.pr_view_mut(key) else {
+            return;
+        };
+        if view.edit.body_saving {
+            return;
+        }
+        let Some(detail) = view.detail.data.as_deref() else {
+            return;
+        };
+        let lead = detail.body.len() - detail.body.trim_start().len();
+        let Some(body) = set_task_checked(&detail.body, lead + offset, checked) else {
+            return;
+        };
+        view.edit.body_saving = true;
+        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        self.spawn_message(async move {
+            Incoming::Pr(Box::new(Reply::Edited {
+                key: k,
+                what: "body",
+                result: ochre.pr_page_edit(&target, None, Some(body)).await,
+            }))
+        });
+    }
+
     pub(crate) fn save_body(&mut self, key: &str) {
         let Some(target) = self.pr_edit_target(key) else {
             return;
@@ -557,4 +588,40 @@ pub(crate) fn picker(
         }
     }
     Some(menu.build(kit, overlays))
+}
+
+/// T3's `setMarkdownTaskChecked`: `body` with the `[ ]` / `[x]` marker at `offset` set, or
+/// `None` when no marker stands there.
+fn set_task_checked(body: &str, offset: usize, checked: bool) -> Option<String> {
+    let marker = body.get(offset..offset + 3)?;
+    let bytes = marker.as_bytes();
+    if bytes[0] != b'[' || !matches!(bytes[1], b' ' | b'x' | b'X') || bytes[2] != b']' {
+        return None;
+    }
+    let mark = if checked { "x" } else { " " };
+    Some(format!(
+        "{}{}{}",
+        &body[..offset + 1],
+        mark,
+        &body[offset + 2..]
+    ))
+}
+
+#[cfg(test)]
+mod task_tests {
+    use super::set_task_checked;
+
+    #[test]
+    fn a_marker_flips_and_anything_else_is_left() {
+        assert_eq!(
+            set_task_checked("- [ ] a\n- [x] b", 2, true).as_deref(),
+            Some("- [x] a\n- [x] b")
+        );
+        assert_eq!(
+            set_task_checked("- [ ] a\n- [x] b", 10, false).as_deref(),
+            Some("- [ ] a\n- [ ] b")
+        );
+        assert_eq!(set_task_checked("- [ ] a", 0, true), None);
+        assert_eq!(set_task_checked("- [ ] a", 40, true), None);
+    }
 }
