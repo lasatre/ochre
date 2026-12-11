@@ -63,7 +63,15 @@ pub enum Flavor {
     Kimi,
     /// Google Antigravity (`agy acp`, T3's `AntigravityAdapterV2`).
     Antigravity,
+    /// Mistral Vibe: reports its SDK's backoff in `_session/retrying`, and its own rate-limit
+    /// code on a prompt.
+    Vibe,
+    /// glm-acp-agent: the prompt's response carries the turn's token usage.
+    Glm,
 }
+
+/// Mistral Vibe's application rate-limit code, outside ACP.
+const VIBE_RATE_LIMITED: i64 = -31001;
 
 /// The flavor of a registry agent id or a local command's file name (T3's `adapter.ts`).
 pub fn flavor_of(name: &str) -> Flavor {
@@ -75,6 +83,8 @@ pub fn flavor_of(name: &str) -> Flavor {
         "factory-droid" | "droid" => Flavor::Droid,
         "omp" => Flavor::Omp,
         "kimi-code" | "kimi" => Flavor::Kimi,
+        "mistral-vibe" | "vibe" | "vibe-acp" | "mistral-vibe-acp" => Flavor::Vibe,
+        "glm-acp-agent" | "glm" => Flavor::Glm,
         _ => Flavor::Generic,
     }
 }
@@ -209,6 +219,15 @@ pub struct Translator {
     /// The session's answer, kept while its model is set first (Antigravity's options follow
     /// the model).
     deferred: Option<Value>,
+    /// What the agent's prompts take, from its `initialize`.
+    prompt_caps: super::acp_extras::PromptCaps,
+    /// Folders the agent may read through `fs/read_text_file` (Antigravity).
+    read_roots: Vec<std::path::PathBuf>,
+    /// The row of the plan the agent keeps (one per turn), and the update_steps calls it is fed by.
+    plan_row: Option<(ItemId, Millis)>,
+    step_calls: std::collections::HashSet<String>,
+    /// Devin runs its commands in terminals the client keeps.
+    terminals: Option<super::acp_terminals::Terminals>,
 }
 
 impl Translator {
@@ -246,6 +265,13 @@ impl Translator {
             superseded: Default::default(),
             choices: HashMap::new(),
             deferred: None,
+            prompt_caps: Default::default(),
+            read_roots: [config.cwd.clone(), config.attachments.clone()]
+                .into_iter()
+                .collect(),
+            plan_row: None,
+            step_calls: Default::default(),
+            terminals: None,
         }
     }
 
@@ -286,12 +312,16 @@ impl Translator {
             Flavor::Devin => {
                 v["params"]["clientCapabilities"]["_meta"] =
                     json!({ "cognition.ai/messageGrouping": true });
+                // Devin runs commands through client terminals and has no ask mode to fall back on.
+                if self.terminals.is_some() {
+                    v["params"]["clientCapabilities"]["terminal"] = json!(true);
+                }
             }
             // agy reads and edits files itself: a client that writes files would get whole-file
-            // edits instead of its diffs.
+            // edits instead of its diffs, so only reads are offered.
             Flavor::Antigravity => {
                 v["params"]["clientCapabilities"] = json!({
-                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "fs": { "readTextFile": true, "writeTextFile": false },
                     "terminal": false,
                     "elicitation": { "form": {} },
                 });
@@ -339,10 +369,22 @@ impl Translator {
 
     /// The `session/prompt` request for one queued turn. `None` before a session exists.
     pub fn prompt(&mut self, turn_id: TurnId, text: &str) -> Option<Value> {
+        self.prompt_with(turn_id, text, Vec::new())
+    }
+
+    /// What the agent's prompts take (Antigravity's attachments are blocks of their own).
+    pub fn prompt_caps(&self) -> super::acp_extras::PromptCaps {
+        self.prompt_caps
+    }
+
+    /// [`Translator::prompt`], with blocks after the text (attachments the agent takes inline).
+    pub fn prompt_with(&mut self, turn_id: TurnId, text: &str, extra: Vec<Value>) -> Option<Value> {
         let session_id = self.session_id.clone()?;
         self.turn = Some(turn_id.clone());
         self.text = None;
         self.thought = None;
+        self.plan_row = None;
+        self.step_calls.clear();
         let id = self.register(Pending::Prompt(turn_id));
         self.prompt_id = Some(id);
         // ACP has no system prompt, so the instructions go with the session's first prompt, as
@@ -358,13 +400,15 @@ impl Translator {
         } else {
             text
         };
+        let mut blocks = vec![json!({ "type": "text", "text": text })];
+        blocks.extend(extra);
         Some(json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": "session/prompt",
             "params": {
                 "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": text }],
+                "prompt": blocks,
             },
         }))
     }
@@ -536,6 +580,30 @@ impl Translator {
             }
             return out;
         }
+        if method == "_session/retrying" && self.profile.flavor == Flavor::Vibe {
+            // The SDK's backoff: said in the turn, as T3 shows a provider retry.
+            let Some(turn_id) = self.turn.clone() else {
+                return vec![];
+            };
+            let detail = params["detail"].as_str().unwrap_or("Retrying.");
+            let title = match params["category"].as_str() {
+                Some("rate_limited") => "Mistral Vibe is rate limited and retrying",
+                Some("server_error") => "Mistral Vibe hit a server error and is retrying",
+                Some("timed_out") => "Mistral Vibe timed out and is retrying",
+                Some("connection") => "Mistral Vibe lost its connection and is retrying",
+                _ => "Mistral Vibe is retrying",
+            };
+            return vec![Action::Out(SessionOutput::Item(Item {
+                id: ItemId::new(),
+                thread_id: self.thread_id.clone(),
+                turn_id,
+                kind: ItemKind::Notice {
+                    title: title.into(),
+                    message: detail.into(),
+                },
+                created_at: now,
+            }))];
+        }
         if method != "session/update" {
             tracing::debug!(method, "acp: ignored notification");
             return vec![];
@@ -551,6 +619,19 @@ impl Translator {
             "agent_message_chunk" => self.on_chunk(&turn_id, update, now, &mut out, false),
             "agent_thought_chunk" => self.on_chunk(&turn_id, update, now, &mut out, true),
             "tool_call" | "tool_call_update" => self.on_tool_call(&turn_id, update, now, &mut out),
+            "plan" => {
+                let steps = super::acp_extras::plan_steps(update);
+                self.show_plan(&turn_id, steps, now, &mut out);
+            }
+            // The context's size: tokens in it and the window (ACP's usage update).
+            "usage_update" => {
+                if let Some(used) = update["used"].as_u64() {
+                    out.push(Action::Out(SessionOutput::ContextUsage {
+                        used,
+                        window: update["size"].as_u64().filter(|s| *s > 0),
+                    }));
+                }
+            }
             other => tracing::debug!(update = other, "acp: ignored session update"),
         }
         out
@@ -648,6 +729,21 @@ impl Translator {
         let Some(call_id) = update["toolCallId"].as_str().filter(|s| !s.is_empty()) else {
             return;
         };
+        // agy's checklist arrives as `update_steps` calls: each is the plan, not a tool row.
+        if self.profile.flavor == Flavor::Antigravity {
+            if super::acp_extras::is_update_steps(update) {
+                self.step_calls.insert(call_id.to_owned());
+            }
+            if self.step_calls.contains(call_id) {
+                if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+                    self.step_calls.remove(call_id);
+                }
+                if let Some(steps) = super::acp_extras::update_steps(&update["rawInput"]) {
+                    self.show_plan(turn_id, steps, now, out);
+                }
+                return;
+            }
+        }
         let tool = self
             .tools
             .entry(call_id.to_owned())
@@ -678,7 +774,7 @@ impl Translator {
             _ => {}
         }
         if update["content"].is_array() {
-            tool.output = Some(content_text(&update["content"]));
+            tool.output = Some(content_text(&update["content"], self.terminals.as_ref()));
         }
         if self.profile.flavor == Flavor::Antigravity {
             antigravity_tool(tool, update);
@@ -696,6 +792,44 @@ impl Translator {
             },
             created_at: tool.created_at,
         })));
+    }
+
+    /// The agent's plan, as the row Codex's plan is: one per turn, kept up to date.
+    fn show_plan(
+        &mut self,
+        turn_id: &TurnId,
+        steps: super::acp_extras::Steps,
+        now: Millis,
+        out: &mut Vec<Action>,
+    ) {
+        let (id, at) = self
+            .plan_row
+            .get_or_insert_with(|| (ItemId::new(), now))
+            .clone();
+        let list: Vec<String> = steps
+            .iter()
+            .map(|(text, status)| {
+                let mark = match *status {
+                    "completed" => "[x]",
+                    "inProgress" => "[~]",
+                    _ => "[ ]",
+                };
+                format!("{mark} {text}")
+            })
+            .collect();
+        out.push(self.item(
+            turn_id,
+            id.clone(),
+            ItemKind::ToolCall {
+                call_id: format!("plan:{}", id.as_str()),
+                name: "update_plan".into(),
+                input: json!({ "plan": steps.iter().map(|(step, status)| json!({
+                    "step": step, "status": status })).collect::<Vec<_>>() }),
+                output: Some(list.join("\n")),
+                is_error: false,
+            },
+            at,
+        ));
     }
 
     fn form_flavor(&self) -> super::acp_forms::FormFlavor {
@@ -743,8 +877,26 @@ impl Translator {
         ) {
             return self.on_form(id, params, now);
         }
+        if method == "fs/read_text_file" && self.profile.flavor == Flavor::Antigravity {
+            let cwd = std::path::PathBuf::from(&self.cwd);
+            let reply = match super::acp_extras::read_text_file(&self.read_roots, &cwd, params) {
+                Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id,
+                    "error": { "code": code, "message": message } }),
+            };
+            return vec![Action::Write(reply)];
+        }
+        if method.starts_with("terminal/")
+            && let Some(terminals) = &self.terminals
+        {
+            return terminals
+                .handle(&id, method, params)
+                .map(Action::Write)
+                .into_iter()
+                .collect();
+        }
         if method != "session/request_permission" {
-            // We advertise no fs, terminal, elicitation or other client capabilities, so every
+            // We advertise no fs (but Antigravity's reads), terminal, elicitation or other client capabilities, so every
             // other client method answers "method not found".
             return vec![Action::Write(json!({
                 "jsonrpc": "2.0",
@@ -944,6 +1096,8 @@ impl Translator {
                 self.load_session = v["result"]["agentCapabilities"]["loadSession"]
                     .as_bool()
                     .unwrap_or(false);
+                self.prompt_caps =
+                    super::acp_extras::PromptCaps::of(&v["result"]["agentCapabilities"]);
                 if self.profile.flavor == Flavor::Antigravity {
                     let caps = &v["result"]["agentCapabilities"];
                     let managed = self
@@ -1338,6 +1492,30 @@ impl Translator {
                 self.restart = true;
             }
         }
+        if self.profile.flavor == Flavor::Vibe && v["error"]["code"] == VIBE_RATE_LIMITED {
+            out.push(Action::Out(SessionOutput::UsageLimit {
+                reset_at: None,
+                label: "Mistral Vibe".into(),
+            }));
+        }
+        // These agents report the prompt's own token counts: the context's size now.
+        if matches!(self.profile.flavor, Flavor::Glm | Flavor::Antigravity)
+            && let Some(input) = v["result"]["usage"]["inputTokens"].as_u64()
+        {
+            let cached = v["result"]["usage"]["cachedReadTokens"]
+                .as_u64()
+                .unwrap_or(0);
+            // Gemini's input count leaves the cached part out.
+            let used = if self.profile.flavor == Flavor::Antigravity {
+                input + cached
+            } else {
+                input
+            };
+            out.push(Action::Out(SessionOutput::ContextUsage {
+                used,
+                window: None,
+            }));
+        }
         let status = if let Some(message) = v["error"]["message"].as_str() {
             TurnStatus::Failed {
                 message: message.to_owned(),
@@ -1623,12 +1801,19 @@ fn antigravity_tool(tool: &mut ToolState, update: &Value) {
 }
 
 /// Output text of a tool call: the text blocks of its content, in order.
-fn content_text(content: &Value) -> String {
+/// A tool call's text content, and the output of the terminals it embeds.
+fn content_text(content: &Value, terminals: Option<&super::acp_terminals::Terminals>) -> String {
     content
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| c["content"]["text"].as_str())
+        .filter_map(|c| match c["type"].as_str() {
+            Some("terminal") => {
+                let (_, output) = terminals?.snapshot(c["terminalId"].as_str()?)?;
+                Some(output)
+            }
+            _ => c["content"]["text"].as_str().map(str::to_owned),
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1724,6 +1909,16 @@ async fn run(
     let mut last_progress = tokio::time::Instant::now();
     let args = profile.args.clone();
     let env_remove = profile.env_remove.clone();
+    // Responses the terminals send when a wait ends.
+    let (late_tx, mut late_rx) = mpsc::unbounded_channel::<Value>();
+    if profile.flavor == Flavor::Devin {
+        tr.terminals = Some(super::acp_terminals::Terminals::new(
+            config.cwd.clone(),
+            config.env.clone(),
+            true,
+            late_tx,
+        ));
+    }
     tr.profile = profile;
     let mut proc: Option<Proc> = None;
     let fail_all =
@@ -1784,7 +1979,9 @@ async fn run(
             config
                 .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::Before, &send)
                 .await;
-            // ACP gets text only: attachments arrive as their saved paths.
+            // ACP gets text: attachments arrive as their saved paths (Antigravity also gets the
+            // files it takes as blocks).
+            let original = text.clone();
             let text = super::attachments::expand(&text, &config.attachments, false).text;
             if tr.profile.flavor == Flavor::Kimi {
                 kimi_offset = kimi_log(&config, tr.session_id())
@@ -1798,7 +1995,12 @@ async fn run(
                     });
                 last_progress = tokio::time::Instant::now();
             }
-            match tr.prompt(turn_id.clone(), &text) {
+            let blocks = if tr.profile.flavor == Flavor::Antigravity {
+                super::acp_extras::prompt_blocks(&original, &config.attachments, tr.prompt_caps())
+            } else {
+                Vec::new()
+            };
+            match tr.prompt_with(turn_id.clone(), &text, blocks) {
                 Some(msg) => {
                     if let Err(e) = write(&mut p.stdin, &msg).await {
                         proc = None;
@@ -1847,6 +2049,13 @@ async fn run(
                 tr.turn = None;
                 proc = None;
                 tr.reset_session();
+            }
+            Some(reply) = late_rx.recv() => {
+                if let Some(p) = proc.as_mut()
+                    && write(&mut p.stdin, &reply).await.is_err()
+                {
+                    proc = None;
+                }
             }
             input = rx.recv() => match input {
                 None | Some(SessionInput::Stop) => break,
@@ -2002,6 +2211,9 @@ async fn run(
                 }
             }
         }
+    }
+    if let Some(terminals) = &tr.terminals {
+        terminals.kill_all();
     }
     let message = "The session stopped.".to_owned();
     fail_all(&mut queue, &mut tr, message);
@@ -2416,6 +2628,227 @@ mod tests {
         assert_eq!(
             v["result"],
             json!({ "action": "accept", "content": { "q1": "pg" } })
+        );
+    }
+
+    fn open_turn(flavor: Flavor) -> (Translator, TurnId, Value) {
+        let mut tr = Translator::new(&config(None));
+        tr.profile.flavor = flavor;
+        tr.session_id = Some("s".into());
+        let turn = TurnId::new();
+        let prompt = tr.prompt(turn.clone(), "hi").unwrap();
+        (tr, turn, prompt)
+    }
+
+    fn items(actions: &[Action]) -> Vec<&Item> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Out(SessionOutput::Item(i)) => Some(i),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn agents_plans_are_one_row_that_updates() {
+        let (mut tr, _, _) = open_turn(Flavor::Generic);
+        let plan = |status: &str| {
+            json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s",
+                "update": { "sessionUpdate": "plan", "entries": [
+                    { "content": "Read", "priority": "medium", "status": status },
+                    { "content": "Write", "priority": "medium", "status": "pending" } ] } } })
+            .to_string()
+        };
+        let first = tr.on_line(&plan("in_progress"), 1);
+        let second = tr.on_line(&plan("completed"), 2);
+        let (a, b) = (items(&first)[0].clone(), items(&second)[0].clone());
+        assert_eq!(a.id, b.id, "one row");
+        let ItemKind::ToolCall { name, output, .. } = &b.kind else {
+            panic!()
+        };
+        assert_eq!(name, "update_plan");
+        assert_eq!(output.as_deref(), Some("[x] Read\n[ ] Write"));
+    }
+
+    #[test]
+    fn antigravitys_update_steps_calls_are_the_plan_not_tool_rows() {
+        let (mut tr, _, _) = open_turn(Flavor::Antigravity);
+        let call = |update: Value| {
+            json!({ "jsonrpc": "2.0", "method": "session/update",
+                "params": { "sessionId": "s", "update": update } })
+            .to_string()
+        };
+        let started = tr.on_line(
+            &call(json!({ "sessionUpdate": "tool_call", "toolCallId": "u1",
+                "title": "Run update_steps", "kind": "other", "status": "in_progress",
+                "rawInput": { "steps": [{ "title": "A", "status": "in_progress" },
+                                         { "title": "B", "status": "pending" }] } })),
+            1,
+        );
+        let ItemKind::ToolCall { name, output, .. } = &items(&started)[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            (name.as_str(), output.as_deref()),
+            ("update_plan", Some("[~] A\n[ ] B"))
+        );
+        // Its later updates name it by id only: nothing to show.
+        let done = tr.on_line(
+            &call(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "u1", "status": "completed" })),
+            2,
+        );
+        assert!(items(&done).is_empty(), "{done:?}");
+        // Another tool is a row as before.
+        let other = tr.on_line(
+            &call(json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run ls", "kind": "execute" })),
+            3,
+        );
+        assert_eq!(items(&other).len(), 1);
+    }
+
+    #[test]
+    fn antigravity_reads_files_for_the_agent_inside_its_folders_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
+        let mut cfg = config(None);
+        cfg.cwd = dir.path().to_path_buf();
+        let attachments = tempfile::tempdir().unwrap();
+        cfg.attachments = attachments.path().to_path_buf();
+        let mut tr = Translator::new(&cfg);
+        tr.profile.flavor = Flavor::Antigravity;
+        assert_eq!(
+            tr.begin()["params"]["clientCapabilities"]["fs"]["readTextFile"],
+            true
+        );
+        assert_eq!(
+            tr.begin()["params"]["clientCapabilities"]["fs"]["writeTextFile"],
+            false
+        );
+        let ask = |path: &str| {
+            json!({ "jsonrpc": "2.0", "id": 7, "method": "fs/read_text_file",
+                "params": { "sessionId": "s", "path": path } })
+            .to_string()
+        };
+        let [Action::Write(ok)] = &tr.on_line(&ask("a.txt"), 1)[..] else {
+            panic!()
+        };
+        assert_eq!(ok["result"]["content"], "hello");
+        let [Action::Write(refused)] = &tr.on_line(&ask("../outside.txt"), 1)[..] else {
+            panic!()
+        };
+        assert_eq!(refused["error"]["code"], -32602);
+        // Other agents still answer method-not-found.
+        let mut other = Translator::new(&cfg);
+        let [Action::Write(no)] = &other.on_line(&ask("a.txt"), 1)[..] else {
+            panic!()
+        };
+        assert_eq!(no["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn vibes_retries_are_notices_and_its_rate_limit_is_a_usage_limit() {
+        let (mut tr, _, prompt) = open_turn(Flavor::Vibe);
+        let retry = json!({ "jsonrpc": "2.0", "method": "_session/retrying",
+            "params": { "sessionId": "s", "category": "rate_limited", "detail": "Too many requests" } });
+        let actions = tr.on_line(&retry.to_string(), 1);
+        let ItemKind::Notice { title, message } = &items(&actions)[0].kind else {
+            panic!("{actions:?}")
+        };
+        assert!(title.contains("rate limited"), "{title}");
+        assert_eq!(message, "Too many requests");
+        let limited = json!({ "jsonrpc": "2.0", "id": prompt["id"],
+            "error": { "code": -31001, "message": "Rate limit reached" } });
+        let actions = tr.on_line(&limited.to_string(), 2);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::UsageLimit { label, .. }) if label == "Mistral Vibe"
+        )));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::TurnFinished {
+                status: TurnStatus::Failed { .. },
+                ..
+            })
+        )));
+    }
+
+    #[test]
+    fn glms_prompt_usage_fills_the_context_meter() {
+        let (mut tr, _, prompt) = open_turn(Flavor::Glm);
+        let done = json!({ "jsonrpc": "2.0", "id": prompt["id"],
+            "result": { "stopReason": "end_turn", "usage": { "inputTokens": 1200, "outputTokens": 30, "totalTokens": 1230 } } });
+        let actions = tr.on_line(&done.to_string(), 1);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::ContextUsage {
+                used: 1200,
+                window: None
+            })
+        )));
+        // A generic agent's usage update carries the window too.
+        let (mut tr, _, _) = open_turn(Flavor::Generic);
+        let update = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s",
+            "update": { "sessionUpdate": "usage_update", "used": 5000, "size": 200000 } } });
+        assert!(tr.on_line(&update.to_string(), 1).iter().any(|a| matches!(
+            a,
+            Action::Out(SessionOutput::ContextUsage {
+                used: 5000,
+                window: Some(200000)
+            })
+        )));
+    }
+
+    #[tokio::test]
+    async fn devins_commands_run_in_client_terminals_its_tool_rows_show() {
+        let (late, mut late_rx) = mpsc::unbounded_channel();
+        let mut tr = Translator::new(&config(None));
+        tr.profile.flavor = Flavor::Devin;
+        assert!(tr.begin()["params"]["clientCapabilities"]["terminal"].is_null());
+        tr.terminals = Some(super::super::acp_terminals::Terminals::new(
+            std::env::temp_dir(),
+            vec![],
+            true,
+            late,
+        ));
+        assert_eq!(tr.begin()["params"]["clientCapabilities"]["terminal"], true);
+        tr.session_id = Some("s".into());
+        tr.prompt(TurnId::new(), "go").unwrap();
+        let request = |id: i64, method: &str, params: Value| {
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
+        };
+        let [Action::Write(made)] = &tr.on_line(
+            &request(
+                5,
+                "terminal/create",
+                json!({ "sessionId": "s", "command": "echo from-devin" }),
+            ),
+            1,
+        )[..] else {
+            panic!()
+        };
+        let terminal = made["result"]["terminalId"].as_str().unwrap().to_owned();
+        let wait = json!({ "sessionId": "s", "terminalId": terminal });
+        assert!(
+            tr.on_line(&request(6, "terminal/wait_for_exit", wait), 2)
+                .is_empty()
+        );
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), late_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ended["id"], 6);
+        // The tool call embeds the terminal: its row shows what ran.
+        let update = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s",
+            "update": { "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run command",
+                "status": "completed", "content": [{ "type": "terminal", "terminalId": terminal }] } } });
+        let actions = tr.on_line(&update.to_string(), 3);
+        let ItemKind::ToolCall { output, .. } = &items(&actions)[0].kind else {
+            panic!()
+        };
+        assert!(
+            output.as_deref().unwrap().contains("from-devin"),
+            "{output:?}"
         );
     }
 

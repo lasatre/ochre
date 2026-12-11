@@ -297,6 +297,20 @@ pub struct Managed {
 }
 
 /// A finished install in `dir` (the record is there and the executable is as recorded).
+/// T3's room for an install: the largest download, the largest runtime and a margin.
+const FREE_SPACE_REQUIRED: u64 = (512 + 512 + 256) * 1024 * 1024;
+
+/// An install is refused when the volume has less than [`FREE_SPACE_REQUIRED`] free.
+fn free_space_check(free: u64) -> Result<(), String> {
+    if free < FREE_SPACE_REQUIRED {
+        return Err(format!(
+            "Antigravity needs at least {} MiB of free space to install.",
+            FREE_SPACE_REQUIRED.div_ceil(1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
 fn installed_at(dir: &Path, release_id: &str, p: &Platform) -> Result<Managed, String> {
     let record: Record = read_small(&dir.join(RECORD))
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -1168,6 +1182,9 @@ impl Ochre {
             verify_installed(m).await?;
             return activate(&dir, release.id());
         }
+        if let Some((_, free)) = crate::host_resources::volume_free_space(&versions) {
+            free_space_check(free)?;
+        }
         let staging = versions.join(format!(".install-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
         let result = async {
@@ -1414,6 +1431,17 @@ mod tests {
             ..good
         };
         assert!(valid_release(&local, &p, true));
+    }
+
+    #[test]
+    fn an_install_needs_room_for_the_download_the_runtime_and_a_margin() {
+        let need = FREE_SPACE_REQUIRED;
+        assert_eq!(need, (512 + 512 + 256) * 1024 * 1024);
+        assert!(free_space_check(need).is_ok());
+        assert_eq!(
+            free_space_check(need - 1).unwrap_err(),
+            "Antigravity needs at least 1280 MiB of free space to install."
+        );
     }
 
     #[test]

@@ -416,3 +416,14 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Recording: with a dark and a light theme, an agent recording shows the cursor and click rings in the theme's accent colour. An agent recording past 50 MiB ends with "The recording exceeds 50 MiB. Make a shorter recording."
 - HTML replies: a page whose file has a second hard link is refused; an image `src` using `&sol;` or `&Aacute;` entities resolves; a web page that resolves to this PC's public address is blocked by the proxy; changing the interface or code font in Settings > Appearance re-fonts an open full-screen page.
 - MCP Apps: leave a note from an app, run `/clear` and send a message; the agent no longer receives that note.
+
+## Providers (gaps batch F)
+- Codex subagents: in a real Codex thread ask it to spawn a subagent; expect a subagent row that opens a child thread with the child's commands and answer, and "Completed" when it ends. Approvals the child asks for are still refused (see HANDOFF).
+- Codex wake turns: start a background command or subagent, let the turn end; when Codex continues alone expect a new turn of the thread (no message), checkpoints and a finish.
+- Codex live output: run a long command; opening its row shows output while it runs, the whole output at the end.
+- Codex image generation: ask for an image; expect a "image_gen.imagegen" row with the saved path; open the file.
+- Codex `model_reasoning_summary`: set it in `config.toml` (e.g. `concise`) and check reasoning rows follow; Codex before 0.171: a compaction keeps the app's instructions (the agent still follows them).
+- `codex exec` writer: pick a Codex model as the source control writer and write a commit message, a title and a branch name; review guide with a Codex model on a real PR (reading the scratch checkout, 20 minute limit); `ochre triage --agent codex` opens Codex on the playbook.
+- Pi: an extension `editor` dialog opens with its text in the answer field; a dialog with a timeout closes by itself; usage with `--session-dir` in Pi's launch arguments; Pi as the writer model (a model the user's `models.json` defines; one from an extension is refused with a message).
+- Devin: a turn that runs a shell command shows its output in the tool row (needs a Devin account); Antigravity: send an image, a PDF and a text file (agent sees them), ask for a multi-step task (plan row), type `/logout`, install on a nearly full disk (refused).
+- Mistral Vibe: provoke a rate limit (retry notices, then a usage limit); GLM: the context meter shows tokens after a turn.

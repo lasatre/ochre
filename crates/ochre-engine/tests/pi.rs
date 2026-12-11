@@ -40,7 +40,8 @@ async fn env_with(extra: &[(&str, &str)], args: &[&str]) -> Env {
     git(&repo, &["commit", "-qm", "init"]);
     let ochre = Ochre::open(Config {
         home: home.path().to_path_buf(),
-        claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
+        // No Claude to probe: its catalog would replace the one Pi reports.
+        claude_binary: Some(PathBuf::from("ochre-no-such-claude")),
         opencode_binary: None,
         gh_binary: None,
         mcp_port: 0,

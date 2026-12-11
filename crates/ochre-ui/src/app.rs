@@ -2906,6 +2906,22 @@ impl AppState {
             self.open_composer_limits();
             return;
         }
+        // T3's `/logout` in an Antigravity thread signs the account out instead of sending. Only
+        // here, where a person typed it: an agent's message never signs anyone out.
+        if typed.trim().eq_ignore_ascii_case("/logout")
+            && self.cs().pending.is_empty()
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|t| t.summary.thread.provider == ochre_core::ProviderKind::Antigravity)
+        {
+            self.cs_mut().edit.replace_text("");
+            self.composer_changed();
+            self.sign_out(&ochre_engine::acp_auth::Target::Builtin(
+                ochre_core::ProviderKind::Antigravity,
+            ));
+            return;
+        }
         // The project's own worktree commands run only as a person approved their exact text.
         if self.thread.is_none() && self.ask_layout_approval() {
             return;

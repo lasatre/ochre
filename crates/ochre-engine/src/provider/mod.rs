@@ -3,7 +3,9 @@
 //! beyond picking the adapter (docs/internals/03_providers.md).
 
 pub mod acp;
+pub mod acp_extras;
 pub mod acp_forms;
+pub mod acp_terminals;
 pub mod antigravity_outcome;
 pub mod attachments;
 pub mod claude;

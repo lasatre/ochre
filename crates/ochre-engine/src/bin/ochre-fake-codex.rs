@@ -20,6 +20,7 @@
 //!   turn of its own (a command and a message) on the same connection, then the call's states.
 //! - `wake`: the turn completes, then Codex starts a turn of its own with a message (as after a
 //!   subagent finished). `imagegen`: an `imageGeneration` item that saves `generated.png`.
+//! - `tail`: a command that has printed a line and keeps running until interrupted.
 //! - `slow`: a command whose output arrives in two deltas before it ends.
 //! - `/compact` (through `thread/compact/start`): a context compaction turn.
 //! - anything else: replies `echo: <prompt> [model=.. effort=.. tier=.. mode=.. approval=..
@@ -846,6 +847,28 @@ impl Fake {
                 "item": base("completed", Some("compiling\nlinking\n")) }),
             );
             self.message(&tid, &turn, "built");
+        } else if prompt == "tail" {
+            // A command still running: its first output has arrived, then it waits for an interrupt.
+            let item = self.item_id();
+            let base = json!({ "type": "commandExecution", "id": item, "command": "cargo build", "cwd": cwd,
+                    "commandActions": [], "status": "inProgress", "source": "agent",
+                    "aggregatedOutput": null, "exitCode": null, "durationMs": null });
+            notify(
+                "item/started",
+                json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": base }),
+            );
+            notify(
+                "item/commandExecution/outputDelta",
+                json!({ "threadId": tid, "turnId": turn, "itemId": item, "delta": "   Compiling ochre v0.1.0\n" }),
+            );
+            while let Some(v) = self.input.next() {
+                if v["method"] == "turn/interrupt" {
+                    respond(&v["id"], json!({}));
+                    status = "interrupted";
+                    break;
+                }
+                self.handle(v);
+            }
         } else if prompt == "imagegen" {
             let item = self.item_id();
             let path = std::path::Path::new(&cwd).join("generated.png");
