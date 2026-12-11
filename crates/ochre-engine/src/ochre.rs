@@ -3741,6 +3741,7 @@ impl Ochre {
             scheduled: false,
         })
         .await?;
+        self.inner.mcp_app_context.clear_thread(thread_id.as_str());
         let marker = ItemId::new();
         let turn_id = self.send(thread_id, text).await?;
         self.dispatch(Command::RecordItem {

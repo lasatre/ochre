@@ -181,6 +181,17 @@ impl Store {
         list
     }
 
+    /// Drops every note of the thread: a `/clear` run starts a fresh context, and T3 keeps
+    /// only the notes of items made from that run on (a scheduled fresh run keeps them).
+    pub fn clear_thread(&self, thread: &str) {
+        let mut all = self.notes.lock().unwrap_or_else(|e| e.into_inner());
+        let notes = all
+            .entry(thread.to_owned())
+            .or_insert_with(|| self.load(thread));
+        notes.clear();
+        self.save(thread, notes);
+    }
+
     /// Forgets a deleted thread's notes.
     pub fn remove_thread(&self, thread: &str) {
         self.notes
@@ -221,6 +232,23 @@ mod tests {
         store.set("t", note("i2", "  ", "2026-12-10T12:00:00Z"));
         assert_eq!(store.for_thread("t", |_| true).len(), 1);
         assert!(store.for_thread("other", |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_fresh_context_run_clears_earlier_notes_but_not_later_ones() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Store::new(dir.path().to_owned());
+        store.set("t", note("i1", "old", "a"));
+        store.clear_thread("t");
+        assert!(store.for_thread("t", |_| true).is_empty());
+        store.set("t", note("i2", "new", "b"));
+        assert_eq!(store.for_thread("t", |_| true).len(), 1);
+        assert_eq!(
+            Store::new(dir.path().to_owned())
+                .for_thread("t", |_| true)
+                .len(),
+            1
+        );
     }
 
     #[test]
