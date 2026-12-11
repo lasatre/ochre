@@ -5,7 +5,7 @@
 use ochre_core::{Millis, Thread, ThreadActivity, ThreadId, TurnStatus};
 use ochre_engine::ThreadSummary;
 use ochre_engine::settings::SideThreadOpenTarget;
-use ochre_i18n::t;
+use ochre_i18n::{jsx, t};
 use rune::{El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -39,6 +39,10 @@ pub(crate) struct Related {
     pub(crate) timing: Option<Timing>,
     /// The agent's last turn failed.
     pub(crate) failed: bool,
+    /// A task the open thread delegated (it can be stopped from here).
+    pub(crate) delegated: bool,
+    /// On the parent row of a fork: whether the fork can merge back now (it has a finished turn).
+    pub(crate) merge: Option<bool>,
 }
 
 /// When a child thread's work began and, once it stopped, ended (T3's `deriveSubagentElapsedMs`
@@ -242,6 +246,8 @@ pub(crate) fn relations<'a>(
             created_at: summary.thread.created_at,
             timing: None,
             failed: false,
+            delegated: false,
+            merge: None,
         });
     }
     let mut forks = Vec::new();
@@ -282,6 +288,8 @@ pub(crate) fn relations<'a>(
             created_at: child.created_at,
             timing: None,
             failed: false,
+            delegated: child.delegated_from.is_some(),
+            merge: None,
         };
         match kind {
             Kind::SideChat => out.side_chats.push(related),
@@ -309,6 +317,25 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
         r.timing = child_timing(state, &r.id);
         r.failed = child_failed(state, &r.id);
     }
+    let fork_parent = thread
+        .forked_from
+        .as_ref()
+        .filter(|_| {
+            thread.side_chat.is_none()
+                && thread.delegated_from.is_none()
+                && thread.provider_subagent.is_none()
+        })
+        .cloned();
+    if let Some(parent) = &fork_parent
+        && let Some(first) = relations.related.first_mut()
+        && first.kind == Kind::Parent
+        && &first.id == parent
+    {
+        first.merge = Some(state.ochre.read(|s| {
+            s.turns_of(&thread.id)
+                .any(|t| t.status == TurnStatus::Completed)
+        }));
+    }
     let now = crate::view::now_millis();
     let lineage = crate::details_items::visible(a, "lineage") && relations.lineage_shown();
     let side = crate::details_items::visible(a, "sideChats") && !relations.side_chats.is_empty();
@@ -321,6 +348,10 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
             kit,
             "thread-details-lineage",
             lineage_heading(relations.running_agents()),
+            state
+                .ochre
+                .has_live_session(&thread.id)
+                .then(|| disconnect_menu(thread.id.clone(), kit)),
         );
         let key = format!("lineage-more:{}", thread.id);
         let all = state.expanded.contains(&key);
@@ -361,6 +392,7 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
             kit,
             "thread-details-side-chats",
             side_chats_heading(relations.running_side_chats()),
+            None,
         );
         let key = format!("side-chats-more:{}", thread.id);
         let all = state.expanded.contains(&key);
@@ -380,15 +412,52 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
     Some(out)
 }
 
-pub(crate) fn section(kit: &Kit, key: &'static str, heading: String) -> El {
+pub(crate) fn section(kit: &Kit, key: &'static str, heading: String, action: Option<El>) -> El {
     col().key(key).w_full().px(2.0).pt(4.0).pb(2.0).child(
-        row().w_full().h(28.0).px(10.0).center_y().child(
-            text(heading)
-                .font(kit.ty.small_medium)
-                .color(kit.c.text_muted)
-                .truncate(),
-        ),
+        row()
+            .w_full()
+            .h(28.0)
+            .px(10.0)
+            .center_y()
+            .child(
+                text(heading)
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_muted)
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .children(action),
     )
+}
+
+/// T3's "More thread actions" menu on the Lineage heading: Disconnect agent session.
+fn disconnect_menu(id: ThreadId, kit: &Kit) -> El {
+    let anchor = "lineage-more-actions";
+    el().key(anchor)
+        .role("button")
+        .label(t!("More thread actions"))
+        .help(t!("More thread actions"))
+        .focusable(true)
+        .size(24.0, 24.0)
+        .center()
+        .radius(kit.radius.md)
+        .hover(kit.c.hover)
+        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+            let id = id.clone();
+            tx.popup_menu(
+                PopupMenu::new().item(PopupItem::new(
+                    "disconnect",
+                    jsx!("Disconnect agent session"),
+                )),
+                anchor,
+                move |state: &mut AppState, picked, _: &mut Tx| {
+                    if picked == Some("disconnect") {
+                        state.disconnect_session(id.clone());
+                    }
+                },
+            );
+        })
+        .child(glyph(&icons::ELLIPSIS, 14.0, kit.c.icon_muted))
 }
 
 fn show_more(hidden: usize, key: String, kit: &Kit) -> El {
@@ -549,7 +618,12 @@ fn relation_row(r: &Related, now: Millis, kit: &Kit) -> El {
                 .group_opacity(0.0, 1.0)
                 .a11y_hidden(),
         )
-        .child(trailing);
+        .child(trailing)
+        .children(r.merge.map(|enabled| merge_button(r, enabled, kit)))
+        .children(
+            (r.kind == Kind::Subagent && r.delegated && r.activity != ThreadActivity::Idle)
+                .then(|| stop_button(r, kit)),
+        );
     if !side {
         return base.on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             state.select_thread(open.clone(), tx)
@@ -565,6 +639,63 @@ fn relation_row(r: &Related, now: Millis, kit: &Kit) -> El {
     .on_secondary_press(move |_: &mut AppState, press: PointerPress, tx: &mut Tx| {
         side_menu(menu_id.clone(), press, tx);
     })
+}
+
+/// T3's merge-back half of the parent row of a fork.
+fn merge_button(r: &Related, enabled: bool, kit: &Kit) -> El {
+    let (source_parent, label) = (
+        r.id.clone(),
+        t!(
+            "Merge back to {parentTitle}",
+            parentTitle = r.title.as_str()
+        ),
+    );
+    let help = if enabled {
+        t!(
+            "Merge this conversation back into {parentTitle}",
+            parentTitle = r.title.as_str()
+        )
+    } else {
+        t!("Complete a run in this fork before merging it back")
+    };
+    el().key(format!("relation-merge-{}", r.id))
+        .role("button")
+        .label(label)
+        .help(help)
+        .focusable(true)
+        .size(24.0, 24.0)
+        .center()
+        .radius(kit.radius.md)
+        .opacity(if enabled { 1.0 } else { 0.45 })
+        .hover(kit.c.hover)
+        .on_press(move |state: &mut AppState| {
+            if enabled {
+                state.merge_back_here(source_parent.clone());
+            }
+        })
+        .child(glyph(&icons::GIT_MERGE, 14.0, kit.c.icon_muted))
+}
+
+/// T3's hover "Stop subagent" square on a working subagent's row.
+fn stop_button(r: &Related, kit: &Kit) -> El {
+    let (child, label) = (
+        r.id.clone(),
+        t!(
+            "Stop subagent {threadTitle}",
+            threadTitle = r.title.as_str()
+        ),
+    );
+    el().key(format!("relation-stop-{}", r.id))
+        .role("button")
+        .label(label)
+        .help(jsx!("Stop subagent"))
+        .focusable(true)
+        .size(24.0, 24.0)
+        .center()
+        .radius(kit.radius.md)
+        .hover(kit.c.hover)
+        .on_press(move |state: &mut AppState| state.stop_subagent(child.clone()))
+        .child(glyph(&icons::SQUARE, 12.0, kit.c.danger.icon))
 }
 
 /// T3's side thread menu: where to open it, outright.
@@ -587,6 +718,55 @@ fn side_menu(id: ThreadId, press: PointerPress, tx: &mut Tx) {
 }
 
 impl AppState {
+    /// "Merge back to ...": the open fork's work goes with its source thread's next message,
+    /// then the source opens (T3's `mergeBack`).
+    pub(crate) fn merge_back_here(&mut self, target: ThreadId) {
+        let Some(source) = self.selected.clone() else {
+            return;
+        };
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            match ochre.merge_back(&source, &target, None).await {
+                Ok(()) => crate::app::Incoming::OpenThread(target),
+                Err(error) => crate::app::Incoming::Toast {
+                    title: t!("Could not merge back"),
+                    description: Some(error.to_string()),
+                },
+            }
+        });
+    }
+
+    /// The square on a working delegated task's row.
+    pub(crate) fn stop_subagent(&mut self, child: ThreadId) {
+        let Some(parent) = self.selected.clone() else {
+            return;
+        };
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            match ochre.task_cancel(&parent, &child).await {
+                Ok(_) => crate::app::Incoming::Done,
+                Err(error) => crate::app::Incoming::Toast {
+                    title: t!("Could not stop subagent"),
+                    description: Some(error.to_string()),
+                },
+            }
+        });
+    }
+
+    /// "Disconnect agent session".
+    pub(crate) fn disconnect_session(&mut self, id: ThreadId) {
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            match ochre.disconnect_session(&id).await {
+                Ok(()) => crate::app::Incoming::Done,
+                Err(error) => crate::app::Incoming::Toast {
+                    title: t!("Could not disconnect agent session"),
+                    description: Some(error.to_string()),
+                },
+            }
+        });
+    }
+
     /// Redraws once a second while a subagent of the open thread works, so its elapsed label
     /// counts (T3 ticks the text in place).
     pub(crate) fn subagent_elapsed_tick(&mut self, tx: &mut Tx) -> bool {

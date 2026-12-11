@@ -2941,6 +2941,35 @@ impl Ochre {
         .await
     }
 
+    /// Whether the thread's provider session is running (T3's `canDetachThreadProviderSession`).
+    pub fn has_live_session(&self, thread_id: &ThreadId) -> bool {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .is_some_and(|tx| !tx.is_closed())
+    }
+
+    /// T3's "Disconnect agent session": stops the thread's running turn and lets go of its
+    /// provider session. The thread keeps its history and starts a session again on its next
+    /// message.
+    pub async fn disconnect_session(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+        if self.read(|s| s.open_turn(thread_id).is_some()) {
+            self.interrupt(thread_id).await?;
+        }
+        let tx = self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(thread_id);
+        if let Some(tx) = tx {
+            let _ = tx.send(SessionInput::Stop);
+        }
+        Ok(())
+    }
+
     pub async fn interrupt(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
         self.dispatch(Command::Interrupt {
             thread_id: thread_id.clone(),

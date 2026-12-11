@@ -194,6 +194,7 @@ pub(crate) fn block(state: &AppState, kit: &Kit) -> Option<El> {
             "Servers",
             context = "thread details section: running dev servers"
         ),
+        None,
     );
     for server in &held.list[..shown] {
         section = section.child(server_row(server, held.stopping, kit));

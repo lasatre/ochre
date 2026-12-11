@@ -1614,6 +1614,19 @@ async fn a_provider_error_fails_the_turn_with_its_message() {
 }
 
 #[tokio::test]
+async fn disconnecting_a_session_stops_the_turn_and_a_later_message_starts_a_new_one() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    assert!(e.ochre.has_live_session(&thread));
+    e.ochre.disconnect_session(&thread).await.unwrap();
+    assert!(!e.ochre.has_live_session(&thread));
+    // The history stays and the next message starts a session again.
+    assert_eq!(e.send(&thread, "again").await, ThreadActivity::Idle);
+    assert!(e.last_text(&thread).starts_with("echo: again"));
+    assert!(e.ochre.has_live_session(&thread));
+}
+
+#[tokio::test]
 async fn interrupt_stops_a_running_turn() {
     let e = env().await;
     let (thread, _) = e
