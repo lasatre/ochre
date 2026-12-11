@@ -1792,29 +1792,32 @@ fn display_section(state: &AppState, kit: &Kit) -> El {
         kit,
         &t!("Display"),
         "",
-        vec![
-            settings_row(
-                kit,
-                &t!("Language"),
-                Some(&jsx!("System default follows your browser or OS language.")),
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .children(reset)
-                    .child(owned_select(
-                        kit,
-                        "settings-language",
-                        &t!("Language"),
-                        items,
-                        current,
-                        |state, id| {
-                            state.settings.language = id.to_owned();
-                            state.save_settings();
-                        },
-                    )),
-            ),
-            clock,
-        ],
+        lock_rows(
+            vec![
+                settings_row(
+                    kit,
+                    &t!("Language"),
+                    Some(&jsx!("System default follows your browser or OS language.")),
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .children(reset)
+                        .child(owned_select(
+                            kit,
+                            "settings-language",
+                            &t!("Language"),
+                            items,
+                            current,
+                            |state, id| {
+                                state.settings.language = id.to_owned();
+                                state.save_settings();
+                            },
+                        )),
+                ),
+                clock,
+            ],
+            &[&["language"], &["timestamp_format"]],
+        ),
     )
 }
 
@@ -1859,21 +1862,24 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
         kit,
         &t!("Subagents and side chats"),
         "",
-        vec![settings_row(
-            kit,
-            &t!("Open subagents and side chats in"),
-            Some(&match current {
-                SideThreadOpenTarget::Panel => t!(
-                    "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the main view instead.",
-                    modifier = modifier
-                ),
-                SideThreadOpenTarget::Main => t!(
-                    "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the side panel instead.",
-                    modifier = modifier
-                ),
-            }),
-            row().gap(8.0).center_y().children(reset).child(select),
-        )],
+        lock_rows(
+            vec![settings_row(
+                kit,
+                &t!("Open subagents and side chats in"),
+                Some(&match current {
+                    SideThreadOpenTarget::Panel => t!(
+                        "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the main view instead.",
+                        modifier = modifier
+                    ),
+                    SideThreadOpenTarget::Main => t!(
+                        "Where a click opens a subagent or a side chat. {modifier}-click or middle-click opens it in the side panel instead.",
+                        modifier = modifier
+                    ),
+                }),
+                row().gap(8.0).center_y().children(reset).child(select),
+            )],
+            &[&["side_thread_open_target"]],
+        ),
     )
 }
 
@@ -1889,7 +1895,8 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
         kit,
         &t!("Chat"),
         &t!("How threads read."),
-        vec![
+        lock_rows(
+            vec![
             settings_row(
                 kit,
                 &t!("Send shortcut"),
@@ -1995,6 +2002,8 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
         .into_iter()
         .chain(hidden_tool_rows(state, kit))
         .collect(),
+            &[&["follow_up"], &["tool_calls"], &["hidden_tools"], &["hidden_tools"], &["hidden_tools"], &["hidden_tools"], &["hidden_tools"]],
+        ),
     )
 }
 
@@ -2067,24 +2076,29 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             ),
         );
     }
-    rows.push(settings_row(
-        kit,
-        &t!("Follow pull request templates"),
-        Some(&t!(
-            "Use the repository's pull request template when it has one."
-        )),
-        switch_row(
+    rows.push(managed_row(
+        &["source_control.follow_templates"],
+        settings_row(
+            kit,
             &t!("Follow pull request templates"),
-            sc.follow_templates,
-            |state: &mut AppState| {
-                state.settings.source_control.follow_templates =
-                    !state.settings.source_control.follow_templates;
-                state.save_settings();
-            },
-        )
-        .build(kit),
+            Some(&t!(
+                "Use the repository's pull request template when it has one."
+            )),
+            switch_row(
+                &t!("Follow pull request templates"),
+                sc.follow_templates,
+                |state: &mut AppState| {
+                    state.settings.source_control.follow_templates =
+                        !state.settings.source_control.follow_templates;
+                    state.save_settings();
+                },
+            )
+            .build(kit),
+        ),
     ));
-    rows.push(settings_row(
+    rows.push(managed_row(
+        &["pull_request_links_open_in_app"],
+        settings_row(
         kit,
         &t!("Open pull requests in Ochre"),
         Some(&t!(
@@ -2100,6 +2114,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             },
         )
         .build(kit),
+        ),
     ));
     let separate = sc.writer_model.is_some();
     let mut writer = row().gap(12.0).center_y();
@@ -2571,7 +2586,7 @@ fn worktrees_page(state: &AppState, kit: &Kit) -> El {
             kit,
             &t!("Creation", context = "settings section about creating worktrees"),
             &t!("How Ochre creates thread worktrees."),
-            vec![settings_row(
+            lock_rows(vec![settings_row(
                 kit,
                 &t!("Worktrees folder"),
                 Some(
@@ -2579,6 +2594,8 @@ fn worktrees_page(state: &AppState, kit: &Kit) -> El {
                 ),
                 folder,
             ), start_from_remote_row(state, kit)],
+                &[&["worktrees_dir"], &["new_worktrees_start_from_origin"]],
+            ),
         ))
         .child(branches_section(state, kit))
         .child(cleanup_rules_section(state, kit))
