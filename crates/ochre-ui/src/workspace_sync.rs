@@ -289,6 +289,7 @@ mod tests {
             continuation: false,
             waiting: false,
             held: false,
+            queue_order: None,
             idle_compaction: None,
             scheduled_task_id: None,
             notification: None,

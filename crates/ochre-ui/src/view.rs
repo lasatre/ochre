@@ -1457,6 +1457,11 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                         });
                         continue;
                     }
+                    // What `send_to_user` showed is the agent's own words, whatever the setting.
+                    if sent_message_of(&item).is_some() {
+                        inner.push(TimelineEntry::Item(item));
+                        continue;
+                    }
                     // So does an MCP app a tool call carries.
                     if let Some((reference, app)) = crate::mcp_app_ui::row_of(&item) {
                         inner.push(TimelineEntry::Html {
@@ -1722,6 +1727,19 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             )
         }
         ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, state, kit),
+        ItemKind::ToolCall { .. } if sent_message_of(item).is_some() => {
+            let source = sent_message_of(item).unwrap_or_default();
+            let marks = crate::find::markdown_highlights(state, &item.id, &source, kit);
+            assistant_markdown(
+                state,
+                &item.id,
+                &source,
+                false,
+                marks,
+                Some(item.created_at),
+                kit,
+            )
+        }
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => render_work_entry(
             item,
             false,
@@ -2098,6 +2116,19 @@ fn work_line(lead: El, label: String, failed: bool, kit: &Kit) -> El {
 }
 
 /// One call or thought: its line, and its input and output when opened.
+/// The Markdown a finished `send_to_user` call showed the user.
+fn sent_message_of(item: &Item) -> Option<String> {
+    match &item.kind {
+        ItemKind::ToolCall {
+            name,
+            output: Some(output),
+            is_error: false,
+            ..
+        } => ochre_engine::thread_mcp::sent_message(name, output),
+        _ => None,
+    }
+}
+
 fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, kit: &Kit) -> El {
     let key = item.id.to_string();
     let toggle = key.clone();
@@ -4567,6 +4598,7 @@ mod tests {
             continuation: false,
             waiting: false,
             held: false,
+            queue_order: None,
             idle_compaction: None,
             scheduled_task_id: None,
             notification: None,

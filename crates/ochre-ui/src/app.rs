@@ -2107,6 +2107,17 @@ impl AppState {
                     .new_worktrees_start_from_origin
             },
         );
+        // T3's `defaultThreadEnvMode`: a new draft starts in a worktree when the project (or
+        // the settings) say so.
+        self.draft_worktree =
+            self.draft_project
+                .as_ref()
+                .map_or(self.settings.default_thread_env_mode, |p| {
+                    self.settings
+                        .for_project(p.as_str())
+                        .default_thread_env_mode
+                })
+                == ochre_engine::settings::ThreadEnvMode::Worktree;
         self.draft_worktree_path = None;
         self.branch_picker = None;
         self.workspace_menu_open = false;
@@ -5340,6 +5351,7 @@ mod tests {
             continuation: false,
             waiting: false,
             held: false,
+            queue_order: None,
             idle_compaction: None,
             scheduled_task_id: None,
             notification: None,

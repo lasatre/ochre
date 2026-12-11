@@ -50,13 +50,15 @@ mod tests {
     }
 
     #[test]
-    fn opencode_offers_the_modes_its_permission_config_enforces() {
+    fn opencode_offers_the_modes_its_permission_config_enforces_and_plan_by_prompt() {
+        // Plan is T3's interaction mode for ACP agents: told in the prompt, with every edit asking.
         assert_eq!(
             supported_modes(ProviderKind::OpenCode),
             vec![
                 PermissionMode::Supervised,
                 PermissionMode::AcceptEdits,
-                PermissionMode::FullAccess
+                PermissionMode::FullAccess,
+                PermissionMode::Plan
             ]
         );
     }
