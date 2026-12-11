@@ -1450,11 +1450,24 @@ Done: the wasm spike (ADR-031), 7.1's first cut and 7.2. Not started: 7.3 to 7.5
   renewal in place (a session lives while used), a Permissions fold listing what the current session can do. The CLI has no MCP tool for pairing on purpose:
   outside agents must not mint access (T3 keeps pairing human-only).
 
+### 7.5 Reachability (done, branch `feat/reach`, 2026-12-11; ADR-032)
+- **Where.** `ochre-engine/src/reach/` (`mod.rs` settings, status, routes, Tailscale supervisor; `tailscale.rs` CLI and Serve parsing; `cloudflared.rs`
+  the connector supervisor; `interfaces.rs` which addresses are offerable), `ochre-host/src/network.rs` (the sockets), `/api/network` and the throttle in
+  `ochre-host/src/{auth,throttle}.rs`, `ochre-ui/src/network_ui.rs`, `ochre/src/network_cli.rs`. Settings are `<home>/network.json`; the named tunnel's token is the
+  secret `cloudflared-tunnel-token` (never in the file). Fakes: `ochre-fake-tailscale` and `ochre-fake-cloudflared` read their scenario from `<exe>.json` beside them.
+- **Behaviour kept from T3.** Private IPv4 only, virtual and host-only adapters skipped (T3's name and MAC rules), both ends private; `tailscale serve --bg --https=PORT`, `--set-path=/ off`
+  naming the path, HTTPS-capability check before serve, root holder none/ours/dead/other, repair every 30 s, a foreign route is left alone; cloudflared args, `--metrics 127.0.0.1:0`,
+  `/ready` every 30 s, restart after 6 unready checks (doubling to 60), crash backoff 1 s to 60 s (reset after 30 s up), kill after 5 s, 3-minute registration timeout, `TUNNEL_TOKEN` in the environment, token redacted from logs.
+- **Ochre's own.** Network access, Tailscale and the tunnel are independent switches that act at once (T3 restarts its backend). A named tunnel's hostname is read from the connector's `/config` (or typed). The host port is remembered in `network.json`
+  so Tailscale and the tunnel keep working across restarts. Adapters are re-read every 15 s. The tunnel is also restarted when the adapter addresses change while it is unready.
+- **Not ported, with reasons.** QUIC to HTTP/2 fallback and pinned relay-client install (T3's relay machinery; `cloudflared` is the user's own install). Cloud/VM detection (T3's service default listens everywhere; Ochre listens only when asked). IPv6 and the `--host` flag (private IPv4 is what T3 advertises). Desktop restart dialogs (nothing restarts). The environment map and route reordering UI of Settings > Environments (one environment). Hosted-app (`app.t3.codes`) pairing links (no hosted client). A polite SIGTERM before the kill is Unix only; on Windows the connector is terminated, and a connector dropped by a settings change is killed at once.
+- **Windows Firewall.** Ochre adds no rule. The first time something listens on a private address Windows asks; see TESTING-LATER.
+
 ### Left for Phase 7
 - **7.1 rest.** Every facade method the UI calls is still local. Methods are added as 7.3 migrates call sites group by group
   (about 230 facade methods are used by `ochre-ui`); each needs a params struct, a handler, a scope, and the DTOs it returns
   moved from engine to `ochre-wire`. Idempotency keys for requests (so a retry after a reconnect does not send twice) are not
-  built. Handle-returning calls (preview, recordings, html_render) need wire shapes of their own. The socket listens on loopback only.
+  built. Handle-returning calls (preview, recordings, html_render) need wire shapes of their own. The host also listens beyond loopback since 7.5.
 - **7.3 client split.** A `Client` enum with `Local`, a native `RemoteClient` that applies `Replica` messages, the window connecting
   over loopback (which also fixes the service-owned home), then deciding always-remote against a fast path after measuring startup on a large home.
 - **7.4 browser and phone.** Split `ochre-ui` into a platform-free part and a native shell as ADR-031 says; `ochre-web` as a cdylib with a

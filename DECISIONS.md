@@ -271,3 +271,21 @@ the in-process `Ochre`) behind a `Platform` trait, selected by `cfg(target_arch)
 that only the shell needs go under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`.
 `ochre-wire` is pure serde so it builds for wasm32 and native alike (the spike crate depends on it
 to keep that true). 7.3's `Client` interface is the seam between the two halves.
+
+## ADR-032: Reachability is the owner's setting, offered only where Ochre answers
+Status: accepted (2026-12-11); implements ADR-020's LAN, Tailscale and tunnel routes
+Context: T3 lets the person who starts the server expose it (Network access, Tailscale HTTPS, T3 Connect) and treats routes as
+untrusted hints (docs/internals/05_remote.md). Ochre has no relay, so the routes are a private-network listener, `tailscale serve` and a
+`cloudflared` tunnel it supervises.
+Decision: (1) The host routes (`/rpc`, `/api/auth/*`, `/pair`, `/.well-known/ochre/environment`) get their own listeners: loopback on a
+remembered port (what Tailscale and the tunnel point at) and, with Network access on, each private IPv4 address of a real adapter on the
+same port. MCP and the hooks are never on them. A listener beyond loopback closes clients that are not on a private network themselves, and
+closes its connections when it is switched off. (2) Network settings change through the owner token from loopback only (`/api/network`), never
+through a paired session, even an admin one: T3 says exposure is controlled where the server process runs. (3) A route is offered for pairing
+only after something answered on it as this Ochre; a pairing link never falls back to loopback (the CLI refuses, the dialog says "this machine
+only"). (4) Plain-HTTP pairing is allowed from loopback and private-network peers, as T3 does for a LAN (Phase 7.2 refused every other machine);
+a proxy that says `http`, or a public peer, still needs `ochre auth insecure on`. (5) Failed pairing attempts are braked per client (10 a minute,
+100 in all, 429 with `Retry-After`).
+Consequences: Turning things on and off needs no restart. Tailscale's route and the named tunnel's service must point at the same host port,
+which is why it is remembered. `cloudflared` and `tailscale` are found on PATH (`OCHRE_CLOUDFLARED_BIN`, `OCHRE_TAILSCALE_BIN`) and never installed.
+
