@@ -76,6 +76,14 @@ pub(crate) fn normalize(kind: ForgeKind, host: String, repo: String) -> (String,
             }
             (host, repo)
         }
+        // Source names an owner with an `@` mark in its web address.
+        ForgeKind::TanStack => (
+            host,
+            repo.trim_start_matches('@')
+                .trim_start_matches("%40")
+                .trim_end_matches(".git")
+                .to_owned(),
+        ),
         // Cloud also clones from `ssh.bitbucket.org` and `altssh.bitbucket.org`.
         ForgeKind::Bitbucket if host.ends_with(".bitbucket.org") => {
             ("bitbucket.org".to_owned(), repo)
@@ -259,6 +267,60 @@ mod tests {
         assert_eq!(kind_of_host("gitlab.corp.example"), Some(ForgeKind::GitLab));
         assert_eq!(kind_of_host("git.example.com"), None);
         assert_eq!(kind_of_host("notgithub.com"), None);
+    }
+
+    #[test]
+    fn t3s_name_rules_find_the_other_hosts() {
+        let k = kind_of_host;
+        assert_eq!(k("codeberg.org"), Some(ForgeKind::Forgejo));
+        assert_eq!(k("git.gitea.example"), Some(ForgeKind::Forgejo));
+        assert_eq!(k("forgejo.corp.example:3000"), Some(ForgeKind::Forgejo));
+        assert_eq!(k("dev.azure.com"), Some(ForgeKind::Azure));
+        assert_eq!(k("ssh.dev.azure.com"), Some(ForgeKind::Azure));
+        assert_eq!(k("acme.visualstudio.com"), Some(ForgeKind::Azure));
+        assert_eq!(k("vs-ssh.visualstudio.com"), Some(ForgeKind::Azure));
+        assert_eq!(k("bitbucket.org"), Some(ForgeKind::Bitbucket));
+        assert_eq!(k("altssh.bitbucket.org"), Some(ForgeKind::Bitbucket));
+        assert_eq!(k("git.cafe"), Some(ForgeKind::GitCafe));
+        assert_eq!(k("staging.git.cafe"), Some(ForgeKind::GitCafe));
+        assert_eq!(k("origin.cursor.com"), Some(ForgeKind::Origin));
+        assert_eq!(k("example.cafe"), None);
+    }
+
+    #[test]
+    fn azure_and_source_remotes_are_normalized_to_their_web_spelling() {
+        let n = |k, h: &str, r: &str| normalize(k, h.to_owned(), r.to_owned());
+        assert_eq!(
+            n(ForgeKind::Azure, "ssh.dev.azure.com", "v3/acme/proj/web"),
+            ("dev.azure.com".to_owned(), "acme/proj/_git/web".to_owned())
+        );
+        assert_eq!(
+            n(
+                ForgeKind::Azure,
+                "vs-ssh.visualstudio.com",
+                "v3/acme/proj/web"
+            ),
+            (
+                "acme.visualstudio.com".to_owned(),
+                "proj/_git/web".to_owned()
+            )
+        );
+        assert_eq!(
+            n(ForgeKind::Azure, "dev.azure.com", "acme/proj/_git/web"),
+            ("dev.azure.com".to_owned(), "acme/proj/_git/web".to_owned())
+        );
+        assert_eq!(
+            n(ForgeKind::Bitbucket, "altssh.bitbucket.org", "o/r"),
+            ("bitbucket.org".to_owned(), "o/r".to_owned())
+        );
+        assert_eq!(
+            n(
+                ForgeKind::TanStack,
+                "source.tanstack.com",
+                "@owner/name.git"
+            ),
+            ("source.tanstack.com".to_owned(), "owner/name".to_owned())
+        );
     }
 
     #[test]

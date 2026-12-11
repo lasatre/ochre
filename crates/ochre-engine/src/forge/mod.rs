@@ -42,8 +42,7 @@ pub const FORGEJO_NOT_AUTHENTICATED: &str = "Authenticate your Forgejo or Gitea 
 pub const AZURE_MISSING_TOOL: &str = "Azure CLI (`az`) with the Azure DevOps extension is required. Install `az`, then run `az extension add --name azure-devops`.";
 pub const AZURE_NOT_AUTHENTICATED: &str = "Azure CLI is not signed in. Run `az login` and retry.";
 pub const BITBUCKET_UNAUTHENTICATED: &str = "Bitbucket needs an API token. Add one in Settings under Source control, or set BITBUCKET_API_TOKEN (with BITBUCKET_EMAIL for an Atlassian API token).";
-pub const GITCAFE_UNAUTHENTICATED: &str =
-    "GitCafe needs a token. Add one in Settings under Source control, or set CAFE_TOKEN.";
+pub const GITCAFE_UNAUTHENTICATED: &str = "GitCafe needs a token. Add one in Settings under Source control, set CAFE_TOKEN, or install the GitCafe CLI and run `cafe auth login`.";
 pub const ORIGIN_UNAUTHENTICATED: &str =
     "Cursor Origin is not signed in. Run `origin auth login` and retry.";
 pub const TANSTACK_UNAUTHENTICATED: &str =
@@ -479,8 +478,10 @@ impl Capabilities {
             approve_workflows: false,
             inline_comment: false,
             range_comment: false,
+            reactions: false,
+            labels: false,
             maintainer_edits: false,
-            stacks: true,
+            stacks: false,
             check_logs: false,
             rerun_checks: false,
             viewed_files: ViewedFiles::Environment,
@@ -523,8 +524,10 @@ impl Capabilities {
             approve_workflows: false,
             delete_branch: false,
             maintainer_edits: false,
-            stacks: true,
+            stacks: false,
+            check_logs: false,
             rerun_checks: false,
+            range_comment: true,
             viewed_files: ViewedFiles::Environment,
             publish: false,
             ..Self::github()
