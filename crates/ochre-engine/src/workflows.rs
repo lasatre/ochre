@@ -134,30 +134,90 @@ impl App {
             .gh_in(Some(root.to_owned()).filter(|r| !r.is_empty()))
     }
 
-    fn issue_row(
-        &self,
-        v: &Value,
-        project: &ochre_core::ProjectId,
-        title: &str,
-        repo: &str,
-        host: &str,
-    ) -> Value {
-        let number = v["number"].as_u64().unwrap_or(0);
-        json!({
-            "projectId": project,
-            "projectTitle": title,
-            "tracker": "github",
-            "host": host,
-            "scope": repo,
-            "key": number.to_string(),
-            "displayKey": format!("#{number}"),
-            "title": v["title"],
-            "url": v["html_url"],
-            "state": v["state"],
-            "labels": v["labels"].as_array().map(|l| l.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>()).unwrap_or_default(),
-            "createdAt": v["created_at"],
-            "updatedAt": v["updated_at"],
+    /// An issue as the tracker layer addresses it: a listed row or a read, or `{ project, url }`.
+    fn issue_ref(&self, v: &Value) -> Result<crate::issues::service::Ref, String> {
+        use crate::issues::service::Ref;
+        if let (Some(url), Some(project)) = (v["url"].as_str(), v["project"].as_str()) {
+            let id = self.project_of(project).ok_or_else(|| {
+                format!("No project \"{project}\". Use a project id or its folder.")
+            })?;
+            let found = self
+                .block(self.ochre.issue_resolve_url(url.to_owned(), Some(id)))
+                .map_err(|e| format!("Could not find the issue at {url}: {}", e.detail()))?;
+            return Ok(Ref {
+                project_id: found.project_id,
+                tracker: found.tracker,
+                host: Some(found.host),
+                scope: found.scope,
+                key: found.key,
+            });
+        }
+        let project = v["projectId"]
+            .as_str()
+            .and_then(|p| self.project_of(p))
+            .ok_or("An issue is named by what a listing gave, or `{ project, url }`.")?;
+        Ok(Ref {
+            project_id: project,
+            tracker: v["tracker"].as_str().unwrap_or("github").to_owned(),
+            host: v["host"].as_str().map(str::to_owned),
+            scope: v["scope"]
+                .as_str()
+                .ok_or("Missing the issue's scope.")?
+                .to_owned(),
+            key: v["key"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| v["number"].as_u64().map(|n| n.to_string()))
+                .ok_or("Missing the issue's key.")?,
         })
+    }
+
+    /// `issues.list` across the project's tracker (GitHub, Linear or Jira).
+    fn tracker_issues_list(&self, args: &Value) -> Result<Value, String> {
+        use crate::issues::{ListState, Sort, service::ListInput};
+        let id = self
+            .project_of(args["project"].as_str().unwrap_or(""))
+            .ok_or("No such project. Use a project id or its folder.")?;
+        let state = args["state"].as_str().unwrap_or("open");
+        let state = ListState::parse(state)
+            .ok_or_else(|| format!("\"{state}\" is not a state to list: all, open, closed."))?;
+        let result = self.block(
+            self.ochre.issues_list(ListInput {
+                state,
+                project_id: Some(id),
+                limit: args["limit"].as_u64().map(|n| n.clamp(1, 100)),
+                query: args["query"]
+                    .as_str()
+                    .filter(|q| !q.is_empty())
+                    .map(str::to_owned),
+                labels: args["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l.as_str().map(str::to_owned))
+                    .collect(),
+                assignee: args["assignee"].as_str().map(str::to_owned),
+                sort: if args["sort"] == "created" {
+                    Sort::Created
+                } else {
+                    Sort::Updated
+                },
+                ..ListInput::default()
+            }),
+        );
+        // A listing answers with what it could read; one that read nothing is a failure.
+        if result.entries.is_empty()
+            && let Some(problem) = result.errors.first()
+        {
+            return Err(format!("Could not list issues: {}", problem.message));
+        }
+        Ok(Value::Array(
+            result
+                .entries
+                .iter()
+                .filter_map(|e| serde_json::to_value(e).ok().map(camel))
+                .collect(),
+        ))
     }
 
     fn pr_row(
@@ -189,6 +249,33 @@ impl App {
             "createdAt": v["created_at"],
             "updatedAt": v["updated_at"],
         })
+    }
+}
+
+/// A serialized engine value with its keys in the camelCase workflow files read.
+fn camel(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, v)| {
+                    let mut out = String::with_capacity(key.len());
+                    let mut upper = false;
+                    for c in key.chars() {
+                        if c == '_' {
+                            upper = true;
+                        } else if upper {
+                            out.extend(c.to_uppercase());
+                            upper = false;
+                        } else {
+                            out.push(c);
+                        }
+                    }
+                    (out, camel(v))
+                })
+                .collect(),
+        ),
+        Value::Array(list) => Value::Array(list.into_iter().map(camel).collect()),
+        other => other,
     }
 }
 
@@ -350,7 +437,8 @@ impl Platform for App {
 
     fn forge(&self, op: &str, args: &Value) -> Result<Value, String> {
         match op {
-            "issues.list" | "pullRequests.list" => {
+            "issues.list" => self.tracker_issues_list(args),
+            "pullRequests.list" => {
                 let (id, host, repo, root) =
                     self.repo_of(args["project"].as_str().unwrap_or(""))?;
                 let title = self
@@ -360,118 +448,61 @@ impl Platform for App {
                 let gh = self.gh(&root);
                 let state = args["state"].as_str().unwrap_or("open");
                 let limit = args["limit"].as_u64().unwrap_or(30).min(100).to_string();
-                if op == "issues.list" {
-                    let mut fields = vec![
-                        ("state", state.to_owned()),
-                        ("per_page", limit),
-                        (
-                            "sort",
-                            args["sort"].as_str().unwrap_or("created").to_owned(),
-                        ),
-                        ("direction", "desc".to_owned()),
-                    ];
-                    if let Some(l) = args["labels"].as_array().filter(|l| !l.is_empty()) {
-                        fields.push((
-                            "labels",
-                            l.iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(","),
-                        ));
-                    }
-                    if let Some(a) = args["assignee"].as_str() {
-                        fields.push(("assignee", a.to_owned()));
-                    }
-                    let v = gh.request(&host, "GET", &format!("repos/{repo}/issues"), &fields)?;
-                    let query = args["query"].as_str().unwrap_or("").to_lowercase();
-                    let rows: Vec<Value> = v
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter(|i| i.get("pull_request").is_none())
-                                .filter(|i| {
-                                    query.is_empty()
-                                        || i["title"]
-                                            .as_str()
-                                            .unwrap_or("")
-                                            .to_lowercase()
-                                            .contains(&query)
-                                        || i["body"]
-                                            .as_str()
-                                            .unwrap_or("")
-                                            .to_lowercase()
-                                            .contains(&query)
-                                })
-                                .map(|i| self.issue_row(i, &id, &title, &repo, &host))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    Ok(Value::Array(rows))
-                } else {
-                    let v = gh.request(
-                        &host,
-                        "GET",
-                        &format!("repos/{repo}/pulls"),
-                        &[
-                            (
-                                "state",
-                                if state == "merged" {
-                                    "closed".into()
-                                } else {
-                                    state.to_owned()
-                                },
-                            ),
-                            ("per_page", limit),
-                            ("sort", "created".into()),
-                            ("direction", "desc".into()),
-                        ],
-                    )?;
-                    let query = args["query"].as_str().unwrap_or("").to_lowercase();
-                    let rows: Vec<Value> = v
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter(|p| {
-                                    query.is_empty()
-                                        || p["title"]
-                                            .as_str()
-                                            .unwrap_or("")
-                                            .to_lowercase()
-                                            .contains(&query)
-                                })
-                                .map(|p| self.pr_row(p, &id, &title, &repo, &host))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    Ok(Value::Array(rows))
-                }
-            }
-            "issues.read" => {
-                let (host, repo, n, root) = self.address(args)?;
-                let gh = self.gh(&root);
-                let i = gh.request(&host, "GET", &format!("repos/{repo}/issues/{n}"), &[])?;
-                let c = gh.request(
+                let v = gh.request(
                     &host,
                     "GET",
-                    &format!("repos/{repo}/issues/{n}/comments"),
-                    &[("per_page", "100".into())],
+                    &format!("repos/{repo}/pulls"),
+                    &[
+                        (
+                            "state",
+                            if state == "merged" {
+                                "closed".into()
+                            } else {
+                                state.to_owned()
+                            },
+                        ),
+                        ("per_page", limit),
+                        ("sort", "created".into()),
+                        ("direction", "desc".into()),
+                    ],
                 )?;
-                Ok(json!({
-                    "tracker": "github", "host": host, "scope": repo, "key": n,
-                    "title": i["title"], "url": i["html_url"], "state": i["state"],
-                    "body": i["body"].as_str().unwrap_or(""),
-                    "states": ["open", "closed"],
-                    "comments": c.as_array().cloned().unwrap_or_default().iter().map(|c| json!({
-                        "id": c["id"].to_string(), "author": c["user"]["login"], "body": c["body"], "createdAt": c["created_at"], "url": c["html_url"]
-                    })).collect::<Vec<_>>(),
-                }))
+                let query = args["query"].as_str().unwrap_or("").to_lowercase();
+                let rows: Vec<Value> = v
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter(|p| {
+                                query.is_empty()
+                                    || p["title"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                        .contains(&query)
+                            })
+                            .map(|p| self.pr_row(p, &id, &title, &repo, &host))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Ok(Value::Array(rows))
             }
-            "issues.comment" | "pullRequests.comment" => {
-                let (host, repo, n, root) = self.address(if op == "issues.comment" {
-                    &args["issue"]
-                } else {
-                    &args["pr"]
-                })?;
+            "issues.read" => {
+                let r = self.issue_ref(args)?;
+                let detail = self
+                    .block(self.ochre.issue_detail(r))
+                    .map_err(|e| format!("Could not read the issue: {}", e.detail()))?;
+                Ok(camel(
+                    serde_json::to_value(detail).map_err(|e| e.to_string())?,
+                ))
+            }
+            "issues.comment" => {
+                let r = self.issue_ref(&args["issue"])?;
+                let body = args["body"].as_str().unwrap_or("").to_owned();
+                self.block(self.ochre.issue_comment(r, body, None))
+                    .map_err(|e| format!("Could not comment on the issue: {}", e.detail()))?;
+                Ok(Value::Null)
+            }
+            "pullRequests.comment" => {
+                let (host, repo, n, root) = self.address(&args["pr"])?;
                 self.gh(&root).request(
                     &host,
                     "POST",
@@ -481,52 +512,74 @@ impl Platform for App {
                 Ok(Value::Null)
             }
             "issues.setState" => {
-                let (host, repo, n, root) = self.address(&args["issue"])?;
-                let st = args["state"].as_str().unwrap_or("");
-                if !matches!(st, "open" | "closed") {
-                    return Err(format!(
-                        "\"{st}\" is not a state of this issue: open, closed."
-                    ));
-                }
-                self.gh(&root).request(
-                    &host,
-                    "PATCH",
-                    &format!("repos/{repo}/issues/{n}"),
-                    &[("state", st.to_owned())],
-                )?;
+                let r = self.issue_ref(&args["issue"])?;
+                let wanted = args["state"].as_str().unwrap_or("").to_owned();
+                // A state is named as `read` lists it; `open` and `closed` mean the first state of
+                // that kind.
+                let detail = self
+                    .block(self.ochre.issue_detail(r.clone()))
+                    .map_err(|e| format!("Could not read the issue: {}", e.detail()))?;
+                let name = detail
+                    .states
+                    .iter()
+                    .find(|s| s.name == wanted)
+                    .or_else(|| {
+                        let category = match wanted.as_str() {
+                            "open" => Some(crate::issues::Category::Open),
+                            "closed" => Some(crate::issues::Category::Closed),
+                            _ => None,
+                        }?;
+                        detail.states.iter().find(|s| s.category == category)
+                    })
+                    .map(|s| s.name.clone())
+                    .ok_or_else(|| {
+                        let names: Vec<&str> =
+                            detail.states.iter().map(|s| s.name.as_str()).collect();
+                        format!(
+                            "\"{wanted}\" is not a state of this issue: {}.",
+                            names.join(", ")
+                        )
+                    })?;
+                self.block(self.ochre.issue_set_state(r, name))
+                    .map_err(|e| format!("Could not change the issue's state: {}", e.detail()))?;
                 Ok(Value::Null)
             }
             "issues.create" => {
-                let (_, host, repo, root) = self.repo_of(args["project"].as_str().unwrap_or(""))?;
-                let mut fields = vec![("title", args["title"].as_str().unwrap_or("").to_owned())];
-                if let Some(b) = args["body"].as_str() {
-                    fields.push(("body", b.to_owned()));
-                }
-                for l in args["labels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    fields.push(("labels[]", l.to_owned()));
-                }
-                for a in args["assignees"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    fields.push(("assignees[]", a.to_owned()));
-                }
-                let v = self.gh(&root).request(
-                    &host,
-                    "POST",
-                    &format!("repos/{repo}/issues"),
-                    &fields,
-                )?;
-                let n = v["number"].as_u64().unwrap_or(0);
+                let id = self
+                    .project_of(args["project"].as_str().unwrap_or(""))
+                    .ok_or("No such project. Use a project id or its folder.")?;
+                let scope = self
+                    .block(self.ochre.issue_project_scope(id, None, None))
+                    .map_err(|e| {
+                        format!("Could not find the project's issue tracker: {}", e.detail())
+                    })?;
+                let names = |key: &str| -> Vec<String> {
+                    args[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                };
+                let created = self
+                    .block(
+                        self.ochre
+                            .issue_create(crate::issues::service::CreateInput {
+                                scope: crate::issues::service::ScopeRef {
+                                    project_id: scope.project_id,
+                                    tracker: scope.tracker,
+                                    host: Some(scope.host),
+                                    scope: scope.scope,
+                                },
+                                title: args["title"].as_str().unwrap_or("").to_owned(),
+                                body: args["body"].as_str().unwrap_or("").to_owned(),
+                                labels: names("labels"),
+                                assignees: names("assignees"),
+                            }),
+                    )
+                    .map_err(|e| format!("Could not file the issue: {}", e.detail()))?;
                 Ok(
-                    json!({ "key": n.to_string(), "displayKey": format!("#{n}"), "url": v["html_url"] }),
+                    json!({ "key": created.key, "displayKey": created.display_key, "url": created.url }),
                 )
             }
             "pullRequests.read" => {
@@ -582,9 +635,47 @@ impl Platform for App {
                             &[],
                         )?;
                     }
+                    action @ ("delete-branch" | "enable-auto-merge" | "disable-auto-merge"
+                    | "revert" | "approve-workflows") => {
+                        let number: u64 = n
+                            .parse()
+                            .map_err(|_| "Not a pull request number.".to_owned())?;
+                        // The head is read now, so the action names the commit it was asked about.
+                        let head = || -> Result<String, String> {
+                            let v = gh.request(
+                                &host,
+                                "GET",
+                                &format!("repos/{repo}/pulls/{number}"),
+                                &[],
+                            )?;
+                            Ok(v["head"]["sha"].as_str().unwrap_or_default().to_owned())
+                        };
+                        match action {
+                            "delete-branch" => gh.delete_branch(&host, &repo, number)?,
+                            "disable-auto-merge" => gh.disable_auto_merge(&host, &repo, number)?,
+                            "revert" => gh.revert_pull_request(&host, &repo, number)?,
+                            "approve-workflows" => {
+                                gh.approve_workflows(&host, &repo, number, &head()?)?;
+                            }
+                            _ => gh.merge_pull_request(
+                                &host,
+                                &repo,
+                                number,
+                                &crate::github_pr::MergeRequest {
+                                    method: args["mergeMethod"]
+                                        .as_str()
+                                        .unwrap_or("merge")
+                                        .to_owned(),
+                                    auto: true,
+                                    expected_head_sha: head()?,
+                                    stack: None,
+                                },
+                            )?,
+                        }
+                    }
                     other => {
                         return Err(format!(
-                            "\"{other}\" is not an action on a pull request here: merge, ready, draft, close, reopen, update-branch."
+                            "\"{other}\" is not an action on a pull request: merge, ready, draft, close, reopen, update-branch, enable-auto-merge, disable-auto-merge, delete-branch, revert, approve-workflows."
                         ));
                     }
                 }
