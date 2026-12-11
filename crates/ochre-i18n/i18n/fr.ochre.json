@@ -202,7 +202,6 @@
   "693e7f16928c4798": "Vu",
   "6994444f4fec4070": "Aperçu du navigateur",
   "6996eb8604b39299": "Vide, le modèle par défaut du fournisseur est utilisé. Les projets peuvent le remplacer.",
-  "69ea9af85e3007c9": "Modifiez-la dans l’action du projet",
   "6b29023dc80f14b6": "Fermer les tickets",
   "6b5e32fbfca3487f": "Chronologie",
   "6b76aed521a09798": "Fusionner",
@@ -529,5 +528,9 @@
   "feeaf4230b9b474f": "Un seul fil, sessions neuves",
   "ff3baacef6a7c6e2": "Edit, Write et autres modifications de fichiers.",
   "ff8fd5e102dc44f6": "La création de pull request est actuellement indisponible.",
-  "ffdb91f33881fca0": "Tickets"
+  "ffdb91f33881fca0": "Tickets",
+  "07fac5fab0736e3e": "Entrée",
+  "2631d4d926573c03": "Choisir une police installée",
+  "13e1c89266eb4db6": "Redimensionner l'éditeur de thèmes",
+  "b47d1220e355f2a0": "Mettre à jour « {name} » ?"
 }

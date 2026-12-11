@@ -253,8 +253,9 @@ carries a `machine` block; CLI `ochre diagnostics processes|signal`; debug-only
 `OCHRE_DEBUG_PRESSURE`. Not ported:
 - Diagnostics page: the Host & collection section (Electron power, idle and thermal state, sidecar
   health), Instrumented application I/O (T3's server counters), the duplicate legacy Live
-  Processes and Resource History sections, the Retry monitor action, the CPU speed limit stat and
-  the Desktop and Monitor overhead cards. Battery is sampled every 5 s (no safe battery API). The
+  Processes and Resource History sections and the Desktop and Monitor overhead cards (the Retry
+  monitor action, the CPU speed limit stat and a Host & collection section with Ochre's own
+  health rows are in: see "Parity batch E"). Battery is sampled every 5 s (no safe battery API). The
   inner table scrolls and has no horizontal min-width scroll (columns shrink instead).
 - Processes: Windows listing comes from the owner's job object (1024-pid cap; a process that
   escapes the job is not shown; with no job only the owner), and Windows INT terminates, like T3.
@@ -263,8 +264,8 @@ carries a `machine` block; CLI `ochre diagnostics processes|signal`; debug-only
   the file on Windows), no sampling of routine spans, byte-order tie-break for equal-count span
   names (T3 uses `localeCompare`).
 - Keep-awake: uses T3's PowerShell hold on Windows; the macOS, Linux and WSL spawns are untested
-  here and the Linux `tail` child may linger; the BackgroundActivitySettingsRow (profile selector)
-  is not ported; settings are UI-only (no MCP or CLI).
+  here and the Linux `tail` child may linger; the Maintenance page already has the profile
+  selector row (T3's BackgroundActivitySettingsRow, above the keep-awake row); settings are UI-only (no MCP or CLI).
 - Doctor: no legacy pre-0.1.0 database handling, no pruning of superseded events (the event log
   trims itself), no FTS rebuild, no pausing of background services; before/after sizes use page
   count (T3 mixes measures); the interactive multi-select is untested in a real terminal.
@@ -403,13 +404,11 @@ and terminal; the terminal passes bound keys on except Ctrl+B for tmux), `run_co
 command; `keybindings_ui.rs` is the Settings page; F2 / double-click rename in `sidebar.rs`.
 Palette shortcuts read the live bindings. The binaries link with an 8 MB main stack (debug view
 code overflowed 1 MB). Not ported: the `when` clause's visual condition tree editor (the
-expression is edited as text, with T3's validation and unknown-condition warning), editing a
-project action's shortcut from this page (Ochre keeps it on the action: shown read-only with a
-Project badge), macOS glyph labels, physical-key matching for other keyboard layouts and Option
-glyphs, the web-only browser-shortcut notice, `composerRequiresModifier`, and commands for
-features Ochre lacks (preview.*, composer.host / cycleHost / dictation / increaseEffort /
-decreaseEffort, chat.newWithoutProject, editor.openFavorite, rightPanel.toggleMaximized), which
-can be bound but do nothing.
+expression is edited as text, with T3's validation and unknown-condition warning), macOS glyph labels, physical-key matching for other keyboard layouts and Option
+glyphs, the web-only browser-shortcut notice, and `composer.host` / `composer.cycleHost` (Ochre has one
+host), which can be bound but do nothing. `composerRequiresModifier`, increase/decrease effort,
+the maximized right panel, `editor.openFavorite`'s menu label and editing a project action's
+shortcut from this page are in: see "Parity batch E".
 
 **4.3 (appearance) is done.** Markdown: rune's mermaid and math features with `md.rs`
 (math escaped unless `appearance.render_math`, Show code / Show diagram / Expand). Appearance:
@@ -422,12 +421,13 @@ importer and pairing) and `theme_service.rs` (`<home>/themes.json`, install/upda
 `use_theme` taking one half for a single-appearance theme, `Update::Themes`); MCP `theme_read` /
 `theme_set`; CLI `ochre theme set|clear|show`; UI `theme_editor.rs` (the floating editor with a
 live preview through `theme::set_preview`, Add a theme, Remove, card actions). Not ported:
-custom CSS, Inspect app colors and background images (no CSS in rune), Open VSX theme search,
-collections and their multi-remove dialog, resizing the editor panel, "Show where used", the
+custom CSS, Inspect app colors and background images (no CSS in rune), collections' multi-remove
+dialog, "Show where used", the
 editor's eyedropper, HTML preview width, environment identification and the row layout's
 Environment and Linked issues items (one environment, no issue links), glass on native popup
-menus, font smoothing (macOS), an installed-font picker, and Mermaid's render-error text (rune
-falls back to the code block).
+menus, font smoothing (macOS) and Mermaid's render-error text (rune falls back to the code block).
+Open VSX search, the resizable editor panel and the installed-font picker are in: see "Parity
+batch E".
 
 **4.2 (usage) is done.** Engine `usage/` (pure: `readers.rs` per CLI log format with the state
 each carries, `pricing.rs` LiteLLM's table parsed with tiers, speeds, bare aliases and the user's
@@ -444,7 +444,7 @@ Antigravity usage (Ochre has none of those providers' logs readers; Antigravity'
 Cursor limits, the CLIProxyAPI hub and HTTP quota sources, reset-credit redemption, Codex's
 service-tier lookup in T3's database, multi-environment merging and the environment filter (Ochre
 has one environment), provisional cached answers, account pooling across several accounts of one
-provider (Ochre reads one account each), and the chart's screen-reader table.
+provider (Ochre reads one account each). The chart's screen-reader table is in ("Parity batch E").
 
 **4.1 (more ACP agents) is done**, in four steps agreed with the user: (a) done: ACP
 sessions set the model, the agent's options and its mode (`acp.rs` `configure`, per-agent
@@ -643,7 +643,7 @@ and logs" (`browser_artifacts_after_days`, hourly sweep). Profiles are folders `
   cursor and key badge colours do not follow the theme; the "Copied!" toast has no disabled state; the recording
   indicator of an agent's tab refreshes only when the tab registry moves; T3's "Storage" row for rotated logs.
 - Separate preview window: the title does not follow later page titles; no "skip taskbar".
-- Floating player: the chat column does not reflow around it as T3's canvas does; position and width are not kept
+- Floating player: the chat column reflows around it as T3's canvas does (batch E); position and width are not kept
   after it closes; no pill over the page (Ochre has a header with Open in right panel and Close; T3's pop-out
   pill action is the separate window in the More menu); the player's size is that of the page when it floated.
 - Device toolbar: no size pill over the page while dragging a rail (the toolbar's fields show the size); no 150 ms
@@ -846,8 +846,8 @@ Provider environment hooks for installs T3 would find otherwise and for tests: `
 `OCHRE_CLAUDE_LATEST_URL`.
 Not ported: T3's model-manifest fetch from T3's repository (Ochre keeps its bundled catalog), so the "fetch model catalog
 updates" half of the setting's text is dropped (Ochre-only wording, machine translated); other providers' version checks and
-updates, and the package managers other than npm and Claude's native updater (pnpm, bun, yarn, mise); T3's thermal state;
-per-environment scopes (one local environment); the idle-time input signal (a window in the background counts as
+updates (the package managers pnpm, bun, yarn and mise are in: see "Parity batch E"); T3's thermal state;
+per-environment scopes (one local environment); T3 uses the idle-time input signal only for the Diagnostics Host state (done); the policy never reads it (a window in the background counts as
 background even if the user is busy elsewhere).
 
 ### Outside-agent tools
@@ -1322,8 +1322,7 @@ button in the composer and in sent messages, and the dialog with the JSON or tex
 
 **Not ported, and why.** macOS and Linux backends (the task is Windows). Key chords as the shortcut (T3's recorder; Ochre offers the
 four modifier pairs; chords would need `RegisterHotKey` and a recorder widget). The arrival animation and its setting (a flying
-thumbnail is a continuous animation Ochre avoids; the row is left out rather than shown dead). The app's icon in the strip (T3 reads
-the executable's icon; Ochre shows the app's first letter, T3's own fallback). Windows Graphics Capture (PrintWindow is enough for
+thumbnail is a continuous animation Ochre avoids; the row is left out rather than shown dead). (The app's icon in the strip is in now: batch E.) Windows Graphics Capture (PrintWindow is enough for
 windows drawn through DWM; GPU-only surfaces may come out black, see TESTING-LATER). The Linux picker's "Take snapshot" palette entry.
 
 ## Codex and Pi after the stack landed on main (2026-12-10)
@@ -1372,7 +1371,7 @@ Ported from T3's `apps/server/src/workflows`, `skills/t3-workflows`, `docs/user/
 - Agents hand back `returns` data through main's `submit_output` (T3's `t3_submit_output`): the step's turn is sent with `send_for_output`, so it carries the schema and the instructions, and `Platform::agent_status` reads the accepted value off the turn. A correction after a turn that ended with none accepted carries the same schema.
 - Issue and pull request calls and triggers work on GitHub only, through `gh api` (Ochre has no issue tracker layer): `issues.list/read/comment/setState/create` and `pullRequests.list/read/comment/act(merge, ready, draft, close, reopen, update-branch)/wait` (`ready` and `draft` use the engine's GraphQL mutations; delete-branch, auto-merge, revert and approve-workflows are not actions here); an issue's `states` are open and closed.
 - `t3_workflow_stop` is not ported: it stops Claude Code's own Workflow tool in a thread (another feature), not these scripts. `WorkflowOpeningBlock` is that feature too; the thread header chip here links an agent thread back to its run instead.
-- The page has no environment picker, no thread side pane (a step opens its thread in the chat), no per-environment filters, and does not show T3's "Beside the run" panes or the references list; the editor is a plain text area with no syntax colours, and saving blocks the window for the length of one script load.
+- The page has no environment picker, no thread side pane (a step opens its thread in the chat), no per-environment filters, and does not show T3's "Beside the run" panes or the references list; the editor now colours TypeScript as the file viewer does (batch E), and saving blocks the window for the length of one script load.
 - The page refreshes on engine changes; the "Needs you" filter lists runs with an open question or paused, not individual questions.
 - Hooks are not blocked by the managed policy's webhook switch.
 - Tick granularity is 2 s; a `resumeAfter` shorter than that acts as 2 s (T3: 15 s).
@@ -1461,3 +1460,61 @@ Done: the wasm spike (ADR-031), 7.1's first cut and 7.2. Not started: 7.3 to 7.5
   WebSocket transport (web-sys), served as static files by the host; narrow layouts; a reconnect supervisor with one owner and an offline badge.
 - **7.5 reachability.** LAN bind and URLs (HTTPS is needed for WebGPU away from localhost), `tailscale serve`, `cloudflared` quick and named tunnels.
 - **Not ported, by decision:** T3 Connect, relay, guest links, app.t3.codes compatibility, peer links (ADR-020), SSH hosts and preview tunnels (deferred).
+
+## Parity batch E: keybindings, settings, appearance (2026-12-10)
+
+Closes the gaps of batch E of the T3-parity survey. Each item names what was built and what stays out.
+
+- **Send shortcut and `composerRequiresModifier`.** `Settings.send_shortcut` (T3's `sendShortcut`: Enter, Ctrl+Enter for multiline prompts,
+  Ctrl+Enter always) with the Settings > General row and T3's follow-up wording per mode. The key context has T3's `composerRequiresModifier`;
+  `Resolved::shortcut_in` / `resolve` move the plain Mod+Enter send rules to Mod+Shift+Enter while Enter alone does not send
+  (`composer.sendAlternate` / `sendBackground`), as T3's `shortcutForContext` does, and the Keybindings command picker lists both labels for
+  the multiline mode. In the composer a plain Enter adds a line while the mode asks for a modifier.
+- **`composer.increaseEffort` / `decreaseEffort`** (no default keys, as T3): `AppState::step_reasoning` walks the model's reasoning levels in
+  catalog order, wraps, skips Ultracode/Ultrathink as landing places, starts from where a typed Ultrathink sits and refuses when the word is in
+  the prompt body. **`rightPanel.toggleMaximized`**: `Files.maximized` hides the chat column and the panel fills the window beside the sidebar;
+  a Maximize / Restore button sits in the panel header with the shortcut in its tooltip; a closed panel opens maximized (`maximize_next` for
+  the launcher). It resets with the panel, like the other panel state. **`editor.openFavorite`** shows its shortcut beside the favorite in the
+  Open in menu. Still unbound and doing nothing: `composer.host` / `composer.cycleHost` (one host).
+- **Project action shortcuts from the Keybindings page.** A project row is editable (record a key, Save) and has Remove; both write the action's
+  `keybinding` through `set_project_scripts`. The action's own dispatch (`action_shortcut`) now matches through the rules' key matcher, so a
+  recorded `mod+shift+1` and a typed `!` agree. The `when` of a project row stays "Always" (the action stores a key only).
+- **Theme editor.** Open VSX search in "Add a theme" (below). The panel resizes from a grip at its top-left corner (the panel is anchored to the
+  bottom right, so the grip is on the opposite corner: dragging up and left grows it; 280 by 220 at least). The font rows have a chevron that
+  opens a searchable list of the installed families (`fontique` through DirectWrite, listed once; no monospace check). Not done, with the reason:
+  "Show where used" (T3 highlights the places a color role is used through CSS; rune has no way to tag where a color token lands), Mermaid's
+  error text (rune's Mermaid view falls back to the code block and reports no error), and the "Linked issues" row item was already there
+  (issues landed in batch "Issue trackers").
+- **Open VSX.** `ochre-engine/src/themes/openvsx.rs`: search (sixteen hits looked at in parallel, eight kept: supported license, a theme
+  contribution, a package under 20 MiB), install (manifest, `.vsix` under 20 MiB, SHA-256 against the registry's file, the ZIP directory read by
+  hand with T3's limits: 5,000 entries, 100 MiB, ratio 200, no ZIP64, safe paths; `package.json` must name the same publisher, name, version and
+  license; themes and their `include` chain parsed with the used workbench colors only; light and dark halves paired; ids `ovx-theme-<hash>` stay
+  the same across updates), `Ochre::replace_theme_collection` (an update replaces the whole collection; a removed variant in use falls back to the
+  default). Every address the registry answers with must be on the registry's origin. The base address is `OCHRE_OPEN_VSX_URL` (default
+  `https://open-vsx.org`), so tests and snapshots talk to a local server. UI: `theme_search.rs` (350 ms debounce, Popular chips, sort, cards with
+  the extension's icon, Install / Update, "Update the installed collection?" confirmation, the T3 toast after). No MCP tool or CLI (T3 has none).
+- **Diagnostics.** The Resource monitor gets T3's CPU speed limit stat (the processors' power limit against their maximum, read with
+  `CallNtPowerInformation` in the host power script; "Unknown" when Windows will not say; the thermal state is always unknown on Windows). A new
+  Host & collection section shows the host state (power source, low power mode, **idle** after a minute without input anywhere on the machine,
+  session, thermal: this is the system-wide idle signal; T3 uses it only here) and the sampler's health (status, collection time, restarts) with
+  **Retry monitor** when the status needs it (`ProcessMonitor::health` / `retry`; a retry ends the old sampler thread and starts a new one).
+  Not ported: Electron main process, sidecar, process scan counts and inaccessible counts (no sidecar), the reclaim "copy command" row (a
+  remote machine's row; Ochre's one environment reclaims itself).
+- **Provider updates for pnpm, bun, yarn and mise.** The launcher's path says which (`provider_updates::package_install_of`, T3's path rules): bun
+  `~/.bun/bin`, pnpm's global folders, yarn's `global/node_modules`, mise's installs (not its Node) and shims. Updates run `bun i -g pkg@latest`,
+  `pnpm add -g [--allow-build=pkg on pnpm 10.4+] pkg@latest`, `yarn global add pkg@latest`, `mise upgrade claude|codex`. The latest version comes
+  from the registry for bun, pnpm and yarn, and from `mise latest <tool>` for mise (which honours its release-age settings). Not ported: T3's
+  ownership probes (`mise ls`, `bun outdated`, `pnpm outdated` for the release-age rules), Volta, Homebrew, WinGet, Chocolatey. The provider
+  environment hook `OCHRE_CLAUDE_INSTALL` also takes `bun|pnpm|yarn|mise`.
+- **Usage chart screen-reader table.** An invisible, zero-size table under the chart (caption, hour or day, a column per provider, a total column,
+  one row per period) for assistive technology; T3's strings.
+- **SnapShots app icon.** `ochre_os::file_icon` (`SHGetFileInfoW`, large icon, alpha from the bitmap or its mask); the capture stores a 64 px PNG
+  data URL as `appIconDataUrl` in the sidecar (T3's field) and the strip shows it (the first letter without one). The arrival animation stays out
+  (a flying thumbnail is a continuous animation).
+- **Workflows editor colours.** The Definitions field is a code field (`rune::text_input` with the file viewer's highlighter) in a bordered box.
+  "Beside the run" panes stay out (a design question: T3's pane shows a thread; Ochre opens it in the chat).
+- **Floating player and the chat column.** `lane_inset_beside_player` is T3's `chatBeside`: when the player sits right of the column and 640 points
+  remain, the column moves left to clear it (`details_lane_inset` takes the player into account beside the details card); otherwise the player
+  floats over it and keeps off the composer as before. Position and width after closing stay out of scope (see the preview browser notes).
+- **Leftover reasons.** `composer.host` and `composer.cycleHost` (one host); T3's `isMonospaceFamily` check on font choices (needs font metrics
+  rune does not give).

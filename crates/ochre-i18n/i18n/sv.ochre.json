@@ -201,7 +201,6 @@
   "693e7f16928c4798": "Visad",
   "6994444f4fec4070": "Webbläsarförhandsvisning",
   "6996eb8604b39299": "Tomt använder leverantörens egen standardmodell. Projekt kan åsidosätta den.",
-  "69ea9af85e3007c9": "Ändra det i projektets åtgärd",
   "6b29023dc80f14b6": "Stäng ärenden",
   "6b5e32fbfca3487f": "Tidslinje",
   "6b76aed521a09798": "Slå ihop",
@@ -527,5 +526,9 @@
   "feeaf4230b9b474f": "En tråd, nya sessioner",
   "ff3baacef6a7c6e2": "Edit, Write och andra filändringar.",
   "ff8fd5e102dc44f6": "Att skapa pull request är för tillfället inte tillgängligt.",
-  "ffdb91f33881fca0": "Ärenden"
+  "ffdb91f33881fca0": "Ärenden",
+  "07fac5fab0736e3e": "Retur",
+  "2631d4d926573c03": "Välj ett installerat typsnitt",
+  "13e1c89266eb4db6": "Ändra storlek på temaredigeraren",
+  "b47d1220e355f2a0": "Uppdatera ”{name}”?"
 }

@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"open-settings"},{"t":0.6,"type":"tap","key":"settings-nav-Appearance"},{"t":1.2,"type":"tap","key":"theme-add"},{"t":1.8,"type":"type","text":"dracula","every":0.05},{"t":4.0,"type":"mark","name":"results"},{"t":4.2,"type":"tap","key":"theme-search-install-acme.dracula"},{"t":6.0,"type":"mark","name":"installed"}]}

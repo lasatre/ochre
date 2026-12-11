@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"open-settings"},{"t":0.6,"type":"tap","key":"settings-nav-Maintenance"},{"t":1.2,"type":"tap","key":"settings-view-diagnostics"},{"t":4.0,"type":"mark","name":"host"}]}

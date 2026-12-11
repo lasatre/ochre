@@ -202,7 +202,6 @@
   "693e7f16928c4798": "Angesehen",
   "6994444f4fec4070": "Browser-Vorschau",
   "6996eb8604b39299": "Leer verwendet das Standardmodell des Anbieters. Projekte können es überschreiben.",
-  "69ea9af85e3007c9": "Ändere es in der Aktion des Projekts",
   "6b29023dc80f14b6": "Issues schließen",
   "6b5e32fbfca3487f": "Verlauf",
   "6b76aed521a09798": "Zusammenführen",
@@ -529,5 +528,9 @@
   "feeaf4230b9b474f": "Ein Thread, neue Sitzungen",
   "ff3baacef6a7c6e2": "Edit, Write und andere Dateiänderungen.",
   "ff8fd5e102dc44f6": "Pull Request erstellen ist derzeit nicht verfügbar.",
-  "ffdb91f33881fca0": "Issues"
+  "ffdb91f33881fca0": "Issues",
+  "07fac5fab0736e3e": "Eingabe",
+  "2631d4d926573c03": "Installierte Schrift auswählen",
+  "13e1c89266eb4db6": "Größe des Theme-Editors ändern",
+  "b47d1220e355f2a0": "„{name}“ aktualisieren?"
 }
