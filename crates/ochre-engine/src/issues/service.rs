@@ -387,6 +387,10 @@ impl Ctx {
             GITLAB => Box::new(super::gitlab::GitLabTracker {
                 glab: self.glab(&b.project.root),
             }),
+            super::AZURE => Box::new(super::azure::AzureTracker {
+                az: self.env.az.clone(),
+                cwd: b.project.root.clone(),
+            }),
             FORGEJO => Box::new(super::forgejo::ForgejoTracker {
                 api: self.forgejo_api(&b.project.root),
             }),
@@ -419,6 +423,11 @@ impl Ctx {
             .capabilities(),
             FORGEJO => super::forgejo::ForgejoTracker {
                 api: Default::default(),
+            }
+            .capabilities(),
+            super::AZURE => super::azure::AzureTracker {
+                az: None,
+                cwd: PathBuf::new(),
             }
             .capabilities(),
             LINEAR => LinearTracker { credential: None }.capabilities(),
@@ -456,6 +465,7 @@ impl Ctx {
                     Some(crate::forge::ForgeKind::GitHub) => GITHUB,
                     Some(crate::forge::ForgeKind::GitLab) => GITLAB,
                     Some(crate::forge::ForgeKind::Forgejo) => FORGEJO,
+                    Some(crate::forge::ForgeKind::Azure) => super::AZURE,
                     _ => continue,
                 };
                 out.push(Bound {
@@ -993,6 +1003,9 @@ impl Ctx {
                 return Some((FORGEJO, host, scope, key, None));
             }
         }
+        if let Some((host, scope, key)) = super::azure::parse_issue_url(url) {
+            return Some((super::AZURE, host, scope, key, None));
+        }
         let (host, scope, key) = github::parse_issue_url(url)?;
         let vouched = host == "github.com"
             || self
@@ -1031,7 +1044,7 @@ impl Ctx {
             Some(b) => (b, true),
             // Another repository on a git host is lent a project on the host; a standalone
             // tracker's team must be bound.
-            None if matches!(tracker, GITHUB | GITLAB | FORGEJO) => {
+            None if matches!(tracker, GITHUB | GITLAB | FORGEJO | super::AZURE) => {
                 let mut b = pick(on_tracker.clone())?;
                 b.scope = scope.clone();
                 (b, false)

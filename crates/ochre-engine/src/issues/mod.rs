@@ -7,6 +7,7 @@
 //! credential kept in the secret store (`store.rs`).
 
 mod adf;
+pub mod azure;
 pub mod connections;
 pub mod forgejo;
 pub mod github;

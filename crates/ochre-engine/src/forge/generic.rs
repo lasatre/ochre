@@ -54,6 +54,7 @@ pub struct Cr {
     pub merge_commit_sha: Option<String>,
     pub behind_by: Option<u64>,
     pub auto_merge: bool,
+    pub auto_merge_method: Option<String>,
     pub rebase_required: Option<bool>,
     /// Who approved (for the list row's review decision).
     pub approvals: u64,
@@ -89,6 +90,7 @@ impl Cr {
             merge_commit_sha: None,
             behind_by: None,
             auto_merge: false,
+            auto_merge_method: None,
             rebase_required: None,
             approvals: 0,
             changes_requested: false,
@@ -737,7 +739,10 @@ impl<H: Host> Forge for Generic<H> {
             },
             behind_by: cr.behind_by,
             auto_merge_enabled: caps.auto_merge && cr.auto_merge,
-            auto_merge_method: None,
+            auto_merge_method: cr
+                .auto_merge_method
+                .clone()
+                .filter(|_| caps.auto_merge && cr.auto_merge),
             workflow_approvals_required: 0,
             maintainer_can_modify: false,
             comment_count: cr.comment_count,
