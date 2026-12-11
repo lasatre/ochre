@@ -490,6 +490,7 @@ impl AppState {
             ProviderKind::ClaudeCode,
             ProviderKind::Codex,
             ProviderKind::Pi,
+            ProviderKind::Muse,
             ProviderKind::Antigravity,
             ProviderKind::Kiro,
             ProviderKind::Grok,

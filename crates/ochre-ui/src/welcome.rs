@@ -85,6 +85,12 @@ pub(crate) fn agent_state(enabled: bool, report: Option<Report>) -> AgentState {
     }
 }
 
+/// The agents Welcome signs in with a command in its terminal: the installable ones, and Muse
+/// Code (T3 gives it no installer, but its sign-in is `muse login`).
+fn signs_in_in_terminal(target: &Target) -> bool {
+    installable(target) || matches!(target, Target::Builtin(ProviderKind::Muse))
+}
+
 /// The agents Welcome sets up in a terminal.
 fn installable(target: &Target) -> bool {
     matches!(
@@ -240,7 +246,11 @@ pub(crate) fn action(agent: &Agent) -> Option<Action> {
 
 /// T3's `needsInstallOrSignIn`: Install and Sign in open a terminal here instead of Settings.
 fn runs_in_terminal(agent: &Agent, action: Action) -> bool {
-    agent.installable() && matches!(action, Action::Install | Action::SignIn)
+    match action {
+        Action::Install => agent.installable(),
+        Action::SignIn => signs_in_in_terminal(&agent.target),
+        _ => false,
+    }
 }
 
 /// The primary button's label (T3's Start button). The import step passes real counts.
@@ -763,7 +773,9 @@ impl AppState {
         match action {
             Action::TurnOn => self.turn_on_agent(target),
             Action::Install => self.welcome_open_terminal(target, tx),
-            Action::SignIn if installable(target) => self.welcome_open_terminal(target, tx),
+            Action::SignIn if signs_in_in_terminal(target) => {
+                self.welcome_open_terminal(target, tx)
+            }
             Action::SignIn => {
                 self.start_sign_in(target);
                 self.open_providers_settings();

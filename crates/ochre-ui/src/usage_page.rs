@@ -177,6 +177,7 @@ fn provider_icon(p: Provider) -> (&'static rune::Icon, Option<Color>) {
         Provider::Opencode => (&icons::OPENCODE, None),
         Provider::Codex => (&icons::CODE, None),
         Provider::Pi => (&icons::PI, None),
+        Provider::Muse => (&icons::MUSE, Some(crate::theme::color("#ffffff"))),
     }
 }
 

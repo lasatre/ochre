@@ -1,0 +1,3 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":1.0,"type":"tap","key":"composer"},{"t":1.2,"type":"type","text":"cmd:cargo test --workspace","every":0.01},{"t":1.8,"type":"key","name":"Enter"},{"t":5.0,"type":"mark","name":"approval"},
+{"t":5.4,"type":"tap","key":"model-picker-trigger"},{"t":6.0,"type":"tap","key":"picker-tab-Muse"},{"t":6.8,"type":"mark","name":"picker"},{"t":7.0,"type":"key","name":"Escape"},
+{"t":7.4,"type":"key","cmd":true,"name":"k"},{"t":7.6,"type":"type","text":"settings"},{"t":7.9,"type":"key","name":"Enter"},{"t":8.2,"type":"tap","key":"settings-nav-Providers"},{"t":11.0,"type":"mark","name":"providers"}]}

@@ -530,5 +530,6 @@
   "07fac5fab0736e3e": "Enter",
   "2631d4d926573c03": "Wybierz zainstalowaną czcionkę",
   "13e1c89266eb4db6": "Zmień rozmiar edytora motywów",
-  "b47d1220e355f2a0": "Zaktualizować „{name}”?"
+  "b47d1220e355f2a0": "Zaktualizować „{name}”?",
+  "e51977116ba33d32": "Jedno KEY=VALUE w wierszu; META_API_KEY rozlicza tę instancję kluczem API zamiast muse login."
 }

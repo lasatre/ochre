@@ -530,5 +530,6 @@
   "07fac5fab0736e3e": "Eingabe",
   "2631d4d926573c03": "Installierte Schrift auswählen",
   "13e1c89266eb4db6": "Größe des Theme-Editors ändern",
-  "b47d1220e355f2a0": "„{name}“ aktualisieren?"
+  "b47d1220e355f2a0": "„{name}“ aktualisieren?",
+  "e51977116ba33d32": "Ein KEY=VALUE pro Zeile; META_API_KEY rechnet diese Instanz per API-Schlüssel ab statt über muse login."
 }

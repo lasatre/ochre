@@ -530,5 +530,6 @@
   "07fac5fab0736e3e": "Entrée",
   "2631d4d926573c03": "Choisir une police installée",
   "13e1c89266eb4db6": "Redimensionner l'éditeur de thèmes",
-  "b47d1220e355f2a0": "Mettre à jour « {name} » ?"
+  "b47d1220e355f2a0": "Mettre à jour « {name} » ?",
+  "e51977116ba33d32": "Un KEY=VALUE par ligne ; META_API_KEY facture cette instance par clé d'API au lieu de muse login."
 }

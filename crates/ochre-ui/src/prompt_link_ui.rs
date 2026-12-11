@@ -31,6 +31,7 @@ pub(crate) fn provider_of(name: &str) -> Option<ProviderKind> {
     match key.as_str() {
         "claude" | "claudeagent" | "claudecode" => Some(ProviderKind::ClaudeCode),
         "pi" => Some(ProviderKind::Pi),
+        "muse" | "musecode" => Some(ProviderKind::Muse),
         "opencode" => Some(ProviderKind::OpenCode),
         "kiro" => Some(ProviderKind::Kiro),
         "grok" => Some(ProviderKind::Grok),

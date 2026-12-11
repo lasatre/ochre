@@ -1364,6 +1364,12 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 &t!("One KEY=VALUE per line; PI_CODING_AGENT_DIR picks another Pi home."),
                 r"PI_CODING_AGENT_DIR=C:\Users\me\.pi-work",
             ),
+            ProviderKind::Muse => (
+                &t!(
+                    "One KEY=VALUE per line; META_API_KEY bills this instance by API key instead of muse login."
+                ),
+                "META_API_KEY=...",
+            ),
             _ => (
                 &t!("One KEY=VALUE per line, passed to the CLI."),
                 "KEY=value",
@@ -2130,6 +2136,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             ochre_core::ProviderKind::Codex,
             ochre_core::ProviderKind::OpenCode,
             ochre_core::ProviderKind::Pi,
+            ochre_core::ProviderKind::Muse,
         ] {
             if !state.settings.provider(kind).enabled {
                 continue;

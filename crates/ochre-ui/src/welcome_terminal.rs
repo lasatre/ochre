@@ -93,6 +93,7 @@ fn login_command(kind: ProviderKind, binary: Option<&Path>, os: Os) -> Option<St
         ProviderKind::Codex => Some(t!("{binary} login", binary = binary("codex"))),
         // Pi signs in from inside: `pi`, then /login.
         ProviderKind::Pi => Some(binary("pi")),
+        ProviderKind::Muse => Some(t!("{binary} login", binary = binary("muse"))),
         _ => None,
     }
 }

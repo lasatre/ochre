@@ -530,5 +530,6 @@
   "07fac5fab0736e3e": "Retur",
   "2631d4d926573c03": "Välj ett installerat typsnitt",
   "13e1c89266eb4db6": "Ändra storlek på temaredigeraren",
-  "b47d1220e355f2a0": "Uppdatera ”{name}”?"
+  "b47d1220e355f2a0": "Uppdatera ”{name}”?",
+  "e51977116ba33d32": "En KEY=VALUE per rad; META_API_KEY debiterar den här instansen via API-nyckel i stället för muse login."
 }

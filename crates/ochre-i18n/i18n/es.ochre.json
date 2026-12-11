@@ -530,5 +530,6 @@
   "07fac5fab0736e3e": "Intro",
   "2631d4d926573c03": "Elegir una fuente instalada",
   "13e1c89266eb4db6": "Cambiar el tamaño del editor de temas",
-  "b47d1220e355f2a0": "¿Actualizar «{name}»?"
+  "b47d1220e355f2a0": "¿Actualizar «{name}»?",
+  "e51977116ba33d32": "Un KEY=VALUE por línea; META_API_KEY factura esta instancia con una clave de API en lugar de muse login."
 }

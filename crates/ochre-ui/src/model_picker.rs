@@ -139,6 +139,8 @@ pub(crate) fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
         ProviderKind::Grok => (&icons::BOLT, crate::theme::color("#e5e5e5")),
         ProviderKind::Codex => (&icons::CODE, crate::theme::color("#e5e5e5")),
         ProviderKind::Pi => (&icons::PI, crate::theme::color("#f5f5f5")),
+        // The Muse mark carries its own colours.
+        ProviderKind::Muse => (&icons::MUSE, crate::theme::color("#ffffff")),
         ProviderKind::Fx => (&icons::CODE, crate::theme::color("#a3a3a3")),
         // The Antigravity mark carries its own colours.
         ProviderKind::Antigravity => (&icons::ANTIGRAVITY, crate::theme::color("#ffffff")),

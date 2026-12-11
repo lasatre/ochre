@@ -168,7 +168,11 @@ impl AppState {
         self.bg.checking = true;
         let (ochre, sender, wake) = (self.ochre.clone(), self.sender.clone(), self.wake.clone());
         let _check = self.rt.spawn(async move {
-            for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex] {
+            for kind in [
+                ProviderKind::ClaudeCode,
+                ProviderKind::Codex,
+                ProviderKind::Muse,
+            ] {
                 let result = ochre.provider_update(kind, manual).await;
                 if sender
                     .send(Incoming::ProviderUpdate {
@@ -775,7 +779,8 @@ pub(crate) fn update_row(state: &AppState, kit: &Kit, kind: ProviderKind) -> Opt
                         .wrap(),
                     ),
             )
-            .child(
+            // An install that cannot update itself (Muse on Windows) has no command to run.
+            .children((!update.command.is_empty()).then(|| {
                 Button::new(if updating {
                     t!("Updating…")
                 } else {
@@ -787,7 +792,7 @@ pub(crate) fn update_row(state: &AppState, kit: &Kit, kind: ProviderKind) -> Opt
                 .on_press(move |state: &mut AppState| state.update_providers(vec![kind]))
                 .build(kit)
                 .key(format!("settings-update-now-{}", kind.label()))
-                .help(update.command.clone()),
-            ),
+                .help(update.command.clone())
+            })),
     )
 }
