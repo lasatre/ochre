@@ -630,6 +630,8 @@ pub(crate) struct AppState {
     pub(crate) browser: Box<crate::browser_ui::Browser>,
     /// The sidebar's machine-pressure notice.
     pub(crate) pressure_notice: Box<crate::pressure_notice::PressureNotice>,
+    /// The thread chip under the pointer in a sent message, with its rectangle (T3's hover card).
+    pub(crate) chip_hover: Option<(ThreadId, [f32; 4])>,
     /// When the working subagents' elapsed labels next redraw.
     pub(crate) subagent_tick_at: f64,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
@@ -912,6 +914,7 @@ impl AppState {
             },
             pressure_notice: Default::default(),
             subagent_tick_at: 0.0,
+            chip_hover: None,
             diagram_code: Default::default(),
             system_dark: Default::default(),
             applied_families: None,

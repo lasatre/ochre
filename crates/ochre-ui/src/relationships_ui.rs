@@ -641,6 +641,74 @@ fn relation_row(r: &Related, now: Millis, kit: &Kit) -> El {
     })
 }
 
+/// T3's `ThreadChipHoverCard`: the title, project, branch and model of the thread a chip in a
+/// sent message points at, under the chip while the pointer rests on it.
+pub(crate) fn chip_card(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some((id, rect)) = &state.chip_hover else {
+        return;
+    };
+    let Some(summary) = state
+        .threads
+        .iter()
+        .chain(&state.archived)
+        .find(|s| &s.thread.id == id)
+    else {
+        return;
+    };
+    let thread = &summary.thread;
+    let project = state
+        .projects
+        .iter()
+        .find(|p| p.id == thread.project_id)
+        .map(|p| p.name.clone());
+    let branch = thread
+        .worktree
+        .as_ref()
+        .map(|w| w.branch.clone())
+        .filter(|b| !b.is_empty());
+    let model = thread
+        .model
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| thread.provider.label().to_owned());
+    let line = |icon: &'static rune::Icon, value: String| {
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(glyph(icon, 12.0, kit.c.icon_muted))
+            .child(
+                text(value)
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            )
+    };
+    overlays.push(
+        col()
+            .key("thread-chip-card")
+            .absolute(rect[0], rect[1] + rect[3] + 6.0)
+            .w(260.0)
+            .padding(10.0)
+            .gap(6.0)
+            .radius(kit.radius.lg)
+            .fill(kit.c.surface_float)
+            .border(1.0, kit.c.border_muted)
+            .child(
+                text(crate::view::non_empty_title(summary))
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_base)
+                    .truncate(),
+            )
+            .children(project.map(|p| line(&icons::FOLDER, p)))
+            .children(branch.map(|b| line(&icons::GIT_BRANCH, b)))
+            .child(line(&icons::SUBAGENT, model))
+            .a11y_hidden(),
+    );
+}
+
 /// T3's merge-back half of the parent row of a fork.
 fn merge_button(r: &Related, enabled: bool, kit: &Kit) -> El {
     let (source_parent, label) = (

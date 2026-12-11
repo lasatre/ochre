@@ -253,24 +253,15 @@ impl AppState {
         Some(self.side_chat_reason())
     }
 
-    /// The `@` menu's side chat rows (T3's `matchComposerThreadItems`): the open thread's own
-    /// side chats that have a message, since closing an unused one deletes it.
+    /// The `@` menu's thread rows (T3's `matchComposerThreadItems`): the other listed threads
+    /// and the open thread's own side chats that have a message (closing an unused side chat
+    /// deletes it), ranked by the query, at most five. Subagents, other threads' side chats and
+    /// archived threads are left out.
     pub(crate) fn side_chat_mentions(&self, query: &str) -> Vec<crate::commands::Entry> {
-        let Some(parent) = self.view().map(|t| &t.summary.thread.id) else {
+        let Some(open) = self.view().map(|t| &t.summary.thread.id) else {
             return Vec::new();
         };
-        let own: Vec<&ThreadSummary> = self
-            .threads
-            .iter()
-            .filter(|s| {
-                !s.thread.archived
-                    && s.thread
-                        .side_chat
-                        .as_ref()
-                        .is_some_and(|side| &side.parent_thread_id == parent)
-            })
-            .collect();
-        if own.is_empty() || query.trim().is_empty() {
+        if query.trim().is_empty() {
             return Vec::new();
         }
         let spoke: std::collections::HashSet<ThreadId> = self.ochre.read(|s| {
@@ -280,18 +271,42 @@ impl AppState {
                 .map(|i| i.thread_id.clone())
                 .collect()
         });
-        let candidates = own
-            .into_iter()
-            .filter(|s| spoke.contains(&s.thread.id))
+        let own_side = |s: &ThreadSummary| {
+            s.thread
+                .side_chat
+                .as_ref()
+                .is_some_and(|side| &side.parent_thread_id == open)
+                && spoke.contains(&s.thread.id)
+        };
+        let mut found: Vec<&ThreadSummary> = self
+            .threads
+            .iter()
+            .filter(|s| {
+                !s.thread.archived
+                    && &s.thread.id != open
+                    && (crate::sidebar::listed(s) || own_side(s))
+            })
+            .collect();
+        // Recent first, so equal matches keep T3's recency order.
+        found.sort_by_key(|s| std::cmp::Reverse(s.thread.updated_at));
+        let candidates = found
+            .iter()
             .map(|s| (s.thread.id.clone(), non_empty_title(s)))
             .collect();
         mention_candidates(query, candidates)
             .into_iter()
             .map(|(id, title)| {
                 let context = crate::review::ThreadContext::new(id.as_str(), &title);
+                let side = found
+                    .iter()
+                    .any(|s| s.thread.id == id && s.thread.side_chat.is_some());
                 crate::commands::Entry {
                     name: title,
-                    description: t!("Side chat"),
+                    description: if side {
+                        t!("Side chat")
+                    } else {
+                        t!("Thread", context = "noun, search result type")
+                    },
                     badge: None,
                     pick: crate::commands::Pick::Thread(context.element(), context.label()),
                     icon: Some(&icons::MESSAGES_SQUARE),

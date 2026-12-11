@@ -323,6 +323,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             .browser
             .track(&mut overlays, from, "crate::model_picker::overlay", false);
     }
+    crate::relationships_ui::chip_card(state, &kit, &mut overlays);
     {
         let from = overlays.len();
         crate::details_layout::popover(state, &kit, &mut overlays);
@@ -1598,6 +1599,17 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                                         .link(rune::Link::new(r.range.clone(), file.clone()));
                                 }
                             }
+                            body_el = body_el.on_link_hover(
+                                |state: &mut AppState, file: Option<&str>, rect, _: &mut Tx| {
+                                    let next = file
+                                        .and_then(|f| f.strip_prefix(THREAD_CHIP))
+                                        .zip(rect)
+                                        .map(|(id, rect)| (ThreadId::from(id), rect));
+                                    if state.chip_hover != next {
+                                        state.chip_hover = next;
+                                    }
+                                },
+                            );
                             body_el.on_link(move |state: &mut AppState, file: &str, tx: &mut Tx| {
                                 if let Some(thread) = file.strip_prefix(THREAD_CHIP) {
                                     let modified = tx.mods().cmd;
