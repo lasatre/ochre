@@ -9,7 +9,7 @@ use ochre_engine::pr_handoff::{HandoffPr, StopContext};
 use ochre_engine::review_guide::{
     Excerpt, Guide, GuideResult, LineKind, Note, Run, Stop, excerpt_lines,
 };
-use ochre_i18n::t;
+use ochre_i18n::{jsx, t};
 use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
 
@@ -34,6 +34,15 @@ pub(crate) struct GuideUi {
     pub(crate) announced: Option<String>,
     /// Whether the last read showed a run in flight (to announce its end).
     pub(crate) was_running: bool,
+    /// A comment being written under a line of an excerpt (T3's `ExcerptCommenting`).
+    pub(crate) draft: Option<Box<ExcerptDraft>>,
+}
+
+pub(crate) struct ExcerptDraft {
+    /// The stop's excerpt and the line number on the excerpt's side.
+    pub(crate) excerpt: usize,
+    pub(crate) line: u64,
+    pub(crate) edit: rune::TextEdit,
 }
 
 impl DetailView {
@@ -183,8 +192,22 @@ impl AppState {
                                 return;
                             }
                         }
+                        let head = now.guide.as_ref().map(|g| g.head_sha.clone());
                         view.guide.data = Some(now);
                         view.guide.error = None;
+                        // A guide reopened where the reader left it, if it is for the same head.
+                        let fresh = view.guide_ui.position == 0 && view.guide_ui.seen.is_empty();
+                        if let (true, Some(head)) = (fresh, head)
+                            && let Some((position, seen)) = self
+                                .pr
+                                .guide_progress
+                                .get(&format!("{key}:{head}"))
+                                .cloned()
+                            && let Some(view) = self.pr_view_mut(&key)
+                        {
+                            view.guide_ui.position = position;
+                            view.guide_ui.seen = seen;
+                        }
                     }
                     Err(error) => view.guide.error = Some(error),
                 }
@@ -947,7 +970,15 @@ fn excerpt_view(
     notes: &[(String, &Note)],
     kit: &Kit,
 ) -> El {
-    let _ = state;
+    let view = state.pr.details.get(key);
+    let open_draft = view
+        .and_then(|v| v.guide_ui.draft.as_deref())
+        .filter(|d| d.excerpt == index);
+    let side = if excerpt.side == "old" {
+        rune_kit::diff::Side::Old
+    } else {
+        rune_kit::diff::Side::New
+    };
     let lines = patch.and_then(|p| excerpt_lines(p, excerpt));
     let (k, path) = (key.to_owned(), excerpt.path.clone());
     let mut card = col()
@@ -1042,13 +1073,29 @@ fn excerpt_view(
             .px(8.0)
             .gap(8.0)
             .fill(fill)
-            .child(
+            .child({
+                let (k, n) = (key.to_owned(), line.number);
                 text(line.number.to_string())
+                    .key(format!("pr-guide-line-{index}-{}", line.number))
+                    .role("button")
+                    .label(t!(
+                        "Comment on lines {rangeLabel}",
+                        rangeLabel = format!("L{}", line.number)
+                    ))
+                    .help(t!(
+                        "Comment on lines {rangeLabel}",
+                        rangeLabel = format!("L{}", line.number)
+                    ))
+                    .focusable(true)
+                    .hover(kit.c.hover)
                     .font(kit.ty.mono)
                     .color(kit.c.text_faint)
                     .w(40.0)
-                    .shrink(),
-            )
+                    .shrink()
+                    .on_press_tx(move |state: &mut AppState, tx: &mut rune::Tx| {
+                        state.begin_excerpt_draft(&k, index, n, tx)
+                    })
+            })
             .child(
                 text(format!("{sign}{}", line.text))
                     .font(kit.ty.mono)
@@ -1062,11 +1109,217 @@ fn excerpt_view(
             r = r.child(marker_dot(mark, kit));
         }
         card = card.child(r);
+        // The pending comments on this line, then the draft being written.
+        for pending in view.into_iter().flat_map(|v| &v.code.drafts).filter(|d| {
+            d.path == excerpt.path && u64::from(d.line) == line.number && d.side == side
+        }) {
+            let (k, id) = (key.to_owned(), pending.id.clone());
+            card = card.child(
+                row()
+                    .key(format!("pr-guide-pending-{}", pending.id))
+                    .w_full()
+                    .px(12.0)
+                    .py(8.0)
+                    .gap(10.0)
+                    .fill(kit.c.text_accent.alpha(0.045))
+                    .border_sides([0.0, 0.0, 0.0, 2.0], kit.c.text_accent.alpha(0.55))
+                    .child(glyph(
+                        &icons::MESSAGE_CIRCLE,
+                        14.0,
+                        kit.c.text_accent.alpha(0.7),
+                    ))
+                    .child(
+                        text(pending.body.clone())
+                            .font(kit.ty.small)
+                            .color(kit.c.text_base)
+                            .wrap()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        Button::new(jsx!("Remove"))
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |state: &mut AppState| state.remove_pr_comment(&k, &id))
+                            .build(kit)
+                            .key(format!("pr-guide-unpend-{}", pending.id)),
+                    ),
+            );
+        }
+        if let Some(draft) = open_draft.filter(|d| d.line == line.number) {
+            card = card.child(excerpt_draft(key, draft, kit));
+        }
     }
     card
 }
 
+/// The comment form under an excerpt line.
+fn excerpt_draft(key: &str, draft: &ExcerptDraft, kit: &Kit) -> El {
+    let empty = draft.edit.text.trim().is_empty();
+    let (k_edit, k_cancel, k_agent, k_add) = (
+        key.to_owned(),
+        key.to_owned(),
+        key.to_owned(),
+        key.to_owned(),
+    );
+    col()
+        .key("pr-guide-draft")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(6.0)
+        .fill(kit.c.bg_base)
+        .child(
+            rune_kit::TextArea::new(&draft.edit)
+                .label(t!(
+                    "Comment on lines {rangeLabel}",
+                    rangeLabel = format!("L{}", draft.line)
+                ))
+                .placeholder(t!("Add a comment…"))
+                .width(None)
+                .auto_grow(2, 8)
+                .on_edit(move |state: &mut AppState| {
+                    &mut state
+                        .pr
+                        .details
+                        .get_mut(&k_edit)
+                        .and_then(|v| v.guide_ui.draft.as_deref_mut())
+                        .expect("open excerpt draft")
+                        .edit
+                })
+                .build(kit)
+                .key("pr-guide-draft-input"),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(el().grow(1.0))
+                .child(
+                    Button::new(jsx!("Cancel"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |state: &mut AppState| state.cancel_excerpt_draft(&k_cancel))
+                        .build(kit)
+                        .key("pr-guide-draft-cancel"),
+                )
+                .child(
+                    Button::new(t!("Add to agent"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |state: &mut AppState| state.excerpt_to_agent(&k_agent))
+                        .build(kit)
+                        .key("pr-guide-draft-agent"),
+                )
+                .child(
+                    Button::new(t!("Add to review"))
+                        .disabled(empty)
+                        .on_press(move |state: &mut AppState| state.add_excerpt_comment(&k_add))
+                        .build(kit)
+                        .key("pr-guide-draft-add"),
+                ),
+        )
+}
+
 impl AppState {
+    fn excerpt_of(&self, key: &str, index: usize) -> Option<Excerpt> {
+        let view = self.pr.details.get(key)?;
+        let stop = view
+            .guide
+            .data
+            .as_ref()?
+            .guide
+            .as_ref()?
+            .stops
+            .get(view.guide_ui.position)?;
+        stop.excerpts.get(index).cloned()
+    }
+
+    pub(crate) fn begin_excerpt_draft(
+        &mut self,
+        key: &str,
+        excerpt: usize,
+        line: u64,
+        tx: &mut rune::Tx,
+    ) {
+        if let Some(view) = self.pr_view_mut(key) {
+            view.guide_ui.draft = Some(Box::new(ExcerptDraft {
+                excerpt,
+                line,
+                edit: Default::default(),
+            }));
+        }
+        tx.focus_when_shown("pr-guide-draft-input", false);
+    }
+
+    fn cancel_excerpt_draft(&mut self, key: &str) {
+        if let Some(view) = self.pr_view_mut(key) {
+            view.guide_ui.draft = None;
+        }
+    }
+
+    /// "Add to review": the draft becomes a pending line comment, the same as one made in Code.
+    fn add_excerpt_comment(&mut self, key: &str) {
+        let Some(draft) = self.pr_view_mut(key).and_then(|v| v.guide_ui.draft.take()) else {
+            return;
+        };
+        let body = draft.edit.text.trim().to_owned();
+        let Some(excerpt) = self.excerpt_of(key, draft.excerpt) else {
+            return;
+        };
+        if let Some(view) = self.pr_view_mut(key) {
+            if body.is_empty() {
+                view.guide_ui.draft = Some(draft);
+                return;
+            }
+            view.code.next_id += 1;
+            let id = format!("pending-{}", view.code.next_id);
+            view.code.drafts.push(crate::pr_code::DraftComment {
+                id,
+                path: excerpt.path.clone(),
+                start_line: None,
+                line: draft.line as u32,
+                side: if excerpt.side == "old" {
+                    rune_kit::diff::Side::Old
+                } else {
+                    rune_kit::diff::Side::New
+                },
+                body,
+            });
+        }
+        self.sync_pr_annotations(key);
+    }
+
+    /// "Add to agent": the line and the request go to a new thread.
+    fn excerpt_to_agent(&mut self, key: &str) {
+        let Some(draft) = self.pr_view_mut(key).and_then(|v| v.guide_ui.draft.take()) else {
+            return;
+        };
+        let Some(excerpt) = self.excerpt_of(key, draft.excerpt) else {
+            return;
+        };
+        let code = self
+            .pr
+            .details
+            .get(key)
+            .and_then(|v| v.diff.data.as_ref())
+            .and_then(|d| excerpt_lines(&d.patch, &excerpt))
+            .and_then(|lines| {
+                lines
+                    .into_iter()
+                    .find(|l| l.number == draft.line)
+                    .map(|l| l.text)
+            })
+            .unwrap_or_default();
+        self.pr_add_selection(
+            key,
+            &excerpt.path,
+            &format!("L{}", draft.line),
+            &code,
+            draft.edit.text.trim(),
+        );
+    }
+
     /// "Open in Code": the Code tab at the file.
     pub(crate) fn open_pr_file(&mut self, key: &str, path: &str, tx: &mut rune::Tx) {
         self.select_pr_tab(key, DetailTab::Code);

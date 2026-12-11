@@ -3657,6 +3657,18 @@ impl AppState {
         if after.thread_title_instructions != before.thread_title_instructions {
             o.thread_title_instructions = Some(after.thread_title_instructions.clone());
         }
+        if (a.review_guide_provider, &a.review_guide_model)
+            != (b.review_guide_provider, &b.review_guide_model)
+        {
+            o.review_guide_model = Some(
+                a.review_guide_model
+                    .clone()
+                    .map(|m| (a.review_guide_provider, m)),
+            );
+        }
+        if a.review_guide_instructions != b.review_guide_instructions {
+            o.review_guide_instructions = Some(a.review_guide_instructions.clone());
+        }
         if after.voice.project_words != before.voice.project_words {
             o.speech_words = Some(after.voice.project_words.clone());
         }
@@ -3693,6 +3705,8 @@ impl AppState {
                 Scoped::BranchInstructions => o.branch_name_instructions = None,
                 Scoped::TitleInstructions => o.thread_title_instructions = None,
                 Scoped::SpeechWords => o.speech_words = None,
+                Scoped::GuideModel => o.review_guide_model = None,
+                Scoped::GuideInstructions => o.review_guide_instructions = None,
             }
             if o.is_empty() {
                 self.settings.project_overrides.remove(p.as_str());
@@ -3717,6 +3731,9 @@ impl AppState {
         self.settings_edits
             .title_instructions
             .replace_text(&s.thread_title_instructions);
+        self.settings_edits
+            .review_guide_instructions
+            .replace_text(&s.source_control.review_guide_instructions);
     }
 
     /// Folds the text fields into the saved settings and writes them at once.
@@ -3735,7 +3752,14 @@ impl AppState {
             .text
             .trim()
             .to_owned();
+        let guide_instructions = self
+            .settings_edits
+            .review_guide_instructions
+            .text
+            .trim()
+            .to_owned();
         self.apply_scoped(|s| {
+            s.source_control.review_guide_instructions = guide_instructions;
             s.default_model = model;
             s.branch_name_prefix = prefix;
             s.branch_name_instructions = branch_instructions;
@@ -3747,12 +3771,6 @@ impl AppState {
         self.settings.source_control.custom_instructions = self
             .settings_edits
             .custom_instructions
-            .text
-            .trim()
-            .to_owned();
-        self.settings.source_control.review_guide_instructions = self
-            .settings_edits
-            .review_guide_instructions
             .text
             .trim()
             .to_owned();

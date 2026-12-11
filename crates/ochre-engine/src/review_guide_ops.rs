@@ -171,8 +171,8 @@ impl Ochre {
 
     /// The agent and model that write guides: the guide model, else the writer model when its
     /// agent can read a checkout (Claude Code, Codex), else Claude's `sonnet`.
-    fn guide_model(&self) -> (ProviderKind, String) {
-        let sc = self.settings().source_control;
+    fn guide_model(&self, project: &str) -> (ProviderKind, String) {
+        let sc = self.settings().for_project(project).source_control;
         let reads = |k: ProviderKind| matches!(k, ProviderKind::ClaudeCode | ProviderKind::Codex);
         if let Some(model) = sc.review_guide_model {
             let kind = if reads(sc.review_guide_provider) {
@@ -189,7 +189,7 @@ impl Ochre {
     }
 
     async fn guide_write(&self, r: &PageRef, detail: Detail, head: String) -> Result<(), String> {
-        let (kind, model) = self.guide_model();
+        let (kind, model) = self.guide_model(&r.project_id.to_string());
         let spec = self.launch_spec(kind);
         if !spec.enabled {
             return Err(if kind == ProviderKind::Codex {
@@ -289,7 +289,11 @@ impl Ochre {
                 base_branch: &detail.base_branch,
                 base_commit: &base_commit,
                 settled_review: &settled,
-                instructions: &self.settings().source_control.review_guide_instructions,
+                instructions: &self
+                    .settings()
+                    .for_project(&r.project_id.to_string())
+                    .source_control
+                    .review_guide_instructions,
                 stack: &layers,
             });
             let generated = if kind == ProviderKind::Codex {

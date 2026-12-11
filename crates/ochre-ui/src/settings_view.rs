@@ -336,6 +336,8 @@ pub(crate) enum Scoped {
     BranchInstructions,
     TitleInstructions,
     SpeechWords,
+    GuideModel,
+    GuideInstructions,
 }
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
@@ -429,6 +431,8 @@ fn overridden(state: &AppState, project: &str, key: Scoped) -> bool {
         Scoped::BranchInstructions => o.branch_name_instructions.is_some(),
         Scoped::TitleInstructions => o.thread_title_instructions.is_some(),
         Scoped::SpeechWords => o.speech_words.is_some(),
+        Scoped::GuideModel => o.review_guide_model.is_some(),
+        Scoped::GuideInstructions => o.review_guide_instructions.is_some(),
     }
 }
 
@@ -2222,7 +2226,8 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
 /// T3's review guide settings: the switch, the model (a coding agent that reads the checkout,
 /// so Claude Code) and the maintainer's preferences.
 fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec<El> {
-    let sc = &state.settings.source_control;
+    let scoped = state.scoped();
+    let sc = &scoped.source_control;
     let mut rows = vec![settings_row(
         kit,
         &t!("Review guides"),
@@ -2290,13 +2295,15 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
                         .iter()
                         .find(|(name, kind, _)| {
                             name == option
-                                && *kind == state.settings.source_control.review_guide_provider
+                                && *kind == state.scoped().source_control.review_guide_provider
                         })
                         .or_else(|| picks.iter().find(|(name, _, _)| name == option));
                     if let Some((_, kind, slug)) = pick {
-                        state.settings.source_control.review_guide_provider = *kind;
-                        state.settings.source_control.review_guide_model = Some(slug.clone());
-                        state.save_settings();
+                        let (kind, slug) = (*kind, slug.clone());
+                        state.edit_scoped(|s| {
+                            s.source_control.review_guide_provider = kind;
+                            s.source_control.review_guide_model = Some(slug);
+                        });
                     }
                 })
                 .build(kit, overlays),
@@ -2313,19 +2320,22 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
                     .iter()
                     .find(|m| m.slug.contains("sonnet"))
                     .map_or_else(|| "sonnet".to_owned(), |m| m.slug.clone());
-                let sc = &mut state.settings.source_control;
-                sc.review_guide_provider = ochre_core::ProviderKind::ClaudeCode;
-                sc.review_guide_model = match sc.review_guide_model {
-                    Some(_) => None,
-                    None => Some(sonnet),
-                };
-                state.save_settings();
+                state.edit_scoped(|s| {
+                    let sc = &mut s.source_control;
+                    sc.review_guide_provider = ochre_core::ProviderKind::ClaudeCode;
+                    sc.review_guide_model = match sc.review_guide_model {
+                        Some(_) => None,
+                        None => Some(sonnet),
+                    };
+                });
             },
         )
         .build(kit),
     );
-    rows.push(settings_row(
+    rows.push(scoped_row(
+        state,
         kit,
+        Scoped::GuideModel,
         &t!("Review guide model"),
         Some(&t!(
             "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model when that is a Claude Code or Codex model, else Claude's Sonnet."
@@ -2335,29 +2345,30 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
     rows.push(
         col()
             .w_full()
-            .px(16.0)
-            .py(12.0)
-            .gap(6.0)
-            .child(
-                text(t!(
+            .child(scoped_row(
+                state,
+                kit,
+                Scoped::GuideInstructions,
+                &t!("Review guide instructions"),
+                Some(&t!(
                     "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same."
-                ))
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .wrap(),
-            )
+                )),
+                el(),
+            ))
             .child(
-                rune_kit::TextArea::new(&state.settings_edits.review_guide_instructions)
-                    .label(t!("Review guide instructions"))
-                    .placeholder(t!("Lead with the tests. Skip generated files."))
-                    .width(None)
-                    .auto_grow(3, 10)
-                    .on_edit(|state: &mut AppState| {
-                        &mut state.settings_edits.review_guide_instructions
-                    })
-                    .on_change(|state: &mut AppState, _| state.save_settings())
-                    .build(kit)
-                    .key("settings-guide-instructions"),
+                col().w_full().px(16.0).pb(12.0).child(
+                    rune_kit::TextArea::new(&state.settings_edits.review_guide_instructions)
+                        .label(t!("Review guide instructions"))
+                        .placeholder(t!("Lead with the tests. Skip generated files."))
+                        .width(None)
+                        .auto_grow(3, 10)
+                        .on_edit(|state: &mut AppState| {
+                            &mut state.settings_edits.review_guide_instructions
+                        })
+                        .on_change(|state: &mut AppState, _| state.save_settings())
+                        .build(kit)
+                        .key("settings-guide-instructions"),
+                ),
             ),
     );
     rows

@@ -322,6 +322,15 @@ pub struct ProjectOverrides {
     /// T3's `speechProjectCustomWords`: the project's dictionary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_words: Option<Vec<ochre_voice::words::CustomWord>>,
+    /// T3's `reviewGuideModelSelection`; `Some(None)` uses the writer model.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub review_guide_model: Option<Option<(ProviderKind, String)>>,
+    /// T3's `reviewGuideInstructions` for this project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_guide_instructions: Option<String>,
 }
 
 impl ProjectOverrides {
@@ -890,6 +899,18 @@ impl Settings {
         }
         if let Some(v) = &o.thread_title_instructions {
             s.thread_title_instructions = v.clone();
+        }
+        if let Some(guide) = &o.review_guide_model {
+            match guide {
+                Some((provider, model)) => {
+                    s.source_control.review_guide_provider = *provider;
+                    s.source_control.review_guide_model = Some(model.clone());
+                }
+                None => s.source_control.review_guide_model = None,
+            }
+        }
+        if let Some(v) = &o.review_guide_instructions {
+            s.source_control.review_guide_instructions = v.clone();
         }
         if let Some(v) = &o.speech_words {
             s.voice.project_words = v.clone();
