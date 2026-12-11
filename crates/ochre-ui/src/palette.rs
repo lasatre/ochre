@@ -91,6 +91,8 @@ pub(crate) struct Row {
     pub(crate) glyph: Glyph,
     pub(crate) shortcut: Option<String>,
     pub(crate) target: Target,
+    /// A thread found by the words in a message: who wrote it and the text around them.
+    pub(crate) found: Option<(ochre_engine::thread_search::Source, String)>,
 }
 
 pub(crate) struct Group {
@@ -106,6 +108,7 @@ fn row_of(title: impl Into<String>, glyph: Glyph, target: Target) -> Row {
         glyph,
         shortcut: None,
         target,
+        found: None,
     }
 }
 
@@ -408,6 +411,42 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
         .collect()
 }
 
+/// The threads whose messages hold the words, after the ones the title found (T3's
+/// "Thread search" results in the palette).
+fn message_rows(state: &AppState, query: &str, titled: &[Row]) -> Vec<Row> {
+    state
+        .message_hits(query, &[])
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|hit| {
+            let snippet = hit.snippet.clone()?;
+            let summary = state
+                .threads
+                .iter()
+                .find(|s| s.thread.id == hit.thread_id && crate::sidebar::listed(s))?;
+            if state.selected.as_ref() == Some(&hit.thread_id)
+                || titled
+                    .iter()
+                    .any(|r| r.target == Target::Thread(hit.thread_id.clone()))
+            {
+                return None;
+            }
+            let project = state
+                .projects
+                .iter()
+                .find(|p| p.id == summary.thread.project_id)?;
+            let mut row = row_of(
+                non_empty_title(summary),
+                Glyph::Project(Box::new(project.clone())),
+                Target::Thread(hit.thread_id.clone()),
+            )
+            .detail(project.name.clone());
+            row.found = Some((hit.source, snippet));
+            Some(row)
+        })
+        .collect()
+}
+
 /// Projects for a new thread: the current one first, then by latest thread activity; the first
 /// nine get T3's Ctrl+1..9.
 pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
@@ -634,11 +673,9 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
                 msg!("Suggestions"),
                 ranked(&query, theme_rows()),
             );
-            push(
-                &mut groups,
-                msg!("Threads"),
-                ranked(&query, thread_rows(state)),
-            );
+            let mut threads = ranked(&query, thread_rows(state));
+            threads.extend(message_rows(state, &query, &threads));
+            push(&mut groups, msg!("Threads"), threads);
             push(
                 &mut groups,
                 msg!("Projects"),
@@ -776,6 +813,9 @@ fn empty_message(state: &AppState, view: Option<&View>) -> String {
         Some(View::DraftProject) => t!("No matching projects."),
         Some(View::NewProject) => t!("Type a name for the new repository."),
         Some(View::GitUrl) => t!("Paste the URL of a Git repository."),
+        None if state.message_search_pending(query, &[]) => {
+            t!("Searching thread messages…")
+        }
         _ => jsx!("No matching commands, projects, or threads."),
     }
 }
@@ -874,6 +914,10 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
         .on_change(|state: &mut AppState, _| {
             state.palette_active = 0;
             state.search_palette_files();
+            if state.palette_view.is_empty() {
+                let query = state.palette_query.text.clone();
+                state.find_messages(&query, &[]);
+            }
         })
         .on_key(|state: &mut AppState, event: &KeyEvent, tx: &mut Tx| state.palette_key(event, tx))
         .build(kit)
@@ -965,7 +1009,19 @@ fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool)
             .color(kit.c.text_base)
             .truncate(),
     );
-    if let Some(detail) = &r.detail {
+    if let Some((source, snippet)) = &r.found
+        && let Some((label, color)) = crate::thread_find::source_label(*source, kit)
+    {
+        body = body.child(crate::thread_find::excerpt(
+            label,
+            color,
+            snippet,
+            &state.palette_query.text,
+            kit,
+            kit.c.text_muted.alpha(0.85 * kit.c.text_muted.a),
+            kit.c.text_base,
+        ));
+    } else if let Some(detail) = &r.detail {
         body = body.child(
             text(detail.clone())
                 .font(kit.ty.small)
@@ -1150,6 +1206,7 @@ fn browse_panel(state: &AppState, kit: &Kit) -> El {
             }),
             shortcut: None,
             target: Target::LocalFolder,
+            found: None,
         };
         list = list.child(
             palette_row(state, kit, &item, index, browse.active == Some(index))

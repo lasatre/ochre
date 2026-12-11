@@ -308,6 +308,11 @@ pub(crate) enum Incoming {
         query: String,
         entries: Vec<String>,
     },
+    /// The engine's message search answered (`None` when it failed).
+    MessageHits {
+        key: String,
+        matches: Option<Vec<ochre_engine::thread_search::Match>>,
+    },
     MentionsFound {
         pane: crate::composer::Pane,
         query: String,
@@ -488,6 +493,8 @@ pub(crate) struct AppState {
     pub(crate) project_search: Option<crate::search::ProjectSearch>,
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
     pub(crate) project_scope: Option<ProjectId>,
+    /// Message search answers for the sidebar and the palette.
+    pub(crate) finds: Box<crate::thread_find::Finds>,
     pub(crate) ochre: Ochre,
     pub(crate) rt: Handle,
     pub(crate) sender: Sender<Incoming>,
@@ -629,6 +636,9 @@ pub(crate) struct AppState {
     pub(crate) delete_confirm: Option<ThreadId>,
     /// State of the settings parity features (dialogs, editors).
     pub(crate) extra: Box<crate::settings_dialogs::Extra>,
+
+    /// T3's `confirmThreadArchive`: the thread the archive dialog asks about.
+    pub(crate) archive_confirm: Option<ThreadId>,
     /// T3's second question on delete: the thread, its project, and the worktree only it uses.
     pub(crate) delete_worktree: Option<(ThreadId, ProjectId, String)>,
     /// Worktree cleanup settings: a "Delete now" sweep running, and the Advanced and Last run
@@ -827,6 +837,7 @@ impl AppState {
             writer_select_open: false,
             guide_select_open: false,
             project_scope: None,
+            finds: Box::default(),
             ochre,
             rt,
             sender,
@@ -957,6 +968,8 @@ impl AppState {
             rename_edit: TextEdit::default(),
             delete_confirm: None,
             extra: Default::default(),
+
+            archive_confirm: None,
             delete_worktree: None,
             cleanup_pending: false,
             database_notice: Box::default(),
@@ -1676,6 +1689,10 @@ impl AppState {
                 } => {
                     changed = true;
                     self.cs_mut_of(&pane).pr_search = Some((query, result));
+                }
+                Incoming::MessageHits { key, matches } => {
+                    changed = true;
+                    self.message_hits_arrived(key, matches);
                 }
                 Incoming::FilesFound { query, entries } => {
                     changed = true;
@@ -4813,7 +4830,7 @@ impl AppState {
             PaletteAction::ToggleThemeEditor => self.toggle_theme_editor(),
             PaletteAction::ArchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
-                    self.archive_thread(thread_id);
+                    self.request_archive(thread_id);
                 }
             }
             PaletteAction::UnarchiveCurrent => {
@@ -5266,7 +5283,15 @@ impl AppState {
     ) {
         match picked {
             Some("rename") => self.start_rename(thread_id, tx),
-            Some("archive") => self.archive_thread(thread_id),
+            Some("archive") => self.request_archive(thread_id),
+            Some("mark-unread") => self.mark_thread_unread(thread_id),
+            Some("new-thread-on-branch") => self.new_thread_on_branch(thread_id),
+            Some("copy-thread") => self.copy_thread_link(thread_id, tx),
+            Some("project-settings") => {
+                if let Some(project) = self.project_of(&thread_id) {
+                    self.open_project_settings(project);
+                }
+            }
             Some("unarchive") => self.unarchive_thread(thread_id),
             Some("fork") => self.fork_thread(thread_id),
             Some("tools") => self.thread_tools = Some(thread_id),

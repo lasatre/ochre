@@ -346,6 +346,7 @@ fn folder_rows(
                 pin_index: None,
                 meta: false,
                 folder: Some(multiline),
+                found: None,
             })));
         }
         if (!folder.collapsed && hidden > 0) || folder.listing.can_show_less {
@@ -378,6 +379,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         scope.is_none_or(|scope| &summary.thread.project_id == scope) && listed(summary)
     };
     let mut visible = Vec::new();
+    let mut hints = std::collections::HashMap::new();
     for summary in state.threads.iter().filter(|s| in_scope(s)) {
         let Some(project) = state
             .projects
@@ -386,11 +388,22 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         else {
             continue;
         };
-        if !query.is_empty()
-            && !summary.thread.title.to_lowercase().contains(&query)
-            && !project.name.to_lowercase().contains(&query)
-        {
-            continue;
+        if !query.is_empty() {
+            let branch = summary.thread.worktree.as_ref().map(|w| w.branch.as_str());
+            let in_title = summary.thread.title.to_lowercase().contains(&query);
+            let in_branch = branch.is_some_and(|b| b.to_lowercase().contains(&query));
+            let in_project = project.name.to_lowercase().contains(&query);
+            if !in_title && !in_branch && !in_project {
+                continue;
+            }
+            // A row whose title shows no match says why (T3's `SearchMatchHintLine`).
+            if !in_title {
+                let hint = match branch {
+                    Some(branch) if in_branch => Found::Hint(t!("Branch"), branch.to_owned()),
+                    _ => Found::Hint(t!("Project"), project.name.clone()),
+                };
+                hints.insert(summary.thread.id.clone(), hint);
+            }
         }
         visible.push((summary.clone(), project.clone()));
     }
@@ -476,11 +489,46 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             }
         }
     } else {
-        rows.extend(
-            visible
-                .into_iter()
-                .map(|(summary, project)| SidebarRow::card(summary, project)),
-        );
+        let raw = state.search.text.trim();
+        let scope_ids: Vec<ProjectId> = scope.into_iter().cloned().collect();
+        let mut listed_ids = BTreeSet::new();
+        for (summary, project) in visible {
+            listed_ids.insert(summary.thread.id.clone());
+            let found = hints.remove(&summary.thread.id);
+            let mut row = SidebarRow::card(summary, project);
+            if let SidebarRow::Thread(thread) = &mut row {
+                thread.found = found;
+            }
+            rows.push(row);
+        }
+        // Then the threads whose messages hold the words (T3's `threadContentResults`).
+        for hit in state.message_hits(raw, &scope_ids).unwrap_or_default() {
+            let Some(snippet) = hit.snippet.clone() else {
+                continue;
+            };
+            if listed_ids.contains(&hit.thread_id) {
+                continue;
+            }
+            let Some(summary) = state
+                .threads
+                .iter()
+                .find(|s| s.thread.id == hit.thread_id && in_scope(s))
+            else {
+                continue;
+            };
+            let Some(project) = state
+                .projects
+                .iter()
+                .find(|p| p.id == summary.thread.project_id)
+            else {
+                continue;
+            };
+            let mut row = SidebarRow::card(summary.clone(), project.clone());
+            if let SidebarRow::Thread(thread) = &mut row {
+                thread.found = Some(Found::Message(hit.source, snippet));
+            }
+            rows.push(row);
+        }
     }
     let archived: Vec<_> = state
         .archived
@@ -584,8 +632,11 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     if state.projects.is_empty() {
         content = content.child(empty_projects(side, look));
     } else if rows_empty {
+        let scope_ids: Vec<ProjectId> = scope.into_iter().cloned().collect();
         let message = if query.is_empty() {
             jsx!("No threads yet")
+        } else if state.message_search_pending(state.search.text.trim(), &scope_ids) {
+            t!("Searching thread messages…")
         } else {
             t!("No threads found")
         };
@@ -701,6 +752,7 @@ fn search_row(state: &AppState, look: &Look) -> El {
                             .width(None)
                             .auto_grow(1, 1)
                             .on_edit(|state: &mut AppState| &mut state.search)
+                            .on_change(|state: &mut AppState, _| state.search_sidebar_messages())
                             .on_key(|_: &mut AppState, event, _| matches!(event.key, Key::Enter))
                             .build(kit)
                             .key("sidebar-search"),
@@ -897,6 +949,22 @@ struct SidebarThread {
     meta: bool,
     /// A boring-sidebar folder row: `Some(multiline)`.
     folder: Option<bool>,
+    /// Why a search found the thread, shown under its row.
+    found: Option<Found>,
+}
+
+/// What a sidebar search says about a hit (T3's `ThreadSearchMatchExcerpt` and
+/// `SearchMatchHintLine`).
+#[derive(Clone)]
+enum Found {
+    Message(ochre_engine::thread_search::Source, String),
+    /// A field other than the title that holds the words: its label ("Branch") and text.
+    Hint(String, String),
+}
+
+/// A search hit's line under the row.
+fn found_height(thread: &SidebarThread) -> f32 {
+    if thread.found.is_some() { 16.0 } else { 0.0 }
 }
 
 /// T3's drag boundaries, shown only while a thread is dragged.
@@ -952,6 +1020,7 @@ impl SidebarRow {
             pin_index: None,
             meta: false,
             folder: None,
+            found: None,
         }))
     }
 
@@ -963,6 +1032,7 @@ impl SidebarRow {
             pin_index: None,
             meta: false,
             folder: None,
+            found: None,
         }))
     }
 
@@ -994,8 +1064,8 @@ impl SidebarRow {
             Self::Thread(thread) if thread.folder == Some(false) => FOLDER_ROW_HEIGHT,
             Self::Thread(thread) if thread.folder == Some(true) => 54.0,
             Self::Thread(thread) if thread.slim => 38.0,
-            Self::Thread(thread) if thread.meta => 82.0,
-            Self::Thread(_) => 62.0,
+            Self::Thread(thread) if thread.meta => 82.0 + found_height(thread),
+            Self::Thread(thread) => 62.0 + found_height(thread),
         }
     }
 
@@ -1247,6 +1317,7 @@ pub(crate) fn preview_rows(state: &AppState) -> Vec<El> {
                 pin_index: None,
                 meta: true,
                 folder: None,
+                found: None,
             })
         })
         .take(3)
@@ -1657,7 +1728,8 @@ fn thread_row(
                 .px(ROW_INSET)
                 .py(INSET)
                 .gap(4.0)
-                .children(crate::row_layout::compose(&state.row_layout(), parts)),
+                .children(crate::row_layout::compose(&state.row_layout(), parts))
+                .children(found_line(state, thread, look)),
         }
     };
     surface = surface
@@ -1784,6 +1856,30 @@ fn thread_row(
         surface = surface.opacity(0.7);
     }
     col().w_full().py(1.0).child(surface)
+}
+
+/// The line that says why a search found the row: "You:" or "Agent:" and the message's words,
+/// or the field ("Branch:", "Project:") that holds them.
+fn found_line(state: &AppState, thread: &SidebarThread, look: &Look) -> Option<El> {
+    let kit = &look.kit;
+    let found = thread.found.as_ref()?;
+    let query = state.search.text.as_str();
+    let (label, color, body) = match found {
+        Found::Message(source, snippet) => {
+            let (label, color) = crate::thread_find::source_label(*source, kit)?;
+            (label, color, snippet.as_str())
+        }
+        Found::Hint(label, text) => (format!("{label}:"), look.side.muted, text.as_str()),
+    };
+    Some(crate::thread_find::excerpt(
+        label,
+        color,
+        body,
+        query,
+        kit,
+        look.side.muted,
+        look.side.fg,
+    ))
 }
 
 // ---- Boring-sidebar folders ----
@@ -1977,6 +2073,13 @@ fn more_row(project: &ProjectId, hidden: usize, look: &Look) -> El {
 }
 
 impl AppState {
+    /// Looks through messages for the words in the sidebar's search.
+    pub(crate) fn search_sidebar_messages(&mut self) {
+        let query = self.search.text.clone();
+        let scope: Vec<ProjectId> = self.project_scope.iter().cloned().collect();
+        self.find_messages(&query, &scope);
+    }
+
     /// Opens or closes a boring-sidebar folder; the choice is kept (T3's `projectExpandedById`).
     pub(crate) fn toggle_folder(&mut self, project: &ProjectId) {
         let key = project.to_string();

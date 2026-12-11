@@ -125,6 +125,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::thread_menu::archive_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "archive_dialog", true);
+    }
+    {
+        let from = overlays.len();
         delete_dialog(state, &kit, &mut overlays);
         state
             .browser
@@ -4216,6 +4223,12 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     if state.selected.as_ref() == Some(id) {
         menu = menu.item(PopupItem::new("find", t!("Find in thread")));
     }
+    if let Some(worktree) = &summary.thread.worktree {
+        menu = menu.item(PopupItem::new(
+            "new-thread-on-branch",
+            t!("New thread on {branch}", branch = worktree.branch.as_str()),
+        ));
+    }
     if !summary.thread.archived {
         menu = menu
             .item(if shelf.pin.is_some() {
@@ -4241,7 +4254,11 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
     let can_fork = state.fork_point(id).is_some();
     menu = menu
         .item(PopupItem::new("rename", t!("Rename thread")))
-        .item(PopupItem::new("retitle", t!("Regenerate title")))
+        .item(PopupItem::new("retitle", t!("Regenerate title")));
+    if summary.activity == ThreadActivity::Idle && state.can_mark_unread(id) {
+        menu = menu.item(PopupItem::new("mark-unread", t!("Mark unread")));
+    }
+    menu = menu
         .item(PopupItem::new("fork", t!("Fork from latest turn")).enabled(can_fork))
         .item(PopupItem::new("tools", t!("Tools\u{2026}")));
     let project = state
@@ -4293,8 +4310,13 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         .separator()
         .submenu(
             t!("Copy", context = "submenu of things to copy"),
-            copy.item(PopupItem::new("copy-id", t!("Thread ID"))),
+            copy.item(PopupItem::new(
+                "copy-thread",
+                t!("Thread", context = "copy the thread contents"),
+            ))
+            .item(PopupItem::new("copy-id", t!("Thread ID"))),
         )
+        .item(PopupItem::new("project-settings", t!("Project settings")))
         .separator();
     menu = if summary.thread.archived {
         menu.item(PopupItem::new("unarchive", t!("Unarchive thread")))

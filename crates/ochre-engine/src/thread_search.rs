@@ -203,6 +203,18 @@ pub fn search(
     limit: usize,
     now: Millis,
 ) -> Vec<Match> {
+    let scope: Vec<ProjectId> = project.into_iter().cloned().collect();
+    search_in(state, query, &scope, limit, now)
+}
+
+/// Searches the threads of any of `projects` (all projects when empty), at most `limit` matches.
+pub fn search_in(
+    state: &State,
+    query: &str,
+    projects: &[ProjectId],
+    limit: usize,
+    now: Millis,
+) -> Vec<Match> {
     let q = parse(query);
     let limit = limit.clamp(1, LIMIT_MAX);
     if q.whole.chars().count() < QUERY_MIN {
@@ -218,7 +230,7 @@ pub fn search(
                 && t.workflow.is_none()
                 && state.projects.contains_key(&t.project_id)
         })
-        .filter(|(_, t)| project.is_none_or(|p| &t.project_id == p))
+        .filter(|(_, t)| projects.is_empty() || projects.contains(&t.project_id))
         .collect();
 
     // Titles, branches and projects.

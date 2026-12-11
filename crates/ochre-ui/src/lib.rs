@@ -127,6 +127,8 @@ mod text_generators_ui;
 mod theme;
 mod theme_editor;
 mod theme_search;
+mod thread_find;
+mod thread_menu;
 mod timeline_minimap;
 mod tool_diff;
 mod tool_sentences;

@@ -174,6 +174,8 @@ pub struct Settings {
     pub confirm_terminal_close: bool,
     /// T3's `confirmThreadDelete` (on by default): ask before deleting a thread or side chat.
     pub confirm_thread_delete: bool,
+    /// T3's `confirmThreadArchive` (off by default): ask before archiving a thread.
+    pub confirm_thread_archive: bool,
     /// T3's `keepAwakeWhileAgentsWork` (on by default): the computer does not sleep while
     /// agents work.
     pub keep_awake_while_agents_work: bool,
@@ -1336,6 +1338,7 @@ impl Default for Settings {
             panel_widths: PanelWidths::default(),
             confirm_terminal_close: true,
             confirm_thread_delete: true,
+            confirm_thread_archive: false,
             keep_awake_while_agents_work: true,
             prompt_suggestions: false,
             background_activity: Default::default(),
