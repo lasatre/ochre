@@ -1492,17 +1492,25 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             }
         }
         if mode == ochre_engine::settings::ToolCalls::Zen {
-            inner.retain(|e| !matches!(e, TimelineEntry::Item(_)));
+            inner.retain(|e| match e {
+                TimelineEntry::Item(item) => sent_message_of(item).is_some(),
+                _ => true,
+            });
         }
         let mut inner_rows = group_rows(inner, open);
-        // A finished turn's pages stay out of its "Worked for" fold, before the reply; while it
+        // A finished turn's pages and sent messages stay out of its "Worked for" fold, before the reply; while it
         // runs they sit where they happened.
         let pages: Vec<TimelineRow> = if open {
             Vec::new()
         } else {
-            let (pages, rest) = std::mem::take(&mut inner_rows)
-                .into_iter()
-                .partition(|r| matches!(r, TimelineRow::HtmlRender { .. }));
+            let (pages, rest) =
+                std::mem::take(&mut inner_rows)
+                    .into_iter()
+                    .partition(|r| match r {
+                        TimelineRow::HtmlRender { .. } => true,
+                        TimelineRow::Item(item) => sent_message_of(item).is_some(),
+                        _ => false,
+                    });
             inner_rows = rest;
             pages
         };
@@ -1738,6 +1746,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, state, kit),
         ItemKind::ToolCall { .. } if sent_message_of(item).is_some() => {
             let source = sent_message_of(item).unwrap_or_default();
+            let source = crate::message_actions::with_thread_titles(state, &source).into_owned();
             let marks = crate::find::markdown_highlights(state, &item.id, &source, kit);
             assistant_markdown(
                 state,
@@ -1966,7 +1975,9 @@ fn group_rows(entries: Vec<TimelineEntry>, open: bool) -> Vec<TimelineRow> {
     for entry in entries {
         match entry {
             TimelineEntry::Item(item)
-                if crate::work_log::kind(&item).is_some() && !is_subagent(&item) =>
+                if crate::work_log::kind(&item).is_some()
+                    && !is_subagent(&item)
+                    && sent_message_of(&item).is_none() =>
             {
                 run.push(item)
             }
@@ -2124,9 +2135,8 @@ fn work_line(lead: El, label: String, failed: bool, kit: &Kit) -> El {
         .children(failed.then(|| glyph(&icons::CLOSE, 12.0, kit.c.danger.icon)))
 }
 
-/// One call or thought: its line, and its input and output when opened.
 /// The Markdown a finished `send_to_user` call showed the user.
-fn sent_message_of(item: &Item) -> Option<String> {
+pub(crate) fn sent_message_of(item: &Item) -> Option<String> {
     match &item.kind {
         ItemKind::ToolCall {
             name,
@@ -2138,6 +2148,7 @@ fn sent_message_of(item: &Item) -> Option<String> {
     }
 }
 
+/// One call or thought: its line, and its input and output when opened.
 fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, kit: &Kit) -> El {
     let key = item.id.to_string();
     let toggle = key.clone();

@@ -1773,3 +1773,8 @@ Not done, with reasons:
   variable for a second account. Model "move up/down" ordering: favorites cover it. GitLab/Bitbucket/Azure hosts: shown as Coming Soon.
 - Guest links, agent feedback, fast worktree checkout: sharing/telemetry/macOS only.
 - Per-project override of the model effort is stored beside the model; `fallback_model` is global as in T3.
+
+## Merge of reach, MCP audit and settings audit onto main
+- Settings > Models stars and the model picker's stars are one list (`favorite_models`; `ModelPrefs` no longer has `favorites`).
+- A `send_to_user` message is an assistant message in the timeline: it stays out of the work group and the "Worked for" fold, shows in Zen mode, takes thread-title links, and its reply button quotes it.
+- Code block "Run in terminal" shows for a closed shell fence of any length; a fence the text leaves open (the fake provider's echo appends text after the closing fence) has none, as in T3.

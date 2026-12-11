@@ -241,6 +241,7 @@ impl AppState {
         let thread_id = thread.summary.thread.id.to_string();
         let Some(source) = thread.items.iter().find_map(|i| match &i.kind {
             ItemKind::AssistantText { text } if &i.id == item_id => Some(text.clone()),
+            ItemKind::ToolCall { .. } if &i.id == item_id => crate::view::sent_message_of(i),
             _ => None,
         }) else {
             return;
