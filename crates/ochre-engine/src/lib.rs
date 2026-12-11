@@ -12,6 +12,7 @@ pub mod clone_layout;
 pub mod doctor;
 pub mod editors;
 pub mod favicon;
+pub mod forge;
 pub mod github;
 pub mod github_page;
 pub mod github_pr;
