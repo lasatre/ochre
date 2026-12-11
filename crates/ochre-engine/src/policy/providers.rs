@@ -370,6 +370,16 @@ impl ManagedProviders {
             out.default_provider = kind;
             out.default_model = None;
         }
+        // T3 clears a writer or guide model whose agent the policy does not allow, so it falls
+        // back to the text generation model (and `textGenerators`, which Ochre has no field for,
+        // when an allow-list exists).
+        let source_control = &mut out.source_control;
+        if !self.is_kind_allowed(source_control.writer_provider) {
+            source_control.writer_model = None;
+        }
+        if !self.is_kind_allowed(source_control.review_guide_provider) {
+            source_control.review_guide_model = None;
+        }
         out
     }
 

@@ -562,6 +562,20 @@ fn only_allowed_providers_run_and_cannot_be_turned_on() {
         policy.effective(&stored).default_provider,
         ProviderKind::ClaudeCode
     );
+    // A writer or guide model run by a provider the policy does not allow is cleared.
+    let mut stored = Settings::default();
+    stored.source_control.writer_provider = ProviderKind::OpenCode;
+    stored.source_control.writer_model = Some("m".into());
+    stored.source_control.review_guide_provider = ProviderKind::OpenCode;
+    stored.source_control.review_guide_model = Some("m".into());
+    let effective = policy.effective(&stored);
+    assert_eq!(effective.source_control.writer_model, None);
+    assert_eq!(effective.source_control.review_guide_model, None);
+    stored.source_control.writer_provider = ProviderKind::ClaudeCode;
+    assert_eq!(
+        policy.effective(&stored).source_control.writer_model,
+        Some("m".into())
+    );
 }
 
 #[test]
