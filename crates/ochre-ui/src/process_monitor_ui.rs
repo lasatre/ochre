@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ochre_engine::process_monitor::{
     History, ProcessCategory, ProcessEntry, ProcessMonitorGuard, ProcessSignal, ProcessSnapshot,
-    ProcessSummary,
+    ProcessSummary, Status as MonitorStatus,
 };
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
@@ -47,6 +47,8 @@ pub(crate) struct ProcessPanel {
     /// A SIGKILL waiting for the user's yes (pid, start time).
     confirm_kill: Option<(u32, u64)>,
     refreshing: bool,
+    /// "Retry monitor" is restarting the sampler.
+    retrying: bool,
 }
 
 impl Default for ProcessPanel {
@@ -63,6 +65,7 @@ impl Default for ProcessPanel {
             signaling: HashSet::new(),
             confirm_kill: None,
             refreshing: false,
+            retrying: false,
         }
     }
 }
@@ -91,7 +94,10 @@ impl AppState {
         if panel.guard.is_none() {
             panel.guard = Some(ochre.process_monitor_subscribe());
             panel.history_at = f64::NEG_INFINITY;
+            // The host state shows what the machine is doing now.
+            self.host_reading_due();
         }
+        let panel = &mut self.diagnostics.processes;
         let mut changed = false;
         let seq = monitor.seq();
         if seq != panel.seen_seq {
@@ -121,6 +127,19 @@ impl AppState {
 
     pub(crate) fn process_read_done(&mut self) {
         self.diagnostics.processes.refreshing = false;
+        self.diagnostics.processes.retrying = false;
+    }
+
+    /// T3's "Retry monitor": restarts the sampler and reads once.
+    fn retry_process_monitor(&mut self) {
+        if std::mem::replace(&mut self.diagnostics.processes.retrying, true) {
+            return;
+        }
+        let monitor = self.ochre.process_monitor().clone();
+        self.spawn_message(async move {
+            let _ = tokio::task::spawn_blocking(move || monitor.retry()).await;
+            Incoming::ProcessRead
+        });
     }
 
     fn signal_process_now(&mut self, pid: u32, start_time_ms: u64, signal: ProcessSignal) {
@@ -307,6 +326,7 @@ fn visible_processes<'a>(
 pub(crate) fn sections(state: &AppState, kit: &Kit, now: i64) -> Vec<El> {
     vec![
         monitor_section(state, kit, now),
+        host_section(state, kit),
         timeline_section(state, kit),
         tree_section(state, kit),
     ]
@@ -519,6 +539,23 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
             observed(total.map(|t| t.io_write_bytes)),
             write_tone,
             true,
+        ))
+        .child(icon_stat(
+            kit,
+            &icons::GAUGE,
+            &t!("CPU speed limit"),
+            match (snapshot.is_some(), state.host_reading().speed_limit) {
+                (false, _) => "...".to_owned(),
+                (true, None) => t!("Unknown"),
+                (true, Some(limit)) => format!("{limit}%"),
+            },
+            snapshot.map(|_| t!("{thermalState} thermal state", thermalState = "unknown")),
+            state
+                .host_reading()
+                .speed_limit
+                .filter(|limit| *limit < 80)
+                .map(|_| kit.c.warning.fg),
+            true,
         ));
 
     let mut body = col().w_full().child(intro).child(stats);
@@ -549,6 +586,211 @@ fn monitor_section(state: &AppState, kit: &Kit, now: i64) -> El {
         Some(&icons::ACTIVITY),
         Some(actions),
         body,
+    )
+}
+
+// ---- Host & collection ----
+
+/// T3's `DetailRow`: a label and a value, a rule above every row but the first.
+fn detail_row(kit: &Kit, label: String, value: String, tone: Option<Color>, first: bool) -> El {
+    let mut r = row()
+        .w_full()
+        .gap(16.0)
+        .py(10.0)
+        .center_y()
+        .child(
+            text(label)
+                .font(TextStyle::new(11.0, 400.0))
+                .color(kit.c.text_muted)
+                .grow(1.0),
+        )
+        .child(
+            text(value)
+                .font(TextStyle::new(11.0, 400.0).mono())
+                .color(tone.unwrap_or(kit.c.text_base))
+                .truncate()
+                .min_w(0.0),
+        );
+    if !first {
+        r = r.border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted);
+    }
+    r
+}
+
+fn column_heading(kit: &Kit, icon: &'static rune::Icon, title: String) -> El {
+    row()
+        .gap(8.0)
+        .center_y()
+        .child(
+            el().size(24.0, 24.0)
+                .center()
+                .radius(6.0)
+                .fill(kit.c.layer_02)
+                .child(rune::icon(icon, 14.0).color(kit.c.icon_muted)),
+        )
+        .child(
+            text(title.to_uppercase())
+                .font(TextStyle::new(11.0, 600.0))
+                .color(kit.c.text_faint),
+        )
+}
+
+/// T3's `formatDurationMicros`.
+fn format_micros(value: u64) -> String {
+    let v = value as f64;
+    if v < 1_000.0 {
+        format!("{} \u{b5}s", v.round())
+    } else if v < 1_000_000.0 {
+        format!("{} ms", trimmed(v / 1_000.0, 2))
+    } else {
+        format!("{} s", trimmed(v / 1_000_000.0, 2))
+    }
+}
+
+fn host_section(state: &AppState, kit: &Kit) -> El {
+    let host = state.host_reading();
+    let monitor = state.ochre.process_monitor();
+    let health = monitor.health();
+    let panel = &state.diagnostics.processes;
+    let unknown = || t!("Unknown");
+    let flag = |value: Option<bool>, yes: String, no: String| match value {
+        Some(true) => yes,
+        Some(false) => no,
+        None => unknown(),
+    };
+    let idle = format!(
+        "{}{}",
+        flag(
+            host.idle(),
+            t!("Idle", context = "host power state"),
+            t!("Active", context = "host power state")
+        ),
+        host.idle_secs
+            .map_or(String::new(), |secs| format!(" \u{b7} {secs}s"))
+    );
+    let hosted = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .px(20.0)
+        .py(16.0)
+        .gap(4.0)
+        .child(column_heading(kit, &icons::BATTERY, jsx!("Host state")))
+        .child(detail_row(
+            kit,
+            t!("Power source"),
+            flag(host.on_battery, t!("Battery"), t!("External power")),
+            None,
+            true,
+        ))
+        .child(detail_row(
+            kit,
+            t!("Low power mode"),
+            flag(host.low_power, t!("Enabled"), t!("Disabled")),
+            None,
+            false,
+        ))
+        .child(detail_row(kit, t!("Idle"), idle, None, false))
+        .child(detail_row(
+            kit,
+            t!("Session"),
+            flag(host.locked, t!("Locked"), t!("Unlocked")),
+            None,
+            false,
+        ))
+        .child(detail_row(
+            kit,
+            t!("Thermal"),
+            "unknown".to_owned(),
+            None,
+            false,
+        ));
+    let (badge, badge_color) = match health.status {
+        MonitorStatus::Healthy => (health.status.word(), kit.c.success.fg),
+        MonitorStatus::Starting | MonitorStatus::Degraded => {
+            (health.status.word(), kit.c.warning.fg)
+        }
+        _ => (health.status.word(), kit.c.danger.fg),
+    };
+    let note = state
+        .diagnostics
+        .processes
+        .snapshot
+        .as_deref()
+        .and_then(|s| s.note.clone())
+        .unwrap_or_else(|| t!("No reported errors"));
+    let source = row()
+        .w_full()
+        .gap(16.0)
+        .py(10.0)
+        .items_start()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(
+                    text(t!("Native process monitor"))
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    text(note)
+                        .font(TextStyle::new(11.0, 400.0))
+                        .color(kit.c.text_muted)
+                        .wrap(),
+                ),
+        )
+        .child(
+            text(badge.to_uppercase())
+                .font(TextStyle::new(11.0, 600.0))
+                .color(badge_color),
+        );
+    let collection = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .px(20.0)
+        .py(16.0)
+        .gap(4.0)
+        .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
+        .child(column_heading(
+            kit,
+            &icons::GAUGE,
+            jsx!("Collection health"),
+        ))
+        .child(source)
+        .child(detail_row(
+            kit,
+            t!("Collection time"),
+            format_micros(health.collection_micros),
+            None,
+            false,
+        ))
+        .child(detail_row(
+            kit,
+            t!("Restarts"),
+            health.restarts.to_string(),
+            None,
+            false,
+        ));
+    let retry = health.status.needs_retry().then(|| {
+        let mut button = Button::new(jsx!("Retry monitor"))
+            .control_size(rune_kit::ControlSize::Small)
+            .variant(ButtonVariant::Outline);
+        if !panel.retrying {
+            button = button.on_press(|state: &mut AppState| state.retry_process_monitor());
+        }
+        button
+            .disabled(panel.retrying)
+            .build(kit)
+            .key("diagnostics-retry-monitor")
+    });
+    card_section_icon(
+        kit,
+        "diagnostics-host-collection",
+        &t!("Host & collection"),
+        Some(&icons::GAUGE),
+        retry,
+        row().w_full().child(hosted).child(collection),
     )
 }
 

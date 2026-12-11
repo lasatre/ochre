@@ -129,6 +129,18 @@ impl AppState {
         self.spawn_unit(async move { ochre.visit_thread(&id).await.map_err(|e| e.to_string()) });
     }
 
+    /// The latest reading of the machine (power, idle, lock, speed limit).
+    pub(crate) fn host_reading(&self) -> Host {
+        self.bg.host
+    }
+
+    /// Reads the machine again at the next tick (the Diagnostics page showing it).
+    pub(crate) fn host_reading_due(&mut self) {
+        if !self.bg.host_busy {
+            self.bg.host_at = None;
+        }
+    }
+
     pub(crate) fn host_power_read(&mut self, host: Host) {
         self.bg.host_busy = false;
         self.bg.host = host;

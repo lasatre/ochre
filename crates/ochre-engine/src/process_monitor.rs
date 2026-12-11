@@ -12,6 +12,7 @@
 //! descendants are picked from that.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -871,6 +872,8 @@ pub struct SignalResult {
 struct Shared {
     subscribers: Mutex<usize>,
     wake: Condvar,
+    /// Which sampler thread is the current one; an older one ends (see [`ProcessMonitor::retry`]).
+    generation: AtomicU64,
 }
 
 struct Inner {
@@ -878,8 +881,55 @@ struct Inner {
     core: Mutex<Core>,
     /// One reading at a time, so rates are never computed from out-of-order samples.
     reading: Mutex<()>,
-    thread: std::sync::Once,
+    /// Whether the sampler thread of the current generation was started.
+    thread: Mutex<bool>,
+    /// The sampler thread could not be started.
+    failed: AtomicBool,
+    restarts: AtomicU64,
+    /// How long the last reading took.
+    collect_micros: AtomicU64,
     root_pid: u32,
+}
+
+/// T3's `ResourceTelemetrySourceStatus`, as far as one in-process sampler has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    Starting,
+    Healthy,
+    /// A reading came back incomplete.
+    Degraded,
+    /// Nobody can read the process list.
+    Unavailable,
+    /// Someone is watching but no reading has come in lately.
+    Stopped,
+}
+
+impl Status {
+    /// T3's `shouldShowResourceMonitorRetry`.
+    pub fn needs_retry(self) -> bool {
+        matches!(self, Self::Degraded | Self::Unavailable | Self::Stopped)
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::Unavailable => "unavailable",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+/// What the Diagnostics page shows of the sampler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Health {
+    pub status: Status,
+    /// How long the last reading took.
+    pub collection_micros: u64,
+    /// Times "Retry monitor" restarted the sampler.
+    pub restarts: u64,
 }
 
 /// Keeps the monitor sampling every second while held.
@@ -918,10 +968,14 @@ impl ProcessMonitor {
                 shared: Arc::new(Shared {
                     subscribers: Mutex::new(0),
                     wake: Condvar::new(),
+                    generation: AtomicU64::new(0),
                 }),
                 core: Mutex::new(Core::new(root_pid)),
                 reading: Mutex::new(()),
-                thread: std::sync::Once::new(),
+                thread: Mutex::new(false),
+                failed: AtomicBool::new(false),
+                restarts: AtomicU64::new(0),
+                collect_micros: AtomicU64::new(0),
                 root_pid,
             }),
         }
@@ -931,18 +985,72 @@ impl ProcessMonitor {
     pub fn subscribe(&self) -> ProcessMonitorGuard {
         *lock(&self.inner.shared.subscribers) += 1;
         self.inner.shared.wake.notify_all();
-        self.inner.thread.call_once(|| {
-            let weak = Arc::downgrade(&self.inner);
-            let shared = self.inner.shared.clone();
-            if let Err(e) = std::thread::Builder::new()
-                .name("ochre-process-monitor".into())
-                .spawn(move || run(weak, shared))
-            {
-                tracing::warn!(error = %e, "could not start the process monitor");
-            }
-        });
+        self.start_sampler();
         ProcessMonitorGuard {
             shared: self.inner.shared.clone(),
+        }
+    }
+
+    /// Starts the sampler thread of the current generation unless it runs already.
+    fn start_sampler(&self) {
+        let mut started = lock(&self.inner.thread);
+        if *started {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        let shared = self.inner.shared.clone();
+        let generation = shared.generation.load(Ordering::SeqCst);
+        match std::thread::Builder::new()
+            .name("ochre-process-monitor".into())
+            .spawn(move || run(weak, shared, generation))
+        {
+            Ok(_) => {
+                *started = true;
+                self.inner.failed.store(false, Ordering::SeqCst);
+            }
+            Err(e) => {
+                self.inner.failed.store(true, Ordering::SeqCst);
+                tracing::warn!(error = %e, "could not start the process monitor");
+            }
+        }
+    }
+
+    /// T3's "Retry monitor": ends the sampler thread and starts a new one, then reads at once.
+    /// Blocks for the reading.
+    pub fn retry(&self) -> Arc<ProcessSnapshot> {
+        self.inner.shared.generation.fetch_add(1, Ordering::SeqCst);
+        self.inner.restarts.fetch_add(1, Ordering::SeqCst);
+        *lock(&self.inner.thread) = false;
+        self.inner.shared.wake.notify_all();
+        if *lock(&self.inner.shared.subscribers) > 0 {
+            self.start_sampler();
+        }
+        self.sample_now()
+    }
+
+    /// How the sampler is doing (T3's collector health).
+    pub fn health(&self) -> Health {
+        let subscribed = *lock(&self.inner.shared.subscribers) > 0;
+        let latest = self.latest();
+        let status = if self.inner.failed.load(Ordering::SeqCst) {
+            Status::Unavailable
+        } else if let Some(s) = latest.as_ref() {
+            if s.note.is_some() {
+                Status::Degraded
+            } else if subscribed
+                && now_ms().saturating_sub(s.sampled_at_ms) > 5 * SAMPLE_INTERVAL_MS
+            {
+                Status::Stopped
+            } else {
+                Status::Healthy
+            }
+        } else {
+            Status::Starting
+        };
+        Health {
+            status,
+            collection_micros: self.inner.collect_micros.load(Ordering::SeqCst),
+            restarts: self.inner.restarts.load(Ordering::SeqCst),
         }
     }
 
@@ -957,7 +1065,11 @@ impl ProcessMonitor {
     /// Reads the tree now. Blocks for the read, so call it off the UI thread.
     pub fn sample_now(&self) -> Arc<ProcessSnapshot> {
         let _reading = lock(&self.inner.reading);
+        let started = Instant::now();
         let (raws, note) = read_tree(self.inner.root_pid);
+        self.inner
+            .collect_micros
+            .store(started.elapsed().as_micros() as u64, Ordering::SeqCst);
         lock(&self.inner.core).ingest(raws, now_ms(), self.interval_ms(), note)
     }
 
@@ -1022,7 +1134,7 @@ impl ProcessMonitor {
 
 /// The sampler thread: idle until subscribed, then one reading a second. It ends when the
 /// monitor is dropped.
-fn run(weak: Weak<Inner>, shared: Arc<Shared>) {
+fn run(weak: Weak<Inner>, shared: Arc<Shared>, generation: u64) {
     loop {
         {
             let mut subscribers = lock(&shared.subscribers);
@@ -1032,10 +1144,15 @@ fn run(weak: Weak<Inner>, shared: Arc<Shared>) {
                     .wait_timeout(subscribers, Duration::from_secs(30))
                     .unwrap_or_else(|e| e.into_inner());
                 subscribers = guard;
-                if weak.strong_count() == 0 {
+                if weak.strong_count() == 0
+                    || shared.generation.load(Ordering::SeqCst) != generation
+                {
                     return;
                 }
             }
+        }
+        if shared.generation.load(Ordering::SeqCst) != generation {
+            return;
         }
         let Some(inner) = weak.upgrade() else {
             return;
@@ -1060,6 +1177,33 @@ fn run(weak: Weak<Inner>, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sampler_reports_its_health_and_restarts_on_retry() {
+        let monitor = ProcessMonitor::new(std::process::id());
+        assert_eq!(monitor.health().status, Status::Starting);
+        let snapshot = monitor.sample_now();
+        let health = monitor.health();
+        // A list with a note (no job object around a test process) reads as degraded.
+        let expected = if snapshot.note.is_some() {
+            Status::Degraded
+        } else {
+            Status::Healthy
+        };
+        assert_eq!(health.status, expected);
+        assert_eq!(health.restarts, 0);
+        assert!(health.collection_micros > 0);
+        // A retry while someone watches starts a fresh sampler thread and reads at once.
+        let guard = monitor.subscribe();
+        let before = monitor.seq();
+        monitor.retry();
+        assert!(monitor.seq() > before);
+        assert_eq!(monitor.health().restarts, 1);
+        assert_ne!(monitor.health().status, Status::Starting);
+        drop(guard);
+        assert!(Status::Degraded.needs_retry() && Status::Stopped.needs_retry());
+        assert!(!Status::Starting.needs_retry() && !Status::Healthy.needs_retry());
+    }
 
     fn raw(pid: u32, ppid: u32, start: u64) -> RawProcess {
         RawProcess {

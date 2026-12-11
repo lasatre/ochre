@@ -8,7 +8,8 @@
 
 use crate::background::Host;
 
-/// Prints `ac=<0|1|255>;saver=<0|1>;locked=<0|1>;idle=<seconds>`. A locked session has no
+/// Prints `ac=<0|1|255>;saver=<0|1>;locked=<0|1>;idle=<seconds>;speed=<percent>` (`speed` is the
+/// processors' power limit against their maximum, empty when Windows will not say). A locked session has no
 /// input desktop for this process to open.
 #[cfg(windows)]
 const SCRIPT: &str = r#"$m = '[StructLayout(LayoutKind.Sequential)] public struct SPS { public byte AC; public byte Flag; public byte Pct; public byte Saver; public uint Life; public uint Full; }
@@ -17,7 +18,8 @@ const SCRIPT: &str = r#"$m = '[StructLayout(LayoutKind.Sequential)] public struc
 [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LII i);
 [DllImport("kernel32.dll")] public static extern uint GetTickCount();
 [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint f, bool i, uint a);
-[DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);'
+[DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
+[DllImport("powrprof.dll")] public static extern uint CallNtPowerInformation(int level, IntPtr input, uint inLen, IntPtr output, uint outLen);'
 Add-Type -Name P -Namespace Ochre -MemberDefinition $m
 $s = New-Object Ochre.P+SPS
 $ok = [Ochre.P]::GetSystemPowerStatus([ref]$s)
@@ -28,7 +30,16 @@ $idle = [int](([Ochre.P]::GetTickCount() - $l.Time) / 1000)
 $d = [Ochre.P]::OpenInputDesktop(0, $false, 256)
 $locked = 1
 if ($d -ne [IntPtr]::Zero) { $locked = 0; $null = [Ochre.P]::CloseDesktop($d) }
-"ac=$($s.AC);saver=$($s.Saver);locked=$locked;idle=$idle""#;
+$speed = ''
+$size = 24 * [Environment]::ProcessorCount
+$buf = [Runtime.InteropServices.Marshal]::AllocHGlobal($size)
+if ([Ochre.P]::CallNtPowerInformation(11, [IntPtr]::Zero, 0, $buf, [uint32]$size) -eq 0) {
+  $max = [Runtime.InteropServices.Marshal]::ReadInt32($buf, 4)
+  $lim = [Runtime.InteropServices.Marshal]::ReadInt32($buf, 12)
+  if ($max -gt 0) { $speed = [int](100 * $lim / $max) }
+}
+[Runtime.InteropServices.Marshal]::FreeHGlobal($buf)
+"ac=$($s.AC);saver=$($s.Saver);locked=$locked;idle=$idle;speed=$speed""#;
 
 /// Reads the output of [`SCRIPT`]; fields that are missing or unknown stay `None`.
 pub fn parse(output: &str) -> Host {
@@ -51,6 +62,7 @@ pub fn parse(output: &str) -> Host {
             "saver" => host.low_power = value.parse::<u8>().ok().map(|v| v == 1),
             "locked" => host.locked = value.parse::<u8>().ok().map(|v| v == 1),
             "idle" => host.idle_secs = value.parse().ok(),
+            "speed" => host.speed_limit = value.parse::<u16>().ok().map(|v| v.min(100) as u8),
             _ => {}
         }
     }
@@ -91,7 +103,7 @@ mod tests {
 
     #[test]
     fn the_query_output_becomes_a_host_reading() {
-        let host = parse("ac=0;saver=1;locked=0;idle=12\r\n");
+        let host = parse("ac=0;saver=1;locked=0;idle=12;speed=85\r\n");
         assert_eq!(
             host,
             Host {
@@ -99,8 +111,11 @@ mod tests {
                 on_battery: Some(true),
                 low_power: Some(true),
                 idle_secs: Some(12),
+                speed_limit: Some(85),
             }
         );
+        assert_eq!(parse("ac=1;speed=").speed_limit, None);
+        assert_eq!(parse("ac=1;speed=130").speed_limit, Some(100));
         let host = parse("noise\nac=1;saver=0;locked=1;idle=3");
         assert_eq!(host.on_battery, Some(false));
         assert_eq!(host.locked, Some(true));

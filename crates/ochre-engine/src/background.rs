@@ -277,6 +277,22 @@ pub struct Host {
     pub low_power: Option<bool>,
     /// Seconds since the last input anywhere on the machine.
     pub idle_secs: Option<u64>,
+    /// The processors' speed limit as a percent of their maximum (T3's "CPU speed limit").
+    pub speed_limit: Option<u8>,
+}
+
+/// T3's idle threshold: no input on the machine for a minute.
+pub const IDLE_THRESHOLD_SECS: u64 = 60;
+
+impl Host {
+    /// T3's `idle` state: whether the person has been away from the machine for a minute (a
+    /// locked session counts as idle); `None` when the idle time is not known.
+    pub fn idle(&self) -> Option<bool> {
+        if self.locked == Some(true) {
+            return Some(true);
+        }
+        self.idle_secs.map(|s| s >= IDLE_THRESHOLD_SECS)
+    }
 }
 
 /// What the window is doing (T3's client lease: `visible`, `focused`, `recentlyInteracted`).
