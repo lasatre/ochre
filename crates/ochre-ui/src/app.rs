@@ -114,6 +114,13 @@ pub(crate) enum Incoming {
     },
     /// A copied trace id's check mark timed out.
     TraceIdCopyDone(String),
+    /// A message copy button's check mark timed out.
+    CopyTickDone(String),
+    /// "Fork from this response" finished (its button's key).
+    ForkFromTurnDone {
+        key: String,
+        result: Result<(), String>,
+    },
     /// A removed browser profile's folder could not be deleted (the profile's name).
     ProfileDataKept(String),
     /// The Diagnostics page's reading of the process tree finished.
@@ -679,6 +686,8 @@ pub(crate) struct AppState {
     pub(crate) keybindings_page: Box<crate::keybindings_ui::Page>,
     pub(crate) row_layout_drag: Option<((usize, usize), (f32, f32))>,
     pub(crate) diagram_expanded: Option<String>,
+    /// The chat view's own controls (copy ticks, folds, forks).
+    pub(crate) chat: Box<crate::message_actions::ChatState>,
     /// Each added agent's Native sessions row and custom model field.
     pub(crate) acp_sessions: std::collections::HashMap<String, crate::acp_ui::SessionsView>,
     pub(crate) acp_custom_model_edits: std::collections::HashMap<String, TextEdit>,
@@ -956,6 +965,7 @@ impl AppState {
             keybindings_page: Default::default(),
             row_layout_drag: None,
             diagram_expanded: None,
+            chat: Default::default(),
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
             schedule_editor: None,
@@ -1311,6 +1321,14 @@ impl AppState {
                 }
                 Incoming::TraceIdCopyDone(cell) => {
                     self.trace_id_copy_done(cell);
+                    changed = true;
+                }
+                Incoming::CopyTickDone(key) => {
+                    self.copy_tick_done(key);
+                    changed = true;
+                }
+                Incoming::ForkFromTurnDone { key, result } => {
+                    self.fork_from_turn_done(&key, result);
                     changed = true;
                 }
                 Incoming::Usage { seq, result } => {

@@ -57,6 +57,7 @@ mod links_ui;
 mod machine_load;
 mod mcp_app_ui;
 mod md;
+mod message_actions;
 mod model_picker;
 mod notify_ui;
 mod open_in;

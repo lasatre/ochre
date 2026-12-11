@@ -1610,6 +1610,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         }
         ItemKind::UserMessage { text: source } => {
             let (body, refs) = inline_refs(source);
+            let copy_text = body.clone();
             // T3's "Copy prompt link" on a sent message.
             let message_link = ochre_engine::prompt_link::link_for(&body, None);
             let attachments = state.ochre.attachments_dir();
@@ -1694,18 +1695,30 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                         .gap(2.0)
                         .group_opacity(0.0, 1.0)
                         .child(crate::usage::message_time(item.created_at, kit).mr(6.0))
-                        .children(message_link.clone().map(|link| {
-                            icon_action_tx(
-                                &icons::LINK,
-                                t!("Copy prompt link"),
-                                kit,
-                                move |_: &mut AppState, tx: &mut Tx| tx.copy(link.clone()),
-                            )
-                        }))
                         .children(state.can_rollback(&turn_id).then(|| {
                             icon_action(&icons::PENCIL, t!("Edit from here"), kit, move |state| {
                                 state.request_rollback(action_id.clone())
                             })
+                        }))
+                        .children((!copy_text.trim().is_empty()).then(|| {
+                            crate::message_actions::copy_button(
+                                state,
+                                format!("copy-{}", item.id),
+                                &icons::COPY,
+                                t!("Copy message"),
+                                copy_text.clone(),
+                                kit,
+                            )
+                        }))
+                        .children(message_link.clone().map(|link| {
+                            crate::message_actions::copy_button(
+                                state,
+                                format!("copy-link-{}", item.id),
+                                &icons::LINK,
+                                t!("Copy prompt link"),
+                                link,
+                                kit,
+                            )
                         }))
                 })
         }
@@ -1914,13 +1927,13 @@ fn assistant_markdown(
             .wrap_anywhere(true)
             .build(kit)
         })
-        // T3's assistant meta row: the time, on hover, once the message has finished.
+        // T3's assistant meta row: copy, fork, reply and the time, on hover, once the message has
+        // finished.
         .children(at.filter(|_| !streaming).map(|at| {
-            row()
-                .h(20.0)
-                .center_y()
-                .group_opacity(0.0, 1.0)
-                .child(crate::usage::message_time(at, kit))
+            crate::message_actions::assistant_meta(
+                crate::message_actions::assistant_buttons(state, item_id, source, kit),
+                crate::usage::message_time(at, kit),
+            )
         }))
 }
 
