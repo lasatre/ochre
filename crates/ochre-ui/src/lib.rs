@@ -90,6 +90,7 @@ mod search;
 mod secret_card;
 mod servers_ui;
 mod settings_view;
+mod setup_card;
 mod shelf;
 mod side_chat_ui;
 mod sidebar;

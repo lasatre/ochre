@@ -74,6 +74,8 @@ mod usage_service;
 pub mod workflows;
 #[path = "worktree_handoff.rs"]
 pub mod worktree_handoff;
+#[path = "worktree_setup.rs"]
+pub mod worktree_setup;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OchreError {
@@ -488,6 +490,7 @@ struct Inner {
     browser_history: Mutex<Option<crate::preview::BrowserHistory>>,
     /// Review guide runs in flight or failed, by pull request key.
     guide_runs: Mutex<HashMap<String, crate::review_guide::Run>>,
+    worktree_setups: worktree_setup::Setups,
     /// T3's workflow engine, once started.
     workflows: std::sync::OnceLock<ochre_workflows::Engine>,
 }
@@ -615,6 +618,7 @@ impl Ochre {
                 ),
                 browser_history: Mutex::new(None),
                 guide_runs: Mutex::new(HashMap::new()),
+                worktree_setups: Default::default(),
                 workflows: std::sync::OnceLock::new(),
             }),
         };
@@ -2527,31 +2531,43 @@ impl Ochre {
             .map_err(|e| std::io::Error::other(e.to_string()))?
             .map_err(Into::into);
         }
-        if let Some(created) = self.create_task_folder(project_id, &w).await? {
+        let setup = worktree_setup::SetupHandle::begin(
+            &self.inner.worktree_setups,
+            project_id,
+            w.start_from_origin,
+        );
+        if let Some(created) = self.create_task_folder(project_id, &w, &setup).await? {
             return Ok(created);
         }
         let naming = self.settings_for(project_id);
         let static_prefix = (naming.branch_naming_mode == ochre_git::BranchNamingMode::Static)
             .then_some(naming.branch_name_prefix);
         let created = tokio::task::spawn_blocking(move || {
+            use worktree_setup::{SetupStageId as Stage, SetupStatus as Status};
             let repo = std::path::Path::new(&repo);
             let base = match w.base_ref {
                 Some(b) => b,
                 None => ochre_git::default_base(repo)?,
             };
             let base = if w.start_from_origin {
-                ochre_git::fetch_worktree_base(repo, &base)?.unwrap_or(base)
+                setup.stage(Stage::Fetch, Status::Running, None);
+                let fetched = ochre_git::fetch_worktree_base(repo, &base)?.unwrap_or(base);
+                setup.stage(Stage::Fetch, Status::Done, None);
+                fetched
             } else {
                 base
             };
             ochre_git::check_base(repo, &base)?;
-            ochre_git::create_worktree_with_prefix(
+            setup.stage(Stage::Checkout, Status::Running, None);
+            let made = ochre_git::create_worktree_with_prefix(
                 repo,
                 &dir,
                 &base,
                 w.branch.as_deref(),
                 static_prefix.as_deref(),
-            )
+            );
+            setup.stage(Stage::Checkout, Status::Done, None);
+            made
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?

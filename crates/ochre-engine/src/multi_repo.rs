@@ -386,7 +386,10 @@ impl Ochre {
         &self,
         project_id: &ProjectId,
         w: &NewWorktree,
+        setup: &crate::ochre::worktree_setup::SetupHandle,
     ) -> Result<Option<WorktreeRef>, OchreError> {
+        use crate::ochre::worktree_setup::{SetupStageId as Stage, SetupStatus as Status};
+        let setup = setup.clone();
         let (name, root, added) = self.project_roots(project_id)?;
         let selected = w.repositories.clone();
         let (id, plan_root, plan_added) = (project_id.clone(), root.clone(), added.clone());
@@ -443,9 +446,12 @@ impl Ochre {
                     None => ochre_git::default_base(repo).map_err(|e| e.to_string())?,
                 };
                 let start = if from_origin {
-                    ochre_git::fetch_worktree_base(repo, &base)
+                    setup.stage(Stage::Fetch, Status::Running, None);
+                    let fetched = ochre_git::fetch_worktree_base(repo, &base)
                         .map_err(|e| e.to_string())?
-                        .unwrap_or_else(|| base.clone())
+                        .unwrap_or_else(|| base.clone());
+                    setup.stage(Stage::Fetch, Status::Done, None);
+                    fetched
                 } else {
                     base.clone()
                 };
@@ -457,6 +463,7 @@ impl Ochre {
                     base_ref.clone().unwrap_or_else(|| "HEAD".to_owned()),
                 )
             };
+            setup.stage(Stage::Checkout, Status::Running, None);
             let made = task_folders::create(&task_folders::CreateInput {
                 plan: &plan,
                 branch: &branch,
@@ -466,7 +473,18 @@ impl Ochre {
                 worktrees_dir: &dir,
                 gate: &gate,
                 layout_timeout: task_folders::LAYOUT_COMMAND_TIMEOUT,
-                progress: &|_, _, _| {},
+                progress: &|name, done, total| {
+                    // T3's "name (2 of 3)".
+                    setup.stage(
+                        Stage::Checkout,
+                        if done == total {
+                            Status::Done
+                        } else {
+                            Status::Running
+                        },
+                        Some(format!("{name} ({done} of {total})")),
+                    );
+                },
             })?;
             Ok((made, base_name))
         })

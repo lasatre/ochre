@@ -82,6 +82,7 @@ pub use ochre::source_control;
 pub use ochre::thread_mcp;
 pub use ochre::workflows;
 pub use ochre::worktree_handoff;
+pub use ochre::worktree_setup;
 pub use ochre::{
     Config, ContextTransfer, EventsSince, ImportSummary, LaunchThread, NewWorktree, Ochre,
     OchreError, PromptSuggestion, ProviderStatus, RESUME_PROMPT, RefSelection, SETUP_THREAD_ID,

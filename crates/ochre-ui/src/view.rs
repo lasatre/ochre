@@ -905,6 +905,16 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
                 .child(bar),
         );
     }
+    if let Some(setup) = state.setup_card.as_deref() {
+        main = main.child(
+            col()
+                .w_full()
+                .items_center()
+                .px(24.0)
+                .pb(8.0)
+                .child(crate::setup_card::card(setup, kit).max_w(chat_width(state))),
+        );
+    }
     if state.selected.is_some() || state.draft_project.is_some() {
         main = main
             .child(match provider_subagent_bar(state, kit) {

@@ -526,6 +526,9 @@ pub(crate) struct AppState {
     /// The palette's add-project mode (T3's "Local folder" browse view).
     pub(crate) browse: Option<Browse>,
     pub(crate) launching: bool,
+    /// The setup stages of the worktree being made for the launch (T3's setup card).
+    pub(crate) setup_card: Option<Box<ochre_engine::worktree_setup::WorktreeSetup>>,
+    pub(crate) setup_next: f64,
     pub(crate) error: Option<String>,
     /// The rolled-back turn's prompt, back in the composer once the rewind lands.
     pub(crate) rollback_prompt: Option<String>,
@@ -814,6 +817,8 @@ impl AppState {
             find_cache: std::cell::RefCell::new(None),
             browse: None,
             launching: false,
+            setup_card: None,
+            setup_next: 0.0,
             error: None,
             rollback_prompt: None,
             rollback_confirm: None,
@@ -1028,6 +1033,7 @@ impl AppState {
         }
         changed |= self.welcome_terminal_tick(clock, tx);
         changed |= self.theme_search_tick(tx);
+        changed |= self.worktree_setup_tick(clock, tx);
         changed |= self.process_monitor_tick(clock, tx);
         changed |= self.machine_load_tick(tx);
         changed |= self.servers_tick(tx);
