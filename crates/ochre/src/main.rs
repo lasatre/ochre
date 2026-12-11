@@ -889,7 +889,7 @@ enum ThreadCmd {
         prompt: Option<String>,
         #[arg(long)]
         title: Option<String>,
-        /// claude-code, codex, pi, open-code, kiro, grok, fx or acp; defaults to your setting.
+        /// claude-code, codex, pi, muse, open-code, kiro, grok, fx or acp; defaults to your setting.
         #[arg(long)]
         provider: Option<String>,
         /// With --provider acp: the added ACP agent's id.

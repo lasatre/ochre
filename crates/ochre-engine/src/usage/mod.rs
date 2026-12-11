@@ -26,15 +26,17 @@ pub enum Provider {
     Grok,
     Opencode,
     Pi,
+    Muse,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 5] = [
+    pub const ALL: [Provider; 6] = [
         Provider::Codex,
         Provider::Claude,
         Provider::Grok,
         Provider::Opencode,
         Provider::Pi,
+        Provider::Muse,
     ];
 
     pub fn label(self) -> &'static str {
@@ -44,6 +46,7 @@ impl Provider {
             Provider::Grok => "Grok Build",
             Provider::Opencode => "OpenCode",
             Provider::Pi => "Pi",
+            Provider::Muse => "Muse Code",
         }
     }
 
@@ -55,6 +58,7 @@ impl Provider {
             Provider::Grok => Some("#a3a3a3"),
             Provider::Opencode => Some("#5b9bbd"),
             Provider::Pi => Some("#4d9f8a"),
+            Provider::Muse => Some("#0081fb"),
         }
     }
 
@@ -65,6 +69,7 @@ impl Provider {
             Provider::Grok => "grok",
             Provider::Opencode => "opencode",
             Provider::Pi => "pi",
+            Provider::Muse => "muse",
         }
     }
 
@@ -77,7 +82,7 @@ impl Provider {
         match self {
             Provider::Claude | Provider::Grok => "Session history and sign-in",
             Provider::Opencode => "Usage database and Go key",
-            Provider::Codex | Provider::Pi => "Session history",
+            Provider::Codex | Provider::Pi | Provider::Muse => "Session history",
         }
     }
 }
@@ -722,7 +727,8 @@ fn mtime_ms(m: &std::fs::Metadata) -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// The log files of a root: JSONL files (Grok: only `updates.jsonl`), or OpenCode databases.
+/// The log files of a root: JSONL files (Grok: only `updates.jsonl`, Muse: `session.jsonl`), or
+/// OpenCode databases.
 fn list_files(root: &Root, unreadable: &mut u64) -> Option<Vec<(PathBuf, std::fs::Metadata)>> {
     if !root.dir.is_dir() {
         return None;
@@ -759,6 +765,7 @@ fn list_files(root: &Root, unreadable: &mut u64) -> Option<Vec<(PathBuf, std::fs
         let name = e.file_name().to_string_lossy();
         let wanted = match root.provider {
             Provider::Grok => name == "updates.jsonl",
+            Provider::Muse => name == "session.jsonl",
             _ => name.ends_with(".jsonl"),
         };
         if !wanted {

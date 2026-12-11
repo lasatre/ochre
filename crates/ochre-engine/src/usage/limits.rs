@@ -549,6 +549,8 @@ pub fn read(provider: Provider, claude_dir: Option<&Path>, now: i64) -> Limits {
         Provider::Opencode => opencode_go(now),
         // Pi holds no subscription of its own: its providers set the limits.
         Provider::Pi => unsupported(None),
+        // Muse reports its windows while a session runs (`usage/changed`); nothing is read here.
+        Provider::Muse => unsupported(Some("Muse Code reports its limits while a session runs.")),
     }
 }
 

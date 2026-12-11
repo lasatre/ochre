@@ -1766,7 +1766,12 @@ impl Ochre {
                     goal,
                 },
                 SessionOutput::RateLimits(limits) => {
-                    self.note_live_limits(crate::usage::Provider::Codex, limits);
+                    let kind = self.read(|s| s.threads.get(&thread_id).map(|t| t.provider));
+                    let provider = match kind {
+                        Some(ProviderKind::Muse) => crate::usage::Provider::Muse,
+                        _ => crate::usage::Provider::Codex,
+                    };
+                    self.note_live_limits(provider, limits);
                     continue;
                 }
                 SessionOutput::UsageLimit { reset_at, label } => {
@@ -3273,7 +3278,10 @@ impl Ochre {
         instance: Option<&str>,
     ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
         // Codex's models come from its app-server, the same way an ACP agent's from a session.
-        if !matches!(kind, ProviderKind::Codex | ProviderKind::Pi) {
+        if !matches!(
+            kind,
+            ProviderKind::Codex | ProviderKind::Pi | ProviderKind::Muse
+        ) {
             provider::acp_profile(kind, PermissionMode::Supervised, &[])?;
         }
         let key = Self::catalog_key(kind, instance);
@@ -3328,6 +3336,8 @@ impl Ochre {
                     None
                 } else if kind == ProviderKind::Codex {
                     provider::codex_wire::probe_models(&spec.binary, &spec.args, &env, &cwd).await
+                } else if kind == ProviderKind::Muse {
+                    provider::muse_wire::probe_models(&spec.binary, &spec.args, &env, &cwd).await
                 } else if kind == ProviderKind::Pi {
                     // Pi's own default comes first (T3's "Pi default").
                     provider::pi_wire::probe(&spec.binary, &spec.args, &env, &cwd)
@@ -5016,6 +5026,7 @@ impl Ochre {
             ProviderKind::OpenCode => self.inner.config.opencode_binary.clone(),
             ProviderKind::Codex => bin_override("OCHRE_CODEX_BIN"),
             ProviderKind::Pi => bin_override("OCHRE_PI_BIN"),
+            ProviderKind::Muse => bin_override("OCHRE_MUSE_BIN"),
             ProviderKind::Kiro => bin_override("OCHRE_KIRO_BIN"),
             ProviderKind::Grok => bin_override("OCHRE_GROK_BIN"),
             ProviderKind::Fx => bin_override("OCHRE_FX_BIN"),
@@ -5139,6 +5150,7 @@ impl Ochre {
                     }
                     ProviderKind::Fx => "fx is not installed or not on PATH.".into(),
                     ProviderKind::Pi => provider::pi_wire::NOT_INSTALLED.into(),
+                    ProviderKind::Muse => provider::muse_wire::NOT_INSTALLED.into(),
                     _ => format!(
                         "`{}` was not found. Install it or set its path.",
                         status.binary
@@ -5154,7 +5166,15 @@ impl Ochre {
                     .find(|l| !l.trim().is_empty())
                     .map(|l| l.trim().to_owned());
                 if out.status.success() {
-                    status.version = version;
+                    status.version = if kind == ProviderKind::Muse {
+                        // T3's `parseMuseVersion`: the release in `1.4.3-R5018.1`.
+                        provider::muse_wire::parse_version(&text).or(version)
+                    } else {
+                        version
+                    };
+                } else if kind == ProviderKind::Muse {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    status.message = Some(provider::muse_wire::version_failure(&err));
                 } else {
                     let err = String::from_utf8_lossy(&out.stderr);
                     status.message = Some(format!("`--version` failed: {}", err.trim()));
@@ -5176,6 +5196,34 @@ impl Ochre {
             {
                 status.needs_sign_in = true;
                 status.message = Some(message);
+            }
+        } else if kind == ProviderKind::Muse && status.version.is_some() {
+            // T3's Muse status: a model catalog from a read-only host says it works. Muse has no
+            // sign-in signal, and serves cached models while signed out: failures show up on the
+            // first turn.
+            let cwd = self.config().home.clone();
+            let args = spec.args.clone();
+            let env: Vec<(String, String)> = spec.env.clone();
+            match provider::muse_wire::probe(&spec.binary, &args, &env, &cwd).await {
+                provider::muse_wire::Probe::Models(catalog) => {
+                    self.inner
+                        .acp_catalogs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(Self::catalog_key(kind, None), std::sync::Arc::new(catalog));
+                    let _ = self.inner.updates.send(Update::Catalog);
+                }
+                provider::muse_wire::Probe::Empty => {
+                    status.needs_sign_in = true;
+                    status.message = Some(
+                        "Muse Code returned no models. Run `muse login` on this machine and refresh its status.".into(),
+                    );
+                }
+                provider::muse_wire::Probe::Failed => {
+                    status.message = Some(
+                        "Muse Code SDK could not read the model catalog. Check your Muse installation and run `muse login` on this machine.".into(),
+                    );
+                }
             }
         } else if status.version.is_some()
             && let Some(message) = provider::sign_in_check(kind, &spec.binary, &spec.env).await
@@ -5252,6 +5300,9 @@ impl Ochre {
         force: bool,
     ) -> Result<Option<crate::provider_updates::Update>, String> {
         use crate::provider_updates as updates;
+        if kind == ProviderKind::Muse {
+            return self.muse_update(force).await;
+        }
         if !matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex)
             || !self.settings().provider_update_checks
         {
@@ -5314,8 +5365,11 @@ impl Ochre {
     /// Runs the install's update command and checks that the version moved (T3's "Update now").
     pub async fn update_provider(&self, kind: ProviderKind) -> Result<(), String> {
         use crate::provider_updates as updates;
+        if kind == ProviderKind::Muse {
+            return self.update_muse().await;
+        }
         if !matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex) {
-            return Err("Only Claude Code and Codex can be updated from here.".into());
+            return Err("Only Claude Code, Codex and Muse Code can be updated from here.".into());
         }
         let before = self.provider_status(kind, false).await.version;
         let (binary, install, _) = self.provider_install(kind);
@@ -5360,6 +5414,172 @@ impl Ochre {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         let after = self.provider_status(kind, true).await.version;
+        if after == before {
+            return Err("Provider update did not finish.".into());
+        }
+        Ok(())
+    }
+
+    /// How T3 updates Muse Code (`maintenance.ts`): never on Windows, where Muse is updated by
+    /// hand; a mise install with `mise upgrade muse`; Meta's own launcher by running it with
+    /// its synchronous-refresh environment. Anything else cannot update itself.
+    fn muse_update_plan(&self) -> (std::path::PathBuf, Option<MuseUpdateCommand>) {
+        use crate::provider_updates as updates;
+        let spec = self.launch_spec(ProviderKind::Muse);
+        let binary = which::which(&spec.binary).unwrap_or(spec.binary.clone());
+        if cfg!(windows) {
+            return (binary, None);
+        }
+        let real = std::fs::canonicalize(&binary).unwrap_or_else(|_| binary.clone());
+        if updates::package_install_of(&real) == updates::Install::Mise
+            && real.to_string_lossy().to_lowercase().contains("mise")
+        {
+            return (
+                binary,
+                Some((
+                    "mise".into(),
+                    vec!["upgrade".into(), "muse".into()],
+                    Vec::new(),
+                )),
+            );
+        }
+        if provider::muse_wire::is_launcher(&real) {
+            let channel = spec
+                .env
+                .iter()
+                .find(|(k, _)| k == "MUSE_CHANNEL")
+                .map(|(_, v)| v.clone())
+                .or_else(|| std::env::var("MUSE_CHANNEL").ok());
+            let env = provider::muse_wire::update_env(channel.as_deref());
+            return (
+                binary.clone(),
+                Some((binary.display().to_string(), vec!["--version".into()], env)),
+            );
+        }
+        (binary, None)
+    }
+
+    /// Whether a newer Muse Code is out: Meta's release channel (`MUSE_CHANNEL`, default stable),
+    /// as T3's `latestMuseVersion` reads it. The command is empty when Muse must be updated by
+    /// hand.
+    async fn muse_update(
+        &self,
+        force: bool,
+    ) -> Result<Option<crate::provider_updates::Update>, String> {
+        use crate::provider_updates as updates;
+        if !self.settings().provider_update_checks {
+            return Ok(None);
+        }
+        let status = self.provider_status(ProviderKind::Muse, false).await;
+        let Some(current) = status.version.clone().filter(|_| status.installed) else {
+            return Ok(None);
+        };
+        let spec = self.launch_spec(ProviderKind::Muse);
+        let url = spec
+            .env
+            .iter()
+            .find(|(k, _)| k == "OCHRE_MUSE_LATEST_URL")
+            .map(|(_, v)| v.clone())
+            .or_else(|| provider::muse_wire::channel_url(&spec.env));
+        let Some(url) = url else {
+            return Ok(None);
+        };
+        let now = provider::now_ms() as u64;
+        if force {
+            self.inner
+                .latest_versions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
+        let cached = self
+            .inner
+            .latest_versions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&url, now);
+        let latest = match cached {
+            Some(latest) => latest,
+            None => {
+                let lookup = url.clone();
+                let looked = tokio::task::spawn_blocking(move || {
+                    updates::fetch(&lookup).map(|body| provider::muse_wire::parse_channel(&body))
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                let latest = looked.clone().unwrap_or(None);
+                self.inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .put(&url, now, latest.clone());
+                looked?
+            }
+        };
+        let (_, plan) = self.muse_update_plan();
+        Ok(latest
+            .filter(|latest| provider::muse_wire::is_newer(&current, latest))
+            .map(|latest| updates::Update {
+                current,
+                latest,
+                command: plan
+                    .map(|(program, args, env)| {
+                        let prefix: String = env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+                        format!("{prefix}{}", updates::command_line(&program, &args))
+                    })
+                    .unwrap_or_default(),
+            }))
+    }
+
+    async fn update_muse(&self) -> Result<(), String> {
+        use crate::provider_updates as updates;
+        let before = self
+            .provider_status(ProviderKind::Muse, false)
+            .await
+            .version;
+        let (_, plan) = self.muse_update_plan();
+        let Some((program, args, update_env)) = plan else {
+            return Err(
+                "Update Muse Code on this machine by hand; Ochre cannot update this install."
+                    .into(),
+            );
+        };
+        let program = which::which(&program).unwrap_or_else(|_| program.into());
+        let mut cmd = tokio::process::Command::new(&program);
+        cmd.args(&args)
+            .envs(self.launch_spec(ProviderKind::Muse).env)
+            .envs(update_env)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+        let out = tokio::time::timeout(Duration::from_secs(10 * 60), cmd.output())
+            .await
+            .map_err(|_| "The update did not finish in 10 minutes.".to_owned())?
+            .map_err(|e| format!("`{}` could not be started: {e}", program.display()))?;
+        if !out.status.success() {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stderr),
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            let tail = tail[tail.len().saturating_sub(3)..].join(" ");
+            return Err(if tail.is_empty() {
+                format!(
+                    "`{}` failed.",
+                    updates::command_line(&program.display().to_string(), &args)
+                )
+            } else {
+                tail
+            });
+        }
+        self.inner
+            .latest_versions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let after = self.provider_status(ProviderKind::Muse, true).await.version;
         if after == before {
             return Err("Provider update did not finish.".into());
         }
@@ -5902,6 +6122,9 @@ fn update_command_of(
         updates::update_command(install, binary)
     }
 }
+
+/// A program, its arguments and the environment it runs with.
+type MuseUpdateCommand = (String, Vec<String>, Vec<(String, String)>);
 
 #[cfg(test)]
 mod inside_tests {

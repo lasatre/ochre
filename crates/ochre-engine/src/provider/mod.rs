@@ -11,6 +11,8 @@ pub mod attachments;
 pub mod claude;
 pub mod codex;
 pub mod codex_wire;
+pub mod muse;
+pub mod muse_wire;
 pub mod pi;
 pub mod pi_wire;
 
@@ -67,6 +69,7 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
         },
         ProviderKind::Codex => codex::CAPABILITIES,
         ProviderKind::Pi => pi::CAPABILITIES,
+        ProviderKind::Muse => muse::CAPABILITIES,
     }
 }
 
@@ -351,6 +354,7 @@ pub fn spawn_with(
         }
         ProviderKind::Codex => Ok(codex::spawn(config, out)),
         ProviderKind::Pi => Ok(pi::spawn(config, out)),
+        ProviderKind::Muse => Ok(muse::spawn(config, out)),
     }
 }
 
@@ -361,6 +365,7 @@ pub fn binary_name(kind: ProviderKind) -> &'static str {
         ProviderKind::OpenCode => "opencode",
         ProviderKind::Codex => "codex",
         ProviderKind::Pi => "pi",
+        ProviderKind::Muse => "muse",
         ProviderKind::Kiro => "kiro-cli",
         ProviderKind::Grok => "grok",
         ProviderKind::Fx => "fx",
@@ -441,7 +446,9 @@ pub fn acp_profile(
         },
         // The install's own arguments come with its launch.
         ProviderKind::Acp => acp::Profile::default(),
-        ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Pi => return None,
+        ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Pi | ProviderKind::Muse => {
+            return None;
+        }
     })
 }
 
@@ -659,6 +666,7 @@ mod rewind_tests {
             ProviderKind::ClaudeCode,
             ProviderKind::Codex,
             ProviderKind::Pi,
+            ProviderKind::Muse,
             ProviderKind::OpenCode,
             ProviderKind::Kiro,
             ProviderKind::Grok,

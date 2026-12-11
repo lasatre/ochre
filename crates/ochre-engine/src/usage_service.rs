@@ -51,6 +51,13 @@ impl Ochre {
         // Pi's sessions Ochre launches live where its provider settings say: the environment
         // moves them, and a `--session-dir` launch argument moves only these (terminal sessions
         // stay in Pi's own folder, which is read too).
+        // Muse's sessions live in the home it reports; a host asked once says where.
+        if let Some(home) = self.muse_home() {
+            roots.push(crate::usage::Root {
+                provider: Provider::Muse,
+                dir: home.join("sessions"),
+            });
+        }
         let pi = settings.provider(ProviderKind::Pi);
         let env: Vec<(String, String)> = pi.env.into_iter().collect();
         let launch = crate::provider::pi_wire::launch_session_dir(&pi.args);
@@ -75,6 +82,47 @@ impl Ochre {
             .into_iter()
             .filter(|r| all || access.get(r.provider.key()).map(String::as_str) == Some("allowed"))
             .collect()
+    }
+
+    /// Muse's home folder: asked of `muse serve` once per binary (its `initialize` reports it) and
+    /// remembered. Until it answers there is none, and the answer is read at the next scan.
+    fn muse_home(&self) -> Option<std::path::PathBuf> {
+        let spec = self.launch_spec(ProviderKind::Muse);
+        if !spec.enabled && !self.settings().usage_access.contains_key("muse") {
+            return None;
+        }
+        if !spec.binary.exists() && which::which(&spec.binary).is_err() {
+            return None;
+        }
+        let key = spec.binary.display().to_string();
+        let slot = crate::provider::muse_wire::homes();
+        let mut homes = slot.lock().unwrap_or_else(|e| e.into_inner());
+        match homes.get(&key) {
+            Some(Some(home)) => return Some(home.clone()),
+            Some(None) => return None,
+            None => {}
+        }
+        homes.insert(key.clone(), None);
+        drop(homes);
+        let cwd = self.config().home.clone();
+        self.inner.runtime.spawn(async move {
+            let env: Vec<(String, String)> = spec.env.clone();
+            let found =
+                crate::provider::muse_wire::discover_home(&spec.binary, &spec.args, &env, &cwd)
+                    .await;
+            let slot = crate::provider::muse_wire::homes();
+            let mut homes = slot.lock().unwrap_or_else(|e| e.into_inner());
+            match found {
+                Some(home) => {
+                    homes.insert(key, Some(home));
+                }
+                // Asked again at a later scan.
+                None => {
+                    homes.remove(&key);
+                }
+            }
+        });
+        None
     }
 
     /// Agents with files here whose reading the user has not answered (T3's access requests).
@@ -283,6 +331,9 @@ impl Ochre {
             .into_iter()
             .filter(|p| access.get(p.key()).map(String::as_str) == Some("allowed"))
             .collect();
+        // Muse reports its windows only while a session runs: what a session last said stays.
+        let (allowed, live_only): (Vec<Provider>, Vec<Provider>) =
+            allowed.into_iter().partition(|p| *p != Provider::Muse);
         let claude_dir = self
             .claude_env()
             .get("CLAUDE_CONFIG_DIR")
@@ -304,6 +355,11 @@ impl Ochre {
             let mut next = BTreeMap::new();
             for (p, l) in read {
                 next.insert(p, limits::after_probe(s.limits.get(&p), l));
+            }
+            for p in live_only {
+                if let Some(held) = s.limits.get(&p) {
+                    next.insert(p, held.clone());
+                }
             }
             s.limits = next;
             s.read_at = Some(now);

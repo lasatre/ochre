@@ -251,7 +251,7 @@ fn core_definitions() -> Vec<Value> {
                 "scratch": { "type": "boolean", "description": "No project: a new Scratch folder. Not with project_id or worktree." },
                 "prompt": { "type": "string" },
                 "title": { "type": "string" },
-                "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "open-code", "kiro", "grok", "fx", "acp"], "description": "Defaults to the user's default provider" },
+                "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "muse", "open-code", "kiro", "grok", "fx", "acp"], "description": "Defaults to the user's default provider" },
                 "provider_instance": { "type": "string", "description": "With provider `acp`: the added ACP agent's id, from orchestrator_capabilities" },
                 "model": { "type": "string" },
                 "model_options": { "type": "object", "description": "Per-model options from provider_models, e.g. {\"effort\": \"high\"}" },
@@ -558,7 +558,7 @@ fn core_definitions() -> Vec<Value> {
             "provider_models",
             "Models a provider offers, with their options (e.g. effort), for thread_launch.",
             true,
-            json!({ "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "open-code", "kiro", "grok", "fx", "acp"] } }),
+            json!({ "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "muse", "open-code", "kiro", "grok", "fx", "acp"] } }),
             &["provider"],
         ),
         tool(
@@ -662,7 +662,7 @@ fn core_definitions() -> Vec<Value> {
                 "target": {
                     "type": "object",
                     "properties": {
-                        "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "open-code", "kiro", "grok", "fx", "acp"], "description": "From `orchestrator_capabilities`. Default: yours." },
+                        "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "muse", "open-code", "kiro", "grok", "fx", "acp"], "description": "From `orchestrator_capabilities`. Default: yours." },
                         "model": { "type": "string" },
                         "options": { "type": "object", "description": "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. {} clears." }
                     }

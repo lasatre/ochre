@@ -55,6 +55,8 @@ pub enum ProviderKind {
     Codex,
     /// Pi (`pi --mode rpc`), its own JSON-line protocol.
     Pi,
+    /// Meta's Muse Code over `muse serve` (the Muse Session Protocol).
+    Muse,
     /// OpenCode over the Agent Client Protocol (`opencode acp`).
     OpenCode,
     /// Kiro CLI over ACP (`kiro-cli acp`).
@@ -72,10 +74,11 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     /// Providers Ochre can run today, in picker order.
-    pub const SUPPORTED: [ProviderKind; 8] = [
+    pub const SUPPORTED: [ProviderKind; 9] = [
         ProviderKind::ClaudeCode,
         ProviderKind::Codex,
         ProviderKind::Pi,
+        ProviderKind::Muse,
         ProviderKind::OpenCode,
         ProviderKind::Antigravity,
         ProviderKind::Kiro,
@@ -98,6 +101,7 @@ impl ProviderKind {
             ProviderKind::ClaudeCode => "Claude Code",
             ProviderKind::Codex => "Codex",
             ProviderKind::Pi => "Pi",
+            ProviderKind::Muse => "Muse Code",
             ProviderKind::OpenCode => "OpenCode",
             ProviderKind::Kiro => "Kiro",
             ProviderKind::Grok => "Grok",
@@ -112,6 +116,7 @@ impl ProviderKind {
         !matches!(
             self,
             ProviderKind::Pi
+                | ProviderKind::Muse
                 | ProviderKind::Kiro
                 | ProviderKind::Grok
                 | ProviderKind::Fx

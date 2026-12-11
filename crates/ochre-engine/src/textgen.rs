@@ -604,6 +604,7 @@ pub enum Writer {
     Codex,
     OpenCode,
     Pi,
+    Muse,
 }
 
 impl Writer {
@@ -614,13 +615,14 @@ impl Writer {
             K::Codex => Self::Codex,
             K::OpenCode => Self::OpenCode,
             K::Pi => Self::Pi,
+            K::Muse => Self::Muse,
             _ => return None,
         })
     }
 }
 
 /// One generation by `writer`, with the JSON object the reply holds. `args` are the provider's
-/// own launch arguments (only Pi takes them).
+/// own launch arguments (Pi and Muse take them).
 #[allow(clippy::too_many_arguments)]
 pub async fn generate_by(
     writer: Writer,
@@ -643,6 +645,13 @@ pub async fn generate_by(
             )
             .await?;
             json_object(&text).ok_or_else(|| "Pi returned invalid structured output.".to_owned())
+        }
+        Writer::Muse => {
+            let text = crate::provider::muse_wire::generate_text(
+                binary, args, env, prompt, schema, model, timeout,
+            )
+            .await?;
+            json_object(&text).ok_or_else(|| "Muse returned invalid structured output.".to_owned())
         }
     }
 }

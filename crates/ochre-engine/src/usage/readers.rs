@@ -43,6 +43,7 @@ pub fn marker(provider: Provider) -> &'static [&'static [u8]] {
         Provider::Grok => &[b"\"turn_completed\""],
         Provider::Opencode => &[],
         Provider::Pi => &[b"\"usage\"", b"\"session\""],
+        Provider::Muse => &[b"\"model_completed\"", b"\"automated_review_completed\""],
     }
 }
 
@@ -75,6 +76,7 @@ pub fn parse_line(
         Provider::Grok => grok(&v, out),
         Provider::Opencode => {}
         Provider::Pi => pi(state.pi.get_or_insert_with(Default::default), &v, out),
+        Provider::Muse => muse(&v, out),
     }
 }
 
@@ -227,6 +229,86 @@ fn pi(s: &mut PiState, v: &Value, out: &mut Vec<Record>) {
         reported_cost: cost,
         speed: Speed::Standard,
         model_calls: 1,
+    });
+}
+
+/// Muse (T3's `provider-muse/usage.ts`): a session log's `model_completed` and
+/// `automated_review_completed` events. Its cache counters are subsets of input, reasoning a
+/// subset of output. A copied runtime envelope keeps the source record's id, which is the key.
+fn muse(v: &Value, out: &mut Vec<Record>) {
+    if v["schema_version"] != 1
+        || v["record_type"] != "event"
+        || v["payload_type"] != "runtime.session"
+        || !matches!(v["payload_schema_version"].as_i64(), Some(1 | 3))
+    {
+        return;
+    }
+    let event = &v["payload"]["event"];
+    if !matches!(
+        event["kind"].as_str(),
+        Some("model_completed" | "automated_review_completed")
+    ) {
+        return;
+    }
+    let (Some(id), Some(recorded), Some(session)) = (
+        v["id"].as_str().filter(|i| !i.is_empty()),
+        v["recorded_at"].as_i64().filter(|t| *t >= 0),
+        v["stream"]["id"].as_str().filter(|i| !i.is_empty()),
+    ) else {
+        return;
+    };
+    let Some(model) = event["model"]
+        .as_str()
+        .or_else(|| event["model"]["model_id"].as_str())
+        .filter(|m| !m.is_empty())
+    else {
+        return;
+    };
+    let usage = &event["usage"];
+    if !usage.is_object() {
+        return;
+    }
+    let input = count(&usage["input_tokens"]);
+    let cached = input.min(count(if usage["cache_read_tokens"].is_null() {
+        if usage["cached_input_tokens"].is_null() {
+            &usage["cached_tokens"]
+        } else {
+            &usage["cached_input_tokens"]
+        }
+    } else {
+        &usage["cache_read_tokens"]
+    }));
+    let written = (input - cached).min(count(&usage["cache_write_tokens"]));
+    let output = count(&usage["output_tokens"]);
+    let totals = Totals {
+        uncached_input: input - cached - written,
+        cached_input: cached,
+        cache_creation: written,
+        output,
+        reasoning: output.min(count(&usage["reasoning_tokens"])),
+    };
+    if totals.sum() == 0 {
+        return;
+    }
+    out.push(Record {
+        provider: Provider::Muse,
+        // Recorded in microseconds.
+        ts: recorded / 1_000,
+        model: model.to_owned(),
+        rate_model: None,
+        session: session.to_owned(),
+        totals,
+        cache_1h: 0,
+        reported_cost: None,
+        speed: Speed::Standard,
+        model_calls: 1,
+        dedupe: Some(
+            serde_json::json!([
+                "muse",
+                v["payload"]["source_run_record_id"].as_str().unwrap_or(id)
+            ])
+            .to_string(),
+        ),
     });
 }
 
@@ -777,5 +859,47 @@ mod tests {
         };
         assert!((cost("grok-mini") - 1.0).abs() < 1e-9);
         assert!((cost("grok-4") - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn muse_session_logs_count_what_a_model_call_used() {
+        let line = |id: &str, source: Option<&str>, input: u64, cached: u64, written: u64| {
+            serde_json::json!({
+                "schema_version": 1, "record_type": "event", "payload_type": "runtime.session",
+                "payload_schema_version": 1, "id": id, "recorded_at": 1_800_000_000_000_000_i64,
+                "stream": { "kind": "session", "id": "s1" },
+                "payload": {
+                    "source_run_record_id": source,
+                    "event": { "kind": "model_completed", "model": "muse-spark-1.3",
+                        "usage": { "input_tokens": input, "output_tokens": 50, "cache_read_tokens": cached,
+                                   "cache_write_tokens": written, "reasoning_tokens": 80 } } } })
+            .to_string()
+        };
+        let a = line("e1", Some("run-1"), 1000, 600, 100);
+        // A copied envelope has its own id and the same source record.
+        let copy = line("e2", Some("run-1"), 1000, 600, 100);
+        let other = line("e3", None, 10, 0, 0);
+        let (out, bad) = run(Provider::Muse, &[&a, &copy, &other, "{\"x\":1}"]);
+        assert_eq!(bad, 0);
+        assert_eq!(out.len(), 3);
+        let t = out[0].totals;
+        // Cache counters are subsets of input, reasoning a subset of output.
+        assert_eq!(
+            (
+                t.uncached_input,
+                t.cached_input,
+                t.cache_creation,
+                t.output,
+                t.reasoning
+            ),
+            (300, 600, 100, 50, 50)
+        );
+        assert_eq!(out[0].ts, 1_800_000_000_000);
+        assert_eq!(
+            (out[0].model.as_str(), out[0].session.as_str()),
+            ("muse-spark-1.3", "s1")
+        );
+        assert_eq!(out[0].dedupe, out[1].dedupe);
+        assert_ne!(out[0].dedupe, out[2].dedupe);
     }
 }
