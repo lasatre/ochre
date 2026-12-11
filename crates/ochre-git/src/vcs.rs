@@ -1185,10 +1185,20 @@ pub fn has_tracked_changes(cwd: &Path) -> Result<bool> {
 /// The commit of a pull request's head, fetched from `remote` (`refs/pull/N/head`); the commit
 /// stays reachable through `FETCH_HEAD` until the next fetch, so callers name it by sha.
 pub fn fetch_pull_request_head(cwd: &Path, remote: &str, number: u64) -> Result<String> {
-    let refspec = format!("refs/pull/{number}/head");
+    fetch_change_request_head(cwd, remote, number, &format!("refs/pull/{number}/head"))
+}
+
+/// The commit of change request `number`, fetched from `remote` by the ref its host serves it
+/// from (`refs/merge-requests/N/head` on GitLab, the head branch on hosts with no such ref).
+pub fn fetch_change_request_head(
+    cwd: &Path,
+    remote: &str,
+    number: u64,
+    refspec: &str,
+) -> Result<String> {
     let out = git(
         cwd,
-        &os_args(&["fetch", "--quiet", remote, &refspec]),
+        &os_args(&["fetch", "--quiet", remote, refspec]),
         &[],
         None,
         true,
@@ -1239,11 +1249,13 @@ impl Drop for ReviewCheckout {
 /// Checks out the head of pull request `number` at `dir/checkout`, fetched from `remote`.
 /// `head_sha` is what the reader was shown (a hex prefix of 7 or more characters works); a head
 /// that has moved is refused. Repository hooks do not run (they only slow a scratch checkout).
+#[allow(clippy::too_many_arguments)]
 pub fn review_checkout(
     repo: &Path,
     remote: &str,
     base_branch: &str,
     number: u64,
+    head_refspec: &str,
     head_sha: &str,
     dir: &Path,
     run_id: &str,
@@ -1284,7 +1296,7 @@ pub fn review_checkout(
         path: dir.join("checkout"),
         base_commit: String::new(),
     };
-    let head = fetch_pull_request_head(repo, remote, number)?;
+    let head = fetch_change_request_head(repo, remote, number, head_refspec)?;
     if !head.starts_with(&wanted) {
         return Err(VcsError(format!(
             "Could not find head {wanted} of #{number}; the pull request now points at {head}."

@@ -892,6 +892,7 @@ impl Ochre {
             .as_deref()
             .is_none_or(|h| h.eq_ignore_ascii_case(&r.repository));
         let mut branch = local_branch_name(&detail.head_branch, same_repository, number);
+        let refspec = detail.forge.fetch_refspec(number, &detail.head_branch);
         tokio::task::spawn_blocking(move || {
             let remote = vcs::primary_remote(&root)
                 .map_err(|e| e.0)?
@@ -901,7 +902,8 @@ impl Ochre {
                     "This repository has uncommitted changes. Commit or stash them before checking out pull request #{number} here, or check it out in its own folder."
                 ));
             }
-            let sha = vcs::fetch_pull_request_head(&root, &remote, number).map_err(|e| e.0)?;
+            let sha = vcs::fetch_change_request_head(&root, &remote, number, &refspec)
+                .map_err(|e| e.0)?;
             match mode {
                 CheckoutMode::Local => {
                     vcs::checkout_branch_at(&root, &branch, &sha).map_err(|e| e.0)?;

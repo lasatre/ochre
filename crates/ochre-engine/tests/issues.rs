@@ -87,6 +87,7 @@ fn ctx(home: &Path, projects: &[(&str, &str, &Path)]) -> Ctx {
         store: Store::new(home),
         gh_binary: fake_gh(),
         glab_binary: None,
+        env: Default::default(),
     }
 }
 

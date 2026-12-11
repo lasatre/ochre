@@ -14,9 +14,17 @@ use crate::github_pr::{
     ReviewThread, Stack, ThreadComment,
 };
 
+pub mod azure;
+pub mod bitbucket;
+pub mod creds;
 pub mod detect;
+pub mod fakes;
+pub mod forgejo;
+pub mod generic;
 pub mod github;
 pub mod gitlab;
+pub mod http;
+pub mod niche;
 pub mod viewed;
 
 pub use detect::{ForgeEnv, ForgeTarget, kind_of_host};
@@ -27,6 +35,19 @@ pub use gitlab::GitLabForge;
 pub const GITLAB_MISSING_TOOL: &str = "GitLab CLI (`glab`) is required to browse change requests on this host. Install it from https://gitlab.com/gitlab-org/cli and reload.";
 pub const GITLAB_NOT_AUTHENTICATED: &str =
     "GitLab CLI is not authenticated. Run `glab auth login` and retry.";
+/// T3's `UNAVAILABLE_REQUIREMENT` for Forgejo and Gitea.
+pub const FORGEJO_MISSING_TOOL: &str = "Install Forgejo CLI (`fj` 0.6 or later) from https://codeberg.org/forgejo-contrib/forgejo-cli or Gitea CLI (`gt` 2.0 or later) from https://gitea.com/gitea/cli to browse Forgejo pull requests.";
+pub const FORGEJO_NOT_AUTHENTICATED: &str = "Authenticate your Forgejo or Gitea server with `fj --host <server-url> auth add-token` on this computer. If fj is missing or unconfigured for that server, use `gt auth login`. A configured fj account must be repaired with fj.";
+/// T3's `UNAVAILABLE_REQUIREMENT` for Azure DevOps.
+pub const AZURE_MISSING_TOOL: &str = "Azure CLI (`az`) with the Azure DevOps extension is required. Install `az`, then run `az extension add --name azure-devops`.";
+pub const AZURE_NOT_AUTHENTICATED: &str = "Azure CLI is not signed in. Run `az login` and retry.";
+pub const BITBUCKET_UNAUTHENTICATED: &str = "Bitbucket needs an API token. Add one in Settings under Source control, or set BITBUCKET_API_TOKEN (with BITBUCKET_EMAIL for an Atlassian API token).";
+pub const GITCAFE_UNAUTHENTICATED: &str =
+    "GitCafe needs a token. Add one in Settings under Source control, or set CAFE_TOKEN.";
+pub const ORIGIN_UNAUTHENTICATED: &str =
+    "Cursor Origin is not signed in. Run `origin auth login` and retry.";
+pub const TANSTACK_UNAUTHENTICATED: &str =
+    "TanStack Source needs a token. Add one in Settings under Source control, or set SRC_TOKEN.";
 
 /// A source-control host Ochre can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -34,7 +55,29 @@ pub const GITLAB_NOT_AUTHENTICATED: &str =
 pub enum ForgeKind {
     GitHub,
     GitLab,
+    Forgejo,
+    #[serde(rename = "azure-devops")]
+    Azure,
+    Bitbucket,
+    #[serde(rename = "gitcafe")]
+    GitCafe,
+    #[serde(rename = "cursor-origin")]
+    Origin,
+    #[serde(rename = "tanstack-source")]
+    TanStack,
 }
+
+/// The hosts, in the order a picker lists them.
+pub const ALL_KINDS: [ForgeKind; 8] = [
+    ForgeKind::GitHub,
+    ForgeKind::GitLab,
+    ForgeKind::Forgejo,
+    ForgeKind::Azure,
+    ForgeKind::Bitbucket,
+    ForgeKind::GitCafe,
+    ForgeKind::Origin,
+    ForgeKind::TanStack,
+];
 
 /// How a host words its change requests (T3's `changeRequest` labels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +108,20 @@ impl ForgeKind {
         match self {
             Self::GitHub => "GitHub",
             Self::GitLab => "GitLab",
+            Self::Forgejo => "Forgejo",
+            Self::Azure => "Azure DevOps",
+            Self::Bitbucket => "Bitbucket",
+            Self::GitCafe => "GitCafe",
+            Self::Origin => "Cursor Origin",
+            Self::TanStack => "TanStack Source",
+        }
+    }
+
+    /// T3's `pickerLabel`.
+    pub fn picker_label(self) -> &'static str {
+        match self {
+            Self::Forgejo => "Forgejo / Gitea",
+            other => other.label(),
         }
     }
 
@@ -72,30 +129,42 @@ impl ForgeKind {
         match self {
             Self::GitHub => "github",
             Self::GitLab => "gitlab",
+            Self::Forgejo => "forgejo",
+            Self::Azure => "azure-devops",
+            Self::Bitbucket => "bitbucket",
+            Self::GitCafe => "gitcafe",
+            Self::Origin => "cursor-origin",
+            Self::TanStack => "tanstack-source",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        match key.trim().to_ascii_lowercase().as_str() {
-            "github" => Some(Self::GitHub),
-            "gitlab" => Some(Self::GitLab),
-            _ => None,
-        }
+        let key = key.trim().to_ascii_lowercase();
+        ALL_KINDS
+            .into_iter()
+            .find(|k| k.key() == key)
+            .or(match key.as_str() {
+                "gitea" => Some(Self::Forgejo),
+                "azure" => Some(Self::Azure),
+                "origin" => Some(Self::Origin),
+                "tanstack" => Some(Self::TanStack),
+                _ => None,
+            })
     }
 
     pub fn change_request(self) -> Wording {
         match self {
-            Self::GitHub => Wording {
-                short: "PR",
-                singular: "pull request",
-                plural: "pull requests",
-                sigil: "#",
-            },
             Self::GitLab => Wording {
                 short: "MR",
                 singular: "merge request",
                 plural: "merge requests",
                 sigil: "!",
+            },
+            _ => Wording {
+                short: "PR",
+                singular: "pull request",
+                plural: "pull requests",
+                sigil: "#",
             },
         }
     }
@@ -105,22 +174,42 @@ impl ForgeKind {
         match self {
             Self::GitHub => "gh",
             Self::GitLab => "glab",
+            Self::Forgejo => "gt",
+            Self::Azure => "az",
+            Self::Bitbucket => "",
+            Self::GitCafe => "cafe",
+            Self::Origin => "origin",
+            Self::TanStack => "src",
         }
     }
 
     /// The path of change request `number` below a repository's web address.
     pub fn change_request_path(self, number: u64) -> String {
         match self {
-            Self::GitHub => format!("pull/{number}"),
+            Self::GitHub | Self::GitCafe | Self::Origin | Self::TanStack => {
+                format!("pull/{number}")
+            }
             Self::GitLab => format!("-/merge_requests/{number}"),
+            Self::Forgejo => format!("pulls/{number}"),
+            Self::Azure => format!("pullrequest/{number}"),
+            Self::Bitbucket => format!("pull-requests/{number}"),
         }
     }
 
     /// The ref a host serves a change request's head from.
     pub fn head_ref(self, number: u64) -> String {
         match self {
-            Self::GitHub => format!("refs/pull/{number}/head"),
             Self::GitLab => format!("refs/merge-requests/{number}/head"),
+            _ => format!("refs/pull/{number}/head"),
+        }
+    }
+
+    /// What `git fetch` asks for to get a change request's head: the host's head ref, or the
+    /// head branch itself where the host serves none (Azure DevOps, Bitbucket Cloud).
+    pub fn fetch_refspec(self, number: u64, head_branch: &str) -> String {
+        match self {
+            Self::Azure | Self::Bitbucket => format!("refs/heads/{head_branch}"),
+            other => other.head_ref(number),
         }
     }
 
@@ -129,6 +218,15 @@ impl ForgeKind {
         match self {
             Self::GitHub => format!("gh pr checkout {number}"),
             Self::GitLab => format!("glab mr checkout {number}"),
+            Self::Forgejo => format!(
+                "git fetch origin {} && git checkout -B pulls/{number} FETCH_HEAD",
+                self.head_ref(number)
+            ),
+            Self::Azure => format!("az repos pr checkout --id {number}"),
+            Self::Bitbucket => "git fetch origin <head branch>".to_owned(),
+            Self::GitCafe => format!("cafe pr checkout {number}"),
+            Self::Origin => format!("origin pr checkout {number}"),
+            Self::TanStack => format!("src pr checkout {number}"),
         }
     }
 
@@ -137,6 +235,12 @@ impl ForgeKind {
         match self {
             Self::GitHub => Capabilities::github(),
             Self::GitLab => Capabilities::gitlab(),
+            Self::Forgejo => Capabilities::forgejo(),
+            Self::Azure => Capabilities::azure(),
+            Self::Bitbucket => Capabilities::bitbucket(),
+            Self::GitCafe => Capabilities::gitcafe(),
+            Self::Origin => Capabilities::origin(),
+            Self::TanStack => Capabilities::tanstack(),
         }
     }
 
@@ -146,6 +250,12 @@ impl ForgeKind {
         match self {
             Self::GitHub => crate::github::NO_CREDENTIAL,
             Self::GitLab => GITLAB_MISSING_TOOL,
+            Self::Forgejo => FORGEJO_MISSING_TOOL,
+            Self::Azure => AZURE_MISSING_TOOL,
+            Self::Bitbucket => BITBUCKET_UNAUTHENTICATED,
+            Self::GitCafe => GITCAFE_UNAUTHENTICATED,
+            Self::Origin => ORIGIN_UNAUTHENTICATED,
+            Self::TanStack => TANSTACK_UNAUTHENTICATED,
         }
     }
 
@@ -153,6 +263,12 @@ impl ForgeKind {
         match self {
             Self::GitHub => crate::github::NOT_AUTHENTICATED,
             Self::GitLab => GITLAB_NOT_AUTHENTICATED,
+            Self::Forgejo => FORGEJO_NOT_AUTHENTICATED,
+            Self::Azure => AZURE_NOT_AUTHENTICATED,
+            Self::Bitbucket => BITBUCKET_UNAUTHENTICATED,
+            Self::GitCafe => GITCAFE_UNAUTHENTICATED,
+            Self::Origin => ORIGIN_UNAUTHENTICATED,
+            Self::TanStack => TANSTACK_UNAUTHENTICATED,
         }
     }
 }
@@ -160,10 +276,10 @@ impl ForgeKind {
 /// A message the engine words for an agent, in the host's own terms.
 pub fn reword(kind: ForgeKind, text: String) -> String {
     match kind {
-        ForgeKind::GitHub => text,
         ForgeKind::GitLab => {
             ochre_i18n::wording::apply_for(ochre_i18n::wording::Term::Merge, &text)
         }
+        _ => text,
     }
 }
 
@@ -200,6 +316,8 @@ pub struct Capabilities {
     pub range_comment: bool,
     pub reply: bool,
     pub resolve: bool,
+    /// Plain comments on the change request (Azure DevOps has none through `az`).
+    pub comment: bool,
     pub review_verdicts: bool,
     /// A review can ask for changes (GitLab has approve and comment only).
     pub request_changes: bool,
@@ -239,6 +357,7 @@ impl Capabilities {
             range_comment: true,
             reply: true,
             resolve: true,
+            comment: true,
             review_verdicts: true,
             request_changes: true,
             reviewers: true,
@@ -262,6 +381,150 @@ impl Capabilities {
             approve_workflows: false,
             request_changes: false,
             stacks: false,
+            viewed_files: ViewedFiles::Environment,
+            publish: true,
+            ..Self::github()
+        }
+    }
+
+    /// T3's `ForgejoPullRequestProvider`: no draft, reply, resolve, logs or reruns; merge
+    /// styles include fast-forward; inline comments but no ranges.
+    pub fn forgejo() -> Self {
+        Self {
+            ready: false,
+            draft: false,
+            revert: false,
+            delete_branch: false,
+            approve_workflows: false,
+            range_comment: false,
+            reply: false,
+            resolve: false,
+            maintainer_edits: false,
+            stacks: false,
+            check_logs: false,
+            rerun_checks: false,
+            viewed_files: ViewedFiles::Environment,
+            search: false,
+            publish: false,
+            ..Self::github()
+        }
+    }
+
+    /// T3's `AzureDevOpsPullRequestProvider`: a diff, merge and squash, close and reopen,
+    /// draft, auto-complete, reviewer requests; no comments, review, labels or reactions.
+    pub fn azure() -> Self {
+        Self {
+            rebase_merge: false,
+            update_branch: false,
+            update_branch_merge: false,
+            revert: false,
+            delete_branch: false,
+            approve_workflows: false,
+            reactions: false,
+            inline_comment: false,
+            range_comment: false,
+            reply: false,
+            resolve: false,
+            comment: false,
+            review_verdicts: false,
+            request_changes: false,
+            labels: false,
+            maintainer_edits: false,
+            stacks: false,
+            check_logs: false,
+            rerun_checks: false,
+            viewed_files: ViewedFiles::Environment,
+            search: false,
+            publish: false,
+            ..Self::github()
+        }
+    }
+
+    /// T3's `BitbucketPullRequestProvider`: merge, squash, rebase; comments, replies and
+    /// resolution; no reactions or labels; no draft; a declined request stays declined.
+    pub fn bitbucket() -> Self {
+        Self {
+            ready: false,
+            draft: false,
+            reopen: false,
+            update_branch: false,
+            update_branch_merge: false,
+            auto_merge: false,
+            revert: false,
+            delete_branch: false,
+            approve_workflows: false,
+            reactions: false,
+            range_comment: false,
+            maintainer_edits: false,
+            labels: false,
+            stacks: false,
+            check_logs: false,
+            rerun_checks: false,
+            viewed_files: ViewedFiles::Environment,
+            publish: false,
+            ..Self::github()
+        }
+    }
+
+    /// T3's `GitCafePullRequestProvider`: native stacks, labels and reactions; branch updates
+    /// restack by rebase; no line comments.
+    pub fn gitcafe() -> Self {
+        Self {
+            ready: false,
+            draft: false,
+            update_branch_merge: false,
+            auto_merge: false,
+            revert: false,
+            delete_branch: false,
+            approve_workflows: false,
+            inline_comment: false,
+            range_comment: false,
+            maintainer_edits: false,
+            stacks: true,
+            check_logs: false,
+            rerun_checks: false,
+            viewed_files: ViewedFiles::Environment,
+            publish: false,
+            ..Self::github()
+        }
+    }
+
+    /// T3's `OriginPullRequestProvider`: merge and squash, ready/draft, close/reopen,
+    /// comments and review; nothing else.
+    pub fn origin() -> Self {
+        Self {
+            rebase_merge: false,
+            update_branch: false,
+            update_branch_merge: false,
+            auto_merge: false,
+            revert: false,
+            delete_branch: false,
+            approve_workflows: false,
+            reactions: false,
+            range_comment: false,
+            reviewers: false,
+            labels: false,
+            maintainer_edits: false,
+            stacks: false,
+            check_logs: false,
+            rerun_checks: false,
+            viewed_files: ViewedFiles::Environment,
+            search: false,
+            publish: false,
+            ..Self::github()
+        }
+    }
+
+    /// T3's `TanStackSourcePullRequestProvider`: stacks, CI runs, auto-merge, revert, ranges.
+    pub fn tanstack() -> Self {
+        Self {
+            rebase_merge: false,
+            reactions: false,
+            approve_workflows: false,
+            delete_branch: false,
+            maintainer_edits: false,
+            stacks: true,
+            rerun_checks: false,
             viewed_files: ViewedFiles::Environment,
             publish: false,
             ..Self::github()
@@ -295,9 +558,16 @@ impl ForgeErrorReason {
     /// The reason a failure's text names (the CLIs report in prose and HTTP statuses).
     pub fn classify(text: &str) -> Self {
         let t = text.to_ascii_lowercase();
-        if t.contains("is required to browse") || t.contains("no github credential") {
+        if t.contains("is required to browse")
+            || t.contains("is required.")
+            || t.contains("no github credential")
+            || (t.starts_with("install ") && t.contains(" to browse "))
+        {
             Self::MissingTool
         } else if t.contains("not authenticated")
+            || t.contains("is not signed in")
+            || t.contains(" needs a token")
+            || t.contains(" needs an api token")
             || t.contains("401")
             || t.contains("auth login")
             || t.contains("unauthorized")

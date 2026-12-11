@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 use ochre_git::vcs;
 
+use super::creds::{Bases, Creds};
+use super::forgejo::{Api as ForgejoApi, ForgejoHost};
+use super::generic::Generic;
 use super::{Forge, ForgeKind, GitHubForge, GitLabForge};
 use crate::github::Gh;
 
@@ -18,11 +21,27 @@ use crate::github::Gh;
 /// with a `github` dot-segment; GitLab.com and any host with a `gitlab` dot-segment.
 pub fn kind_of_host(host: &str) -> Option<ForgeKind> {
     let host = host.to_ascii_lowercase();
-    if host == "github.com" || host.ends_with(".ghe.com") || host.split('.').any(|s| s == "github")
-    {
+    let host = host.split(':').next().unwrap_or_default();
+    let has = |segment: &str| host.split('.').any(|s| s == segment);
+    if host == "github.com" || host.ends_with(".ghe.com") || has("github") {
         Some(ForgeKind::GitHub)
-    } else if host == "gitlab.com" || host.split('.').any(|s| s == "gitlab") {
+    } else if host == "gitlab.com" || has("gitlab") {
         Some(ForgeKind::GitLab)
+    } else if host == "codeberg.org" || has("forgejo") || has("gitea") {
+        Some(ForgeKind::Forgejo)
+    } else if host == "dev.azure.com"
+        || host.ends_with(".dev.azure.com")
+        || host.ends_with(".visualstudio.com")
+    {
+        Some(ForgeKind::Azure)
+    } else if host == "bitbucket.org" || host.ends_with(".bitbucket.org") {
+        Some(ForgeKind::Bitbucket)
+    } else if host == "git.cafe" || host == "staging.git.cafe" {
+        Some(ForgeKind::GitCafe)
+    } else if host == "origin.cursor.com" {
+        Some(ForgeKind::Origin)
+    } else if host == "source.tanstack.com" && super::creds::feature_flag("tanstack_source") {
+        Some(ForgeKind::TanStack)
     } else {
         None
     }
@@ -30,6 +49,41 @@ pub fn kind_of_host(host: &str) -> Option<ForgeKind> {
 
 /// Whether a signed-in `gh`/`glab` knows `host` (`auth status --hostname`), remembered for a
 /// few minutes so a status refresh does not spawn the CLI each time.
+/// Azure and Bitbucket name a repository in more ways than one; every spelling becomes the
+/// one the host's API and web pages use.
+pub(crate) fn normalize(kind: ForgeKind, host: String, repo: String) -> (String, String) {
+    match kind {
+        // `ssh.dev.azure.com:v3/{org}/{project}/{repo}` is `dev.azure.com/{org}/{project}/_git/{repo}`;
+        // `vs-ssh.visualstudio.com:v3/...` is `{org}.visualstudio.com/{project}/_git/{repo}`.
+        ForgeKind::Azure => {
+            let parts: Vec<&str> = repo.split('/').collect();
+            if parts.len() == 4 && parts[0] == "v3" {
+                let (org, project, name) = (parts[1], parts[2], parts[3]);
+                return if host == "vs-ssh.visualstudio.com" {
+                    (
+                        format!("{org}.visualstudio.com"),
+                        format!("{project}/_git/{name}"),
+                    )
+                } else {
+                    (
+                        "dev.azure.com".to_owned(),
+                        format!("{org}/{project}/_git/{name}"),
+                    )
+                };
+            }
+            if host == "ssh.dev.azure.com" {
+                return ("dev.azure.com".to_owned(), repo);
+            }
+            (host, repo)
+        }
+        // Cloud also clones from `ssh.bitbucket.org` and `altssh.bitbucket.org`.
+        ForgeKind::Bitbucket if host.ends_with(".bitbucket.org") => {
+            ("bitbucket.org".to_owned(), repo)
+        }
+        _ => (host, repo),
+    }
+}
+
 fn signed_in(binary: &Path, kind: ForgeKind, host: &str, cwd: Option<&Path>) -> bool {
     type Seen = Mutex<HashMap<(PathBuf, String, Option<PathBuf>), (Instant, bool)>>;
     static CACHE: OnceLock<Seen> = OnceLock::new();
@@ -66,6 +120,15 @@ fn signed_in(binary: &Path, kind: ForgeKind, host: &str, cwd: Option<&Path>) -> 
 pub struct ForgeEnv {
     pub gh: Option<PathBuf>,
     pub glab: Option<PathBuf>,
+    /// Gitea's CLI (`gt`) and Forgejo's (`fj`), `az` and Cursor Origin's `origin`.
+    pub gt: Option<PathBuf>,
+    pub fj: Option<PathBuf>,
+    pub az: Option<PathBuf>,
+    pub origin: Option<PathBuf>,
+    /// `fj`'s `keys.json` when it is not where `fj` keeps it.
+    pub fj_keys: Option<PathBuf>,
+    pub creds: Creds,
+    pub bases: Bases,
     /// The project's setting for its remote's host (`None`: detect).
     pub kind: Option<ForgeKind>,
     /// The checkout the CLIs are asked from.
@@ -90,7 +153,7 @@ impl ForgeEnv {
         if let Some(kind) = kind_of_host(host) {
             return Some(kind);
         }
-        [
+        let cli = [
             (ForgeKind::GitHub, &self.gh),
             (ForgeKind::GitLab, &self.glab),
         ]
@@ -100,11 +163,29 @@ impl ForgeEnv {
                 .as_deref()
                 .filter(|b| signed_in(b, kind, host, self.cwd.as_deref()))
                 .map(|_| kind)
+        });
+        // A server `fj` or `gt` is signed in to is a Forgejo or Gitea one.
+        cli.or_else(|| {
+            let api = self.forgejo_api()?;
+            (self.gt.is_some() || self.fj.is_some() || self.fj_keys.is_some())
+                .then(|| api.account(host).ok().map(|_| ForgeKind::Forgejo))
+                .flatten()
+        })
+    }
+
+    fn forgejo_api(&self) -> Option<ForgejoApi> {
+        Some(ForgejoApi {
+            gt: self.gt.clone(),
+            fj: self.fj.clone(),
+            cwd: self.cwd.clone().unwrap_or_else(std::env::temp_dir),
+            keys: self.fj_keys.clone(),
+            base: self.bases.get(ForgeKind::Forgejo).map(str::to_owned),
         })
     }
 
     fn accept(&self, remote: String, host: String, repo: String) -> Option<ForgeTarget> {
         let kind = self.kind_for_host(&host)?;
+        let (host, repo) = normalize(kind, host, repo);
         // GitHub names a repository `owner/name`, nothing deeper.
         (kind != ForgeKind::GitHub || repo.split('/').count() == 2).then_some(ForgeTarget {
             kind,
@@ -134,7 +215,22 @@ impl ForgeEnv {
     }
 
     pub fn forge_of(&self, kind: ForgeKind, cwd: &Path) -> Arc<dyn Forge> {
+        let cwd_owned = cwd.to_owned();
         match kind {
+            ForgeKind::Forgejo => Arc::new(Generic(ForgejoHost::new(
+                ForgejoApi {
+                    cwd: cwd_owned,
+                    ..self.forgejo_api().unwrap_or_default()
+                },
+                cwd.to_owned(),
+            ))),
+            ForgeKind::Azure => Arc::new(Generic(super::azure::AzureHost::new(
+                self.az.clone(),
+                cwd.to_owned(),
+            ))),
+            ForgeKind::Bitbucket | ForgeKind::GitCafe | ForgeKind::Origin | ForgeKind::TanStack => {
+                super::niche::rest_forge(self, kind, cwd)
+            }
             ForgeKind::GitHub => Arc::new(GitHubForge(Gh {
                 binary: self.gh.clone(),
                 cwd: cwd.to_owned(),

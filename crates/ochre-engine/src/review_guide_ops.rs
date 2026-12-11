@@ -207,6 +207,7 @@ impl Ochre {
         let settled = settled_review_summary(&threads);
         let (host, repository, number) = (r.host.clone(), r.repository.clone(), r.number);
         let base_branch = detail.base_branch.clone();
+        let (forge_kind, head_branch) = (detail.forge, detail.head_branch.clone());
         let scratch = self
             .inner
             .config
@@ -249,7 +250,7 @@ impl Ochre {
                         head_sha: if *n == number {
                             Some(head.clone())
                         } else {
-                            vcs::fetch_pull_request_head(&root, &remote, *n)
+                            vcs::fetch_change_request_head(&root, &remote, *n, &forge_kind.head_ref(*n))
                                 .ok()
                                 .or_else(|| sha.clone())
                         },
@@ -261,6 +262,7 @@ impl Ochre {
                     &remote,
                     &base_branch,
                     number,
+                    &forge_kind.fetch_refspec(number, &head_branch),
                     &head,
                     &scratch,
                     &run_id,

@@ -377,6 +377,7 @@ mod tracker {
             store: Store::new(home),
             gh_binary: Some(home.join("no-such-gh")),
             glab_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-glab"))),
+            env: Default::default(),
         }
     }
 

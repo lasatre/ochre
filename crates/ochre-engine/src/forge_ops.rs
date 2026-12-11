@@ -8,6 +8,12 @@ use crate::forge::{Forge, ForgeEnv, ForgeTarget};
 
 use super::Ochre;
 
+/// Where Settings keeps each host token (the secret store, never `settings.json`).
+pub const SECRET_BITBUCKET_ACCESS: &str = "source-control.bitbucket.access-token";
+pub const SECRET_BITBUCKET_API: &str = "source-control.bitbucket.api-token";
+pub const SECRET_GITCAFE: &str = "source-control.gitcafe.token";
+pub const SECRET_TANSTACK: &str = "source-control.tanstack-source.token";
+
 impl Ochre {
     /// Ochre's data folder.
     pub fn config_home(&self) -> PathBuf {
@@ -22,15 +28,63 @@ impl Ochre {
                 .get(p.as_str())
                 .and_then(|o| o.forge)
         });
-        let found = |configured: &Option<PathBuf>, name: &str| {
-            configured.clone().or_else(|| which::which(name).ok())
-        };
         ForgeEnv {
-            gh: found(&self.inner.config.gh_binary, "gh"),
-            glab: found(&self.inner.config.glab_binary, "glab"),
             kind,
             cwd: Some(cwd.to_owned()),
+            ..self.forge_env_base()
         }
+    }
+
+    /// The CLIs and credentials every forge shares, for no checkout in particular.
+    pub fn forge_env_base(&self) -> ForgeEnv {
+        let found = |configured: Option<&PathBuf>, var: &str, name: &str| {
+            configured
+                .cloned()
+                .or_else(|| {
+                    std::env::var_os(var)
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                })
+                .or_else(|| which::which(name).ok())
+        };
+        ForgeEnv {
+            gh: found(self.inner.config.gh_binary.as_ref(), "OCHRE_GH_BIN", "gh"),
+            glab: found(
+                self.inner.config.glab_binary.as_ref(),
+                "OCHRE_GLAB_BIN",
+                "glab",
+            ),
+            gt: found(None, "OCHRE_GT_BIN", "gt"),
+            fj: found(None, "OCHRE_FJ_BIN", "fj"),
+            az: found(None, "OCHRE_AZ_BIN", "az"),
+            origin: found(None, "OCHRE_ORIGIN_BIN", "origin"),
+            fj_keys: std::env::var_os("OCHRE_FJ_KEYS")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            creds: self.source_creds(),
+            bases: crate::forge::creds::Bases::from_env(),
+            ..Default::default()
+        }
+    }
+
+    /// The tokens saved in Settings, with the environment filling what is empty.
+    pub fn source_creds(&self) -> crate::forge::creds::Creds {
+        let store = self.secrets();
+        let get = |name: &str| store.get(name).ok().flatten().unwrap_or_default();
+        crate::forge::creds::Creds {
+            bitbucket_access_token: get(SECRET_BITBUCKET_ACCESS),
+            bitbucket_email: self
+                .settings()
+                .source_hosts
+                .get("bitbucket")
+                .map(|h| h.email.clone())
+                .unwrap_or_default(),
+            bitbucket_api_token: get(SECRET_BITBUCKET_API),
+            gitcafe_token: get(SECRET_GITCAFE),
+            tanstack_token: get(SECRET_TANSTACK),
+            origin_token: String::new(),
+        }
+        .with_env()
     }
 
     /// The forge for `cwd`'s remote (GitHub's when it has none).

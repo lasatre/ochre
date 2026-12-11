@@ -8,6 +8,7 @@
 
 mod adf;
 pub mod connections;
+pub mod forgejo;
 pub mod github;
 pub mod gitlab;
 pub mod jira;
@@ -20,6 +21,8 @@ use serde::{Deserialize, Serialize};
 
 pub const GITHUB: &str = "github";
 pub const GITLAB: &str = "gitlab";
+pub const FORGEJO: &str = "forgejo";
+pub const AZURE: &str = "azure-devops";
 pub const LINEAR: &str = "linear";
 pub const JIRA: &str = "jira";
 

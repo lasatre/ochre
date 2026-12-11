@@ -17,9 +17,9 @@ use super::jira::JiraTracker;
 use super::linear::LinearTracker;
 use super::store::Store;
 use super::{
-    Candidates, Capabilities, Comment, CommentsPage, Create, Created, Detail, GITHUB, GITLAB,
-    Involvement, JIRA, LINEAR, LinkInfo, ListQuery, ListState, Reason, Sort, Summary, Target,
-    Tracker, TrackerError, Update, Whose,
+    Candidates, Capabilities, Comment, CommentsPage, Create, Created, Detail, FORGEJO, GITHUB,
+    GITLAB, Involvement, JIRA, LINEAR, LinkInfo, ListQuery, ListState, Reason, Sort, Summary,
+    Target, Tracker, TrackerError, Update, Whose,
 };
 use crate::github::Gh;
 
@@ -271,7 +271,7 @@ struct Bound {
 }
 
 fn kind_of(tracker: &str) -> Option<&'static str> {
-    [GITHUB, GITLAB, LINEAR, JIRA]
+    [GITHUB, GITLAB, FORGEJO, super::AZURE, LINEAR, JIRA]
         .into_iter()
         .find(|k| *k == tracker)
 }
@@ -324,6 +324,8 @@ pub struct Ctx {
     pub store: Store,
     pub gh_binary: Option<PathBuf>,
     pub glab_binary: Option<PathBuf>,
+    /// The other hosts' CLIs and credentials, for trackers and host detection.
+    pub env: crate::forge::ForgeEnv,
 }
 
 impl Ctx {
@@ -348,6 +350,20 @@ impl Ctx {
         }
     }
 
+    fn forgejo_api(&self, root: &Path) -> crate::forge::forgejo::Api {
+        let e = &self.env;
+        crate::forge::forgejo::Api {
+            gt: e.gt.clone(),
+            fj: e.fj.clone(),
+            cwd: root.to_path_buf(),
+            keys: e.fj_keys.clone(),
+            base: e
+                .bases
+                .get(crate::forge::ForgeKind::Forgejo)
+                .map(str::to_owned),
+        }
+    }
+
     /// Which git host kind a project's repository on `host` is on.
     fn host_kind(&self, p: &ProjectInfo, host: &str) -> Option<crate::forge::ForgeKind> {
         crate::forge::ForgeEnv {
@@ -358,6 +374,7 @@ impl Ctx {
                 .or_else(|| which::which("glab").ok()),
             kind: p.forge,
             cwd: Some(p.root.clone()),
+            ..self.env.clone()
         }
         .kind_for_host(host)
     }
@@ -369,6 +386,9 @@ impl Ctx {
             }),
             GITLAB => Box::new(super::gitlab::GitLabTracker {
                 glab: self.glab(&b.project.root),
+            }),
+            FORGEJO => Box::new(super::forgejo::ForgejoTracker {
+                api: self.forgejo_api(&b.project.root),
             }),
             LINEAR => Box::new(LinearTracker {
                 credential: self.store.credential(LINEAR, b.account_id.as_deref()),
@@ -395,6 +415,10 @@ impl Ctx {
                     binary: None,
                     cwd: PathBuf::new(),
                 },
+            }
+            .capabilities(),
+            FORGEJO => super::forgejo::ForgejoTracker {
+                api: Default::default(),
             }
             .capabilities(),
             LINEAR => LinearTracker { credential: None }.capabilities(),
@@ -431,7 +455,8 @@ impl Ctx {
                 let tracker = match self.host_kind(p, &host) {
                     Some(crate::forge::ForgeKind::GitHub) => GITHUB,
                     Some(crate::forge::ForgeKind::GitLab) => GITLAB,
-                    None => continue,
+                    Some(crate::forge::ForgeKind::Forgejo) => FORGEJO,
+                    _ => continue,
                 };
                 out.push(Bound {
                     project: p.clone(),
@@ -957,6 +982,17 @@ impl Ctx {
                     .any(|b| b.tracker == GITLAB && b.host == host);
             return vouched.then_some((GITLAB, host, scope, key, None));
         }
+        if let Some((host, scope, key)) = super::forgejo::parse_issue_url(url) {
+            let vouched = crate::forge::kind_of_host(&host)
+                == Some(crate::forge::ForgeKind::Forgejo)
+                || self
+                    .bound(None, &[])
+                    .iter()
+                    .any(|b| b.tracker == FORGEJO && b.host == host);
+            if vouched {
+                return Some((FORGEJO, host, scope, key, None));
+            }
+        }
         let (host, scope, key) = github::parse_issue_url(url)?;
         let vouched = host == "github.com"
             || self
@@ -995,7 +1031,7 @@ impl Ctx {
             Some(b) => (b, true),
             // Another repository on a git host is lent a project on the host; a standalone
             // tracker's team must be bound.
-            None if tracker == GITHUB || tracker == GITLAB => {
+            None if matches!(tracker, GITHUB | GITLAB | FORGEJO) => {
                 let mut b = pick(on_tracker.clone())?;
                 b.scope = scope.clone();
                 (b, false)

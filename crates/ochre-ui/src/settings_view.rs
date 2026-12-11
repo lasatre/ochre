@@ -2218,16 +2218,32 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     // A self-hosted host whose name gives it away to nobody is told to Ochre per project.
     if let Some(project) = state.settings_project.clone() {
         use ochre_engine::forge::ForgeKind;
-        let current = match state
+        let current = state
             .settings
             .project_overrides
             .get(project.as_str())
             .and_then(|o| o.forge)
-        {
-            Some(ForgeKind::GitHub) => "github",
-            Some(ForgeKind::GitLab) => "gitlab",
-            None => "detect",
-        };
+            .map_or("detect", ForgeKind::key);
+        let detect = t!("Detect automatically");
+        let hosts: Vec<(&str, String)> = std::iter::once(("detect", detect))
+            .chain(ochre_engine::forge::ALL_KINDS.into_iter().filter_map(|k| {
+                // TanStack Source is a private beta, offered only with its feature flag.
+                if k == ForgeKind::TanStack
+                    && !ochre_engine::forge::creds::feature_flag("tanstack_source")
+                {
+                    return None;
+                }
+                Some((
+                    k.key(),
+                    match k {
+                        ForgeKind::GitHub => t!("GitHub"),
+                        ForgeKind::GitLab => t!("GitLab"),
+                        other => other.picker_label().to_owned(),
+                    },
+                ))
+            }))
+            .collect();
+        let host_options: Vec<(&str, &str)> = hosts.iter().map(|(k, l)| (*k, l.as_str())).collect();
         rows.push(settings_row(
             kit,
             &t!("Source control host"),
@@ -2238,11 +2254,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 kit,
                 "settings-forge-host",
                 &t!("Source control host"),
-                &[
-                    ("detect", &t!("Detect automatically")),
-                    ("github", &t!("GitHub")),
-                    ("gitlab", &t!("GitLab")),
-                ],
+                &host_options,
                 current,
                 move |state, id| {
                     let kind = ForgeKind::from_key(id);

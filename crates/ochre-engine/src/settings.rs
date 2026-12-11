@@ -26,6 +26,13 @@ impl ThreadEnvMode {
     }
 }
 
+/// One source-control host's saved settings (Bitbucket's Atlassian account email).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SourceHostSettings {
+    pub email: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -200,6 +207,9 @@ pub struct Settings {
     pub disabled_skills: Vec<String>,
     /// T3's `projectSettingsOverrides`: per project id, the settings it sets for itself.
     pub project_overrides: BTreeMap<String, ProjectOverrides>,
+    /// T3's `sourceControlHosts`: what Settings keeps of each host besides its tokens (those are
+    /// in the secret store), by host key (`bitbucket`).
+    pub source_hosts: BTreeMap<String, SourceHostSettings>,
     /// T3's `usageHistoryRetentionDays`: usage older than this is forgotten (`None`: never).
     #[serde(default = "retention_default")]
     pub usage_retention_days: Option<u32>,
@@ -1323,6 +1333,7 @@ impl Default for Settings {
             auto_resume_limited: false,
             snooze_limited: false,
             project_overrides: BTreeMap::new(),
+            source_hosts: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             disabled_skills: Vec::new(),
             usage_retention_days: retention_default(),
