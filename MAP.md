@@ -10,7 +10,7 @@ Research: [research/](research/). Next session: read [HANDOFF.md](HANDOFF.md).
 What is left and in what order: [ROADMAP.md](ROADMAP.md).
 
 Out of scope (ADR-001/002): mobile, marketing, web hosting, remote/relay/T3 Connect, guest links,
-telemetry, desktop auto-update, source-control hosts other than GitHub (later). Issue trackers (GitHub, Linear, Jira) are ported: `ochre-engine/src/issues/`.
+telemetry, desktop auto-update. Source-control hosts are ported through the `Forge` seam (`ochre-engine/src/forge/`: GitHub and GitHub Enterprise, GitLab; Forgejo, Azure DevOps, Bitbucket and the niche hosts are next). Issue trackers (GitHub, GitLab, Linear, Jira) are ported: `ochre-engine/src/issues/`.
 
 ## Workspace
 

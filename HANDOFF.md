@@ -1042,7 +1042,7 @@ Not ported:
 - Check de-duplication across workflows (the check-runs API already answers the latest run per name), `description` on checks,
   `visibility` (private PRs), and the timeline row labels T3 gives each of these tools (`t3McpToolPresentation.ts`; Ochre
   shows MCP calls as plain tool rows).
-- Other hosts (GitLab, Forgejo, Azure, Bitbucket): GitHub only, as everywhere in Ochre.
+- Other hosts (GitLab, Forgejo, Azure, Bitbucket): ADR-001 does not exclude them. GitLab and GitHub Enterprise are built (see "Other source-control hosts"); the rest are part 2.
 
 ## Pull request page (2026-12-10)
 
@@ -1076,7 +1076,7 @@ git actions, linked rows); Ctrl-click always goes external.
 
 Not ported, with reasons.
 - The stats batching and optimistic overrides, response caching, the `Replay`/multi-environment/server and Host (non-GitHub)
-  pickers: single environment, GitHub only (ADR-001). The quick actions show on row hover and on every row while Shift is held
+  pickers: single environment (Ochre has one machine, ADR-001). The quick actions show on row hover and on every row while Shift is held
   alone (`on_modifiers`, `pr.speed_mode`); "close by dragging across rows" (T3's sweep) is not ported (far more machinery than a click per row).
 - Not ported: the checks popover and the cut-line notes of the file tree filters.
 - Ported (gaps/b): "Add to agent" on the lines of a diff or guide-excerpt draft (a new thread in the project with `add_selection`'s
@@ -1346,7 +1346,7 @@ Ported from T3 `apps/server/src/issue`, `packages/issue-tracker-{linear,jira}`, 
 
 **Tests.** `ochre-engine/tests/issues.rs` (fake gh extended with issues; mock HTTP servers for Linear and Jira, never the real services), `ochre-mcp/tests/issue_tools.rs`. Headless checks: `scratchpad` snapshots of the list, detail, settings accounts and a linked issue on a thread.
 
-**Not ported, with reasons.** Reactions on issues and comments (a visible T3 feature; Ochre's PR reactions use REST ids while tracker comment ids differ, deferred). Issue templates (`listTemplates`; no composer in Ochre, agents write their own body). The 30-second shared detail cache (reads are not shared across clients; Ochre has one client, the linked-issue poll is limited to once a minute per issue). Several issue tabs beside the list (one detail at a time on the page; a thread's panel does have tabs). Assignee people search for Jira (the picker shows the first pages). GitLab, Forgejo and Azure DevOps trackers (hosts other than GitHub, ADR-001). The Jira table writer (tables become text lines). T3 Connect and environment parts of the contracts.
+**Not ported, with reasons.** Reactions on issues and comments (a visible T3 feature; Ochre's PR reactions use REST ids while tracker comment ids differ, deferred). Issue templates (`listTemplates`; no composer in Ochre, agents write their own body). The 30-second shared detail cache (reads are not shared across clients; Ochre has one client, the linked-issue poll is limited to once a minute per issue). Several issue tabs beside the list (one detail at a time on the page; a thread's panel does have tabs). Assignee people search for Jira (the picker shows the first pages). Forgejo and Azure DevOps trackers (not yet; GitLab's is built, see "Other source-control hosts"). The Jira table writer (tables become text lines). T3 Connect and environment parts of the contracts.
 
 ## Voice input (branch `feat/voice`, stacked on `feat/pi-snapshots`, 2026-12-10)
 
@@ -1370,7 +1370,7 @@ Ported from T3's `apps/server/src/workflows`, `skills/t3-workflows`, `docs/user/
 - `store.transaction` undoes its own writes when the effect fails and, while it runs, other runs' store calls wait for it (a lock held by the run, 30 s at most), which is the isolation T3 gets from a SQL transaction; a signal without an `id` takes T3's default from the step, where it goes and how many it sent there before, so a retried step does not send twice (both run-addressed and channel signals).
 - `agent`'s `environment` (linked environments) is refused: Ochre has one machine.
 - Agents hand back `returns` data through main's `submit_output` (T3's `t3_submit_output`): the step's turn is sent with `send_for_output`, so it carries the schema and the instructions, and `Platform::agent_status` reads the accepted value off the turn. A correction after a turn that ended with none accepted carries the same schema.
-- Issue and pull request calls and triggers work on GitHub only, through `gh api` (Ochre has no issue tracker layer): `issues.list/read/comment/setState/create` and `pullRequests.list/read/comment/act(merge, ready, draft, close, reopen, update-branch)/wait` (`ready` and `draft` use the engine's GraphQL mutations; delete-branch, auto-merge, revert and approve-workflows are not actions here); an issue's `states` are open and closed.
+- Issue calls go through the tracker layer (`issues.list/read/comment/setState/create`). Pull request calls and triggers (`pullRequests.list/read/comment/act/standing`) work on GitHub, GitHub Enterprise and GitLab: GitHub keeps its REST calls, other hosts go through the `Forge` trait and refuse an action the host's capabilities lack (`approve-workflows` on GitLab); a merge request reads in GitHub's REST shape (`html_url`, `head.sha`, `merged_at`).
 - `t3_workflow_stop` is not ported: it stops Claude Code's own Workflow tool in a thread (another feature), not these scripts. `WorkflowOpeningBlock` is that feature too; the thread header chip here links an agent thread back to its run instead.
 - The page has no environment picker, no thread side pane (a step opens its thread in the chat), no per-environment filters, and does not show T3's "Beside the run" panes or the references list; the editor now colours TypeScript as the file viewer does (batch E), and saving blocks the window for the length of one script load.
 - The page refreshes on engine changes; the "Needs you" filter lists runs with an open question or paused, not individual questions.
@@ -1778,3 +1778,45 @@ Not done, with reasons:
 - Settings > Models stars and the model picker's stars are one list (`favorite_models`; `ModelPrefs` no longer has `favorites`).
 - A `send_to_user` message is an assistant message in the timeline: it stays out of the work group and the "Worked for" fold, shows in Zen mode, takes thread-title links, and its reply button quotes it.
 - Code block "Run in terminal" shows for a closed shell fence of any length; a fence the text leaves open (the fake provider's echo appends text after the closing fence) has none, as in T3.
+
+## Other source-control hosts (branch `feat/forges`, stacked on `gaps/c`, 2026-12-11)
+
+Part 1 of the port of T3's `packages/source-control-*`: the seam, host detection, GitHub Enterprise and GitLab.
+Part 2 is left: Forgejo/Gitea (`gt`/`fj`), Azure DevOps (`az`), Bitbucket Cloud (REST), GitCafe, Cursor Origin, TanStack Source,
+and the Forgejo and Azure issue trackers.
+
+**Built.**
+- `ochre-engine/src/forge/`: the `Forge` trait (T3's `PullRequestProvider`: every operation the page, tools, git actions and watch call, with default
+  "does not support this" bodies for optional ones), `Capabilities` per host (T3's flags: merge methods, ready/draft, update-branch merge vs rebase,
+  auto-merge, revert, delete-branch, approve-workflows, reactions, range comments, request-changes, stacks, viewed files host vs environment),
+  `ForgeErrorReason` (T3's six reasons, classified from the text a CLI printed; trait methods still answer `String` messages so the GitHub paths
+  did not change), `GitHubForge` (a wrapper of `Gh`, unchanged), `GitLabForge`.
+- Detection (`forge/detect.rs`, `ForgeEnv`): known names first (github.com, `*.ghe.com`, a `github` or `gitlab` dot-segment, gitlab.com, `altssh.gitlab.com`
+  mapped to gitlab.com), then a signed-in CLI: `gh auth status --hostname H`, then `glab auth status --hostname H` (cached 5 minutes per checkout and
+  host). A project can name its host's kind (Settings with a project picked, Commits & pull requests, "Source control host"; `ProjectOverrides.forge`).
+  `Ochre::forge_env/forge_for/forge_in/forge_target(cwd)` replace the old `github.com` gate (`project_repository` stays GitHub for prompt links).
+  `vcs::parse_github_url` now reads nested GitLab paths and ports. GitHub Enterprise therefore works wherever `gh` is signed in to that host.
+- GitLab through `glab api` with `GITLAB_HOST` named per call and the default host's token variables cleared for other hosts (T3's rule). Reads: list and
+  search with filters, MR view and page detail, discussions as review threads (thread ids are `group/proj!N:discussion`), commits, approvals as verdicts,
+  award emoji as reactions, pipelines' jobs as checks. Writes: edit, labels (unknown labels refused), reviewers by user id, draft/ready by the `Draft:` title
+  prefix, close/reopen, comments, replies, resolve, inline comments with `diff_refs` positions, approve, merge (squash, merge-when-pipeline-succeeds, SHA
+  pinned; rebase first and wait), rebase as update-branch, cancel auto-merge, revert (branch, revert commit, MR), delete source branch, job trace and retry.
+  Viewed files are kept by Ochre (`forge/viewed.rs`, `<home>/viewed-files.json`, a mark is the file's diff hash, so a changed file reads `DISMISSED`).
+- Issue tracker `issues/gitlab.rs` (T3's `GitLabIssueTracker`) on `issues::Tracker`: list, detail with notes (newest page first, oldest first on screen),
+  closing/related MRs, award emoji, create, update, state, candidates, `/-/issues/N` and incident/work item URLs. Projects bind to it by their remote's host.
+- Wording: `ochre_i18n::wording` rewrites the English fallback text to "merge request"/"MR" (or "change request" when the window shows both kinds) for the host
+  on screen (the term is set when a list, detail or git status loads; T3's `{term, select, ...}` messages also get `mr`/`cr`). Engine texts for agents (watch wakes,
+  git action titles, CTAs) use `forge::reword`.
+- Gating: the review composer drops "Request changes" and the base-update menu drops "merge commit" where the host lacks them; a remote on no known host shows
+  Commit and Push only; `pull_request_*` MCP tools hide from a thread whose project is on no host Ochre knows; workflows' `pullRequests.*` ops and PR triggers go
+  through the forge on non-GitHub hosts and refuse an unsupported action with the host's name.
+- `ochre-fake-glab` (`OCHRE_GLAB_BIN`, state in `OCHRE_FAKE_GLAB_STATE` or `.git/ochre-fake-glab.json`) and `tests/forge_contract.rs` (one set of scenarios on
+  GitHub and GitLab through the seam), `tests/forges.rs` (detection, tools, status, create, watch, tracker), JSON-shape parse tests in `forge/gitlab/json.rs`.
+
+**Not ported (reasons).** Request-changes on GitLab (T3 needs 18.9's reviewer-state API; the review composer hides it and the tool says so). Merge-request stacks and
+workflow approvals (GitLab has neither). Publishing a new repository to GitLab (T3's publish dialog is GitHub-only here; GitLab publish needs a namespace
+picker, later). GitLab GraphQL list fields (additions/deletions and a review decision per row of the page list; the REST list has neither, so rows show checks
+state only when the list carries `head_pipeline`). Per-comment reactions on GitLab issues (one call per note). Fork merge requests whose source project differs
+(head repository is shown, checkout is not). T3's 30-second shared read cache. Settings has the host row but no MCP/CLI tool to set it (edit settings.json).
+The wording is one global term rather than per-row: with GitHub and GitLab projects in one window it reads "change request" in the list and follows the last
+loaded detail or git status elsewhere.

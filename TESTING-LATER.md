@@ -564,3 +564,13 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Fallback model: with the default agent's usage window used up (real account) a new draft starts on the fallback model.
 - Proactive panels and Response streaming (paragraph mode) with a real agent turn; the Open source licenses page opens fast.
 - Default merge method and Remove agent credits with a real GitHub PR (squash with a Co-Authored-By trailer).
+
+
+## Other source-control hosts (part 1)
+- Real `glab` on gitlab.com: sign in with `glab auth login`, add a project whose remote is a gitlab.com repository, and walk the pull request page (it reads "merge requests"): list, open one, read its pipeline jobs as checks, reply to and resolve a discussion, add a label, request a reviewer, mark Draft/Ready, merge with squash, auto-merge (merge when pipeline succeeds), rebase, revert. Check job traces and retry on a failed job.
+- Self-hosted GitLab on a name without "gitlab" in it: after `glab auth login --hostname git.example.com`, expect the host to be recognized by its sign-in; otherwise set "Source control host" for the project in Settings. Check nested groups (`group/sub/project`) and SSH remotes with a port.
+- GitHub Enterprise Server: `gh auth login --hostname ghe.example.com`, a project whose remote is on it; expect the pull request page, git actions and the PR watch to work (no github.com special case remains). Also a `*.ghe.com` data-residency host.
+- GitLab issue tracker against a real project: list, filters, a comment, close and reopen, create with labels and an assignee, a closing merge request in the Linked items.
+- Creating a merge request from Git actions (Commit, push & MR) on a real GitLab project with push rules or a protected default branch; the title and description come from the writer model.
+- Merge request approvals and "merge when pipeline succeeds" on a project that requires them; merge methods the project forbids (fast-forward-only projects refuse a merge commit).
+
