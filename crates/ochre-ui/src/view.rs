@@ -2965,7 +2965,7 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                                     "allow-session",
                                     t!("Always allow this session"),
                                 )),
-                                "approval-more",
+                                "request-more",
                                 move |state: &mut AppState, picked, _| {
                                     if picked == Some("allow-session") {
                                         state.respond(
