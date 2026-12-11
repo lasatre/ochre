@@ -256,6 +256,7 @@ pub fn create_worktree_with_prefix(
         return Err(git_failure("git worktree add", &added));
     }
 
+    let _ = init_submodules(&path);
     Ok(Worktree {
         path,
         branch: branch_name,
@@ -1303,7 +1304,102 @@ pub fn add_worktree_at(
     if added.code != 0 {
         return Err(git_failure("git worktree add", &added));
     }
+    let _ = init_submodules(path);
     Ok(())
+}
+
+/// T3's `worktreeSubmodules` modes: how a new worktree populates its submodules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubmoduleMode {
+    /// Nested submodules too (the default).
+    Recursive,
+    /// Only the ones the repository itself declares.
+    TopLevel,
+    /// Leaves them empty for a setup script.
+    None,
+}
+
+/// The mode a `t3.json` in the worktree's HEAD asks for; recursive when it says nothing.
+/// HEAD, not the folder: sparse patterns can leave the file out of the working tree.
+fn submodule_mode(worktree: &Path) -> SubmoduleMode {
+    let read = git(
+        worktree,
+        &os_args(&["show", "HEAD:t3.json"]),
+        &[],
+        None,
+        true,
+    );
+    let mode = read.ok().filter(|out| out.code == 0).and_then(|out| {
+        let file: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+        file["worktreeSubmodules"].as_str().map(str::to_owned)
+    });
+    match mode.as_deref() {
+        Some("none") => SubmoduleMode::None,
+        Some("top-level") => SubmoduleMode::TopLevel,
+        _ => SubmoduleMode::Recursive,
+    }
+}
+
+/// What a submodule checkout did, for a progress line or a log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubmoduleOutcome {
+    /// The repository declares no submodules.
+    NotNeeded,
+    /// `t3.json` turned them off.
+    Disabled,
+    Done,
+    /// Git failed; the worktree is still usable, with some submodules empty.
+    Incomplete(String),
+}
+
+/// `git submodule update --init` in a new worktree (T3's `createWorktree` does the same,
+/// since `git worktree add` leaves submodules empty). A failure never fails the worktree.
+pub fn init_submodules(worktree: &Path) -> SubmoduleOutcome {
+    init_submodules_with(worktree, &[])
+}
+
+/// [init_submodules] with extra `-c name=value` git settings (a test allows `file:` clones).
+pub fn init_submodules_with(worktree: &Path, config: &[&str]) -> SubmoduleOutcome {
+    let declared = git(
+        worktree,
+        &os_args(&["cat-file", "-e", "HEAD:.gitmodules"]),
+        &[],
+        None,
+        true,
+    )
+    .is_ok_and(|out| out.code == 0);
+    if !declared {
+        return SubmoduleOutcome::NotNeeded;
+    }
+    let mode = submodule_mode(worktree);
+    if mode == SubmoduleMode::None {
+        return SubmoduleOutcome::Disabled;
+    }
+    let mut prefix = Vec::new();
+    for setting in config {
+        prefix.extend(os_args(&["-c", setting]));
+    }
+    let with_prefix = |rest: &[&str]| {
+        let mut args = prefix.clone();
+        args.extend(os_args(rest));
+        args
+    };
+    let mut update_args = vec!["submodule", "update", "--init"];
+    if mode == SubmoduleMode::Recursive {
+        update_args.push("--recursive");
+    }
+    let update = with_prefix(&update_args);
+    let run = |args: &[OsString]| -> Result<(), String> {
+        let out = git(worktree, args, &[], None, true).map_err(|e| e.to_string())?;
+        match out.code {
+            0 => Ok(()),
+            _ => Err(out.stderr_text()),
+        }
+    };
+    match run(&with_prefix(&["submodule", "init"])).and_then(|()| run(&update)) {
+        Ok(()) => SubmoduleOutcome::Done,
+        Err(detail) => SubmoduleOutcome::Incomplete(detail),
+    }
 }
 
 /// Force-deletes the local branch `branch`.

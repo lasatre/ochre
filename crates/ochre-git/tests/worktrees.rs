@@ -848,3 +848,73 @@ fn a_static_prefix_names_the_temporary_branch_and_custom_renames_exactly() {
         "jv/ABC-12-add-search"
     );
 }
+
+const ALLOW_FILE: &str = "protocol.file.allow=always";
+
+/// A repository with one local submodule; `t3_json` lands in the superproject's first commit.
+fn repo_with_submodule(t3_json: Option<&str>) -> (tempfile::TempDir, PathBuf, tempfile::TempDir) {
+    let (dir, ws) = repo();
+    let lib_dir = tempfile::TempDir::new().expect("temp dir");
+    let lib = lib_dir.path().to_path_buf();
+    run_git(&lib, &["init", "-q", "-b", "main"]);
+    run_git(&lib, &["config", "user.email", "ochre@example.com"]);
+    run_git(&lib, &["config", "user.name", "Ochre Test"]);
+    write_file(&lib, "inner.txt", "inner\n");
+    commit_all(&lib);
+    // Git blocks `file:` clones for submodules unless a `-c` allows them.
+    run_git(
+        &ws,
+        &[
+            "-c",
+            ALLOW_FILE,
+            "submodule",
+            "add",
+            "-q",
+            lib.to_str().expect("utf8"),
+            "vendor/lib",
+        ],
+    );
+    if let Some(json) = t3_json {
+        write_file(&ws, "t3.json", json);
+    }
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    (dir, ws, lib_dir)
+}
+
+#[test]
+fn a_new_worktree_checks_out_its_submodules() {
+    let (dir, ws, _lib) = repo_with_submodule(None);
+    let worktree =
+        create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create worktree");
+    // The checkout inside `create_worktree` cannot clone a `file:` submodule, and must not fail.
+    assert!(!worktree.path.join("vendor/lib/inner.txt").exists());
+    assert_eq!(
+        ochre_git::init_submodules_with(&worktree.path, &[ALLOW_FILE]),
+        ochre_git::SubmoduleOutcome::Done
+    );
+    assert!(worktree.path.join("vendor/lib/inner.txt").exists());
+}
+
+#[test]
+fn t3_json_can_leave_submodules_empty() {
+    let (dir, ws, _lib) = repo_with_submodule(Some("{\"worktreeSubmodules\":\"none\"}"));
+    let worktree =
+        create_worktree(&ws, &dir.path().join("worktrees"), "main", None).expect("create worktree");
+    assert_eq!(
+        ochre_git::init_submodules_with(&worktree.path, &[ALLOW_FILE]),
+        ochre_git::SubmoduleOutcome::Disabled
+    );
+    assert!(!worktree.path.join("vendor/lib/inner.txt").exists());
+}
+
+#[test]
+fn a_repository_without_submodules_needs_none() {
+    let (_dir, ws) = repo();
+    write_file(&ws, "hello.txt", "one\n");
+    commit_all(&ws);
+    assert_eq!(
+        ochre_git::init_submodules(&ws),
+        ochre_git::SubmoduleOutcome::NotNeeded
+    );
+}
