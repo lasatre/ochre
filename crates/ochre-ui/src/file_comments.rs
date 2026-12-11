@@ -516,11 +516,23 @@ pub(crate) fn editor_view(
                 .and_then(|v| v.editor.as_mut())
                 .expect("open editor")
         })
-        .on_input_key(
-            move |state: &mut AppState, event: &KeyEvent, _tx: &mut Tx| {
-                state.gap_key(&key_path, event)
-            },
-        )
+        .on_input_key(move |state: &mut AppState, event: &KeyEvent, tx: &mut Tx| {
+            // T3's `fileEditorDismissal`: Escape drops the selection and leaves the field.
+            if event.key == rune::Key::Escape {
+                if let Some(e) = state
+                    .files
+                    .views
+                    .get_mut(&key_path)
+                    .and_then(|v| v.editor.as_mut())
+                {
+                    let caret = e.focus;
+                    e.set_caret(caret);
+                }
+                tx.blur();
+                return true;
+            }
+            state.gap_key(&key_path, event)
+        })
         .on_input_change(move |state: &mut AppState, _tx: &mut Tx| {
             state.file_text_changed(&change_path)
         })

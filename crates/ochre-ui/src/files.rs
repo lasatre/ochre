@@ -170,6 +170,10 @@ fn extension(path: &str) -> String {
         .unwrap_or_default()
 }
 
+fn is_mermaid(path: &str) -> bool {
+    matches!(extension(path).as_str(), "mmd" | "mermaid")
+}
+
 fn is_markdown(path: &str) -> bool {
     matches!(extension(path).as_str(), "md" | "mdx" | "markdown")
 }
@@ -670,6 +674,17 @@ impl AppState {
         }
     }
 
+    /// A breadcrumb's click: the Files tab with that folder open.
+    pub(crate) fn reveal_folder(&mut self, folder: &str) {
+        self.open_files_tab();
+        if let Some(tree) = &mut self.files.tree
+            && tree.contains(folder)
+        {
+            tree.expand_to(folder);
+            tree.set_expanded(folder, true);
+        }
+    }
+
     pub(crate) fn open_files_tab(&mut self) {
         self.show_tab(Tab::Files);
         if self.files.tree.is_none() {
@@ -1140,6 +1155,24 @@ fn files_surface(state: &AppState, kit: &Kit) -> El {
                 t!("Refresh files")
             }),
         )
+        .children(state.tree_has_folders().then(|| {
+            let open = state.all_folders_open();
+            action(
+                "files-collapse-all".into(),
+                if open {
+                    &icons::CHEVRONS_DOWN_UP
+                } else {
+                    &icons::CHEVRONS_UP_DOWN
+                },
+                if open {
+                    t!("Collapse all folders")
+                } else {
+                    t!("Expand all folders")
+                },
+                kit,
+                |state, _| state.toggle_all_folders(),
+            )
+        }))
         .child(
             TextInput::new(&state.files.tree_query)
                 .label(t!(
@@ -1201,6 +1234,9 @@ fn tree_view(state: &AppState, kit: &Kit) -> El {
             }
         })
         .scroll_bar(true)
+        .on_menu(|state: &mut AppState, id: &str, press, tx: &mut Tx| {
+            state.tree_menu(id, press, tx)
+        })
         .on_open(|state: &mut AppState, id: &str, _tx: &mut Tx| {
             let is_file = state
                 .files
@@ -1249,29 +1285,95 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .collect();
     for (i, part) in parts.iter().enumerate() {
         let last = i + 1 == parts.len();
-        if i > 0 {
-            crumbs = crumbs.child(glyph(&icons::CHEVRON_RIGHT, 14.0, kit.c.text_faint));
-        }
-        crumbs = crumbs.child(
-            text((*part).to_owned())
-                .font(kit.ty.small)
-                .color(if last {
-                    kit.c.text_base
+        // The folder this crumb stands for: the project root, or the path down to it.
+        let folder = if i == 0 {
+            String::new()
+        } else {
+            path.split('/').take(i).collect::<Vec<_>>().join("/")
+        };
+        let label = text((*part).to_owned())
+            .font(kit.ty.small)
+            .color(if last {
+                kit.c.text_base
+            } else {
+                kit.c.text_muted
+            })
+            .truncate()
+            .shrink()
+            .min_w(0.0);
+        crumbs = crumbs.child(if last {
+            label
+        } else {
+            let target = folder.clone();
+            label
+                .key(format!("file-crumb-{i}"))
+                .role("link")
+                .help(if folder.is_empty() {
+                    project.clone()
                 } else {
-                    kit.c.text_muted
+                    folder.clone()
                 })
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        );
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |state: &mut AppState| state.reveal_folder(&target))
+        });
+        if !last {
+            // T3's chevron between crumbs lists what is in the folder before it.
+            let (root, project_name, anchor) =
+                (folder.clone(), project.clone(), format!("crumb-menu-{i}"));
+            let browse = t!("Browse {folder}", folder = (*part).to_owned());
+            crumbs = crumbs.child(
+                el().key(anchor.clone())
+                    .role("button")
+                    .label(browse.clone())
+                    .help(browse)
+                    .focusable(true)
+                    .size(16.0, 20.0)
+                    .center()
+                    .radius(kit.radius.sm)
+                    .hover(kit.c.hover)
+                    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.folder_menu(
+                            root.clone(),
+                            root.clone(),
+                            project_name.clone(),
+                            anchor.clone(),
+                            tx,
+                        )
+                    })
+                    .child(glyph(&icons::CHEVRON_RIGHT, 14.0, kit.c.text_faint)),
+            );
+        }
     }
     let mut header = subheader(kit).child(crumbs);
     if let Some(root) = state.workspace_root() {
         header = header.child(crate::open_in::file_picker(state, kit, root.join(path)));
     }
     let markdown = is_markdown(path);
+    let mermaid = is_mermaid(path);
     if let FileLoad::Text(file) = &view.load {
         let p = path.to_owned();
+        if mermaid {
+            let p = p.clone();
+            header = header.child(action(
+                "file-rendered".into(),
+                if view.rendered {
+                    &icons::CODE
+                } else {
+                    &icons::EYE
+                },
+                if view.rendered {
+                    t!("Show Mermaid source")
+                } else {
+                    t!("Show rendered diagram")
+                },
+                kit,
+                move |state, _| {
+                    if let Some(v) = state.files.views.get_mut(&p) {
+                        v.rendered = !v.rendered;
+                    }
+                },
+            ));
+        }
         if table_separator(path).is_some() {
             let p = p.clone();
             header = header.child(action(
@@ -1369,6 +1471,16 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             },
         ));
     }
+    if matches!(view.load, FileLoad::Text(_) | FileLoad::Image(_)) {
+        let save_path = path.to_owned();
+        header = header.child(action(
+            "file-save".into(),
+            &icons::DOWNLOAD,
+            t!("Save file"),
+            kit,
+            move |state, tx| state.download_file(&save_path, tx),
+        ));
+    }
     let body = match &view.load {
         FileLoad::Loading => centered(t!("Loading file"), kit),
         FileLoad::Failed(error) => centered(error.clone(), kit),
@@ -1390,6 +1502,25 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
             table_separator(path).unwrap_or(','),
             kit,
         ),
+        FileLoad::Text(file) if mermaid && view.rendered => col()
+            .key("file-mermaid")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(
+                col().w_full().padding(16.0).child(
+                    crate::md::with_diagrams(
+                        Markdown::new(format!("```mermaid\n{}\n```", file.contents.trim_end())),
+                        state,
+                        "file",
+                        kit,
+                    )
+                    .selectable(true)
+                    .build(kit),
+                ),
+            ),
         FileLoad::Text(file) if markdown && view.rendered => col()
             .key("file-markdown")
             .w_full()

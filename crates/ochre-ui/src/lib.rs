@@ -43,6 +43,7 @@ mod diff_sources;
 mod diff_view;
 mod fanout;
 mod file_comments;
+mod file_menus;
 mod files;
 mod find;
 mod folders;

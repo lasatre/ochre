@@ -137,10 +137,23 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .query
                 })
                 .on_change(|state: &mut AppState, _tx: &mut Tx| state.run_project_search())
-                .on_key(|state: &mut AppState, event, _tx: &mut Tx| {
+                .on_key(|state: &mut AppState, event, tx: &mut Tx| {
                     if event.key == rune::Key::Escape {
                         state.project_search = None;
                         return true;
+                    }
+                    if event.key == rune::Key::Enter {
+                        let first = state.project_search.as_ref().and_then(|s| {
+                            s.result
+                                .as_ref()
+                                .filter(|(k, _)| k.0 == s.query.text && k.1 == s.options)
+                                .and_then(|(_, r)| r.matches.first())
+                                .map(|m| (m.path.clone(), m.line_number))
+                        });
+                        if let Some((path, line)) = first {
+                            state.open_match(&path, line, tx);
+                            return true;
+                        }
                     }
                     false
                 })
@@ -333,7 +346,15 @@ pub(crate) fn overlay(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(list),
-        );
+        )
+        .child(crate::palette::footer(
+            kit,
+            &[
+                ("Enter", t!("Open file")),
+                ("Esc", t!("Back", context = "browser navigation")),
+            ],
+            None,
+        ));
     overlays.push(
         el().key("project-search-scrim")
             .absolute(0.0, 0.0)

@@ -1022,7 +1022,7 @@ fn panel_frame(kit: &Kit, label: &str, input: El, list: El, footer: El) -> El {
         .child(footer)
 }
 
-fn footer(kit: &Kit, hints: &[(&str, String)], trailing: Option<El>) -> El {
+pub(crate) fn footer(kit: &Kit, hints: &[(&str, String)], trailing: Option<El>) -> El {
     let mut bar = row()
         .w_full()
         .px(14.0)
