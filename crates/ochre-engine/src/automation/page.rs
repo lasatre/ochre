@@ -1405,11 +1405,124 @@ enum LocatorKind {
     Css(String),
     Xpath(String),
     Text(String),
-    Role { role: String, name: Option<String> },
+    Role {
+        role: String,
+        name: Option<String>,
+    },
+    /// Playwright's `a >> b` chains and `:has-text("...")`: each step searches inside what the
+    /// one before found. Steps are `css`, `xpath`, `text` and `has` (keep those holding text).
+    Chain(Vec<(&'static str, String)>),
+    /// A chain with a role in it: roles come from the accessibility tree, which a chain cannot use.
+    Unsupported,
+}
+
+/// Splits `a >> b` outside quotes and brackets.
+fn split_chain(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut parts, mut current) = (Vec::new(), String::new());
+    let (mut quote, mut depth, mut i) = (None::<char>, 0i32, 0);
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            Some(q) => {
+                if c == '\\' && i + 1 < chars.len() {
+                    current.push(c);
+                    i += 1;
+                    current.push(chars[i]);
+                } else {
+                    if c == q {
+                        quote = None;
+                    }
+                    current.push(c);
+                }
+            }
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                current.push(c);
+            }
+            None if c == '[' || c == '(' => {
+                depth += 1;
+                current.push(c);
+            }
+            None if c == ']' || c == ')' => {
+                depth -= 1;
+                current.push(c);
+            }
+            None if depth <= 0 && c == '>' && chars.get(i + 1) == Some(&'>') => {
+                parts.push(std::mem::take(&mut current).trim().to_owned());
+                i += 1;
+            }
+            None => current.push(c),
+        }
+        i += 1;
+    }
+    parts.push(current.trim().to_owned());
+    parts
+}
+
+/// A CSS selector cut at its first `:has-text("...")`: what comes before, the text, and the rest.
+fn split_has_text(css: &str) -> Option<(String, String, String)> {
+    const MARK: &str = ":has-text(";
+    let at = css.find(MARK)?;
+    let after = &css[at + MARK.len()..];
+    let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let mut text = String::new();
+    let mut chars = after[1..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            if let Some((_, next)) = chars.next() {
+                text.push(next);
+            }
+        } else if c == quote {
+            let rest = after[1 + i + 1..].trim_start().strip_prefix(')')?;
+            return Some((css[..at].to_owned(), text, rest.to_owned()));
+        } else {
+            text.push(c);
+        }
+    }
+    None
+}
+
+fn css_steps(css: &str, steps: &mut Vec<(&'static str, String)>) {
+    match split_has_text(css) {
+        Some((before, text, rest)) => {
+            if !before.trim().is_empty() {
+                steps.push(("css", before));
+            }
+            steps.push(("has", text));
+            let rest = rest.trim_start();
+            if rest.starts_with(":has-text(") {
+                css_steps(rest, steps);
+            } else if !rest.is_empty() {
+                // What follows searches inside the element that held the text.
+                css_steps(&format!(":scope {rest}"), steps);
+            }
+        }
+        None => steps.push(("css", css.to_owned())),
+    }
 }
 
 fn parse_locator(text: &str) -> LocatorKind {
     let t = text.trim();
+    let parts = split_chain(t);
+    let has_text = t.contains(":has-text(");
+    if parts.len() == 1 && !(has_text && !t.starts_with("xpath=") && !t.starts_with("text=")) {
+        return parse_single(t);
+    }
+    let mut steps = Vec::new();
+    for part in parts {
+        match parse_single(&part) {
+            LocatorKind::Css(css) => css_steps(&css, &mut steps),
+            LocatorKind::Xpath(xp) => steps.push(("xpath", xp)),
+            LocatorKind::Text(text) => steps.push(("text", text)),
+            _ => return LocatorKind::Unsupported,
+        }
+    }
+    LocatorKind::Chain(steps)
+}
+
+fn parse_single(t: &str) -> LocatorKind {
+    let t = t.trim();
     if let Some(rest) = t.strip_prefix("role=") {
         let (role, tail) = match rest.find('[') {
             Some(i) => (&rest[..i], &rest[i..]),
@@ -1456,6 +1569,26 @@ impl LocatorKind {
                 quote_js(text)
             ),
             LocatorKind::Role { .. } => "0".to_owned(),
+            LocatorKind::Unsupported => {
+                "(() => { throw new Error('role cannot be chained'); })()".to_owned()
+            }
+            LocatorKind::Chain(steps) => {
+                let steps = serde_json::to_string(steps).unwrap_or_else(|_| "[]".into());
+                format!(
+                    "(() => {{ const norm = (s) => (s || '').toLowerCase().replace(/\\s+/g, ' ').trim(); \
+let cur = [document]; \
+for (const [k, v] of {steps}) {{ \
+if (k === 'has') {{ const n = norm(v); cur = cur.filter((e) => e !== document && norm(e.innerText || e.textContent).includes(n)); continue; }} \
+const next = new Set(); \
+for (const s of cur) {{ let found = []; \
+if (k === 'css') found = [...s.querySelectorAll(v)]; \
+else if (k === 'xpath') {{ const r = document.evaluate(v, s, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); for (let i = 0; i < r.snapshotLength; i++) found.push(r.snapshotItem(i)); }} \
+else {{ const n = norm(v); const all = [...s.querySelectorAll('*')].filter((e) => !['SCRIPT','STYLE','NOSCRIPT'].includes(e.tagName) && norm(e.innerText || e.textContent).includes(n)); found = all.filter((e) => ![...e.children].some((c) => all.includes(c))); }} \
+for (const f of found) next.add(f); }} \
+cur = [...next]; }} \
+return cur.length === 1 ? cur[0] : cur.length; }})()"
+                )
+            }
         }
     }
 }
@@ -1563,5 +1696,43 @@ mod tests {
         assert!(matches!(parse_locator("text=Save"), LocatorKind::Text(t) if t == "Save"));
         assert!(matches!(parse_locator("//div"), LocatorKind::Xpath(_)));
         assert!(matches!(parse_locator("#go"), LocatorKind::Css(c) if c == "#go"));
+    }
+
+    #[test]
+    fn chains_and_has_text_become_steps() {
+        let steps = |t: &str| match parse_locator(t) {
+            LocatorKind::Chain(steps) => steps
+                .into_iter()
+                .map(|(k, v)| format!("{k}:{v}"))
+                .collect::<Vec<_>>(),
+            _ => panic!("not a chain: {t}"),
+        };
+        assert_eq!(steps("#list >> text=Save"), ["css:#list", "text:Save"]);
+        assert_eq!(
+            steps("css=.card >> xpath=.//a"),
+            ["css:.card", "xpath:.//a"]
+        );
+        assert_eq!(
+            steps("article:has-text(\"Hello there\")"),
+            ["css:article", "has:Hello there"]
+        );
+        assert_eq!(
+            steps("li:has-text('A >> B') > button"),
+            ["css:li", "has:A >> B", "css::scope > button"]
+        );
+        assert_eq!(
+            steps("div >> li:has-text(\"x\")"),
+            ["css:div", "css:li", "has:x"]
+        );
+        // A `>>` inside quotes stays text; a child combinator stays CSS.
+        assert!(matches!(parse_locator("a > b"), LocatorKind::Css(_)));
+        assert!(matches!(
+            parse_locator("[title='a >> b']"),
+            LocatorKind::Css(_)
+        ));
+        assert!(matches!(
+            parse_locator("role=button >> text=Ok"),
+            LocatorKind::Unsupported
+        ));
     }
 }
