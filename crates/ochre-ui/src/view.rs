@@ -2247,6 +2247,7 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                 .pt(2.0)
                 .pb(6.0)
                 .child(code_block(&detail, kit).max_h(256.0))
+                .children(crate::tool_diff::open_button(item, kit))
         }))
 }
 

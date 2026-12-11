@@ -175,8 +175,13 @@ struct DiffTree {
 
 impl DiffTree {
     fn new(files: &[FileDiff]) -> Self {
+        Self::of(files, 0..files.len())
+    }
+
+    fn of(files: &[FileDiff], indices: impl Iterator<Item = usize>) -> Self {
         let mut root = Self::default();
-        for (index, file) in files.iter().enumerate() {
+        for index in indices {
+            let file = &files[index];
             let parts = file.path.split('/').collect::<Vec<_>>();
             let mut node = &mut root;
             for folder in &parts[..parts.len().saturating_sub(1)] {
@@ -315,6 +320,333 @@ fn render_tree(
     content
 }
 
+/// T3's `DiffFileTree`: "Files" and their count, "Collapse all folders", then the folders and
+/// files with their git status letters; a row scrolls the diff to its file.
+fn changes_list(
+    state: &AppState,
+    panel: &DiffPanel,
+    files: &[FileDiff],
+    shown: &[usize],
+    kit: &Kit,
+) -> El {
+    let tree = DiffTree::of(files, shown.iter().copied());
+    let mut folders = Vec::new();
+    folder_paths(&tree, "", &mut folders);
+    let all_open = folders.iter().all(|f| !panel.folders_closed.contains(f));
+    let toggle_all = (!folders.is_empty()).then(|| {
+        tool(
+            "diff-list-collapse-all",
+            if all_open {
+                &icons::CHEVRONS_DOWN_UP
+            } else {
+                &icons::CHEVRONS_UP_DOWN
+            },
+            &if all_open {
+                t!("Collapse all folders")
+            } else {
+                t!("Expand all folders")
+            },
+            false,
+            kit,
+            move |state: &mut AppState, _| {
+                if let Some(panel) = &mut state.diff_panel {
+                    panel.folders_closed = if all_open {
+                        folders.iter().cloned().collect()
+                    } else {
+                        Default::default()
+                    };
+                }
+            },
+        )
+        .size(24.0, 24.0)
+    });
+    let rows = panel_tree_rows(panel, &tree, files, "", 0, kit);
+    let _ = state;
+    col()
+        .key("diff-file-list")
+        .w(state.panel_width(crate::resize::Panel::DiffList))
+        .h_full()
+        .shrink()
+        .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
+        .child(
+            row()
+                .w_full()
+                .h(34.0)
+                .px(8.0)
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text(t!("Files"))
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_base)
+                        .px(4.0),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text(shown.len().to_string())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .children(toggle_all),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(rows)
+                .scroll_bar(kit),
+        )
+        .child(crate::resize::handle(crate::resize::Panel::DiffList, kit))
+}
+
+fn folder_paths(tree: &DiffTree, path: &str, out: &mut Vec<String>) {
+    for (name, folder) in &tree.folders {
+        let full = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}/{name}")
+        };
+        folder_paths(folder, &full, out);
+        out.push(full);
+    }
+}
+
+fn panel_tree_rows(
+    panel: &DiffPanel,
+    tree: &DiffTree,
+    files: &[FileDiff],
+    path: &str,
+    depth: usize,
+    kit: &Kit,
+) -> El {
+    let mut content = col().w_full();
+    for (name, folder) in &tree.folders {
+        let full = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}/{name}")
+        };
+        let open = !panel.folders_closed.contains(&full);
+        let toggle = full.clone();
+        content = content.child(
+            row()
+                .key(format!("diff-list-folder:{full}"))
+                .role("treeitem")
+                .label(name.clone())
+                .w_full()
+                .h(28.0)
+                .pl(8.0 + depth as f32 * 12.0)
+                .pr(8.0)
+                .gap(4.0)
+                .center_y()
+                .hover(kit.c.hover)
+                .focusable(true)
+                .expanded(open)
+                .on_press(move |state: &mut AppState| {
+                    if let Some(panel) = &mut state.diff_panel
+                        && !panel.folders_closed.remove(&toggle)
+                    {
+                        panel.folders_closed.insert(toggle.clone());
+                    }
+                })
+                .child(
+                    rune::icon(
+                        if open {
+                            &icons::CHEVRON_DOWN
+                        } else {
+                            &icons::CHEVRON_RIGHT
+                        },
+                        11.0,
+                    )
+                    .color(kit.c.icon_faint),
+                )
+                .child(
+                    rune::icon(
+                        if open {
+                            &icons::FOLDER_OPEN
+                        } else {
+                            &icons::FOLDER
+                        },
+                        13.0,
+                    )
+                    .color(kit.c.icon_muted),
+                )
+                .child(
+                    text(name.clone())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+        if open {
+            content = content.child(panel_tree_rows(panel, folder, files, &full, depth + 1, kit));
+        }
+    }
+    for (name, index) in &tree.files {
+        let file = &files[*index];
+        let index = *index;
+        let selected = panel.selected_file == Some(index);
+        content = content.child(
+            row()
+                .key(format!("diff-panel-file:{}", file.path))
+                .role("treeitem")
+                .label(file.path.clone())
+                .checked(selected)
+                .w_full()
+                .h(28.0)
+                .pl(24.0 + depth as f32 * 12.0)
+                .pr(8.0)
+                .gap(6.0)
+                .center_y()
+                .fill(if selected {
+                    kit.c.layer_03
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(kit.c.hover)
+                .focusable(true)
+                .help(
+                    file.previous_path
+                        .as_deref()
+                        .map_or(file.path.clone(), |old| format!("{old} → {}", file.path)),
+                )
+                .on_press_tx(move |state: &mut AppState, tx| state.select_diff_file(index, tx))
+                .child(rune::icon(rune_kit::file_icon(&file.path), 13.0).color(kit.c.icon_faint))
+                .child(
+                    text(name.clone())
+                        .font(kit.ty.small)
+                        .color(kit.c.text_base)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(status_label(file.status))
+                        .font(kit.ty.mono)
+                        .color(status_color(file.status, kit)),
+                ),
+        );
+    }
+    content
+}
+
+/// T3's diff file header: the fold toggle, the path (a click opens the file, as T3's
+/// `diffHeaderClick`), the counts and a button that copies the path.
+fn file_header(state: &AppState, file: usize, collapsed: bool, kit: &Kit) -> El {
+    let Some(diff) = state
+        .diff_panel
+        .as_ref()
+        .and_then(|panel| panel.view.files().get(file))
+    else {
+        return el();
+    };
+    let path = diff.path().to_owned();
+    let (adds, dels) = (diff.additions(), diff.deletions());
+    let deleted = diff.status == rune_kit::diff::FileStatus::Deleted;
+    let copied = state.files.copied.as_deref() == Some(format!("diff:{path}").as_str());
+    let open_path = path.clone();
+    let copy_path = path.clone();
+    let label = if collapsed {
+        t!("Expand file")
+    } else {
+        t!("Collapse file")
+    };
+    row()
+        .key(format!("diff-file-header-{file}"))
+        .w_full()
+        .h_full()
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            el().key("toggle")
+                .role("button")
+                .label(label.clone())
+                .help(label)
+                .expanded(!collapsed)
+                .focusable(true)
+                .size(24.0, 24.0)
+                .center()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| {
+                    if let Some(panel) = &mut state.diff_panel {
+                        panel.view.set_collapsed(file, !collapsed);
+                    }
+                })
+                .child(glyph(
+                    if collapsed {
+                        &icons::CHEVRON_RIGHT
+                    } else {
+                        &icons::CHEVRON_DOWN
+                    },
+                    14.0,
+                    kit.c.icon_muted,
+                )),
+        )
+        .child(
+            text(path.clone())
+                .key("path")
+                .font(kit.ty.small)
+                .color(kit.c.text_base)
+                .truncate_head()
+                .shrink()
+                .min_w(0.0)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |state: &mut AppState| {
+                    if deleted {
+                        if let Some(panel) = &mut state.diff_panel {
+                            panel.view.set_collapsed(file, !collapsed);
+                        }
+                    } else {
+                        state.open_file(&open_path, None);
+                    }
+                }),
+        )
+        .child(
+            el().key("copy-path")
+                .role("button")
+                .label(t!("Copy path"))
+                .help(if copied {
+                    t!("Copied")
+                } else {
+                    t!("Copy path")
+                })
+                .focusable(true)
+                .size(24.0, 24.0)
+                .center()
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    tx.copy(copy_path.clone());
+                    state.files.copied = Some(format!("diff:{copy_path}"));
+                })
+                .child(glyph(
+                    if copied { &icons::CHECK } else { &icons::COPY },
+                    13.0,
+                    kit.c.icon_faint,
+                )),
+        )
+        .child(el().grow(1.0))
+        .children((adds > 0).then(|| {
+            text(format!("+{adds}"))
+                .font(kit.ty.small)
+                .color(crate::theme::diff_colors(kit).0)
+        }))
+        .children((dels > 0).then(|| {
+            text(format!("\u{2212}{dels}"))
+                .font(kit.ty.small)
+                .color(crate::theme::diff_colors(kit).1)
+        }))
+}
+
 fn status_label(status: FileStatus) -> &'static str {
     match status {
         FileStatus::Added => "A",
@@ -346,6 +678,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
         DiffSource::Uncommitted => t!("Loading uncommitted changes..."),
         DiffSource::Commit { .. } => t!("Loading commit..."),
         DiffSource::LatestTurn | DiffSource::Turn(_) => t!("Loading checkpoint diff..."),
+        DiffSource::ToolCall(_) => t!("Loading tool call diff..."),
     };
     let body = match cache.map(|cache| &cache.load) {
         _ if state.panel_scope().is_none() => {
@@ -381,9 +714,14 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                             .color(kit.c.text_base),
                     ),
             ),
-        _ if files.as_deref().is_none_or(Vec::is_empty) => {
-            centered_message(&t!("No net changes in this selection."), kit)
-        }
+        _ if files.as_deref().is_none_or(Vec::is_empty) => centered_message(
+            &if matches!(panel.source, DiffSource::ToolCall(_)) {
+                t!("No patch available for this selection.")
+            } else {
+                t!("No net changes in this selection.")
+            },
+            kit,
+        ),
         _ if state
             .diff_shown(files.as_deref().map_or(&[][..], |files| files.as_slice()))
             .is_empty() =>
@@ -425,82 +763,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
         _ => {
             let files = files.unwrap_or_default();
             let shown = state.diff_shown(&files);
-            let list = col()
-                .w(152.0)
-                .h_full()
-                .shrink()
-                .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted)
-                .child(
-                    row().w_full().h(34.0).px(10.0).center_y().child(
-                        text(format!(
-                            "{} {}",
-                            shown.len(),
-                            if shown.len() == 1 { "file" } else { "files" }
-                        ))
-                        .font(kit.ty.small_medium)
-                        .color(kit.c.text_muted),
-                    ),
-                )
-                .child(
-                    col()
-                        .w_full()
-                        .grow(1.0)
-                        .shrink()
-                        .min_h(0.0)
-                        .scroll(ScrollSpec::default())
-                        .children(shown.iter().map(|&index| {
-                            let file = &files[index];
-                            let selected = panel.selected_file == Some(index);
-                            row()
-                                .key(format!("diff-panel-file:{}", file.path))
-                                .w_full()
-                                .h(42.0)
-                                .px(8.0)
-                                .gap(6.0)
-                                .center_y()
-                                .fill(if selected {
-                                    kit.c.layer_03
-                                } else {
-                                    Color::TRANSPARENT
-                                })
-                                .hover(kit.c.hover)
-                                .focusable(true)
-                                .help(file.path.clone())
-                                .on_press_tx(move |state: &mut AppState, tx| {
-                                    state.select_diff_file(index, tx)
-                                })
-                                .child(
-                                    text(status_label(file.status))
-                                        .font(kit.ty.mono)
-                                        .color(status_color(file.status, kit)),
-                                )
-                                .child(
-                                    col()
-                                        .grow(1.0)
-                                        .shrink()
-                                        .min_w(0.0)
-                                        .child(
-                                            text(
-                                                file.path.rsplit('/').next().unwrap_or(&file.path),
-                                            )
-                                            .font(kit.ty.small)
-                                            .color(kit.c.text_base)
-                                            .truncate(),
-                                        )
-                                        .child(
-                                            text(format!(
-                                                "+{} −{}",
-                                                compact_count(file.additions),
-                                                compact_count(file.deletions)
-                                            ))
-                                            .font(kit.ty.small)
-                                            .color(kit.c.text_faint)
-                                            .truncate(),
-                                        ),
-                                )
-                        }))
-                        .scroll_bar(kit),
-                );
+            let list = changes_list(state, panel, &files, &shown, kit);
             let diff = DiffView::new(
                 |state: &AppState| &state.diff_panel.as_ref().expect("mounted diff panel").view,
                 |state: &mut AppState| {
@@ -509,6 +772,11 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
             )
             .key("ochre-thread-diff")
             .scroll_bar(true)
+            .on_visible_file(|state: &mut AppState, at| state.diff_visible_file(at))
+            .file_header({
+                let kit = kit.clone();
+                move |state: &AppState, file, collapsed| file_header(state, file, collapsed, &kit)
+            })
             .annotation({
                 let kit = kit.clone();
                 move |state: &AppState, a: &rune_kit::diff::Annotation| {
@@ -530,8 +798,8 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                 .shrink()
                 .min_h(0.0)
                 .min_w(0.0)
-                .children(state.settings.diffs.file_tree.then_some(list))
                 .child(col().grow(1.0).shrink().min_w(0.0).min_h(0.0).child(diff))
+                .children(state.settings.diffs.file_tree.then_some(list))
         }
     };
 
@@ -563,12 +831,33 @@ fn panel_header(
         .child(scope_menu(state, panel, kit, overlays))
         .children(repository_menu(state, panel, kit, overlays));
     if let DiffSource::Commit { sha, .. } = &panel.source {
-        left = left.child(
-            text(short_sha(sha).to_owned())
-                .key("diff-commit-sha")
-                .font(kit.ty.mono)
-                .color(kit.c.text_muted),
-        );
+        let sha_text = text(short_sha(sha).to_owned())
+            .key("diff-commit-sha")
+            .font(kit.ty.mono)
+            .color(kit.c.text_muted);
+        // T3 links the sha to the forge's commit page when origin is a known repository.
+        let url = match &panel.commits {
+            CommitsLoad::Loaded(commits) | CommitsLoad::Loading(Some(commits)) => commits
+                .commit_url_base
+                .as_ref()
+                .map(|base| format!("{base}{sha}")),
+            _ => None,
+        };
+        left = left.child(match url {
+            Some(url) => {
+                let label = t!("Open commit {sha}", sha = short_sha(sha));
+                sha_text
+                    .role("link")
+                    .label(label.clone())
+                    .help(label)
+                    .focusable(true)
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                        let _ = tx.open_url(&url);
+                    })
+            }
+            None => sha_text,
+        });
     }
     if let DiffSource::Changes { base } = &panel.source {
         left = left.child(comparison(state, base.as_deref(), kit, overlays));
@@ -591,7 +880,10 @@ fn panel_header(
                 .child(stat(deletions, false, kit)),
         );
     }
-    let git_source = !matches!(panel.source, DiffSource::LatestTurn | DiffSource::Turn(_));
+    let git_source = !matches!(
+        panel.source,
+        DiffSource::LatestTurn | DiffSource::Turn(_) | DiffSource::ToolCall(_)
+    );
     if git_source {
         let refreshing = matches!(
             state.panel_cache().map(|c| &c.load),
@@ -1052,62 +1344,59 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
         .map(str::to_owned)
         .or(resolved)
         .unwrap_or_else(|| t!("Automatic"));
-    let open = state.diff_panel.as_ref().is_some_and(|p| p.menus.base);
-    let pick = |label: String, checked: bool, base: Option<String>| {
-        MenuItem::new(label).checked(checked).on_select_tx(
-            move |state: &mut AppState, tx: &mut Tx| {
-                state.set_diff_source(DiffSource::Changes { base: base.clone() }, tx)
-            },
-        )
-    };
-    let mut menu = Menu::new("diff-base")
-        .label(t!("Comparison target"))
-        .min_width(220.0)
-        .trigger(
-            menu_trigger(
-                "diff-base-trigger",
-                shown.clone(),
-                t!("Change comparison target. Currently {base}", base = shown),
-                false,
-                kit,
-            )
-            .max_w(192.0)
-            .on_press(move |state: &mut AppState| {
-                state.set_diff_menus(DiffMenus {
-                    base: !open,
-                    ..DiffMenus::default()
-                })
-            }),
-        )
-        .open(open)
-        .on_close(|state: &mut AppState| state.set_diff_menus(DiffMenus::default()))
-        .item(pick(t!("Automatic"), base.is_none(), None));
-    // The branch toolbar's list of the thread folder's refs.
+    // T3's base-ref combobox: a search, Automatic, then each branch; a branch that also exists
+    // on a remote lists its remote twin beside it ("Remote"), a remote-only one says so.
+    const AUTOMATIC: &str = "\u{1}automatic";
     let refs = state.listed_refs().unwrap_or(&[]);
     let (local, remote): (Vec<_>, Vec<_>) = refs
         .iter()
         .filter(|r| Some(&r.name) != head.as_ref())
         .partition(|r| !r.remote);
-    if !local.is_empty() {
-        menu = menu.group_label(t!("Branch"));
-        for r in local.iter().take(100) {
-            menu = menu.item(pick(
-                r.name.clone(),
-                base == Some(r.name.as_str()),
-                Some(r.name.clone()),
-            ));
-        }
+    let mut options = vec![rune_kit::ComboboxOption::new(AUTOMATIC, t!("Automatic"))];
+    for r in local.iter().take(100) {
+        options.push(rune_kit::ComboboxOption::new(
+            r.name.clone(),
+            r.name.clone(),
+        ));
     }
-    if !remote.is_empty() {
-        menu = menu.group_label(t!("Remote", context = "machine location"));
-        for r in remote.iter().take(100) {
-            menu = menu.item(pick(
-                r.name.clone(),
-                base == Some(r.name.as_str()),
-                Some(r.name.clone()),
-            ));
-        }
+    for r in remote.iter().take(100) {
+        let branch = r.name.split_once('/').map_or(r.name.as_str(), |(_, b)| b);
+        let paired = local.iter().any(|l| l.name == branch);
+        let mut option = rune_kit::ComboboxOption::new(r.name.clone(), r.name.clone());
+        option.detail = if paired {
+            jsx!("Remote", context = "git remote")
+        } else {
+            t!("Remote only")
+        };
+        options.push(option);
     }
+    let menu = rune_kit::Combobox::new(
+        "diff-base",
+        &state.diff_base_combo,
+        &options,
+        |state: &mut AppState| &mut state.diff_base_combo,
+    )
+    .label(t!("Comparison target"))
+    .search_placeholder(t!("Search refs..."))
+    .empty_message(jsx!("No matching refs."))
+    .current(Some(base.unwrap_or(AUTOMATIC)))
+    .width(288.0)
+    .max_height(256.0)
+    .trigger(
+        menu_trigger(
+            "diff-base-trigger",
+            shown.clone(),
+            t!("Change comparison target. Currently {base}", base = shown),
+            false,
+            kit,
+        )
+        .max_w(192.0),
+    )
+    .on_choose(|state: &mut AppState, id: &str, tx: &mut Tx| {
+        let base = (id != AUTOMATIC).then(|| id.to_owned());
+        state.set_diff_source(DiffSource::Changes { base }, tx)
+    });
+    let menu = menu.build(kit, overlays);
     let mut out = row().gap(6.0).center_y().shrink().min_w(0.0);
     if let Some(head) = head {
         let tip = format!("{head} → {shown}");
@@ -1130,7 +1419,7 @@ fn comparison(state: &AppState, base: Option<&str>, kit: &Kit, overlays: &mut Ve
                 .child(glyph(&icons::ARROW_RIGHT_LONG, 14.0, kit.c.text_muted)),
         );
     }
-    out.child(menu.build(kit, overlays))
+    out.child(menu)
 }
 
 fn centered_message(message: &str, kit: &Kit) -> El {

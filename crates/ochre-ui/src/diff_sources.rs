@@ -5,7 +5,7 @@
 use ochre_i18n::t;
 use std::sync::Arc;
 
-use ochre_core::{Millis, ThreadId, Turn, TurnId};
+use ochre_core::{ItemId, Millis, ThreadId, Turn, TurnId};
 use ochre_engine::git::{FileDiff, ReviewCommits, ReviewSource};
 use ochre_engine::settings::DiffLayout;
 use rune::Tx;
@@ -20,6 +20,8 @@ pub(crate) enum ScopeKind {
     Changes(Option<String>),
     Uncommitted,
     Commit(String),
+    /// One edit call's patch, built from its input.
+    ToolCall(ItemId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,12 +61,13 @@ impl DiffScope {
             }
             ScopeKind::Uncommitted => format!("uncommitted:{thread}:{ws}"),
             ScopeKind::Commit(sha) => format!("commit:{thread}:{sha}:{ws}"),
+            ScopeKind::ToolCall(item) => format!("tool:{thread}:{item}"),
         }
     }
 
     fn git(&self) -> Option<ReviewSource> {
         match &self.kind {
-            ScopeKind::Turn(_) => None,
+            ScopeKind::Turn(_) | ScopeKind::ToolCall(_) => None,
             ScopeKind::Changes(base) => Some(ReviewSource::Changes { base: base.clone() }),
             ScopeKind::Uncommitted => Some(ReviewSource::Uncommitted),
             ScopeKind::Commit(sha) => Some(ReviewSource::Commit { sha: sha.clone() }),
@@ -107,6 +110,8 @@ pub(crate) enum DiffSource {
         sha: String,
         subject: String,
     },
+    /// T3's tool-call selection, opened from an edit call's row; not remembered.
+    ToolCall(ItemId),
 }
 
 pub(crate) enum CommitsLoad {
@@ -122,7 +127,6 @@ pub(crate) struct DiffMenus {
     pub(crate) scope: bool,
     pub(crate) turns: bool,
     pub(crate) commits: bool,
-    pub(crate) base: bool,
     pub(crate) repository: bool,
 }
 
@@ -139,6 +143,8 @@ pub(crate) struct DiffPanel {
     pub(crate) commits: CommitsLoad,
     /// The repository of the thread this panel reads one at a time.
     pub(crate) repository: Option<String>,
+    /// Folders of the Changes file list that are folded away (all open to begin with).
+    pub(crate) folders_closed: std::collections::BTreeSet<String>,
 }
 
 /// A numbered turn for the Turn submenu: T3's "Turn {n}" and its finish time.
@@ -198,10 +204,17 @@ impl AppState {
             } else {
                 DiffSource::LatestTurn
             });
-        if !git && !matches!(source, DiffSource::LatestTurn | DiffSource::Turn(_)) {
+        if !git
+            && !matches!(
+                source,
+                DiffSource::LatestTurn | DiffSource::Turn(_) | DiffSource::ToolCall(_)
+            )
+        {
             source = DiffSource::LatestTurn;
         }
-        self.diff_sources.insert(thread_id.clone(), source.clone());
+        if !matches!(source, DiffSource::ToolCall(_)) {
+            self.diff_sources.insert(thread_id.clone(), source.clone());
+        }
         self.show_tab(crate::files::Tab::Diff);
         self.diff_panel = Some(DiffPanel {
             thread_id,
@@ -213,12 +226,18 @@ impl AppState {
             menus: DiffMenus::default(),
             commits: CommitsLoad::Idle,
             repository,
+            folders_closed: Default::default(),
         });
-        self.rebuild_panel_diff(tx);
         self.load_panel_diff(false);
+        self.rebuild_panel_diff(tx);
         if git {
             self.load_commits();
         }
+    }
+
+    /// T3's "Open diff" on a tool call: the call's patch beside the chat.
+    pub(crate) fn open_tool_diff(&mut self, item: ItemId, tx: &mut Tx) {
+        self.open_diff(Some(DiffSource::ToolCall(item)), None, tx);
     }
 
     /// T3's repository picker: the git sources read this repository of the thread.
@@ -232,11 +251,16 @@ impl AppState {
         panel.git = git;
         panel.selected_file = None;
         panel.commits = CommitsLoad::Idle;
-        if !git && !matches!(panel.source, DiffSource::LatestTurn | DiffSource::Turn(_)) {
+        if !git
+            && !matches!(
+                panel.source,
+                DiffSource::LatestTurn | DiffSource::Turn(_) | DiffSource::ToolCall(_)
+            )
+        {
             panel.source = DiffSource::LatestTurn;
         }
-        self.rebuild_panel_diff(tx);
         self.load_panel_diff(false);
+        self.rebuild_panel_diff(tx);
         if git {
             self.load_commits();
         }
@@ -251,9 +275,11 @@ impl AppState {
         panel.selected_file = None;
         let thread_id = panel.thread_id.clone();
         let base_changed = matches!(source, DiffSource::Changes { .. });
-        self.diff_sources.insert(thread_id, source);
-        self.rebuild_panel_diff(tx);
+        if !matches!(source, DiffSource::ToolCall(_)) {
+            self.diff_sources.insert(thread_id, source);
+        }
         self.load_panel_diff(false);
+        self.rebuild_panel_diff(tx);
         if base_changed {
             self.load_commits();
         }
@@ -284,8 +310,8 @@ impl AppState {
 
     pub(crate) fn toggle_diff_whitespace(&mut self, tx: &mut Tx) {
         self.diff_whitespace_override = Some(!self.diff_ignore_whitespace());
-        self.rebuild_panel_diff(tx);
         self.load_panel_diff(false);
+        self.rebuild_panel_diff(tx);
     }
 
     /// The toolbar's Stacked / Split toggle, which is also T3's "Diff layout" setting.
@@ -335,6 +361,29 @@ impl AppState {
         }
     }
 
+    /// The file list followed the scroll: the file at the top of the view is the selected one,
+    /// and its folders open so the row shows (T3's `useCodeViewFileReveal`).
+    pub(crate) fn diff_visible_file(&mut self, at: usize) {
+        let Some(files) = self.panel_files() else {
+            return;
+        };
+        let file = self.diff_shown(&files).get(at).copied();
+        if let (Some(panel), Some(file)) = (&mut self.diff_panel, file)
+            && panel.selected_file != Some(file)
+        {
+            panel.selected_file = Some(file);
+            let path = &files[file].path;
+            let mut folder = String::new();
+            for part in path.split('/').take(path.matches('/').count()) {
+                if !folder.is_empty() {
+                    folder.push('/');
+                }
+                folder.push_str(part);
+                panel.folders_closed.remove(&folder);
+            }
+        }
+    }
+
     /// Indices of the files the panel shows: T3's "Hide test files" leaves out tests and mocks,
     /// except the file the reader asked for.
     pub(crate) fn diff_shown(&self, files: &[FileDiff]) -> Vec<usize> {
@@ -380,11 +429,12 @@ impl AppState {
             DiffSource::Uncommitted => ScopeKind::Uncommitted,
             DiffSource::Commit { sha, .. } => ScopeKind::Commit(sha.clone()),
             DiffSource::Turn(turn) => ScopeKind::Turn(turn.clone()),
+            DiffSource::ToolCall(item) => ScopeKind::ToolCall(item.clone()),
             DiffSource::LatestTurn => ScopeKind::Turn(self.latest_diff_turn(&panel.thread_id)?.id),
         };
         // Turn diffs span every repository until one is picked; the git sources read one.
         let repository = match &kind {
-            ScopeKind::Turn(_) => None,
+            ScopeKind::Turn(_) | ScopeKind::ToolCall(_) => None,
             _ => panel.repository.clone(),
         };
         Some(DiffScope {
@@ -485,6 +535,7 @@ impl AppState {
                 t!("Commit {sha}", sha = short_sha(sha))
             }
             DiffSource::Commit { subject, .. } => subject.clone(),
+            DiffSource::ToolCall(_) => t!("Tool call"),
         }
     }
 
@@ -496,6 +547,7 @@ impl AppState {
             return None;
         }
         match &scope.kind {
+            ScopeKind::ToolCall(item) => Some(format!("tool:{item}")),
             ScopeKind::Turn(turn_id) => thread
                 .turns
                 .iter()
@@ -575,6 +627,25 @@ impl AppState {
                 head,
             },
         );
+        if let ScopeKind::ToolCall(item) = &scope.kind {
+            // Built from the call's own input: nothing to load.
+            let files = self
+                .thread
+                .as_ref()
+                .and_then(|t| t.items.iter().find(|i| &i.id == item))
+                .map(crate::tool_diff::files_of)
+                .unwrap_or_default();
+            self.diffs.insert(
+                scope.key(),
+                DiffCache {
+                    signature,
+                    load: DiffLoad::Loaded(Arc::new(files)),
+                    base: None,
+                    head: None,
+                },
+            );
+            return;
+        }
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             let result = match (&scope.kind, scope.git()) {

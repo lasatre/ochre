@@ -168,6 +168,8 @@ pub struct Settings {
     pub side_thread_open_target: SideThreadOpenTarget,
     /// T3's Diffs settings.
     pub diffs: Diffs,
+    /// The widths panels were dragged to (T3 keeps these in local storage).
+    pub panel_widths: PanelWidths,
     /// T3's `confirmTerminalClose`: ask before closing a terminal and stopping its process.
     pub confirm_terminal_close: bool,
     /// T3's `confirmThreadDelete` (on by default): ask before deleting a thread or side chat.
@@ -545,6 +547,18 @@ impl Default for SourceControl {
             review_guide_instructions: String::new(),
         }
     }
+}
+
+/// Remembered panel widths in points; 0 is the default width.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelWidths {
+    /// The right panel (T3's `t3code:preview-panel-width`).
+    pub right_panel: u16,
+    /// The file explorer beside an open file (`t3code.fileExplorerWidth`).
+    pub explorer: u16,
+    /// The Changes file list (`t3code:diff-file-tree-width`).
+    pub diff_list: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1317,6 +1331,7 @@ impl Default for Settings {
             send_shortcut: SendShortcut::Enter,
             side_thread_open_target: SideThreadOpenTarget::Panel,
             diffs: Diffs::default(),
+            panel_widths: PanelWidths::default(),
             confirm_terminal_close: true,
             confirm_thread_delete: true,
             keep_awake_while_agents_work: true,

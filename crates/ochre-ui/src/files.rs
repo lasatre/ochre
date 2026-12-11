@@ -925,7 +925,9 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         None => el(),
     };
     let wide = state.right_panel_maximized();
-    let panel = col().key("right-panel").w(560.0);
+    let panel = col()
+        .key("right-panel")
+        .w(state.panel_width(crate::resize::Panel::Right));
     // `grow` resets the flex basis too, so a panel at its width must not ask for it.
     let panel = if wide { panel.grow(1.0) } else { panel };
     panel
@@ -937,6 +939,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
         .child(header)
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body))
+        .children((!wide).then(|| crate::resize::handle(crate::resize::Panel::Right, kit)))
 }
 
 /// T3's `RightPanelMaximizeControl`.
@@ -1451,11 +1454,12 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         .children(state.files.explorer.then(|| {
             col()
                 .key("file-explorer")
-                .w(256.0)
+                .w(state.panel_width(crate::resize::Panel::Explorer))
                 .h_full()
                 .shrink()
                 .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
                 .child(tree_view(state, kit))
+                .child(crate::resize::handle(crate::resize::Panel::Explorer, kit))
         }));
     col()
         .key(format!("file-surface-{path}"))

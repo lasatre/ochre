@@ -53,6 +53,13 @@ pub struct ReviewCommits {
     pub commits: Vec<ReviewCommit>,
     pub truncated: bool,
     pub base: Option<String>,
+    /// `https://host/owner/name/commit/`, when origin is a GitHub repository (T3's commit link).
+    pub commit_url_base: Option<String>,
+}
+
+fn commit_url_base(cwd: &Path) -> Option<String> {
+    let (host, repo) = crate::vcs::github_repo(cwd, "origin").ok().flatten()?;
+    Some(format!("https://{host}/{repo}/commit/"))
 }
 
 struct Base {
@@ -125,6 +132,7 @@ pub fn review_commits(cwd: &Path, base: Option<&str>) -> Result<ReviewCommits, C
             commits: Vec::new(),
             truncated: false,
             base,
+            commit_url_base: commit_url_base(cwd),
         });
     };
     let range = format!("{merge_base}..HEAD");
@@ -166,6 +174,7 @@ pub fn review_commits(cwd: &Path, base: Option<&str>) -> Result<ReviewCommits, C
         commits,
         truncated,
         base,
+        commit_url_base: commit_url_base(cwd),
     })
 }
 

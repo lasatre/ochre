@@ -692,6 +692,8 @@ pub(crate) struct AppState {
     pub(crate) font_edits: [TextEdit; 4],
     /// The installed-font pickers beside the font rows' family fields.
     pub(crate) font_pickers: Box<[rune_kit::ComboboxState; 4]>,
+    /// The Changes diff's comparison target search.
+    pub(crate) diff_base_combo: Box<rune_kit::ComboboxState>,
     pub(crate) font_edit_at: Option<(usize, f64)>,
     /// A thread details block being dragged: its id and how far.
     pub(crate) details_drag: Option<(String, f32)>,
@@ -993,6 +995,7 @@ impl AppState {
             applied_families: None,
             font_edits: Default::default(),
             font_pickers: Default::default(),
+            diff_base_combo: Default::default(),
             font_edit_at: None,
             details_drag: None,
             row_layout_open: false,
