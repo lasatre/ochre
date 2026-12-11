@@ -630,36 +630,36 @@ and logs" (`browser_artifacts_after_days`, hourly sweep). Profiles are folders `
 **Not ported (and why).**
 - Voice input in the overlay (Phase 6 voice); react-grab's bippy hook, `Xt` frames and source maps (T3 sends only
   `stack[0]`); the overlay's key isolation starts at pick start; a bare `element` pick (T3 has no producer either).
-- Cookie import ("Import from") and passkeys (desktop-only heavy features); T3 keeps the open tabs of a removed
-  profile, Ochre closes them (a folder in use cannot be deleted); Incognito tabs share one private session until
-  the last closes; the launcher list has no profile chevron.
+- Cookie import ("Import from") and passkeys (desktop-only heavy features); Incognito tabs share one private session until
+  the last closes. A removed profile's open tabs stay open (T3's); their cookies are cleared at once and the folder
+  is deleted when the last tab closes (a restart before that leaves the folder).
 - HTTP sign-in: proxy challenges (WebView2 does not say it is a proxy, so there is no "The proxy" prefix) and
   NTLM/Negotiate (WebView2 raises the event for Basic and Digest only; the rest use the browser's own prompt).
   The card sits under the toolbar, not over the page. A dismissed prompt leaves the page as WebView2 shows it
   (its error page) where T3 shows the 401 body.
-- Agent tools: T3's 5 s grace on closing a tab; Playwright selector engines beyond `aria-ref`, CSS, `css=`,
-  `xpath=`, `text=` and `role=name[...]` (no `>>` chains or `:has-text`); cross-process iframes (their content
+- Agent tools: Playwright selector engines beyond `aria-ref`, CSS, `css=`, `xpath=`, `text=`, `role=name[...]`,
+  `a >> b` chains of css/xpath/text and `:has-text("...")` (no `:text-is`, `:visible`, `nth=`, `>> nth` or a role inside
+  a chain, which reads the accessibility tree); cross-process iframes (their content
   is not in the tree); native HTML5 drag and drop (drag sends mouse events only); a generic wrapper without text,
-  focus or a hand cursor is left out of the snapshot; no "Take control" button (the page's own input does it, as
-  T3's desktop). Idle tabs are reclaimed only when full, there is no 1-minute sweep (T3's desktop has none either).
+  focus or a hand cursor is left out of the snapshot; no "Take control" button (T3's is on its server-hosted browser;
+  the desktop has none, the page's own input does it). T3's 5 s grace on closing a tab is the server browser waiting
+  for `pagehide` of a page the desktop host will destroy; WebView2 unloads its own page on close, so Ochre has no wait. Idle tabs are reclaimed only when full, there is no 1-minute sweep (T3's desktop has none either).
 - Recording: T3's pulsing dot (a static red dot: no continuous animation); hardware encoding; WebM/VP9; MP4 only;
-  an agent recording over 50 MiB is truncated and kept where T3 refuses; person recordings have no size cap; the
-  cursor and key badge colours do not follow the theme; the "Copied!" toast has no disabled state; the recording
+  a recording stops 1 MiB past the 50 MiB agent limit and is then refused as T3 does (T3 has no cap on a person's);
+  the agent cursor and the click rings follow the window's colours (T3's key badge is a fixed dark pill too); the "Copied!" toast has no disabled state; the recording
   indicator of an agent's tab refreshes only when the tab registry moves; T3's "Storage" row for rotated logs.
-- Separate preview window: the title does not follow later page titles; no "skip taskbar".
-- Floating player: the chat column reflows around it as T3's canvas does (batch E); position and width are not kept
-  after it closes; no pill over the page (Ochre has a header with Open in right panel and Close; T3's pop-out
+- Separate preview window: its title is fixed at creation, as T3's is; it is a tool window (no taskbar button).
+- Floating player: the chat column reflows around it as T3's canvas does (batch E); position and width carry over to the
+  next tab that floats and are dropped when it closes, as T3's; no pill over the page (Ochre has a header with Open in right panel and Close; T3's pop-out
   pill action is the separate window in the More menu); the player's size is that of the page when it floated.
 - Device toolbar: no size pill over the page while dragging a rail (the toolbar's fields show the size); no 150 ms
-  commit delay for arrow keys; with the aspect locked, a typed size brings the other side on Enter or blur, not
-  per keystroke.
+  commit delay for arrow keys.
 - Browser: the find bar sits under the toolbar (a native window covers rune); the Zoom row of the More menu is three
   items and Appearance a flat radio list (native menus have no inline buttons); Download reveals the saved folder
-  rather than re-downloading; the tab strip has no per-surface duplicate; the work log's page icon only shows for
+  (T3's button hands the server's copy over again; the file is already in Downloads here); the tab strip has no per-surface duplicate; the work log's page icon only shows for
   origins whose favicon was fetched in this run; HTML visual replies and MCP Apps (Phase 6 "Needs the webview":
   both are built, see below); terminal links across wrapped lines (the grid has no wrap flag),
-  T3's compiler-format refinements (`.NET :line N`, pdb frames, Maven `:[l,c]`), paths relative to a terminal's
-  own cwd (the workspace folder is used), the 250 ms hover delay.
+  paths relative to a terminal's own cwd (the workspace folder is used).
 
 ## HTML visual replies, step 1 (Phase 6, 2026-12-04)
 `html_preview` and `html_render` (T3's `toolkits/html`) with the storage and the capture view. Step 2 (the timeline
@@ -691,8 +691,6 @@ same view (6 s for all; a failure publishes without heights), previews take 20 s
   are ignored); an `appearance` override uses the other half of the same settings, where T3 falls back to its own palette.
 - `McpProviderSessions.recordHtmlRender` (recovering a render across a provider restart) is not built; the tool item's
   output carries the reference.
-- The hard-link check on a page file (path is only for full-access threads); the proxy does not refuse this machine's own
-  public addresses; named character references in an image attribute decode only the common ASCII punctuation set.
 - A page whose subresources never finish, or that navigates while loading, waits for the 20 s timeout, as T3's does.
 - The host to page messages (`theme_message`, `deliver_script`) and the readers in `protocol.rs` are built and tested, not
   yet used; CLI-started owners have no window, so previews there say so and renders publish without heights.
@@ -750,7 +748,8 @@ capture view), `OCHRE_DEBUG_HTML_DIALOG=<zoom%>` (opens the first page on screen
   lightbox: the viewer reads files, and fetching a page's remote image needs the proxy that refuses private addresses.
 - The dialog's page scrolls inside the card rather than the card scrolling (a native view cannot sit in a scroll area), and
   the card has no shadow. T3's `onFullscreenChange` pin (for its virtualized rows) has nothing to do here.
-- A language or font change does not reach an open page.
+- A font setting reaches an open page with the theme message; a language change has nothing to send (a page carries no
+  UI text of Ochre's).
 
 ## MCP Apps (Phase 6, 2026-12-10)
 T3's MCP Apps for Claude Code. Commits: `mcp_app` helpers, host state machine, control requests and capture, driver
@@ -786,13 +785,14 @@ the dialog says "left its page and was stopped".
   a free name (T3 offers a browser download), after "Save {names} from {server}?".
 - The document has the page origin `http://ochre-page.localhost` (T3's iframe is opaque), so T3's cookie bootstrap and
   MessageChannel document binding are not needed; storage the app writes is shared with other previews in the capture profile.
-- Model context notes: kept in memory and a file per thread; a note is dropped when its item no longer exists (T3 also
-  clears on a fresh-context run and keeps fork lineage). Sent once per change, as quoted blocks ahead of a turn or steer, not
+- Model context notes: kept in memory and a file per thread; a note is dropped when its item no longer exists, and a
+  `/clear` run (not a scheduled one) clears the thread's older notes (T3 also keeps fork lineage). Sent once per change, as quoted blocks ahead of a turn or steer, not
   to a slash command.
 - Titles of tools (`annotations.title`) are not reported by Claude, so confirmations name the tool by its own name.
 - A third-party frame an app declares in `frameDomains` could call the binding if it guessed its name; it can only speak
   as the app.
-- The dialog has no shortcut forwarding (HTML replies forward T3's shortcut commands); Escape and Close leave it.
+- The dialog forwards no shortcuts: T3's MCP App frame does not either (only HTML replies carry T3's shortcut
+  bridge); Escape and Close leave it.
 - Codex and ACP agents: not applicable (Codex is deferred; T3's ACP path has no MCP Apps). Non-Claude threads give
   "This thread's provider cannot run MCP app requests."
 - An agent-reachable tool for any of this: none, as T3 has none.
