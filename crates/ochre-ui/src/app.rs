@@ -663,6 +663,8 @@ pub(crate) struct AppState {
     pub(crate) pr_panel_refs: BTreeMap<String, ochre_engine::pr_page_ops::PageRef>,
     /// The issues page, the issues open in a thread's panel and the tracker settings.
     pub(crate) issues: Box<crate::issue_page::IssuePage>,
+    /// Settings > Source control: the host tokens.
+    pub(crate) source_hosts: Box<crate::source_hosts_ui::SourceHostsUi>,
     pub(crate) workflows: Box<crate::workflows_ui::WorkflowsPage>,
     /// Maintenance's Diagnostics sub-page.
     pub(crate) diagnostics: Box<crate::diagnostics_ui::DiagnosticsPage>,
@@ -741,6 +743,7 @@ pub(crate) fn wake_every(clock: f64, next: &mut f64, secs: f64, tx: &mut Tx) {
 impl AppState {
     pub(crate) fn new(ochre: Ochre, rt: Handle) -> Self {
         let (sender, receiver) = channel();
+        let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&ochre);
         let projects = ochre.list_projects();
         let threads = ochre.list_threads(None, false);
         let archived = archived_threads(&ochre);
@@ -966,6 +969,7 @@ impl AppState {
             pr: Default::default(),
             pr_panel_refs: Default::default(),
             issues: Default::default(),
+            source_hosts: Box::new(source_hosts),
             workflows: Default::default(),
             diagnostics: Default::default(),
             machine_load: Default::default(),

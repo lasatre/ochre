@@ -116,6 +116,8 @@ mod sidebar;
 mod snap_shot_ui;
 mod snooze_ui;
 mod stream_filter;
+
+mod source_hosts_ui;
 mod terminal_view;
 mod terminals;
 mod text_generators_ui;

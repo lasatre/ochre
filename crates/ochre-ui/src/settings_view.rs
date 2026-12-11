@@ -80,6 +80,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(source_control_section(state, kit, overlays))
             .child(crate::scm_hosts_ui::section_of(state, kit))
             .child(crate::settings_rows::repositories_section(state, kit))
+
+            .child(crate::source_hosts_ui::source_hosts_section(state, kit))
             .children(crate::issue_settings::issue_trackers_section(
                 state, kit, overlays,
             )),

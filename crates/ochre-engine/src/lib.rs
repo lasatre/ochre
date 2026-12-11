@@ -78,6 +78,7 @@ pub use ochre::agent_sessions_import;
 pub use ochre::antigravity;
 pub use ochre::cleanup;
 pub use ochre::delegation;
+pub use ochre::forge_ops;
 pub use ochre::issues_ops;
 pub use ochre::multi_repo;
 pub use ochre::pr_page_ops;

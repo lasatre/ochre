@@ -14,7 +14,46 @@ pub const SECRET_BITBUCKET_API: &str = "source-control.bitbucket.api-token";
 pub const SECRET_GITCAFE: &str = "source-control.gitcafe.token";
 pub const SECRET_TANSTACK: &str = "source-control.tanstack-source.token";
 
+/// A token Settings keeps in the secret store for a host without a command line tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceSecret {
+    BitbucketAccessToken,
+    BitbucketApiToken,
+    GitCafeToken,
+    TanStackToken,
+}
+
+impl SourceSecret {
+    fn name(self) -> &'static str {
+        match self {
+            Self::BitbucketAccessToken => SECRET_BITBUCKET_ACCESS,
+            Self::BitbucketApiToken => SECRET_BITBUCKET_API,
+            Self::GitCafeToken => SECRET_GITCAFE,
+            Self::TanStackToken => SECRET_TANSTACK,
+        }
+    }
+}
+
 impl Ochre {
+    /// Whether a host token is saved (the value is never read back out).
+    pub fn source_secret_saved(&self, which: SourceSecret) -> bool {
+        self.secrets()
+            .get(which.name())
+            .ok()
+            .flatten()
+            .is_some_and(|v| !v.is_empty())
+    }
+
+    /// Saves a host token; an empty value forgets it.
+    pub fn set_source_secret(&self, which: SourceSecret, value: &str) -> std::io::Result<()> {
+        let value = value.trim();
+        if value.is_empty() {
+            self.secrets().remove(which.name())
+        } else {
+            self.secrets().set(which.name(), value)
+        }
+    }
+
     /// Ochre's data folder.
     pub fn config_home(&self) -> PathBuf {
         self.inner.config.home.clone()
