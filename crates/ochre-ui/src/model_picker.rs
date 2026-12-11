@@ -19,6 +19,65 @@ const FAST: &str = "fastMode";
 /// Ultrathink is injected into the prompt.
 const NOT_LEVELS: [&str; 2] = ["ultracode", "ultrathink"];
 
+/// How the composer's text drives Claude's Ultrathink (T3's `PromptUltrathink`): the word in the
+/// body, or a leading `Ultrathink:` prefix on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromptUltrathink {
+    None,
+    Prefix,
+    Body,
+}
+
+fn strip_ultrathink_prefix(prompt: &str) -> &str {
+    let head = prompt.get(.."Ultrathink:".len());
+    if head.is_some_and(|h| h.eq_ignore_ascii_case("Ultrathink:")) {
+        prompt["Ultrathink:".len()..].trim_start()
+    } else {
+        prompt
+    }
+}
+
+pub(crate) fn prompt_ultrathink(prompt: &str) -> PromptUltrathink {
+    use ochre_engine::models::is_ultrathink_prompt;
+    if !is_ultrathink_prompt(prompt) {
+        PromptUltrathink::None
+    } else if is_ultrathink_prompt(strip_ultrathink_prefix(prompt)) {
+        PromptUltrathink::Body
+    } else {
+        PromptUltrathink::Prefix
+    }
+}
+
+/// What the composer's text does to the picker: only a model with a prompt-injected level
+/// (Claude's Ultrathink) listens to it.
+pub(crate) fn ultrathink(state: &AppState, model: &Option<ModelInfo>) -> PromptUltrathink {
+    let Some(model) = model else {
+        return PromptUltrathink::None;
+    };
+    if ochre_engine::models::prompt_injected_efforts(Some(&model.slug)).is_empty()
+        || state.picker_provider() != ProviderKind::ClaudeCode
+    {
+        return PromptUltrathink::None;
+    }
+    prompt_ultrathink(&state.cs().edit.text)
+}
+
+impl AppState {
+    /// A reasoning pick. With an `Ultrathink:` prefix in the prompt, the pick takes the prefix
+    /// out, as T3 does; a body mention locks the column (the rows are disabled).
+    pub(crate) fn pick_reasoning(&mut self, id: String, value: String) {
+        let model = current_model(self);
+        if ultrathink(self, &model) == PromptUltrathink::Prefix {
+            let text = self.cs().edit.text.clone();
+            self.cs_mut()
+                .edit
+                .replace_text(strip_ultrathink_prefix(&text));
+            self.composer_changed();
+        }
+        self.set_model_option(id, value);
+    }
+}
+
 pub(crate) fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
     match kind {
         ProviderKind::ClaudeCode => (&icons::CLAUDE, crate::theme::color("#d97757")),
@@ -139,7 +198,19 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .map_or(typed, |m| m.name.clone()),
         (None, None) => provider_name(state, kind, state.picker_instance().as_deref()),
     };
+    // The context window the model starts with (Opus 4.6's 200k or 1M), as T3's trigger names it.
+    let window = option(&model, "contextWindow").and_then(|o| {
+        let id = chosen(state, o)?;
+        o.choices
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.label.clone())
+    });
+    let typed_ultrathink = ultrathink(state, &model) != PromptUltrathink::None;
     let effort = reasoning(&model).and_then(|o| {
+        if typed_ultrathink {
+            return Some(text("Ultrathink").font(kit.ty.ui).color(kit.c.text_muted));
+        }
         let id = chosen(state, o)?;
         let word = o
             .choices
@@ -179,6 +250,7 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         .child(rune::icon(icon, 15.0).color(tint))
         .child(text(name).font(kit.ty.ui_medium).color(kit.c.text_base))
         .children(effort)
+        .children(window.map(|w| text(w).font(kit.ty.ui).color(kit.c.text_muted)))
 }
 
 /// The trigger of a multiple-model send: the providers' marks overlapped, then the names.
@@ -660,6 +732,7 @@ fn choice_row(
     on: bool,
     option: String,
     value: String,
+    reasoning: bool,
 ) -> El {
     row()
         .key(key)
@@ -673,7 +746,11 @@ fn choice_row(
         .radius(kit.radius.md)
         .hover(kit.c.text_base.alpha(0.06))
         .on_press(owned(move |state: &mut AppState| {
-            state.set_model_option(option.clone(), value.clone())
+            if reasoning {
+                state.pick_reasoning(option.clone(), value.clone())
+            } else {
+                state.set_model_option(option.clone(), value.clone())
+            }
         }))
         .child(text(label).font(kit.ty.ui_medium).color(kit.c.text_base))
         .child(el().grow(1.0))
@@ -710,7 +787,13 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
         .px(6.0)
         .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted);
     if let Some(effort) = effort {
-        let value = chosen(state, effort);
+        let typed = ultrathink(state, &model);
+        // A typed Ultrathink owns the level: none is checked, and one in the body locks them.
+        let value = if typed == PromptUltrathink::None {
+            chosen(state, effort)
+        } else {
+            None
+        };
         column = column.child(
             row()
                 .w_full()
@@ -729,19 +812,37 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
                         .color(kit.c.text_faint)
                 })),
         );
+        if typed == PromptUltrathink::Body {
+            column = column.child(
+                text(t!(
+                    "Your prompt contains \"ultrathink\" in the text. Remove it to change this option."
+                ))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap()
+                .px(8.0)
+                .pb(6.0),
+            );
+        }
         for choice in effort
             .choices
             .iter()
             .filter(|c| !NOT_LEVELS.contains(&c.id.as_str()))
         {
-            column = column.child(choice_row(
+            let row = choice_row(
                 kit,
                 format!("picker-effort-{}", choice.id),
                 choice.label.clone(),
                 value.as_deref() == Some(choice.id.as_str()),
                 effort.id.clone(),
                 choice.id.clone(),
-            ));
+                true,
+            );
+            column = column.child(if typed == PromptUltrathink::Body {
+                row.disabled(true).opacity(0.5)
+            } else {
+                row
+            });
         }
     }
     for o in extras {
@@ -759,6 +860,7 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
                     on == value,
                     o.id.clone(),
                     value.to_string(),
+                    false,
                 ));
             }
         } else {
@@ -771,6 +873,7 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
                     value.as_deref() == Some(choice.id.as_str()),
                     o.id.clone(),
                     choice.id.clone(),
+                    false,
                 ));
             }
         }
@@ -1042,11 +1145,30 @@ pub(crate) fn numbered_model(state: &AppState, n: usize) -> Option<(ProviderKind
 
 #[cfg(test)]
 mod tests {
-    use super::short_name;
+    use super::{PromptUltrathink, prompt_ultrathink, short_name, strip_ultrathink_prefix};
 
     #[test]
     fn the_trigger_drops_the_claude_prefix() {
         assert_eq!(short_name("Claude Opus 5.5"), "Opus 5.5");
         assert_eq!(short_name("gpt-5"), "gpt-5");
+    }
+
+    #[test]
+    fn a_typed_ultrathink_is_a_prefix_or_a_body_mention() {
+        assert_eq!(prompt_ultrathink("fix it"), PromptUltrathink::None);
+        assert_eq!(
+            prompt_ultrathink("Ultrathink:\nfix it"),
+            PromptUltrathink::Prefix
+        );
+        assert_eq!(
+            prompt_ultrathink("fix it, ultrathink about it"),
+            PromptUltrathink::Body
+        );
+        assert_eq!(
+            prompt_ultrathink("Ultrathink: also ultrathink here"),
+            PromptUltrathink::Body
+        );
+        assert_eq!(strip_ultrathink_prefix("ULTRATHINK:  hi"), "hi");
+        assert_eq!(strip_ultrathink_prefix("hi"), "hi");
     }
 }

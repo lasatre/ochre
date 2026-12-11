@@ -32,6 +32,9 @@ struct Profile {
     prompt_injected: Vec<String>,
     #[serde(default, rename = "effortMap")]
     effort_map: BTreeMap<String, Option<String>>,
+    /// Option id -> choice id -> text appended to the model id (`contextWindow` `1m` -> `[1m]`).
+    #[serde(default, rename = "modelSuffixes")]
+    model_suffixes: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -277,9 +280,9 @@ pub struct Choice {
     pub is_default: bool,
 }
 
-/// Options Ochre passes through faithfully. Context-window variants and prompt-injected
-/// efforts (Ultrathink) are not offered until they are implemented.
-const SUPPORTED_OPTIONS: [&str; 3] = ["effort", "fastMode", "thinking"];
+/// Options Ochre passes through faithfully. Prompt-injected efforts (Ultrathink) are not
+/// offered as choices: they work when the prompt says so (see [`prompt_injected_efforts`]).
+const SUPPORTED_OPTIONS: [&str; 4] = ["effort", "fastMode", "thinking", "contextWindow"];
 
 fn claude() -> &'static Manifest {
     static MANIFEST: OnceLock<Manifest> = OnceLock::new();
@@ -345,6 +348,83 @@ pub fn catalog(kind: ProviderKind) -> Vec<ModelInfo> {
         .collect();
     out.sort_by_key(|x| !x.current);
     out
+}
+
+/// The effort levels a Claude model takes from its prompt rather than a flag (T3's
+/// `promptInjectedValues`: Ultrathink), empty for a model without them.
+pub fn prompt_injected_efforts(model: Option<&str>) -> Vec<String> {
+    let m = claude();
+    let model = model.unwrap_or(m.default.as_str());
+    find(m, model)
+        .and_then(|x| m.profiles.get(&x.profile))
+        .map(|p| p.prompt_injected.clone())
+        .unwrap_or_default()
+}
+
+/// The word that makes Claude think harder when it is in the prompt (T3's
+/// `isClaudeUltrathinkPrompt`).
+pub fn is_ultrathink_prompt(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.match_indices("ultrathink").any(|(at, word)| {
+        let before = lower[..at].chars().next_back();
+        let after = lower[at + word.len()..].chars().next();
+        let boundary = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        boundary(before) && boundary(after)
+    })
+}
+
+/// T3's `applyClaudePromptEffortPrefix`: a thread whose effort is the prompt-injected
+/// Ultrathink sends `Ultrathink:\n<prompt>`, except for a slash command or a prompt that
+/// already starts so.
+pub fn apply_prompt_effort_prefix(
+    text: &str,
+    model: Option<&str>,
+    options: &BTreeMap<String, String>,
+) -> String {
+    let trimmed = text.trim();
+    let injected = options
+        .get("effort")
+        .is_some_and(|effort| prompt_injected_efforts(model).contains(effort));
+    if trimmed.is_empty()
+        || !injected
+        || options.get("effort").map(String::as_str) != Some("ultrathink")
+    {
+        return text.to_owned();
+    }
+    let slash = trimmed.starts_with('/')
+        && trimmed[1..]
+            .split(char::is_whitespace)
+            .next()
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+    if slash || trimmed.starts_with("Ultrathink:") {
+        return trimmed.to_owned();
+    }
+    format!("Ultrathink:\n{trimmed}")
+}
+
+/// The model id Claude Code is started with: the model plus the suffix its chosen options add
+/// (T3's `resolveClaudeCatalogApiModelId`: Opus 4.6's 1M context window is `[1m]`).
+pub fn claude_model_arg(model: &str, options: &BTreeMap<String, String>) -> String {
+    let m = claude();
+    let Some(profile) = find(m, model).and_then(|x| m.profiles.get(&x.profile)) else {
+        return model.to_owned();
+    };
+    for (option, suffixes) in &profile.model_suffixes {
+        let chosen = options.get(option).cloned().or_else(|| {
+            profile
+                .options
+                .iter()
+                .find(|d| &d.id == option)?
+                .options
+                .iter()
+                .find(|c| c.is_default)
+                .map(|c| c.id.clone())
+        });
+        if let Some(suffix) = chosen.and_then(|c| suffixes.get(&c)) {
+            return format!("{model}{suffix}");
+        }
+    }
+    model.to_owned()
 }
 
 /// Claude Code flags for a model's options: `--effort` (through the profile's effort map) and
@@ -441,6 +521,72 @@ mod tests {
         );
         let fast = claude_option_args(Some("claude-opus-5-5"), &opts(&[("fastMode", "true")]));
         assert_eq!(fast, ["--settings", r#"{"fastMode":true}"#]);
+    }
+
+    #[test]
+    fn the_context_window_picks_the_one_million_suffix() {
+        let opts = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        // 1M is Opus 4.6's default; 200k adds nothing; other models have no such option.
+        assert_eq!(
+            claude_model_arg("claude-opus-4-6", &BTreeMap::new()),
+            "claude-opus-4-6[1m]"
+        );
+        assert_eq!(
+            claude_model_arg("claude-opus-4-6", &opts(&[("contextWindow", "200k")])),
+            "claude-opus-4-6"
+        );
+        assert_eq!(
+            claude_model_arg("claude-sonnet-4-6", &opts(&[("contextWindow", "1m")])),
+            "claude-sonnet-4-6[1m]"
+        );
+        assert_eq!(
+            claude_model_arg("claude-opus-5-5", &BTreeMap::new()),
+            "claude-opus-5-5"
+        );
+        assert_eq!(claude_model_arg("custom", &BTreeMap::new()), "custom");
+        let has_window = catalog(ProviderKind::ClaudeCode)
+            .iter()
+            .find(|m| m.slug == "claude-opus-4-6")
+            .is_some_and(|m| m.options.iter().any(|o| o.id == "contextWindow"));
+        assert!(has_window);
+    }
+
+    #[test]
+    fn ultrathink_is_a_word_in_the_prompt_and_an_optional_prefix() {
+        assert!(is_ultrathink_prompt("please ULTRATHINK about it"));
+        assert!(is_ultrathink_prompt("Ultrathink:\nfix it"));
+        assert!(!is_ultrathink_prompt("ultrathinking is not it"));
+        assert!(!is_ultrathink_prompt("no such word"));
+        assert_eq!(
+            prompt_injected_efforts(Some("claude-opus-5-5")),
+            ["ultrathink"]
+        );
+        assert!(prompt_injected_efforts(Some("claude-opus-4-5")).is_empty());
+        let ultra: BTreeMap<String, String> =
+            [("effort".to_owned(), "ultrathink".to_owned())].into();
+        let model = Some("claude-opus-5-5");
+        assert_eq!(
+            apply_prompt_effort_prefix("fix it", model, &ultra),
+            "Ultrathink:\nfix it"
+        );
+        // Not twice, not before a slash command, not for another effort.
+        assert_eq!(
+            apply_prompt_effort_prefix("Ultrathink:\nfix it", model, &ultra),
+            "Ultrathink:\nfix it"
+        );
+        assert_eq!(
+            apply_prompt_effort_prefix("/compact", model, &ultra),
+            "/compact"
+        );
+        let high: BTreeMap<String, String> = [("effort".to_owned(), "high".to_owned())].into();
+        assert_eq!(apply_prompt_effort_prefix("fix it", model, &high), "fix it");
+        // The flag path still leaves the prompt-injected level out.
+        assert!(claude_option_args(model, &ultra).is_empty());
     }
 }
 
