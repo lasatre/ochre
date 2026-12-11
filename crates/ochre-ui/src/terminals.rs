@@ -232,6 +232,8 @@ pub(crate) struct Panes {
     /// The cell the pointer is over in each pane, and the link there.
     pub(crate) hover_cell: HashMap<String, (usize, usize)>,
     pub(crate) hover: HashMap<String, crate::links_ui::TerminalLink>,
+    /// A pane whose pointer rests on a new cell, and when its link may show (T3 waits 250 ms).
+    pub(crate) hover_due: Option<(String, f64)>,
     /// The link a press began on, opened when the button comes up on it with no drag.
     pub(crate) press_link: Option<crate::links_ui::TerminalLink>,
 }

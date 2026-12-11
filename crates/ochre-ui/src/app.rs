@@ -1020,6 +1020,7 @@ impl AppState {
         changed |= self.servers_tick(tx);
         changed |= self.voice_tick(clock, tx);
         changed |= self.browser_tick(tx);
+        changed |= self.terminal_hover_tick(clock, tx);
         changed |= self.html_rows_tick();
         changed |= self.html_dialog_tick();
         changed |= self.mcp_dialog_tick();

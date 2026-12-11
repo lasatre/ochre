@@ -12,6 +12,9 @@ use rune::Tx;
 
 use crate::app::AppState;
 
+/// How long the pointer rests on a cell before its link shows (T3's `TERMINAL_LINK_HOVER_DELAY_MS`).
+const HOVER_DELAY: f64 = 0.25;
+
 /// What the pointer is over in one terminal pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TerminalLink {
@@ -133,7 +136,14 @@ impl AppState {
     }
 
     /// The pointer moved over a pane's grid (`x`, `y` in its own points).
-    pub(crate) fn terminal_hover(&mut self, terminal_id: &str, x: f32, y: f32, cell: (f32, f32)) {
+    pub(crate) fn terminal_hover(
+        &mut self,
+        terminal_id: &str,
+        x: f32,
+        y: f32,
+        cell: (f32, f32),
+        tx: &mut Tx,
+    ) {
         let Some(screen) = self.terminal_panes.screens.get(terminal_id) else {
             return;
         };
@@ -147,22 +157,40 @@ impl AppState {
         self.terminal_panes
             .hover_cell
             .insert(terminal_id.to_owned(), now);
-        let link = inside
-            .then(|| self.terminal_link_at(terminal_id, row, column))
-            .flatten();
-        match link {
+        self.terminal_panes.hover.remove(terminal_id);
+        if inside {
+            let due = self.clock + HOVER_DELAY;
+            self.terminal_panes.hover_due = Some((terminal_id.to_owned(), due));
+            tx.wake_at(due);
+        } else {
+            self.terminal_panes.hover_due = None;
+        }
+    }
+
+    /// Shows the link under a pointer that rested on its cell for [`HOVER_DELAY`].
+    pub(crate) fn terminal_hover_tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let Some((id, due)) = self.terminal_panes.hover_due.clone() else {
+            return false;
+        };
+        if clock < due {
+            tx.wake_at(due);
+            return false;
+        }
+        self.terminal_panes.hover_due = None;
+        let Some(&(row, column)) = self.terminal_panes.hover_cell.get(&id) else {
+            return false;
+        };
+        match self.terminal_link_at(&id, row, column) {
             Some(link) => {
-                self.terminal_panes
-                    .hover
-                    .insert(terminal_id.to_owned(), link);
+                self.terminal_panes.hover.insert(id, link);
+                true
             }
-            None => {
-                self.terminal_panes.hover.remove(terminal_id);
-            }
+            None => false,
         }
     }
 
     pub(crate) fn terminal_hover_leave(&mut self, terminal_id: &str) {
+        self.terminal_panes.hover_due = None;
         self.terminal_panes.hover_cell.remove(terminal_id);
         self.terminal_panes.hover.remove(terminal_id);
     }
@@ -261,16 +289,29 @@ mod tests {
             screen_with(&["ready on http://localhost:3000/app, ok", "nothing here"]),
         );
         let cell = (8.0, 16.0);
-        state.terminal_hover("t1", 15.0 * cell.0, 0.5 * cell.1, cell);
+        let mut tx = rune::Tx::default();
+        let mut hover_at = |state: &mut AppState, col: f32, row: f32, wait: bool| {
+            state.terminal_hover("t1", col * cell.0, row * cell.1, cell, &mut tx);
+            if wait {
+                let due = state.clock + HOVER_DELAY;
+                state.terminal_hover_tick(due, &mut tx);
+            }
+        };
+        hover_at(&mut state, 15.0, 0.5, false);
+        // The link waits for the pointer to rest.
+        assert!(!state.terminal_panes.hover.contains_key("t1"));
+        assert!(!state.terminal_hover_tick(state.clock + 0.1, &mut rune::Tx::default()));
+        hover_at(&mut state, 15.0, 0.5, true);
         let hover = state.terminal_panes.hover.get("t1").expect("a link");
         assert_eq!(hover.text, "http://localhost:3000/app");
         assert_eq!((hover.row, hover.start, hover.end), (0, 9, 34));
         // Off the link, on another row, and out of the pane it is gone.
-        state.terminal_hover("t1", 2.0 * cell.0, 0.5 * cell.1, cell);
+        hover_at(&mut state, 2.0, 0.5, true);
         assert!(!state.terminal_panes.hover.contains_key("t1"));
-        state.terminal_hover("t1", 15.0 * cell.0, 1.5 * cell.1, cell);
+        hover_at(&mut state, 15.0, 1.5, true);
         assert!(!state.terminal_panes.hover.contains_key("t1"));
-        state.terminal_hover("t1", 15.0 * cell.0, 0.5 * cell.1, cell);
+        hover_at(&mut state, 15.0, 0.5, false);
+        hover_at(&mut state, 16.0, 0.5, true);
         assert!(state.terminal_panes.hover.contains_key("t1"));
         state.terminal_hover_leave("t1");
         assert!(!state.terminal_panes.hover.contains_key("t1"));

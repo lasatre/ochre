@@ -552,8 +552,8 @@ pub(crate) fn terminal_screen(state: &AppState, terminal_id: &str, kit: &Kit) ->
     .on_secondary_press(move |state: &mut AppState, press, tx: &mut Tx| {
         state.terminal_menu(&menu_id, press, tx)
     })
-    .on_pointer_move_local(move |state: &mut AppState, at, _tx: &mut Tx| {
-        state.terminal_hover(&move_id, at.x, at.y, (cell_w, cell_h));
+    .on_pointer_move_local(move |state: &mut AppState, at, tx: &mut Tx| {
+        state.terminal_hover(&move_id, at.x, at.y, (cell_w, cell_h), tx);
     })
     .on_hover_change(move |state: &mut AppState, inside, _tx: &mut Tx| {
         if !inside {

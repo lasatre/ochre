@@ -301,6 +301,83 @@ fn parenthesized_position(text: &[char]) -> Option<(usize, String)> {
     ))
 }
 
+/// Maven's `/A.java:[12,4]` and `/A.java:[12]`, read as `/A.java:12:4` and `/A.java:12`.
+fn bracketed_position(text: &[char]) -> Option<String> {
+    if text.last() != Some(&']') {
+        return None;
+    }
+    let open = text.iter().rposition(|c| *c == '[')?;
+    if open == 0 || text[open - 1] != ':' || open < 2 || is_sep(text[open - 2]) {
+        return None;
+    }
+    let inner: String = text[open + 1..text.len() - 1].iter().collect();
+    let mut parts = inner.split(',');
+    let row = parts
+        .next()
+        .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))?;
+    let column = parts.next();
+    if parts.next().is_some()
+        || column.is_some_and(|c| c.is_empty() || !c.chars().all(|x| x.is_ascii_digit()))
+    {
+        return None;
+    }
+    let head: String = text[..open - 1].iter().collect();
+    Some(match column {
+        Some(c) => format!("{head}:{row}:{c}"),
+        None => format!("{head}:{row}"),
+    })
+}
+
+/// .NET's `/A.cs:line 29`: the candidate stops at the space, so the number is read from the
+/// text after it.
+fn line_word_position(text: &[char], after: &[char]) -> Option<String> {
+    let head = text.strip_suffix(&['l', 'i', 'n', 'e'])?;
+    let head = head.strip_suffix(&[':'])?;
+    if head.is_empty() || head.last().is_some_and(|c| is_sep(*c)) {
+        return None;
+    }
+    let rest = after.strip_prefix(&[' '])?;
+    let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+    let boundary = rest
+        .get(digits)
+        .is_none_or(|c| !(c.is_alphanumeric() || *c == '_'));
+    if digits == 0 || !boundary {
+        return None;
+    }
+    let row: String = rest[..digits].iter().collect();
+    Some(format!("{}:{row}", head.iter().collect::<String>()))
+}
+
+/// pdb's `/a.py(3)f()` and `/a.py(3)f()->None` (the token stops at `>`): the file and line
+/// before the function name, and where they end.
+fn position_before_function(text: &[char]) -> Option<(String, usize)> {
+    let tail = text.strip_suffix(&['-']).unwrap_or(text);
+    let tail = tail.strip_suffix(&['(', ')'][..]).or_else(|| {
+        (tail.len() >= 2 && tail[tail.len() - 2..] == ['(', ')']).then(|| &tail[..tail.len() - 2])
+    })?;
+    let name = tail
+        .iter()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || **c == '_')
+        .count();
+    let upto = tail.len() - name;
+    if name == 0 || upto == 0 || tail[upto - 1] != ')' {
+        return None;
+    }
+    let open = tail[..upto].iter().rposition(|c| *c == '(')?;
+    let row = &tail[open + 1..upto - 1];
+    if open < 2
+        || row.is_empty()
+        || !row.iter().all(|c| c.is_ascii_digit())
+        || is_sep(tail[open - 1])
+    {
+        return None;
+    }
+    let head: String = tail[..open].iter().collect();
+    let row: String = row.iter().collect();
+    Some((format!("{head}:{row}"), upto))
+}
+
 fn paths(chars: &[char], taken: &[(usize, usize)]) -> Vec<LinkMatch> {
     let mut out: Vec<LinkMatch> = Vec::new();
     let mut blocked: Vec<(usize, usize)> = taken.to_vec();
@@ -397,9 +474,14 @@ fn paths(chars: &[char], taken: &[(usize, usize)]) -> Vec<LinkMatch> {
                 .all(|c| *c == ':' || c.is_ascii_digit())
         {
             fallback = Some((text_chars[..cut].iter().collect::<String>(), i + cut));
-        } else if let Some((open, located)) = parenthesized_position(text_chars) {
+        } else if let Some((_, located)) = parenthesized_position(text_chars) {
             fallback = Some((located, i + trimmed));
-            let _ = open;
+        } else if let Some(located) = bracketed_position(text_chars) {
+            fallback = Some((located, i + trimmed));
+        } else if let Some(located) = line_word_position(text_chars, &chars[i + trimmed..]) {
+            fallback = Some((located, i + trimmed));
+        } else if let Some((located, end)) = position_before_function(text_chars) {
+            fallback = Some((located, i + end));
         }
         if text.is_empty() {
             i = raw_end;
@@ -608,5 +690,19 @@ mod tests {
         );
         assert_eq!(resolve_path_target("/etc/x:7", cwd, None).line, Some(7));
         assert_eq!(resolve_path_target("a.rs", cwd, None).line, None);
+    }
+
+    #[test]
+    fn compiler_position_formats_read_as_positions() {
+        let m = &extract_links("[ERROR] /src/A.java:[12,4] cannot find")[0];
+        assert_eq!(m.fallback, Some(("/src/A.java:12:4".to_owned(), 26)));
+        let m = &extract_links("   at X.Y() in /src/A.cs:line 29")[0];
+        assert_eq!(m.text, "/src/A.cs:line");
+        assert_eq!(m.fallback, Some(("/src/A.cs:29".to_owned(), 29)));
+        assert_eq!(extract_links("in /src/A.cs:line x")[0].fallback, None);
+        let m = &extract_links("> /tmp/a.py(3)f()->None")[0];
+        assert_eq!(m.fallback, Some(("/tmp/a.py:3".to_owned(), 14)));
+        let m = &extract_links("> /tmp/a.py(3)f()")[0];
+        assert_eq!(m.fallback, Some(("/tmp/a.py:3".to_owned(), 14)));
     }
 }
