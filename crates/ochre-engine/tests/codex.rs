@@ -312,12 +312,34 @@ async fn the_model_picker_lists_the_app_servers_models_and_their_options() {
 }
 
 #[tokio::test]
+async fn a_command_allowed_for_the_session_is_answered_acceptforsession() {
+    let e = env().await;
+    let (thread, _) = e.launch("cmd:cargo test").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::AllowSession)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(
+        e.tools(&thread)[0].2.as_deref(),
+        Some("ran for the session\n")
+    );
+}
+
+#[tokio::test]
 async fn a_command_asks_first_and_runs_on_approval_or_is_declined() {
     let e = env().await;
     let (thread, activity) = e.launch("cmd:cargo test").await;
     assert_eq!(activity, ThreadActivity::WaitingOnRequest);
     let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
-    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+    let RequestKind::ToolApproval {
+        tool_name, input, ..
+    } = &request.kind
+    else {
         panic!("{:?}", request.kind);
     };
     assert_eq!(tool_name, "Bash");
@@ -372,7 +394,10 @@ async fn a_file_change_waits_for_approval_and_lands_in_the_workspace_and_the_tur
     let (thread, activity) = e.launch("write:new.txt=hello\\n").await;
     assert_eq!(activity, ThreadActivity::WaitingOnRequest);
     let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
-    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+    let RequestKind::ToolApproval {
+        tool_name, input, ..
+    } = &request.kind
+    else {
         panic!("{:?}", request.kind);
     };
     assert_eq!(
@@ -417,7 +442,10 @@ async fn permission_requests_are_granted_for_the_turn_or_refused() {
     let e = env().await;
     let (thread, _) = e.launch("perm").await;
     let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
-    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+    let RequestKind::ToolApproval {
+        tool_name, input, ..
+    } = &request.kind
+    else {
         panic!("{:?}", request.kind);
     };
     assert_eq!(tool_name, "Permissions");
@@ -479,7 +507,10 @@ async fn an_mcp_elicitation_is_an_approval_and_full_access_answers_it_itself() {
     let e = env().await;
     let (thread, _) = e.launch("elicit").await;
     let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
-    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+    let RequestKind::ToolApproval {
+        tool_name, input, ..
+    } = &request.kind
+    else {
         panic!("{:?}", request.kind);
     };
     assert_eq!(tool_name, "mcp:docs");

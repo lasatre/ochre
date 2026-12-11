@@ -92,7 +92,7 @@ struct Stream {
 #[derive(Debug)]
 enum Served {
     /// A tool approval.
-    Confirm,
+    Confirm(String),
     /// An extension's yes or no question, shown as a question: "Yes" confirms.
     ConfirmQuestion(String),
     /// The question text the answer is keyed by.
@@ -134,6 +134,8 @@ pub struct Translator {
     fatal: Option<String>,
     turn: Option<TurnState>,
     requests: HashMap<String, Served>,
+    /// Confirmations the user allowed for the session, keyed as T3 does by title and message.
+    session_approvals: std::collections::HashSet<String>,
     models: Vec<Value>,
     window: Option<u64>,
     baseline: Option<(String, String)>,
@@ -155,6 +157,7 @@ impl Translator {
             fatal: None,
             turn: None,
             requests: HashMap::new(),
+            session_approvals: std::collections::HashSet::new(),
             models: Vec::new(),
             window: None,
             baseline: None,
@@ -415,12 +418,19 @@ impl Translator {
         };
         let mut frame = json!({ "type": "extension_ui_response", "id": native_id });
         let body = match (&served, decision) {
-            (Served::Confirm, RequestDecision::Allow) => json!({ "confirmed": true }),
-            (Served::Confirm, _) => json!({ "confirmed": false }),
+            (Served::Confirm(_), RequestDecision::Allow) => json!({ "confirmed": true }),
+            (Served::Confirm(key), RequestDecision::AllowSession) => {
+                self.session_approvals.insert(key.clone());
+                json!({ "confirmed": true })
+            }
+            (Served::Confirm(_), _) => json!({ "confirmed": false }),
             (Served::ConfirmQuestion(question), RequestDecision::Answer { answers }) => {
                 json!({ "confirmed": answers.get(question).is_some_and(|a| a == "Yes") })
             }
-            (Served::ConfirmQuestion(_), RequestDecision::Allow) => json!({ "confirmed": true }),
+            (
+                Served::ConfirmQuestion(_),
+                RequestDecision::Allow | RequestDecision::AllowSession,
+            ) => json!({ "confirmed": true }),
             (Served::ConfirmQuestion(_), _) => json!({ "confirmed": false }),
             (Served::Question(question), RequestDecision::Answer { answers }) => {
                 match answers.get(question) {
@@ -1055,10 +1065,20 @@ impl Translator {
                     )];
                 };
                 let title = v["title"].as_str().unwrap_or(method).to_owned();
+                let key = format!(
+                    "{}:{title}{}",
+                    title.len(),
+                    v["message"].as_str().unwrap_or_default()
+                );
+                if method == "confirm" && self.session_approvals.contains(&key) {
+                    return vec![Action::Write(
+                        json!({ "type": "extension_ui_response", "id": native, "confirmed": true }),
+                    )];
+                }
                 let (kind, served) = match method {
                     "confirm" => {
                         match Self::approval(&title, v["message"].as_str().unwrap_or_default()) {
-                            Some(kind) => (kind, Served::Confirm),
+                            Some(kind) => (kind, Served::Confirm(key)),
                             None => {
                                 let question = v["message"]
                                     .as_str()
@@ -1149,6 +1169,7 @@ impl Translator {
         Some(RequestKind::ToolApproval {
             tool_name: name,
             input,
+            session_grant: true,
         })
     }
 

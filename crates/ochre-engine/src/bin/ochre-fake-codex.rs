@@ -579,6 +579,7 @@ impl Fake {
             "item/started",
             json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": base("inProgress", None, None) }),
         );
+        let mut ran = "ran\n";
         if self.approval.is_string() {
             let answer = self.ask(
                 "item/commandExecution/requestApproval",
@@ -590,7 +591,12 @@ impl Fake {
                 Waited::Answer(a)
                     if a["decision"]
                         .as_str()
-                        .is_some_and(|d| d.starts_with("accept")) => {}
+                        .is_some_and(|d| d.starts_with("accept")) =>
+                {
+                    if a["decision"] == "acceptForSession" {
+                        ran = "ran for the session\n";
+                    }
+                }
                 Waited::Answer(_) => {
                     notify(
                         "item/completed",
@@ -604,12 +610,12 @@ impl Fake {
         }
         notify(
             "item/commandExecution/outputDelta",
-            json!({ "threadId": tid, "turnId": turn, "itemId": item, "delta": "ran\n" }),
+            json!({ "threadId": tid, "turnId": turn, "itemId": item, "delta": ran }),
         );
         notify(
             "item/completed",
             json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
-            "item": base("completed", Some("ran\n"), Some(0)) }),
+            "item": base("completed", Some(ran), Some(0)) }),
         );
         true
     }

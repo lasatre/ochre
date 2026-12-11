@@ -271,7 +271,8 @@ fn persistence_field(key: &str, field: &Value) -> bool {
 /// "once" choice or defaults; one with a required field Ochre cannot fill is cancelled, as is a
 /// link (declining it would read as the user's refusal and be saved as a thread-wide denial).
 pub fn elicitation_response(params: &Value, decision: &RequestDecision) -> Value {
-    if !matches!(decision, RequestDecision::Allow) {
+    let session = matches!(decision, RequestDecision::AllowSession);
+    if !session && !matches!(decision, RequestDecision::Allow) {
         return json!({ "action": "decline" });
     }
     if params["mode"] == "url" {
@@ -286,9 +287,13 @@ pub fn elicitation_response(params: &Value, decision: &RequestDecision) -> Value
         .into_iter()
         .flatten()
     {
-        let chosen = field_options(field)
-            .into_iter()
-            .find(|o| is_once(o) && !persistence(o));
+        let chosen = field_options(field).into_iter().find(|o| {
+            if session {
+                o.to_lowercase().contains("session")
+            } else {
+                is_once(o) && !persistence(o)
+            }
+        });
         if let Some(option) = chosen {
             content.insert(key.clone(), json!(option));
         } else if field["type"] == "boolean" && persistence_field(key, field) {
@@ -307,10 +312,42 @@ pub fn elicitation_response(params: &Value, decision: &RequestDecision) -> Value
         return json!({ "action": "cancel" });
     }
     let mut out = json!({ "action": "accept" });
+    if session {
+        out["_meta"] = json!({ "persist": "session" });
+    }
     if form.is_some() {
         out["content"] = Value::Object(content);
     }
     out
+}
+
+/// Whether an elicitation offers a grant for the session (T3 shows "Always allow this session"
+/// only then): its `_meta.persist` or one of its form choices names the session, and the form
+/// can be answered that way.
+pub fn elicitation_offers_session(params: &Value) -> bool {
+    let meta = &params["_meta"]["persist"];
+    let in_meta = meta
+        .as_str()
+        .map(|p| p.to_lowercase().contains("session"))
+        .or_else(|| {
+            meta.as_array().map(|all| {
+                all.iter()
+                    .filter_map(Value::as_str)
+                    .any(|p| p.to_lowercase().contains("session"))
+            })
+        })
+        .unwrap_or(false);
+    let in_form = params["requestedSchema"]["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(_, field)| {
+            field_options(field)
+                .iter()
+                .any(|o| o.to_lowercase().contains("session"))
+        });
+    (in_meta || in_form)
+        && elicitation_response(params, &RequestDecision::AllowSession)["action"] == "accept"
 }
 
 /// The app an elicitation asks for, for the card's title (T3's `describeMcpElicitation`).

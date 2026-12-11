@@ -61,7 +61,10 @@ pub fn args(config: &SessionConfig) -> Vec<String> {
         a.extend(["--add-dir".into(), root.to_string_lossy().into_owned()]);
     }
     if let Some(model) = &config.model {
-        a.extend(["--model".into(), model.clone()]);
+        a.extend([
+            "--model".into(),
+            crate::models::claude_model_arg(model, &config.model_options),
+        ]);
     }
     a.extend(crate::models::claude_option_args(
         config.model.as_deref(),
@@ -143,8 +146,8 @@ pub struct Translator {
     turn: Option<TurnId>,
     text_item: Option<ItemId>,
     tools: HashMap<String, (ItemId, String, Value, Millis)>,
-    /// Inputs of pending approvals, echoed back as `updatedInput` on allow.
-    approvals: HashMap<String, Value>,
+    /// Pending approvals: the input is echoed back as `updatedInput` on allow.
+    approvals: HashMap<String, Approval>,
     /// The last top-level assistant message of the current turn (`--resume-session-at` target).
     cursor: Option<String>,
     /// Steering messages written into the turn and not yet echoed back by Claude Code.
@@ -517,10 +520,8 @@ impl Translator {
         self.turn.as_ref()
     }
 
-    pub fn take_approval_input(&mut self, native_id: &str) -> Value {
-        self.approvals
-            .remove(native_id)
-            .unwrap_or_else(|| json!({}))
+    pub fn take_approval(&mut self, native_id: &str) -> Approval {
+        self.approvals.remove(native_id).unwrap_or_default()
     }
 
     fn item(&self, turn_id: &TurnId, id: ItemId, kind: ItemKind, now: Millis) -> Action {
@@ -1069,18 +1070,29 @@ impl Translator {
                     &RequestDecision::Deny {
                         message: Some(PLAN_CAPTURED.into()),
                     },
-                    Value::Null,
+                    Approval::default(),
                 )));
             }
             (Some("can_use_tool"), Some(turn_id)) => {
                 let input = req["input"].clone();
-                self.approvals.insert(native_id.clone(), input.clone());
                 let tool_name = req["tool_name"].as_str().unwrap_or_default().to_owned();
+                self.approvals.insert(
+                    native_id.clone(),
+                    Approval {
+                        input: input.clone(),
+                        tool_name: tool_name.clone(),
+                        suggestions: req["permission_suggestions"].clone(),
+                    },
+                );
                 // AskUserQuestion goes through the permission prompt too, but it wants answers,
                 // not a yes/no: approving it without answers leaves the agent with nothing.
                 let kind = match questions(&tool_name, &input) {
                     Some(questions) => RequestKind::Questions { questions },
-                    None => RequestKind::ToolApproval { tool_name, input },
+                    None => RequestKind::ToolApproval {
+                        tool_name,
+                        input,
+                        session_grant: true,
+                    },
                 };
                 out.push(Action::Out(SessionOutput::Request(Request {
                     id: RequestId::new(),
@@ -1161,9 +1173,58 @@ fn questions(tool_name: &str, input: &Value) -> Option<Vec<Question>> {
     (!questions.is_empty()).then_some(questions)
 }
 
-pub fn answer(native_id: &str, decision: &RequestDecision, input: Value) -> Value {
+/// What an open `can_use_tool` request keeps for its answer.
+#[derive(Clone, Debug, Default)]
+pub struct Approval {
+    pub input: Value,
+    pub tool_name: String,
+    /// The CLI's `permission_suggestions`, which a session grant applies.
+    pub suggestions: Value,
+}
+
+impl Approval {
+    pub fn with_input(input: Value) -> Self {
+        Self {
+            input,
+            ..Self::default()
+        }
+    }
+}
+
+/// T3's `toSessionPermissionUpdates`: the CLI's own suggestions scoped to the session, else an
+/// allow rule for the tool.
+fn session_permission_updates(approval: &Approval) -> Value {
+    let suggestions: Vec<Value> = approval
+        .suggestions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| {
+            let mut s = s.clone();
+            s["destination"] = json!("session");
+            s
+        })
+        .collect();
+    if !suggestions.is_empty() {
+        return json!(suggestions);
+    }
+    json!([{
+        "type": "addRules",
+        "rules": [{ "toolName": approval.tool_name }],
+        "behavior": "allow",
+        "destination": "session",
+    }])
+}
+
+pub fn answer(native_id: &str, decision: &RequestDecision, approval: Approval) -> Value {
+    let input = approval.input.clone();
     let response = match decision {
         RequestDecision::Allow => json!({ "behavior": "allow", "updatedInput": input }),
+        RequestDecision::AllowSession => json!({
+            "behavior": "allow",
+            "updatedInput": input,
+            "updatedPermissions": session_permission_updates(&approval),
+        }),
         // As the Agent SDK does: the original questions plus `answers` (question -> answer).
         RequestDecision::Answer { answers } => json!({
             "behavior": "allow",
@@ -1497,10 +1558,15 @@ async fn run(
                 tr.continuation(text.starts_with(crate::RESUME_PROMPT));
                 let (notes, now_offered) = app_notes(&config, &delivered);
                 offered = now_offered.filter(|_| !text.trim_start().starts_with('/'));
+                let prompt = crate::models::apply_prompt_effort_prefix(
+                    &text,
+                    config.model.as_deref(),
+                    &config.model_options,
+                );
                 if let Err(e) = write(
                     &mut p.stdin,
                     &user_message(
-                        &text,
+                        &prompt,
                         &config.attachments,
                         &skills_now(&tr, &config),
                         &notes,
@@ -1573,9 +1639,9 @@ async fn run(
                     }
                 },
                 Some(SessionInput::Answer { native_id, decision }) => {
-                    let input = tr.take_approval_input(&native_id);
+                    let approval = tr.take_approval(&native_id);
                     if let Some(p) = proc.as_mut()
-                        && write(&mut p.stdin, &answer(&native_id, &decision, input)).await.is_err()
+                        && write(&mut p.stdin, &answer(&native_id, &decision, approval)).await.is_err()
                     {
                         proc = None;
                     }
@@ -1819,7 +1885,7 @@ mod tests {
         };
         assert_eq!(questions[0].options.len(), 2);
         assert_eq!(questions[0].header, "Color");
-        let input = tr.take_approval_input("q1");
+        let input = tr.take_approval("q1");
         let answers = [("Which color?".to_owned(), "Blue".to_owned())]
             .into_iter()
             .collect();
@@ -2246,9 +2312,17 @@ mod tests {
 
     #[test]
     fn allow_echoes_input() {
-        let v = answer("r1", &RequestDecision::Allow, json!({"a": 1}));
+        let v = answer(
+            "r1",
+            &RequestDecision::Allow,
+            Approval::with_input(json!({"a": 1})),
+        );
         assert_eq!(v["response"]["response"]["updatedInput"]["a"], 1);
-        let v = answer("r1", &RequestDecision::Deny { message: None }, json!({}));
+        let v = answer(
+            "r1",
+            &RequestDecision::Deny { message: None },
+            Approval::default(),
+        );
         assert_eq!(v["response"]["response"]["behavior"], "deny");
     }
 
@@ -2299,6 +2373,40 @@ mod tests {
         assert_eq!(a[3], "--mcp-config");
         let mcp: Value = serde_json::from_str(&a[4]).unwrap();
         assert_eq!(mcp["mcpServers"]["docs"]["type"], "http");
+    }
+
+    #[test]
+    fn session_grant_applies_the_cli_suggestions_or_a_tool_rule() {
+        let suggested = Approval {
+            input: json!({ "command": "ls" }),
+            tool_name: "Bash".into(),
+            suggestions: json!([{
+                "type": "addRules",
+                "rules": [{ "toolName": "Bash", "ruleContent": "ls:*" }],
+                "behavior": "allow",
+                "destination": "localSettings",
+            }]),
+        };
+        let v = answer("r1", &RequestDecision::AllowSession, suggested);
+        let response = &v["response"]["response"];
+        assert_eq!(response["behavior"], "allow");
+        assert_eq!(response["updatedInput"]["command"], "ls");
+        let updates = response["updatedPermissions"].as_array().unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["destination"], "session");
+        assert_eq!(updates[0]["rules"][0]["ruleContent"], "ls:*");
+
+        let bare = Approval {
+            input: json!({}),
+            tool_name: "WebFetch".into(),
+            suggestions: Value::Null,
+        };
+        let v = answer("r2", &RequestDecision::AllowSession, bare);
+        let update = &v["response"]["response"]["updatedPermissions"][0];
+        assert_eq!(update["type"], "addRules");
+        assert_eq!(update["rules"][0]["toolName"], "WebFetch");
+        assert_eq!(update["behavior"], "allow");
+        assert_eq!(update["destination"], "session");
     }
 
     #[test]

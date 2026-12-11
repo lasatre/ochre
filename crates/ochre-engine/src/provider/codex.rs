@@ -1675,6 +1675,7 @@ impl Translator {
                         "command": p["command"], "cwd": p["cwd"], "reason": p["reason"],
                         "prompt": wire::command_prompt(p),
                     }),
+                    session_grant: true,
                 };
                 self.ask(turn_id, kind, Served::Command(rpc.clone()), &rpc, now)
             }
@@ -1692,6 +1693,7 @@ impl Translator {
                         "changes": changes.as_array().map(|c| c.iter().map(|c| json!({
                             "path": c["path"], "kind": c["kind"]["type"] })).collect::<Vec<_>>()),
                     }),
+                    session_grant: true,
                 };
                 self.ask(turn_id, kind, Served::FileChange(rpc.clone()), &rpc, now)
             }
@@ -1702,6 +1704,7 @@ impl Translator {
                         "reason": p["reason"],
                         "permissions": wire::permissions_prompt(&p["permissions"]),
                     }),
+                    session_grant: true,
                 };
                 let served = Served::Permissions(rpc.clone(), p["permissions"].clone());
                 self.ask(turn_id, kind, served, &rpc, now)
@@ -1720,6 +1723,7 @@ impl Translator {
                 let kind = RequestKind::ToolApproval {
                     tool_name: format!("mcp:{}", wire::elicitation_app(&params)),
                     input: json!({ "message": p["message"], "server": p["serverName"] }),
+                    session_grant: wire::elicitation_offers_session(&params),
                 };
                 self.ask(
                     turn_id,
@@ -1789,6 +1793,7 @@ impl Translator {
                 let kind = RequestKind::ToolApproval {
                     tool_name: "Bash".into(),
                     input: json!({ "command": command, "cwd": p["cwd"], "reason": p["reason"] }),
+                    session_grant: true,
                 };
                 self.ask(turn_id, kind, Served::Legacy(rpc.clone()), &rpc, now)
             }
@@ -1800,6 +1805,7 @@ impl Translator {
                 let kind = RequestKind::ToolApproval {
                     tool_name: "Edit".into(),
                     input: json!({ "file_path": paths.first(), "reason": p["reason"] }),
+                    session_grant: true,
                 };
                 self.ask(turn_id, kind, Served::Legacy(rpc.clone()), &rpc, now)
             }
@@ -1812,16 +1818,21 @@ impl Translator {
         let Some(served) = self.requests.remove(native_id) else {
             return vec![];
         };
-        let allow = matches!(decision, RequestDecision::Allow);
+        let session = matches!(decision, RequestDecision::AllowSession);
+        let allow = session || matches!(decision, RequestDecision::Allow);
         let (rpc, result) = match served {
             Served::Command(rpc) | Served::FileChange(rpc) => (
                 rpc,
-                json!({ "decision": if allow { "accept" } else { "decline" } }),
+                json!({ "decision": match (allow, session) {
+                    (true, true) => "acceptForSession",
+                    (true, false) => "accept",
+                    _ => "decline",
+                } }),
             ),
             Served::Permissions(rpc, permissions) => (
                 rpc,
                 if allow {
-                    json!({ "permissions": permissions, "scope": "turn" })
+                    json!({ "permissions": permissions, "scope": if session { "session" } else { "turn" } })
                 } else {
                     json!({ "permissions": {}, "scope": "turn" })
                 },
@@ -1842,7 +1853,11 @@ impl Translator {
             }
             Served::Legacy(rpc) => (
                 rpc,
-                json!({ "decision": if allow { "approved" } else { "denied" } }),
+                json!({ "decision": match (allow, session) {
+                    (true, true) => "approved_for_session",
+                    (true, false) => "approved",
+                    _ => "denied",
+                } }),
             ),
         };
         vec![Action::Write(json!({ "id": rpc, "result": result }))]
@@ -2453,7 +2468,10 @@ mod tests {
         let SessionOutput::Request(request) = outs(&legacy)[0].clone() else {
             panic!("a card");
         };
-        let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+        let RequestKind::ToolApproval {
+            tool_name, input, ..
+        } = &request.kind
+        else {
             panic!("an approval");
         };
         assert_eq!(
@@ -2472,6 +2490,91 @@ mod tests {
             tr.answer(&request.native_id, &RequestDecision::Allow)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_session_grant_answers_acceptforsession_and_session_scope() {
+        let mut tr = ready(&config(None, None, false));
+        start(&mut tr, "go");
+        let ask = |tr: &mut Translator, id: u64, method: &str, params: Value| {
+            let actions = tr.on_line(
+                &line(json!({ "id": id, "method": method, "params": params })),
+                6,
+            );
+            let SessionOutput::Request(request) = outs(&actions)[0].clone() else {
+                panic!("a card");
+            };
+            request
+        };
+        let command = ask(
+            &mut tr,
+            11,
+            "item/commandExecution/requestApproval",
+            json!({ "threadId": "thr", "turnId": "t1", "itemId": "i", "command": "ls" }),
+        );
+        assert!(matches!(
+            command.kind,
+            RequestKind::ToolApproval {
+                session_grant: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            writes(&tr.answer(&command.native_id, &RequestDecision::AllowSession))[0],
+            json!({ "id": 11, "result": { "decision": "acceptForSession" } })
+        );
+        let permissions = ask(
+            &mut tr,
+            12,
+            "item/permissions/requestApproval",
+            json!({ "threadId": "thr", "turnId": "t1", "itemId": "p",
+                      "permissions": { "network": { "enabled": true } } }),
+        );
+        let w = writes(&tr.answer(&permissions.native_id, &RequestDecision::AllowSession));
+        assert_eq!(w[0]["result"]["scope"], "session");
+        assert_eq!(w[0]["result"]["permissions"]["network"]["enabled"], true);
+        let legacy = ask(
+            &mut tr,
+            13,
+            "execCommandApproval",
+            json!({ "conversationId": "thr", "command": ["git", "status"], "cwd": "C:\\repo" }),
+        );
+        assert_eq!(
+            writes(&tr.answer(&legacy.native_id, &RequestDecision::AllowSession))[0],
+            json!({ "id": 13, "result": { "decision": "approved_for_session" } })
+        );
+
+        // A server elicitation offers the grant only when it names the session.
+        let plain = ask(
+            &mut tr,
+            14,
+            "mcpServer/elicitation/request",
+            json!({ "threadId": "thr", "serverName": "s", "message": "ok?", "mode": "form" }),
+        );
+        assert!(matches!(
+            plain.kind,
+            RequestKind::ToolApproval {
+                session_grant: false,
+                ..
+            }
+        ));
+        let persist = ask(
+            &mut tr,
+            15,
+            "mcpServer/elicitation/request",
+            json!({ "threadId": "thr", "serverName": "s", "message": "ok?", "mode": "form",
+                      "_meta": { "persist": ["session", "always"] } }),
+        );
+        assert!(matches!(
+            persist.kind,
+            RequestKind::ToolApproval {
+                session_grant: true,
+                ..
+            }
+        ));
+        let w = writes(&tr.answer(&persist.native_id, &RequestDecision::AllowSession));
+        assert_eq!(w[0]["result"]["action"], "accept");
+        assert_eq!(w[0]["result"]["_meta"]["persist"], "session");
     }
 
     #[test]

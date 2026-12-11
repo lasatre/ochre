@@ -1056,6 +1056,9 @@ enum RequestCmd {
     },
     Allow {
         request: String,
+        /// Let the agent remember it for the rest of the session (T3's "Always allow this session").
+        #[arg(long)]
+        session: bool,
     },
     Deny {
         request: String,
@@ -2317,10 +2320,13 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             call("request_list", json!({ "thread_id": thread })).await?,
             None,
         ),
-        Cmd::Request(RequestCmd::Allow { request }) => (
+        Cmd::Request(RequestCmd::Allow { request, session }) => (
             call(
                 "request_respond",
-                json!({ "request_id": request, "decision": "allow" }),
+                json!({
+                    "request_id": request,
+                    "decision": if session { "allow_session" } else { "allow" },
+                }),
             )
             .await?,
             None,

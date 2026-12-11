@@ -1043,9 +1043,24 @@ pub struct Item {
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum RequestKind {
     /// The agent asks to use a tool.
-    ToolApproval { tool_name: String, input: Value },
+    ToolApproval {
+        tool_name: String,
+        input: Value,
+        /// Whether the provider can remember the approval for the rest of the session
+        /// (T3's "Always allow this session"). Requests saved before this existed offer it.
+        #[serde(default = "session_grant_default", skip_serializing_if = "is_true")]
+        session_grant: bool,
+    },
     /// The agent asks the user questions and waits for answers (Claude's `AskUserQuestion`).
     Questions { questions: Vec<Question> },
+}
+
+fn session_grant_default() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1071,6 +1086,10 @@ pub struct QuestionOption {
 #[serde(tag = "decision", rename_all = "kebab-case")]
 pub enum RequestDecision {
     Allow,
+    /// Allow, and let the provider remember it for the rest of the session (T3's
+    /// `acceptForSession`): Claude's session permission update, Codex `acceptForSession`, an
+    /// ACP `allow_always` option, Pi's per-session confirmations.
+    AllowSession,
     Deny {
         message: Option<String>,
     },

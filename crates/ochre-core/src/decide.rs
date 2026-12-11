@@ -1132,7 +1132,10 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 )));
             }
             match (&r.kind, decision) {
-                (RequestKind::Questions { .. }, RequestDecision::Allow) => {
+                (
+                    RequestKind::Questions { .. },
+                    RequestDecision::Allow | RequestDecision::AllowSession,
+                ) => {
                     return Err(CommandError::Invalid(
                         "this request asks questions; answer them or deny it".into(),
                     ));
@@ -1151,6 +1154,17 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 (RequestKind::ToolApproval { .. }, RequestDecision::Answer { .. }) => {
                     return Err(CommandError::Invalid(
                         "this request is a tool approval; allow or deny it".into(),
+                    ));
+                }
+                (
+                    RequestKind::ToolApproval {
+                        session_grant: false,
+                        ..
+                    },
+                    RequestDecision::AllowSession,
+                ) => {
+                    return Err(CommandError::Invalid(
+                        "this approval cannot be remembered for the session; allow it once".into(),
                     ));
                 }
                 _ => {}
@@ -1222,6 +1236,27 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                             .map(|m| m.id.clone())
                             .collect();
                         merge::consume(&mut t, &ids, now);
+                        // T3 shows a merge-back as a context handoff row on the turn it fed.
+                        for merge in t.track.merges.iter().filter(|m| ids.contains(&m.id)) {
+                            let from = state
+                                .threads
+                                .get(&merge.source_thread_id)
+                                .map_or("another thread", |s| s.title.as_str());
+                            d.events.push(Event::ItemUpserted {
+                                item: Item {
+                                    id: ItemId::new(),
+                                    thread_id: turn.thread_id.clone(),
+                                    turn_id: turn.id.clone(),
+                                    kind: ItemKind::Notice {
+                                        title: merge::MERGED_TITLE.into(),
+                                        message: format!(
+                                            "What happened in \"{from}\" went to the agent with this message."
+                                        ),
+                                    },
+                                    created_at: now,
+                                },
+                            });
+                        }
                     }
                     t.provider_resume_at = None;
                     t.provider_fork = false;
@@ -2026,6 +2061,14 @@ fn dispatch(
     if let Some(thread) = state.threads.get(&turn.thread_id) {
         t.provider = Some(thread.provider);
         t.provider_instance = thread.provider_instance.clone();
+        // What the message goes out with is what the thread runs on now, not what it ran on
+        // when the message was queued.
+        t.selection = Some(ProviderSelection {
+            provider: thread.provider,
+            instance: thread.provider_instance.clone(),
+            model: thread.model.clone(),
+            model_options: thread.model_options.clone(),
+        });
         let planned = state
             .items_of(&turn.thread_id)
             .any(|i| i.turn_id == turn.id && matches!(i.kind, ItemKind::Handoff { .. }));

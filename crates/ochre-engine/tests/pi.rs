@@ -378,7 +378,10 @@ async fn supervised_asks_before_commands_and_a_decline_blocks_them() {
     let (thread, activity) = e.launch("cmd:cargo test").await;
     assert_eq!(activity, ThreadActivity::WaitingOnRequest);
     let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
-    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+    let RequestKind::ToolApproval {
+        tool_name, input, ..
+    } = &request.kind
+    else {
         panic!("{:?}", request.kind);
     };
     assert_eq!(tool_name, "Bash");
@@ -406,6 +409,34 @@ async fn supervised_asks_before_commands_and_a_decline_blocks_them() {
     assert_eq!(
         (declined.2.as_deref(), declined.3),
         (Some("bash was declined in Ochre."), true)
+    );
+}
+
+#[tokio::test]
+async fn allowing_for_the_session_answers_the_same_confirmation_without_asking_again() {
+    let e = env().await;
+    let (thread, activity) = e.launch("cmd:cargo test").await;
+    assert_eq!(activity, ThreadActivity::WaitingOnRequest);
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    e.ochre
+        .respond(&request.id, RequestDecision::AllowSession)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    // The same command no longer asks; a different one still does.
+    e.ochre.send(&thread, "cmd:cargo test").await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert!(e.ochre.pending_requests(Some(&thread)).is_empty());
+    e.ochre.send(&thread, "cmd:cargo build").await.unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::WaitingOnRequest
     );
 }
 

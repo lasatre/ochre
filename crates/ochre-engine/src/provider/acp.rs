@@ -419,7 +419,9 @@ impl Translator {
                         None => json!({ "action": "cancel" }),
                     }
                 }
-                RequestDecision::Allow => json!({ "action": "accept", "content": {} }),
+                RequestDecision::Allow | RequestDecision::AllowSession => {
+                    json!({ "action": "accept", "content": {} })
+                }
                 RequestDecision::Deny { .. } => json!({ "action": "cancel" }),
             };
             return vec![Action::Write(
@@ -432,6 +434,8 @@ impl Translator {
         };
         let (once, always) = match decision {
             RequestDecision::Allow => ("allow_once", "allow_always"),
+            // As T3: an agent that offers only allow-once still gets the approval answered.
+            RequestDecision::AllowSession => ("allow_always", "allow_once"),
             // ACP permission requests are yes/no; the decider never sends answers here.
             RequestDecision::Deny { .. } | RequestDecision::Answer { .. } => {
                 ("reject_once", "reject_always")
@@ -777,7 +781,7 @@ impl Translator {
                 }
             }
         }
-        let options = params["options"]
+        let options: Vec<(String, String)> = params["options"]
             .as_array()
             .into_iter()
             .flatten()
@@ -792,6 +796,7 @@ impl Translator {
             .filter(|(option_id, kind)| option_id != "plan_bypass" && kind != "plan_bypass")
             .collect();
         let tool = &params["toolCall"];
+        let session_grant = options.iter().any(|(_, kind)| kind == "allow_always");
         self.permissions.insert(
             native_id.clone(),
             PermissionOptions {
@@ -815,6 +820,7 @@ impl Translator {
                 } else {
                     tool["rawInput"].clone()
                 },
+                session_grant,
             },
             decision: None,
             created_at: now,
@@ -2622,7 +2628,10 @@ mod tests {
             panic!("no request");
         };
         assert_eq!(r.native_id, "41");
-        let RequestKind::ToolApproval { tool_name, input } = &r.kind else {
+        let RequestKind::ToolApproval {
+            tool_name, input, ..
+        } = &r.kind
+        else {
             panic!("ACP permission requests are tool approvals");
         };
         assert_eq!(tool_name, "write");
@@ -2662,6 +2671,71 @@ mod tests {
             panic!("no error response");
         };
         assert_eq!(error["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn session_grant_picks_allow_always_when_offered() {
+        let mut tr = Translator::new(&config(None));
+        tr.begin();
+        let init = json!({
+            "jsonrpc": "2.0", "id": 1,
+            "result": { "protocolVersion": 1, "agentCapabilities": {} }
+        });
+        tr.on_line(&init.to_string(), 1);
+        let new = json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "ses_1" } });
+        tr.on_line(&new.to_string(), 1);
+        tr.prompt(TurnId::new(), "hi").unwrap();
+        let ask = |id: u64, options: Value| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+                "params": { "sessionId": "ses_1", "toolCall": { "toolCallId": "c" }, "options": options },
+            })
+            .to_string()
+        };
+        let with_always = json!([
+            { "optionId": "once", "kind": "allow_once" },
+            { "optionId": "always", "kind": "allow_always" },
+            { "optionId": "no", "kind": "reject_once" },
+        ]);
+        let actions = tr.on_line(&ask(51, with_always), 1);
+        let [Action::Out(SessionOutput::Request(r))] = &actions[..] else {
+            panic!("no request");
+        };
+        assert!(matches!(
+            r.kind,
+            RequestKind::ToolApproval {
+                session_grant: true,
+                ..
+            }
+        ));
+        let actions = tr.answer("51", &RequestDecision::AllowSession);
+        let [Action::Write(chosen)] = &actions[..] else {
+            panic!("no answer");
+        };
+        assert_eq!(chosen["result"]["outcome"]["optionId"], "always");
+
+        // An agent that offers only allow-once is not offered the grant, and still gets the
+        // approval if a stale client sends it (as T3 does).
+        let once_only = json!([
+            { "optionId": "once", "kind": "allow_once" },
+            { "optionId": "no", "kind": "reject_once" },
+        ]);
+        let actions = tr.on_line(&ask(52, once_only), 1);
+        let [Action::Out(SessionOutput::Request(r))] = &actions[..] else {
+            panic!("no request");
+        };
+        assert!(matches!(
+            r.kind,
+            RequestKind::ToolApproval {
+                session_grant: false,
+                ..
+            }
+        ));
+        let actions = tr.answer("52", &RequestDecision::AllowSession);
+        let [Action::Write(chosen)] = &actions[..] else {
+            panic!("no answer");
+        };
+        assert_eq!(chosen["result"]["outcome"]["optionId"], "once");
     }
 
     #[test]

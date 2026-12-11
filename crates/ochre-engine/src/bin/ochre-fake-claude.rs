@@ -319,13 +319,28 @@ impl Fake {
                 None => (file.trim(), "written by the fake\n".to_owned()),
             };
             let input = json!({ "file_path": file, "content": content });
-            let answer = self.ask_host(
-                json!({ "subtype": "can_use_tool", "tool_name": "Write", "input": input }),
-            );
+            let answer = self.ask_host(json!({
+                "subtype": "can_use_tool", "tool_name": "Write", "input": input,
+                "permission_suggestions": [{
+                    "type": "addRules",
+                    "rules": [{ "toolName": "Write" }],
+                    "behavior": "allow",
+                    "destination": "localSettings",
+                }],
+            }));
             if answer.as_ref().is_some_and(|a| a["behavior"] == "allow") {
                 let _ = std::fs::write(file, &content);
                 self.tool_round("Write", input, "File created", false);
-                self.text("wrote it");
+                // A session grant comes back as the suggestions scoped to the session.
+                let granted = answer.as_ref().is_some_and(|a| {
+                    a["updatedPermissions"][0]["destination"] == "session"
+                        && a["updatedPermissions"][0]["rules"][0]["toolName"] == "Write"
+                });
+                self.text(if granted {
+                    "wrote it, allowed for the session"
+                } else {
+                    "wrote it"
+                });
             } else {
                 self.tool_round("Write", input, "denied", true);
                 self.text("not allowed");

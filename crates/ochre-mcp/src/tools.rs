@@ -396,7 +396,7 @@ fn core_definitions() -> Vec<Value> {
             false,
             json!({
                 "request_id": { "type": "string" },
-                "decision": { "type": "string", "enum": ["allow", "deny", "answer"], "description": "answer for question requests (kind questions)" },
+                "decision": { "type": "string", "enum": ["allow", "allow_session", "deny", "answer"], "description": "allow_session also lets the agent remember the approval for the rest of the session (T3's Always allow this session); answer for question requests (kind questions)" },
                 "answers": { "type": "object", "description": "With answer: question text -> answer (an option label or free text)" },
                 "attachments": { "type": "object", "description": "With answer: question text -> files to attach to that answer, each {path} of a file on this machine or {name, data} with base64 bytes (at most 100 in all). Their saved paths are appended to the answer after a blank line; a question may be answered with files alone.", "additionalProperties": { "type": "array", "items": { "type": "object" } } },
                 "message": { "type": "string", "description": "Reason shown to the agent on deny" },
@@ -2326,6 +2326,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         "request_respond" => {
             let decision = match str_arg(args, "decision")? {
                 "allow" => RequestDecision::Allow,
+                "allow_session" => RequestDecision::AllowSession,
                 "answer" => {
                     let answers: std::collections::BTreeMap<String, String> = args["answers"]
                         .as_object()
@@ -2358,7 +2359,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 },
                 other => {
                     return Err(ToolError(format!(
-                        "`decision` must be allow, deny or answer, not {other}"
+                        "`decision` must be allow, allow_session, deny or answer, not {other}"
                     )));
                 }
             };
