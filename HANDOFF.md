@@ -1519,6 +1519,7 @@ Closes the gaps of batch E of the T3-parity survey. Each item names what was bui
   floats over it and keeps off the composer as before. Position and width after closing stay out of scope (see the preview browser notes).
 - **Leftover reasons.** `composer.host` and `composer.cycleHost` (one host); T3's `isMonospaceFamily` check on font choices (needs font metrics
   rune does not give).
+
 ## Gaps batch F: providers (branch `gaps/f`, stacked on `gaps/g`, 2026-12-10)
 
 Supersedes the "not ported" lists of Codex, Pi and ACP/Antigravity above for what it names.
