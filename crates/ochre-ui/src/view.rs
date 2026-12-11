@@ -1148,6 +1148,9 @@ fn timeline(state: &AppState, kit: &Kit) -> El {
 
 /// A thread's timeline under `key`; `embedded` is a side chat's pane, with no details card
 /// beside it.
+/// T3 shows "Scroll to end" once the timeline stands this far above its end.
+const SCROLL_TO_END_MIN: f32 = 160.0;
+
 pub(crate) fn timeline_in(
     state: &AppState,
     kit: &Kit,
@@ -1218,6 +1221,7 @@ pub(crate) fn timeline_in(
         None => list,
     };
     let rect_key = key.to_owned();
+    let far_key = key.to_owned();
     let scroller = col()
         .key(key.to_owned())
         .w_full()
@@ -1225,6 +1229,9 @@ pub(crate) fn timeline_in(
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
+        .on_far_from_bottom(SCROLL_TO_END_MIN, move |state: &mut AppState, far| {
+            state.chat.set_scrolled_up(&far_key, far)
+        })
         .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
             // A new size redraws the minimap, which is placed by it.
             if state.row_rects.insert(rect_key.clone(), rect) == Some(rect) {
@@ -1237,8 +1244,23 @@ pub(crate) fn timeline_in(
         .pr(side_pad + inset)
         .child(list)
         .scroll_bar(kit);
+    let jump = state
+        .chat
+        .scrolled_up
+        .contains(key)
+        .then(|| crate::message_actions::scroll_to_end(state, key, kit));
     let Some(items) = minimap else {
-        return scroller;
+        return match jump {
+            None => scroller,
+            Some(button) => col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .min_h(0.0)
+                .child(scroller)
+                .child(button),
+        };
     };
     let rail = state.row_rects.get(key).map(|rect| {
         // The lane is the chat column centred between the timeline's paddings.
@@ -1255,6 +1277,7 @@ pub(crate) fn timeline_in(
         .min_h(0.0)
         .child(scroller)
         .children(rail.unwrap_or_default())
+        .children(jump)
 }
 
 /// What the timeline minimap shows for each user message, from the rows as drawn.
@@ -2140,7 +2163,28 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                 .role("button")
                 .focusable(true)
                 .expanded(expanded)
-                .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone())),
+                .on_press(move |state: &mut AppState| state.toggle_expanded(toggle.clone()))
+                .children(created_thread(item).map(|thread| {
+                    // T3's "Open chat" on a row whose tool made a thread.
+                    let label = state
+                        .ochre
+                        .read(|s| s.threads.get(&thread).map(|t| t.title.clone()))
+                        .filter(|title| !title.trim().is_empty())
+                        .map_or_else(
+                            || t!("Open created thread"),
+                            |title| t!("Open {title}", title = title.as_str()),
+                        );
+                    text(jsx!("Open chat"))
+                        .key(format!("open-created-{}", item.id))
+                        .role("button")
+                        .label(label)
+                        .focusable(true)
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_accent)
+                        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                            state.select_thread(thread.clone(), tx)
+                        })
+                })),
         )
         .children(expanded.then(|| {
             col()
@@ -2361,6 +2405,24 @@ pub(crate) fn provider_subagent_bar_of(
 }
 
 /// The child thread a `delegate_task` call started, from its result.
+/// The thread a tool call made (`thread_launch`), from its result.
+fn created_thread(item: &Item) -> Option<ThreadId> {
+    let ItemKind::ToolCall { name, output, .. } = &item.kind else {
+        return None;
+    };
+    if !(name == "thread_launch" || name.ends_with("__thread_launch")) {
+        return None;
+    }
+    let output = output.as_deref()?;
+    let start = output.find('{')?;
+    let value: serde_json::Value = serde_json::Deserializer::from_str(&output[start..])
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
+    let id = ThreadId::from(value["thread_id"].as_str()?);
+    Some(id)
+}
+
 fn delegated_child(item: &Item) -> Option<ThreadId> {
     let ItemKind::ToolCall { name, output, .. } = &item.kind else {
         return None;
@@ -3079,6 +3141,25 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 }
             });
         }
+        // T3 says so when a request waits on a provider that is no longer running.
+        if !embedded
+            && !state.ochre.has_live_session(&thread.summary.thread.id)
+            && thread
+                .requests
+                .iter()
+                .any(|r| r.decision.is_none() && matches!(r.kind, RequestKind::ToolApproval { .. }))
+        {
+            panel = panel.child(
+                text(t!(
+                    "Provider process is gone. Interrupt or restart the run to respond."
+                ))
+                .key("provider-process-gone")
+                .font(kit.ty.small)
+                .color(kit.c.warning.fg)
+                .wrap()
+                .px(4.0),
+            );
+        }
         // T3's child approvals: a delegated task's tool approvals, answered from its parent.
         let me = &thread.summary.thread.id;
         let children: Vec<(String, Request)> = if embedded {
@@ -3158,8 +3239,26 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     if let Some(goal) = crate::goal_ui::banner(state, kit) {
         panel = panel.child(goal);
     }
+    if !embedded && let Some(banner) = crate::branch_banner::banner(state, kit) {
+        panel = panel.child(banner);
+    }
+    if !embedded && let Some(banner) = crate::provider_banner::banner(state, kit) {
+        panel = panel.child(banner);
+    }
     if let Some(reply) = crate::message_actions::reply_banner(state, kit) {
         panel = panel.child(reply);
+    }
+    // T3's alert under the editor when the prompt is over the provider's limit.
+    if let Some(excess) = state.cs().length_error {
+        panel = panel.child(
+            text(crate::composer_extras::length_message(excess))
+                .key("prompt-length")
+                .role("alert")
+                .font(kit.ty.small)
+                .color(kit.c.danger.fg)
+                .wrap()
+                .px(12.0),
+        );
     }
     if let Some(panel_el) = crate::usage_page::composer_limits(state, kit) {
         panel = panel.child(panel_el);
@@ -3190,8 +3289,13 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             queued.len()
         };
         let mut list = col().w_full().items_end().gap(12.0).pb(8.0);
-        for (turn_id, message, _) in queued.iter().take(shown) {
+        for (position, (turn_id, message, _)) in queued.iter().enumerate().take(shown) {
             let (send_id, edit_id, remove_id) = (turn_id.clone(), turn_id.clone(), turn_id.clone());
+            let editing = state
+                .cs()
+                .editing_queued
+                .as_ref()
+                .is_some_and(|(id, _)| id == turn_id);
             let edit_text = message.clone();
             let tool = |icon: &'static Icon, label: String| {
                 el().role("button")
@@ -3204,6 +3308,72 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                     .focusable(true)
                     .child(glyph(icon, 13.0, kit.c.icon_muted))
             };
+            let send_help = crate::composer_extras::send_now_help(state, position, message);
+            let edit_help = match (position + 1 == queued.len())
+                .then(|| state.shortcut_label("thread.editQueuedMessage"))
+                .flatten()
+            {
+                Some(shortcut) => t!(
+                    "Edit in the composer ({shortcut})",
+                    shortcut = shortcut.as_str()
+                ),
+                None => t!("Edit in the composer"),
+            };
+            let mut actions = row().gap(2.0).pr(4.0).center_y();
+            if editing {
+                actions = actions
+                    .child(
+                        text(jsx!("Editing in the composer"))
+                            .font(kit.ty.small)
+                            .color(kit.c.text_base)
+                            .px(4.0),
+                    )
+                    .child(
+                        Button::new(jsx!("Cancel"))
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(act(pane, |state: &mut AppState| state.cancel_queued_edit()))
+                            .build(kit)
+                            .label(t!("Cancel editing queued message"))
+                            .key(format!("queued-cancel-edit-{turn_id}")),
+                    );
+            } else {
+                actions = actions
+                    .child(
+                        row()
+                            .role("button")
+                            .label(jsx!("Send now"))
+                            .help(send_help)
+                            .focusable(true)
+                            .h(22.0)
+                            .px(6.0)
+                            .gap(4.0)
+                            .center_y()
+                            .radius(kit.radius.sm)
+                            .hover(kit.c.hover)
+                            .on_press(act(pane, move |state: &mut AppState| {
+                                state.send_queued_now(send_id.clone())
+                            }))
+                            .child(glyph(&icons::ARROW_UP, 12.0, kit.c.icon_muted))
+                            .child(
+                                text(jsx!("Send now"))
+                                    .font(kit.ty.small)
+                                    .color(kit.c.text_muted),
+                            ),
+                    )
+                    .child(tool(&icons::PENCIL, edit_help).on_press_tx(act_tx(
+                        pane,
+                        move |state: &mut AppState, tx: &mut Tx| {
+                            state.edit_queued(edit_id.clone(), edit_text.clone(), tx)
+                        },
+                    )))
+                    .child(
+                        tool(&icons::CLOSE, jsx!("Remove from queue"))
+                            .on_press(act(pane, move |state: &mut AppState| {
+                                state.remove_queued(remove_id.clone())
+                            })),
+                    );
+            }
             list = list.child(
                 col()
                     .key(format!("queued-{turn_id}"))
@@ -3225,53 +3395,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                                     .wrap(),
                             ),
                     )
-                    .child(
-                        row()
-                            .gap(2.0)
-                            .pr(4.0)
-                            .center_y()
-                            .child(
-                                row()
-                                    .role("button")
-                                    .label(jsx!("Send now"))
-                                    .help(if state.is_running() && state.steers(false) {
-                                        t!("Send into the current turn")
-                                    } else {
-                                        t!("Start a turn with this message")
-                                    })
-                                    .focusable(true)
-                                    .h(22.0)
-                                    .px(6.0)
-                                    .gap(4.0)
-                                    .center_y()
-                                    .radius(kit.radius.sm)
-                                    .hover(kit.c.hover)
-                                    .on_press(act(pane, move |state: &mut AppState| {
-                                        state.send_queued_now(send_id.clone())
-                                    }))
-                                    .child(glyph(&icons::ARROW_UP, 12.0, kit.c.icon_muted))
-                                    .child(
-                                        text(jsx!("Send now"))
-                                            .font(kit.ty.small)
-                                            .color(kit.c.text_muted),
-                                    ),
-                            )
-                            .child(
-                                tool(&icons::PENCIL, t!("Edit in the composer")).on_press_tx(
-                                    act_tx(pane, move |state: &mut AppState, tx: &mut Tx| {
-                                        state.edit_queued(edit_id.clone(), edit_text.clone(), tx)
-                                    }),
-                                ),
-                            )
-                            .child(
-                                tool(&icons::CLOSE, jsx!("Remove from queue")).on_press(act(
-                                    pane,
-                                    move |state: &mut AppState| {
-                                        state.remove_queued(remove_id.clone())
-                                    },
-                                )),
-                            ),
-                    ),
+                    .child(actions),
             );
         }
         if queued.len() > 3 {
@@ -3470,26 +3594,12 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             &state.settings.appearance.typography,
         ))
         .key(state.ckey("composer"));
-    let mut footer = row().w_full().h(32.0).gap(4.0).center_y().child(
-        icon_action_tx(&icons::PAPERCLIP, t!("Attach files"), kit, {
-            let pane = pane.clone();
-            move |_, tx| {
-                let pane = pane.clone();
-                tx.open_files(
-                    rune::FileDialogOptions {
-                        title: t!("Attach files"),
-                        ..Default::default()
-                    },
-                    move |state: &mut AppState, picked, _| {
-                        if let Ok(Some(paths)) = picked {
-                            state.as_pane(&pane, |state| state.attach_paths(paths));
-                        }
-                    },
-                );
-            }
-        })
-        .key(state.ckey("attach-files")),
-    );
+    let mut footer = row()
+        .w_full()
+        .h(32.0)
+        .gap(4.0)
+        .center_y()
+        .child(crate::composer_extras::attach_button(state, kit, pane));
     if let Some(tokens) = state.idle_compaction() {
         let compact = state.compacts_first();
         let label = crate::commands::compact_tokens(tokens);

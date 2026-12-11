@@ -47,7 +47,7 @@ pub(crate) struct Capture {
 }
 
 /// T3's text for the file manager action on this system.
-fn reveal_label() -> String {
+pub(crate) fn reveal_label() -> String {
     if cfg!(target_os = "macos") {
         t!("Reveal in Finder")
     } else if cfg!(windows) {

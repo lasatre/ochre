@@ -47,6 +47,9 @@ pub(crate) struct ComposerMemory {
     drafts_path: PathBuf,
     stash_path: PathBuf,
     side_tabs_path: PathBuf,
+    thread_branches_path: PathBuf,
+    /// The branch of the local checkout each thread last ran on (T3's thread `branch`).
+    pub(crate) thread_branches: BTreeMap<String, String>,
     /// Side chat tabs by the thread they sit beside.
     pub(crate) side_tabs: BTreeMap<String, SideTabs>,
     /// Unsent composer text by location (a thread id, or `draft:<project>`).
@@ -60,7 +63,10 @@ impl ComposerMemory {
         let drafts_path = home.join("composer-drafts.json");
         let stash_path = home.join("prompt-stash.json");
         let side_tabs_path = home.join("side-chat-tabs.json");
+        let thread_branches_path = home.join("thread-branches.json");
         Self {
+            thread_branches: load(&thread_branches_path),
+            thread_branches_path,
             drafts: load(&drafts_path),
             stash: load(&stash_path),
             side_tabs: load(&side_tabs_path),
@@ -95,6 +101,17 @@ impl ComposerMemory {
         if changed {
             save(&self.drafts_path, &self.drafts);
         }
+    }
+
+    /// Notes the branch a local thread runs on; `false` when that is what it already had.
+    pub(crate) fn set_thread_branch(&mut self, thread: &str, branch: &str) -> bool {
+        if self.thread_branches.get(thread).map(String::as_str) == Some(branch) {
+            return false;
+        }
+        self.thread_branches
+            .insert(thread.to_owned(), branch.to_owned());
+        save(&self.thread_branches_path, &self.thread_branches);
+        true
     }
 
     pub(crate) fn draft(&self, key: &str) -> String {

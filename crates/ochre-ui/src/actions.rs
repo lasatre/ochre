@@ -307,6 +307,37 @@ impl AppState {
         });
     }
 
+    /// T3's `runShellCommand`, a chat code block's "Run in terminal": the command in a new
+    /// terminal of the thread, which opens.
+    pub(crate) fn run_shell_command(&mut self, command: String, tx: &mut Tx) {
+        let Some(thread_id) = self.selected.clone() else {
+            return;
+        };
+        if !self.terminal_open {
+            self.open_thread_terminals();
+        }
+        let terminal_id = self.add_terminal_for_action();
+        self.terminal_open = true;
+        self.focus_active_terminal(tx);
+        let ochre = self.ochre.clone();
+        self.spawn_message(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                ochre
+                    .run_chat_command(&thread_id, &terminal_id, &command)
+                    .map(|()| (thread_id, terminal_id))
+            })
+            .await;
+            match result {
+                Ok(Ok((thread_id, terminal_id))) => Incoming::Update(Update::Terminal {
+                    thread_id,
+                    terminal_id,
+                }),
+                Ok(Err(error)) => Incoming::Failed(error.to_string()),
+                Err(error) => Incoming::Failed(error.to_string()),
+            }
+        });
+    }
+
     /// A shortcut bound to one of the thread's project actions runs it.
     pub(crate) fn action_shortcut(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.actions.editor.is_some() || self.selected.is_none() {

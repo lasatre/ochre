@@ -131,6 +131,70 @@ fn next_level<'a>(
     after.chain(before).copied().find(|id| pickable(id))
 }
 
+/// A favorite as settings keep it: provider, instance and model.
+fn favorite_key(kind: ProviderKind, instance: Option<&str>, slug: &str) -> String {
+    format!("{kind:?}|{}|{slug}", instance.unwrap_or_default())
+}
+
+impl AppState {
+    pub(crate) fn is_favorite(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+        slug: &str,
+    ) -> bool {
+        let key = favorite_key(kind, instance, slug);
+        self.settings.favorite_models.contains(&key)
+    }
+
+    /// T3's star on a model row: "Add to favorites" / "Remove from favorites".
+    pub(crate) fn toggle_favorite(
+        &mut self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+        slug: &str,
+    ) {
+        let key = favorite_key(kind, instance, slug);
+        match self.settings.favorite_models.iter().position(|k| *k == key) {
+            Some(at) => {
+                self.settings.favorite_models.remove(at);
+            }
+            None => self.settings.favorite_models.push(key),
+        }
+        self.save_settings();
+    }
+
+    /// The favorites with a catalog entry, in the order they were starred.
+    pub(crate) fn favorite_models(&self) -> Vec<(ProviderKind, Option<String>, ModelInfo)> {
+        let mut out = Vec::new();
+        for key in &self.settings.favorite_models {
+            let mut parts = key.splitn(3, '|');
+            let (Some(kind), Some(instance), Some(slug)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let instance = (!instance.is_empty()).then(|| instance.to_owned());
+            let Some(kind) = ProviderKind::SUPPORTED
+                .into_iter()
+                .chain([ProviderKind::Acp])
+                .find(|k| format!("{k:?}") == kind)
+            else {
+                continue;
+            };
+            if let Some(model) = self
+                .ochre
+                .models_for(kind, instance.as_deref())
+                .into_iter()
+                .find(|m| m.slug == slug)
+            {
+                out.push((kind, instance, model));
+            }
+        }
+        out
+    }
+}
+
 pub(crate) fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
     match kind {
         ProviderKind::ClaudeCode => (&icons::CLAUDE, crate::theme::color("#d97757")),
@@ -441,9 +505,34 @@ fn rail(state: &AppState, kit: &Kit) -> El {
         .gap(4.0)
         .items_center()
         .border_sides([0.0, 1.0, 0.0, 0.0], kit.c.border_muted);
+    let favorites = state.cs().picker.favorites;
+    rail = rail.child(
+        row()
+            .key("picker-tab-favorites")
+            .role("tab")
+            .label(t!("Favorites"))
+            .help(t!("Favorites"))
+            .size(44.0, 34.0)
+            .focusable(true)
+            .hover(kit.c.hover)
+            .on_press(owned(|state: &mut AppState| {
+                state.cs_mut().picker.favorites = true
+            }))
+            .child(el().w(2.0).h(18.0).radius(1.0).fill(if favorites {
+                kit.c.border_focus
+            } else {
+                Color::TRANSPARENT
+            }))
+            .child(
+                el().grow(1.0)
+                    .h_full()
+                    .center()
+                    .child(rune::icon(&icons::STAR, 18.0).color(kit.c.icon_muted)),
+            ),
+    );
     for kind in ProviderKind::SUPPORTED {
         let (icon, tint) = provider_icon(kind);
-        let selected = kind == tab;
+        let selected = kind == tab && !favorites;
         let enabled = state.settings.provider(kind).enabled;
         let usable = enabled && !state.provider_locked(kind, None);
         let label = if !enabled {
@@ -482,8 +571,9 @@ fn rail(state: &AppState, kit: &Kit) -> El {
     // Added ACP agents, each its own tab (T3's provider instances).
     let tab_instance = state.picker_tab_instance();
     for agent in state.settings.acp_agents.iter() {
-        let selected =
-            tab == ProviderKind::Acp && tab_instance.as_deref() == Some(agent.id.as_str());
+        let selected = !favorites
+            && tab == ProviderKind::Acp
+            && tab_instance.as_deref() == Some(agent.id.as_str());
         let usable =
             agent.enabled && !state.provider_locked(ProviderKind::Acp, Some(agent.id.as_str()));
         let label = if !agent.enabled {
@@ -595,7 +685,45 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
             ),
         );
     let mut list = col().w_full().gap(1.0).px(6.0).py(6.0);
-    if models.is_empty() {
+    if state.cs().picker.favorites {
+        let shown: Vec<_> = state
+            .favorite_models()
+            .into_iter()
+            .filter(|(_, _, m)| query.is_empty() || m.name.to_lowercase().contains(&query))
+            .collect();
+        for (kind, instance, m) in &shown {
+            let blocked = state
+                .provider_locked(*kind, instance.as_deref())
+                .then(crate::provider_switch::model_reason);
+            let selected = *kind == state.picker_provider()
+                && *instance == state.picker_instance()
+                && current_model(state).is_some_and(|c| c.slug == m.slug);
+            list = list.child(model_row(
+                kit,
+                *kind,
+                instance.as_deref(),
+                m,
+                selected,
+                None,
+                blocked.as_deref(),
+                true,
+                true,
+            ));
+        }
+        if shown.is_empty() {
+            list = list.child(
+                text(if query.is_empty() {
+                    t!("No favorites yet")
+                } else {
+                    jsx!("No models match.")
+                })
+                .font(kit.ty.ui)
+                .color(kit.c.text_muted)
+                .px(10.0)
+                .py(8.0),
+            );
+        }
+    } else if models.is_empty() {
         // Providers without a catalog (OpenCode) take a model id as typed.
         list = list.child(
             col()
@@ -655,14 +783,18 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
             .filter(|m| !m.current)
             .filter(matches)
             .collect();
+        let fav = |slug: &str| state.is_favorite(kind, tab_instance.as_deref(), slug);
         for (index, m) in current.iter().enumerate() {
             list = list.child(model_row(
                 kit,
                 kind,
+                tab_instance.as_deref(),
                 m,
                 checked(&m.slug),
                 Some(index + 1),
                 blocked.as_deref(),
+                fav(&m.slug),
+                false,
             ));
         }
         if state.cs().picker.more || !query.is_empty() {
@@ -670,11 +802,32 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
                 list = list.child(model_row(
                     kit,
                     kind,
+                    tab_instance.as_deref(),
                     m,
                     checked(&m.slug),
                     None,
                     blocked.as_deref(),
+                    fav(&m.slug),
+                    false,
                 ));
+            }
+            if query.is_empty() && !older.is_empty() {
+                list = list.child(
+                    text(t!(
+                        "Show less",
+                        context = "collapses the list of older models"
+                    ))
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_muted)
+                    .px(10.0)
+                    .py(7.0)
+                    .key("picker-show-less")
+                    .role("button")
+                    .focusable(true)
+                    .on_press(owned(|state: &mut AppState| {
+                        state.cs_mut().picker.more = false
+                    })),
+                );
             }
         } else if !older.is_empty() {
             list = list.child(
@@ -722,16 +875,21 @@ fn model_column(state: &AppState, kit: &Kit) -> El {
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn model_row(
     kit: &Kit,
     kind: ProviderKind,
+    instance: Option<&str>,
     m: &ModelInfo,
     is_selected: bool,
     number: Option<usize>,
     blocked: Option<&str>,
+    favorite: bool,
+    from_favorites: bool,
 ) -> El {
     let (icon, tint) = provider_icon(kind);
     let slug = m.slug.clone();
+    let pick_instance = instance.map(str::to_owned);
     let mut item = row()
         .key(format!("picker-model-{}", m.slug))
         .role("option")
@@ -741,7 +899,8 @@ fn model_row(
         .px(10.0)
         .gap(10.0)
         .center_y()
-        .radius(kit.radius.md);
+        .radius(kit.radius.md)
+        .hover_group();
     item = match blocked {
         Some(reason) => item.opacity(0.4).help(reason.to_owned()),
         None => item
@@ -751,9 +910,41 @@ fn model_row(
             .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
                 let additive = tx.mods().shift;
                 let pane = state.open_picker_pane().unwrap_or_default();
-                state.as_pane(&pane, |state| state.pick_row(kind, slug.clone(), additive));
+                state.as_pane(&pane, |state| {
+                    // A favorite of another provider moves the picker to it first.
+                    state.show_picker_tab(kind, pick_instance.clone());
+                    state.pick_row(kind, slug.clone(), additive)
+                });
             }),
     };
+    let star_label = if favorite {
+        t!("Remove from favorites")
+    } else {
+        t!("Add to favorites")
+    };
+    let (star_slug, star_instance) = (m.slug.clone(), instance.map(str::to_owned));
+    let mut star = el()
+        .key(format!("picker-fav-{}", m.slug))
+        .role("button")
+        .label(star_label.clone())
+        .help(star_label)
+        .size(22.0, 22.0)
+        .center()
+        .radius(kit.radius.sm)
+        .focusable(true)
+        .hover(kit.c.hover)
+        .on_press(move |state: &mut AppState| {
+            state.toggle_favorite(kind, star_instance.as_deref(), &star_slug)
+        })
+        .child(if favorite {
+            rune::icon(&icons::STAR_FILLED, 13.0).color(kit.c.warning.fg)
+        } else {
+            rune::icon(&icons::STAR, 13.0).color(kit.c.icon_muted)
+        });
+    // T3 shows the star on hover, and a favorite's star stays (on hover only in the Favorites tab).
+    if !favorite || from_favorites {
+        star = star.group_opacity(0.0, 1.0);
+    }
     item.child(rune::icon(icon, 15.0).color(tint))
         .child(
             text(m.name.clone())
@@ -763,6 +954,7 @@ fn model_row(
         )
         .children(is_selected.then(|| rune::icon(&icons::CHECK, 13.0).color(kit.c.text_muted)))
         .child(el().grow(1.0))
+        .child(star)
         .children(
             number
                 .filter(|n| *n <= 9)

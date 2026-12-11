@@ -16,7 +16,7 @@ use crate::icons;
 use crate::view::glyph;
 
 /// An editor's name in the UI: the file manager is the host's own.
-fn label(id: &str) -> String {
+pub(crate) fn label(id: &str) -> String {
     match editors::find(id) {
         Some(e) if e.id == FILE_MANAGER => editors::file_manager_name().to_owned(),
         Some(e) => e.label.to_owned(),
@@ -26,7 +26,7 @@ fn label(id: &str) -> String {
 
 impl AppState {
     /// The installed editors and the favorite, from the engine's cache.
-    fn editor_choices(&self) -> (Vec<&'static str>, Option<&'static str>) {
+    pub(crate) fn editor_choices(&self) -> (Vec<&'static str>, Option<&'static str>) {
         let available = editors::available_cached();
         let preferred = editors::preferred(self.settings.last_editor.as_deref(), &available);
         (available, preferred)
@@ -40,13 +40,24 @@ impl AppState {
         target: PathBuf,
         is_file: bool,
     ) {
+        self.open_in_editor_at(editor, target, is_file, Position::default());
+    }
+
+    /// [`Self::open_in_editor`] at a line and column of the file.
+    pub(crate) fn open_in_editor_at(
+        &mut self,
+        editor: Option<&'static str>,
+        target: PathBuf,
+        is_file: bool,
+        position: Position,
+    ) {
         let Some(editor) = editor.or_else(|| self.editor_choices().1) else {
             return;
         };
         let request = OpenRequest {
             target: target.to_string_lossy().into_owned(),
             // The path is exact: a colon in a folder name is not a position.
-            position: Some(Position::default()),
+            position: Some(position),
             project_root: self
                 .workspace_root()
                 .map(|p| p.to_string_lossy().into_owned()),

@@ -27,6 +27,8 @@ pub(crate) enum Pick {
     File(String),
     /// An `@` thread: the thread chip's element and its label.
     Thread(String, String),
+    /// A `#` pull request: the link it sends and its chip's label.
+    PullRequest(String, String),
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +54,14 @@ pub(crate) fn trigger(text: &str, caret: usize) -> Option<(std::ops::Range<usize
         '/' if !word[1..].contains('/') => Some((start..caret, word.to_owned())),
         // T3's path trigger: workspace files and folders.
         '@' => Some((start..caret, word.to_owned())),
+        // T3's pull request trigger: `#` and then a number or words, as in `#123` or `(#fix-ui`.
+        '#' if word[1..]
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+            && word[1..].chars().next().is_none_or(|c| c.is_alphanumeric()) =>
+        {
+            Some((start..caret, word.to_owned()))
+        }
         // `$5` is an amount, not a skill.
         '$' if !chars.next().is_some_and(|c| c.is_ascii_digit()) => {
             Some((start..caret, word.to_owned()))
@@ -307,11 +317,15 @@ pub(crate) fn menu(
         );
     }
     if list.is_empty() {
-        let mentions = crate::commands::trigger(&state.cs().edit.text, state.cs().edit.focus)
-            .is_some_and(|(_, token)| token.starts_with('@'));
+        let token = crate::commands::trigger(&state.cs().edit.text, state.cs().edit.focus)
+            .map(|(_, token)| token)
+            .unwrap_or_default();
+        let mentions = token.starts_with('@');
         let searching = mentions && state.cs().mention_search.is_none();
         rows = rows.child(
-            text(if searching {
+            text(if let Some(query) = token.strip_prefix('#') {
+                state.pull_request_empty(query)
+            } else if searching {
                 t!("Searching workspace files...")
             } else if mentions {
                 t!("No matching files or folders.")
@@ -563,6 +577,17 @@ pub(crate) fn divider(key: String, icon: &'static rune::Icon, label: String, kit
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hash_word_opens_the_pull_request_menu() {
+        let token = |text: &str| super::trigger(text, text.len()).map(|(_, t)| t);
+        assert_eq!(token("see #12").as_deref(), Some("#12"));
+        assert_eq!(token("see #").as_deref(), Some("#"));
+        assert_eq!(token("see #fix-ui").as_deref(), Some("#fix-ui"));
+        assert_eq!(token("see #-x"), None);
+        assert_eq!(token("see #12.5"), None);
+        assert_eq!(token("see abc"), None);
+    }
+
     use super::*;
 
     #[test]

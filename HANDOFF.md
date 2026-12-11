@@ -1638,3 +1638,24 @@ pull request icon (rows and groups) follows T3's. The tools are recognised as Cl
 machinery. Not ported: T3's summary clauses for its other MCP tools (threads, queues, projects,
 schedules, themes...) because Ochre does not expose those as tools of that shape; they read as
 "Used N tools".
+
+## Chat audit fixes (batches 1 to 4 of the chat audit)
+Done (new modules `message_actions.rs`, `code_block.rs`, `chat_links.rs`, `composer_extras.rs`, `provider_banner.rs`, `branch_banner.rs`):
+- Batch 1: Copy message (user rows after Edit from here, T3's order; assistant rows only on the last reply of a turn), Fork from this response and Reply to this response on finished assistant replies, the composer's "Replying to" banner with Cancel reply (the reference chip is put at the start of the message when it is sent), user messages drawn as Markdown with T3's fold (clips at 176 points, folds only when the body is twice as tall, "Show full message" / "Show less", opened by Find), the Steer marker (a message that joined a running turn), "(empty response)".
+- Batch 2: code blocks have a header with the language, Wrap lines / Disable line wrap per block, Run in terminal (finished single-line shell fences without hidden characters) and Copy code; file links (and inline code naming a file that exists) are chips with a path tooltip, `:line` and `#L12C3` positions, a plain click opens the Files tab, Ctrl or Cmd opens the favorite editor, right-click shows T3's menu (Open in {editor}, Open in integrated browser for html and svg, Reveal, Copy relative path, Copy full path); web links get T3's menu (Open in integrated browser, Open in system browser, Copy Link).
+- Batch 3: Scroll to end (with the queued count), provider status banner (unauthenticated, not installed, unhealthy; Open provider setup, Refresh, dismissed for the session), Branch changed banner with Restore branch (Ochre now remembers the branch each local thread last ran on, `thread-branches.json`), "Provider process is gone" under a pending approval, "Open chat" on a row whose tool made a thread (`thread_launch`).
+- Batch 4: `#` pull request menu (searches the project's repository; a chip that sends `[#n title](url)`), dropped, pasted or picked folders as `@folder` chips and the attach menu "Files..." / "Folder...", model favorites (star, Favorites tab in the rail, "No favorites yet", "Show less"), the queued row's "Editing in the composer" state with Cancel and T3's tooltips with shortcut hints, the 120,000-character check with T3's alert.
+
+Skipped, with reasons:
+- Item 10, table copy menu: rune at the pinned revision has no table hook (only styling); a copy control would need a rune change or splitting a message into pieces, which breaks selection and Find across them.
+- Item 13, richer lightbox (zoom, Draw on image, media paging) and item 14, Save to workspace on the plan card: not started (item 14 is small, item 13 is a feature); left for a follow-up.
+- Item 15, details and task lists: not checked in rune; left.
+- Item 17, Stopping state and Force stop: Ochre's Stop ends the turn in its record at once (the decider's `Interrupt`) and interrupts the provider in the background, so there is no "provider has not confirmed" state to show. A hung provider is released by `Ochre::disconnect_session` (T3's Disconnect agent session), which only the subagent controls use; a "Restart agent session" action in the thread menu and palette belongs to batch 6.
+- Item 7 "waiting to be read" and "Originally queued, then promoted": Ochre does not record when an agent reads a steer or how it got there; only "Steer" and "Steered the active turn" show.
+- Item 19, the "known to be broken" / "unsupported" version advisories: Ochre has no compatibility advisory data.
+- Items 21 and 23: approval details are shown whole (nothing is clipped) and a command's output is kept whole, so T3's "Scroll to read all of it" and "Earlier output not shown" have no counterpart.
+- Item 28, code blocks in the composer: needs a rune capability (rich blocks in the editor).
+- Item 29, Expand composer and the collapsed prompt preview: T3 shows them only in its mobile-width layout.
+- Item 30, attachment state chips: Ochre saves attachments as they are added and does not keep them across a restart, so there is no "not saved with this draft" state to flag. (Draft attachments are lost on restart; T3 keeps them.)
+- The copy button's clipboard flavour for context chips (`COMPOSER_CONTEXT_CLIPBOARD_MIME`) and the Favorites section inside a provider's list (the Favorites tab is there).
+

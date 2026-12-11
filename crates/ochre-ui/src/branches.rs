@@ -193,7 +193,7 @@ impl AppState {
         })
     }
 
-    fn current_branch(&self) -> Option<String> {
+    pub(crate) fn current_branch(&self) -> Option<String> {
         self.listed_refs()
             .and_then(|refs| refs.iter().find(|r| r.current))
             .map(|r| r.name.clone())
@@ -241,7 +241,7 @@ impl AppState {
         )
     }
 
-    fn ref_scope(&self) -> Option<RefScope> {
+    pub(crate) fn ref_scope(&self) -> Option<RefScope> {
         match (&self.thread, &self.draft_project) {
             (Some(t), _) => Some(RefScope {
                 project_id: t.summary.thread.project_id.clone(),
@@ -306,6 +306,7 @@ impl AppState {
                     Err(_) => RefLoad::Failed,
                 },
             });
+            self.record_thread_branch(false);
         }
     }
 
@@ -445,6 +446,7 @@ impl AppState {
         create: bool,
     ) {
         self.branch_busy = false;
+        self.chat.restoring_branch = false;
         match &result {
             // A draft follows the pick into (or out of) the worktree that has the branch.
             Ok(selection) if self.thread.is_none() => {

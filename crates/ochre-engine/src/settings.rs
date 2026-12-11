@@ -66,6 +66,9 @@ pub struct Settings {
     /// T3's `t3code:last-editor`: the editor "Open in" and Ctrl+O use (an id of
     /// `editors::EDITORS`); the first installed one when unset or no longer installed.
     pub last_editor: Option<String>,
+    /// T3's model favorites (`favorites` in its model preferences): `provider|instance|model`,
+    /// the instance empty for a built-in provider.
+    pub favorite_models: Vec<String>,
     /// T3's Browser settings page.
     pub browser: BrowserSettings,
     /// T3's "Tool calls in chat".
@@ -948,6 +951,7 @@ impl Default for Settings {
             boring_sidebar_multiline: false,
             boring_sidebar_closed: std::collections::BTreeSet::new(),
             last_editor: None,
+            favorite_models: Vec::new(),
             browser: BrowserSettings::default(),
             tool_calls: ToolCalls::ShowAll,
             hidden_tools: HiddenTools::default(),

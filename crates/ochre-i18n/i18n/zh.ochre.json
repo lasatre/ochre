@@ -531,5 +531,8 @@
   "2631d4d926573c03": "选择已安装的字体",
   "13e1c89266eb4db6": "调整主题编辑器大小",
   "b47d1220e355f2a0": "要更新“{name}”吗?",
-  "e51977116ba33d32": "每行一个 KEY=VALUE；设置 META_API_KEY 后，此实例将通过 API 密钥而非 muse login 计费。"
+  "e51977116ba33d32": "每行一个 KEY=VALUE；设置 META_API_KEY 后，此实例将通过 API 密钥而非 muse login 计费。",
+  "26c885944938830f": "分支已从以下更改",
+  "5851239c5531b216": "此线程上次运行于 {threadBranch}。发送后将在 {currentBranch} 上继续。",
+  "6d7b98e7b94b3291": "附加文件夹"
 }

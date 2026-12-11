@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ochre_core::{ItemId, TurnId};
-use ochre_i18n::t;
+use ochre_i18n::{jsx, t};
 use rune::{El, Icon, Tx, el, row, text};
 use rune_kit::Kit;
 
@@ -26,8 +26,27 @@ pub(crate) struct ChatState {
     pub(crate) unfolded: HashSet<String>,
     /// How tall each user message body measured, by message key.
     pub(crate) body_heights: HashMap<String, f32>,
+    /// Code blocks whose "Wrap lines" was toggled (`message#block`), over the Word wrap setting.
+    pub(crate) wrap_override: HashMap<String, bool>,
+    /// The timelines (by scroller key) standing above their end: "Scroll to end" shows.
+    pub(crate) scrolled_up: HashSet<String>,
+    /// Provider status banners dismissed this session, and the providers being re-checked.
+    pub(crate) dismissed_banners: HashSet<String>,
+    pub(crate) refreshing: HashSet<ochre_core::ProviderKind>,
+    /// "Restore branch" is checking the thread's branch out.
+    pub(crate) restoring_branch: bool,
     /// A fork from an assistant message that has not finished.
     pub(crate) forking: HashSet<String>,
+}
+
+impl ChatState {
+    pub(crate) fn set_scrolled_up(&mut self, key: &str, far: bool) {
+        if far {
+            self.scrolled_up.insert(key.to_owned());
+        } else {
+            self.scrolled_up.remove(key);
+        }
+    }
 }
 
 impl AppState {
@@ -331,7 +350,7 @@ fn link_thread(link: &str) -> String {
 /// The link target of a user message's inline attachment (T3's attachment chips).
 pub(crate) const ATTACHMENT_LINK: &str = "ochre-attachment:";
 /// A reference that opens nothing (a context chip whose file was not imported).
-const LABEL_LINK: &str = "ochre-label:";
+pub(crate) const LABEL_LINK: &str = "ochre-label:";
 /// T3's `COLLAPSED_USER_MESSAGE` fold: it clips at `max-h-44` (11rem) and folds only when the
 /// body is at least twice that tall.
 const FOLDED_HEIGHT: f32 = 176.0;
@@ -378,7 +397,10 @@ impl AppState {
             let path = self.ochre.attachments_dir().join(file);
             let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
             let _ = tx.open_url(&url);
-        } else if url != LABEL_LINK {
+        } else if url == LABEL_LINK {
+        } else if let Some(target) = self.file_link(url) {
+            self.open_file_link(&target, force_system);
+        } else {
             self.open_link(url, force_system, tx);
         }
     }
@@ -404,21 +426,8 @@ pub(crate) fn user_body(
     let marks = crate::find::plain_marks(state, item, body, kit, |r| {
         to_source(r.start, false)..to_source(r.end, true)
     });
-    let accent = kit.c.text_accent;
-    let muted = kit.c.text_muted;
     let markdown = crate::md::with_diagrams(
-        rune_kit::Markdown::new(source)
-            .hard_breaks(true)
-            .link_style(move |url| {
-                let span = if url == LABEL_LINK {
-                    rune::Span::new(0, 0).color(muted)
-                } else {
-                    rune::Span::new(0, 0)
-                        .color(accent)
-                        .underline(accent.alpha(0.5))
-                };
-                Some((span, rune::LinkPaint::new()))
-            }),
+        rune_kit::Markdown::new(source).hard_breaks(true),
         state,
         &key,
         kit,
@@ -500,4 +509,73 @@ pub(crate) fn steer_marker(state: &AppState, item: &ochre_core::Item, kit: &Kit)
                 .color(kit.c.text_muted),
             ),
     )
+}
+
+/// T3's `ScrollToEndButton`: over the timeline's end while it is scrolled up, with what waits
+/// there (the queued messages).
+pub(crate) fn scroll_to_end(state: &AppState, key: &str, kit: &Kit) -> El {
+    let queued = state.queued().len();
+    let summary = (queued > 0).then(|| {
+        t!(
+            "{count, plural, one {{count} queued} other {{count} queued}}",
+            count = queued
+        )
+    });
+    let scroller = key.to_owned();
+    row()
+        .pin(Some(0.0), None, Some(0.0), Some(12.0))
+        .justify_center()
+        .child(
+            row()
+                .key(format!("scroll-to-end-{key}"))
+                .role("button")
+                .label(jsx!("Scroll to end"))
+                .focusable(true)
+                .h(28.0)
+                .px(10.0)
+                .gap(6.0)
+                .center_y()
+                .radius(999.0)
+                .fill(kit.c.layer_02)
+                .border(1.0, kit.c.border_muted)
+                .hover(kit.c.hover)
+                .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
+                    tx.scroll_to_bottom(scroller.clone())
+                })
+                .child(glyph(&icons::CHEVRON_DOWN, 14.0, kit.c.icon_muted))
+                .child(
+                    text(jsx!("Scroll to end"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_base),
+                )
+                .children(summary.map(|summary| {
+                    text(format!("\u{b7} {summary}"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                })),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::user_markdown;
+    use crate::view::InlineRef;
+
+    #[test]
+    fn references_become_escaped_links_and_positions_follow() {
+        let body = "see a*b and more";
+        let refs = vec![InlineRef {
+            range: 4..7,
+            file: Some("t-1.png".into()),
+        }];
+        let (source, added) = user_markdown(body, &refs);
+        assert_eq!(source, "see [a\\*b](<ochre-attachment:t-1.png>) and more");
+        // "and" starts at 8 in the body and lands after the inserted bytes.
+        let shift: usize = added
+            .iter()
+            .filter(|(at, _)| *at <= 8)
+            .map(|(_, n)| n)
+            .sum();
+        assert_eq!(&source[8 + shift..8 + shift + 3], "and");
+    }
 }

@@ -211,8 +211,66 @@ pub(crate) fn with_diagrams(
     let scope = scope.to_owned();
     // T3's `useOpenLink`: a link opens where "Open links in" says; Ctrl or ⌘ forces the system
     // browser.
+    let root = state.workspace_root();
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from);
+    let (look_root, look_home) = (root.clone(), home.clone());
+    let (help_root, help_home) = (root.clone(), home.clone());
+    let (code_root, code_home) = (root.clone(), home.clone());
+    let (text_base, accent, muted_link) = (kit.c.text_base, kit.c.text_accent, kit.c.text_muted);
+    let (chip_fill, chip_hover) = (kit.c.layer_02, kit.c.hover);
     let markdown = markdown
         .wrap_code(state.settings.appearance.typography.word_wrap)
+        .link_style(move |url| {
+            let paint = rune::LinkPaint::new();
+            if url == crate::message_actions::LABEL_LINK {
+                return Some((rune::Span::new(0, 0).color(muted_link), paint));
+            }
+            if url.starts_with(crate::message_actions::ATTACHMENT_LINK)
+                || url.starts_with(crate::view::THREAD_CHIP)
+            {
+                let span = rune::Span::new(0, 0)
+                    .color(accent)
+                    .underline(accent.alpha(0.5));
+                return Some((span, paint));
+            }
+            // T3's file link chip.
+            let root = look_root.as_deref()?;
+            crate::chat_links::resolve(root, look_home.as_deref(), url)?;
+            Some((
+                rune::Span::new(0, 0).color(text_base).bg(chip_fill, 3.0),
+                paint.bg(chip_hover),
+            ))
+        })
+        .link_help(move |url| {
+            let target =
+                crate::chat_links::resolve(help_root.as_deref()?, help_home.as_deref(), url)?;
+            Some(target.path.display().to_string())
+        })
+        .code_link(accent, move |code| {
+            let text = code.trim();
+            let pathlike = !text.is_empty()
+                && !text.contains(char::is_whitespace)
+                && (text.contains(['/', '\\'])
+                    || text.rsplit_once('.').is_some_and(|(_, e)| {
+                        (1..=6).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric())
+                    }));
+            (pathlike
+                && crate::chat_links::resolve(code_root.as_deref()?, code_home.as_deref(), text)
+                    .is_some())
+            .then(|| text.to_owned())
+        })
+        .on_link_secondary(
+            |state: &mut AppState, url: &str, press, tx: &mut rune::Tx| {
+                if let Some(target) = state.file_link(url) {
+                    state.file_link_menu(target, press, tx);
+                } else if is_web(url) {
+                    state.web_link_menu(url.to_owned(), press, tx);
+                }
+            },
+        )
+        .link_menu(false)
         .on_link_tx(|state: &mut AppState, url: &str, tx: &mut rune::Tx| {
             let mods = tx.mods();
             state.open_chat_link(url, mods.cmd || mods.ctrl, tx);
@@ -229,6 +287,34 @@ pub(crate) fn with_diagrams(
                 }
             },
         );
+    let wraps = state.chat.wrap_override.clone();
+    let default_wrap = state.settings.appearance.typography.word_wrap;
+    let wrap_scope = scope.clone();
+    let frame_scope = scope.clone();
+    let can_run = state.selected.is_some();
+    let copied = state.chat.copied.clone();
+    let kit_for_code = kit.clone();
+    let markdown = markdown
+        .style(
+            MarkdownStyle::from_kit(kit)
+                .code_block(kit.c.layer_01.alpha(0.0), kit.c.border_muted.alpha(0.0)),
+        )
+        .code_wrap(move |index, _| {
+            wraps
+                .get(&format!("{wrap_scope}#{index}"))
+                .copied()
+                .unwrap_or(default_wrap)
+        })
+        .code_frame(move |card, frame| {
+            crate::code_block::frame(
+                card,
+                frame,
+                &frame_scope,
+                can_run,
+                copied.as_deref(),
+                &kit_for_code,
+            )
+        });
     markdown.diagram_frame(move |diagram, frame| {
         let key = format!("{scope}#{}", frame.index);
         let code = shown_code.contains(&frame.index);
@@ -281,6 +367,11 @@ pub(crate) fn with_diagrams(
         };
         col().w_full().gap(4.0).child(bar).child(body)
     })
+}
+
+fn is_web(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 /// The expanded diagram (T3's lightbox).

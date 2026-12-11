@@ -304,6 +304,12 @@ pub(crate) enum Incoming {
         query: String,
         entries: Vec<ochre_engine::workspace::Entry>,
     },
+    /// The `#` menu's pull request search answered.
+    PullRequestsFound {
+        pane: crate::composer::Pane,
+        query: String,
+        result: Result<Vec<ochre_engine::pr_page::ListEntry>, String>,
+    },
     ContentFound {
         key: (String, ochre_engine::workspace::ContentOptions),
         result: ochre_engine::workspace::ContentSearch,
@@ -1467,6 +1473,7 @@ impl AppState {
                 Incoming::ProviderStatus(status) => {
                     changed = true;
                     let claude = status.provider == ProviderKind::ClaudeCode;
+                    self.chat.refreshing.remove(&status.provider);
                     self.provider_status.insert(status.provider, status);
                     if claude {
                         self.check_provider_updates(false);
@@ -1591,6 +1598,14 @@ impl AppState {
                 } => {
                     changed = true;
                     self.cs_mut_of(&pane).mention_search = Some((query, entries));
+                }
+                Incoming::PullRequestsFound {
+                    pane,
+                    query,
+                    result,
+                } => {
+                    changed = true;
+                    self.cs_mut_of(&pane).pr_search = Some((query, result));
                 }
                 Incoming::FilesFound { query, entries } => {
                     changed = true;
@@ -2400,10 +2415,17 @@ impl AppState {
         self.cs_mut().history = None;
         self.cs_mut().stash_open = false;
         self.cs_mut().reply_to = None;
+        self.cs_mut().editing_queued = None;
     }
 
     /// Called on every composer edit: keeps the draft, and typing leaves history browsing.
     pub(crate) fn composer_changed(&mut self) {
+        // T3 re-checks the length as the text changes while its alert shows.
+        if self.cs().length_error.is_some() {
+            let typed = crate::commands::serialize(&self.cs().edit);
+            let excess = crate::composer_extras::excess_characters(&typed);
+            self.cs_mut().length_error = (excess > 0).then_some(excess);
+        }
         // T3 closes the stash list on any prompt change.
         self.cs_mut().stash_open = false;
         self.cs_mut().command_active = 0;
@@ -2412,6 +2434,8 @@ impl AppState {
         {
             if let Some(query) = token.strip_prefix('@') {
                 self.search_mentions(query.to_owned());
+            } else if let Some(query) = token.strip_prefix('#') {
+                self.search_pull_requests(query.to_owned());
             } else {
                 self.load_skill_descriptions();
             }
@@ -2489,6 +2513,9 @@ impl AppState {
             let mut found = self.side_chat_mentions(query);
             found.extend(files);
             return Some((range, found));
+        }
+        if let Some(query) = token.strip_prefix('#') {
+            return Some((range, self.pull_request_entries(query)));
         }
         let catalog = self.ochre.catalog().unwrap_or_default();
         let descriptions = self.skill_descriptions.as_ref().map(|(_, d)| d);
@@ -2573,7 +2600,8 @@ impl AppState {
                     .replace_with_pill(range, crate::commands::file_link(path), name);
                 self.cs_mut().edit.insert(" ");
             }
-            crate::commands::Pick::Thread(element, label) => {
+            crate::commands::Pick::Thread(element, label)
+            | crate::commands::Pick::PullRequest(element, label) => {
                 self.cs_mut()
                     .edit
                     .replace_with_pill(range, element.clone(), label);
@@ -2596,6 +2624,7 @@ impl AppState {
             crate::commands::Pick::Insert(_)
             | crate::commands::Pick::File(_)
             | crate::commands::Pick::Thread(..)
+            | crate::commands::Pick::PullRequest(..)
             | crate::commands::Pick::Disabled => {}
         }
         tx.focus(self.ckey("composer"), false);
@@ -2725,8 +2754,19 @@ impl AppState {
 
     /// Saves files from disk as attachments (picker, drop, pasted files).
     pub(crate) fn attach_paths(&mut self, paths: Vec<PathBuf>) {
-        let ochre = self.ochre.clone();
         let target = self.question_target();
+        // T3 adds a dropped or pasted folder as an `@folder` reference instead of a file.
+        let paths = if target.is_none() && paths.iter().any(|p| p.is_dir()) {
+            let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.is_dir());
+            self.insert_folder_mentions(folders);
+            files
+        } else {
+            paths
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let ochre = self.ochre.clone();
         self.save_attachments(target, move || {
             paths
                 .into_iter()
@@ -2989,6 +3029,17 @@ impl AppState {
         if self.send_multi(&typed) {
             return;
         }
+        if self.prompt_too_long(&typed) {
+            return;
+        }
+        // The edited queued message is replaced by this one.
+        if let Some((queued, _)) = self.cs_mut().editing_queued.take()
+            && self.queued().iter().any(|(id, ..)| *id == queued)
+        {
+            self.remove_queued(queued);
+        }
+        // A send continues on the branch checked out now.
+        self.record_thread_branch(true);
         let prompt = crate::attachments::message_with(&typed, &self.cs().pending);
         self.cs_mut().pending.clear();
         self.cs_mut().edit.replace_text("");
@@ -3948,6 +3999,7 @@ impl AppState {
 
     /// Shows a provider's (or added agent's) tab in the picker.
     pub(crate) fn show_picker_tab(&mut self, kind: ProviderKind, instance: Option<String>) {
+        self.cs_mut().picker.favorites = false;
         self.cs_mut().picker.tab = Some(kind);
         self.cs_mut().picker.tab_instance = instance;
     }
@@ -4804,19 +4856,25 @@ impl AppState {
         });
     }
 
-    /// T3's Edit: the message goes back to the composer (and leaves the queue).
+    /// T3's Edit: the message goes into the composer while its queue row says "Editing in the
+    /// composer"; sending replaces the queued message, Cancel brings the draft back.
     pub(crate) fn edit_queued(&mut self, turn_id: TurnId, text: String, tx: &mut Tx) {
-        let current = self.cs().edit.text.trim().to_owned();
-        crate::commands::restore(
-            &mut self.cs_mut().edit,
-            &if current.is_empty() {
-                text
-            } else {
-                format!("{current}\n\n{text}")
-            },
-        );
-        self.remove_queued(turn_id);
+        let previous = match self.cs_mut().editing_queued.take() {
+            // Editing another one: the draft from before the first edit is what Cancel restores.
+            Some((_, previous)) => previous,
+            None => crate::commands::serialize(&self.cs().edit),
+        };
+        crate::commands::restore(&mut self.cs_mut().edit, &text);
+        self.cs_mut().editing_queued = Some((turn_id, previous));
+        self.composer_changed();
         tx.focus(self.ckey("composer"), false);
+    }
+
+    pub(crate) fn cancel_queued_edit(&mut self) {
+        if let Some((_, previous)) = self.cs_mut().editing_queued.take() {
+            crate::commands::restore(&mut self.cs_mut().edit, &previous);
+            self.composer_changed();
+        }
     }
 
     /// T3's thread.steerQueuedMessage: the next queued message joins the running turn.

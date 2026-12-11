@@ -506,3 +506,17 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - A project setup action that waits: expect the Run setup script row to run and fail the launch on a non-zero exit.
 - Viewer-permission refusals on a repository where the account has read access only (labels, reviewers, close, merge).
 - Review requests to an organization team (`org/team`) on a real repository.
+## Chat audit fixes (batches 1 to 4)
+- Message copy buttons: press Copy message on a user message and on an assistant reply (the last message of a turn), paste elsewhere; expect the text and the check mark for a second.
+- Fork from this response: press the fork icon under an older assistant reply in a real Claude Code thread; expect a new thread that ends at that turn (a provider that cannot branch gets the digest, as the menu's "Fork from latest turn").
+- Reply to this response: send a message with a reply pending against a real provider; expect the agent to see the quoted opening as an assistant quote and the sent message to show the chip.
+- Code block "Run in terminal": a `bash` fence with one line (finished reply) runs in a new terminal of the thread; try a multi-line, a `\`-continued and an unfinished fence (no button).
+- File link chips: right-click a file link and a path in inline code in a reply of a real thread; expect Open in {editor} (VS Code with the line), Reveal in File Explorer, Copy relative path and Copy full path. Ctrl-click opens the editor; a plain click opens the Files tab at the line.
+- Web link menu: right-click an https link; expect Open in integrated browser (when a Browser tab can open), Open in system browser, Copy Link.
+- Provider status banner: sign Claude Code out (or point its binary at nothing) with a thread open; expect the banner with Open provider setup, Refresh (and "Refreshing..." while it runs) and the dismiss button.
+- Branch changed: check out another branch in a local-checkout thread's folder; expect "Branch changed from ..." with Restore branch; Restore checks the old branch out (blocked while a turn runs).
+- `#` pull request menu with a real GitHub repository: type `#12` and `#fix`; expect rows with repository and title and a chip that sends `[#12 title](url)`.
+- Attach button menu: press the paperclip; expect Files... and Folder... in a native menu; pick a folder and drop one from Explorer; expect an `@folder` chip.
+- Over-long prompt: paste more than 120,000 characters and send; expect the alert, nothing sent, and the alert following the text as it shrinks.
+- Editing a queued message with a real running turn: press the pencil on a queued row; expect "Editing in the composer" and Cancel; send replaces the queued message, Cancel brings the old draft back.
+- Model favorites: star a model, open the star tab in the rail; expect it listed with its provider icon; pick it from there across providers.

@@ -31,6 +31,8 @@ pub(crate) struct Picker {
     pub(crate) tab_instance: Option<String>,
     /// "Show more": older models are listed too.
     pub(crate) more: bool,
+    /// T3's Favorites tab is showing instead of a provider's models.
+    pub(crate) favorites: bool,
     pub(crate) permissions_open: bool,
     /// Another provider than the open thread's, chosen for its next message (T3's lazy pick).
     pub(crate) provider_pick: Option<crate::provider_switch::ProviderPick>,
@@ -65,6 +67,15 @@ pub(crate) struct ComposerState {
     /// T3's "Reply to this response": the assistant citation (its chip id) and label that the
     /// next message carries.
     pub(crate) reply_to: Option<(String, String)>,
+    /// The `#` menu: the query searched and the pull requests found (or why not).
+    pub(crate) pr_search: Option<(
+        String,
+        Result<Vec<ochre_engine::pr_page::ListEntry>, String>,
+    )>,
+    /// The prompt is this many characters over the provider's limit (T3's alert under the editor).
+    pub(crate) length_error: Option<usize>,
+    /// T3's "Editing in the composer": the queued turn being edited and the draft it replaced.
+    pub(crate) editing_queued: Option<(ochre_core::TurnId, String)>,
 }
 
 /// Which composer a call is for: `None` is the main thread's.
@@ -444,5 +455,15 @@ mod tests {
         assert!(state.cs().reply_to.is_none());
         assert_eq!(state.cs().edit.pills().count(), 1);
         assert!(crate::commands::serialize(&state.cs().edit).contains("thanks"));
+    }
+
+    #[test]
+    fn a_star_toggles_a_model_favorite_and_the_tab_lists_it() {
+        let mut state = state();
+        let kind = ochre_core::ProviderKind::ClaudeCode;
+        state.toggle_favorite(kind, None, "opus");
+        assert_eq!(state.settings.favorite_models.len(), 1);
+        state.toggle_favorite(kind, None, "opus");
+        assert!(state.settings.favorite_models.is_empty());
     }
 }

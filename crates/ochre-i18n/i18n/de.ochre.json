@@ -531,5 +531,8 @@
   "2631d4d926573c03": "Installierte Schrift auswählen",
   "13e1c89266eb4db6": "Größe des Theme-Editors ändern",
   "b47d1220e355f2a0": "„{name}“ aktualisieren?",
-  "e51977116ba33d32": "Ein KEY=VALUE pro Zeile; META_API_KEY rechnet diese Instanz per API-Schlüssel ab statt über muse login."
+  "e51977116ba33d32": "Ein KEY=VALUE pro Zeile; META_API_KEY rechnet diese Instanz per API-Schlüssel ab statt über muse login.",
+  "26c885944938830f": "Branch gewechselt von",
+  "5851239c5531b216": "Dieser Thread lief zuletzt auf {threadBranch}. Beim Senden geht es auf {currentBranch} weiter.",
+  "6d7b98e7b94b3291": "Ordner anhängen"
 }

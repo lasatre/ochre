@@ -4703,6 +4703,53 @@ impl Ochre {
                 thread.worktree.as_ref().map(|w| w.path.clone()),
             ))
         })?;
+        self.run_command_in_terminal(
+            thread_id,
+            terminal_id,
+            &script.command,
+            root,
+            worktree,
+            script.stop_on_settle,
+        )
+    }
+
+    /// A chat code block's "Run in terminal": `command` in a terminal of the thread, as an action
+    /// of the project would run.
+    pub fn run_chat_command(
+        &self,
+        thread_id: &ThreadId,
+        terminal_id: &str,
+        command: &str,
+    ) -> Result<(), OchreError> {
+        let (root, worktree) = self.read(|s| {
+            let thread = s
+                .threads
+                .get(thread_id)
+                .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+            let project = s
+                .projects
+                .get(&thread.project_id)
+                .ok_or_else(|| CommandError::NotFound(format!("project {}", thread.project_id)))?;
+            Ok::<_, CommandError>((
+                project.root.clone(),
+                thread.worktree.as_ref().map(|w| w.path.clone()),
+            ))
+        })?;
+        self.run_command_in_terminal(thread_id, terminal_id, command, root, worktree, false)
+    }
+
+    /// Types `command` into the thread's terminal `terminal_id`, opening it when it is not
+    /// running (a new shell gets the command once it shows a prompt). T3 runs a chat code
+    /// block's "Run in terminal" this way, as an action of its own.
+    pub fn run_command_in_terminal(
+        &self,
+        thread_id: &ThreadId,
+        terminal_id: &str,
+        command: &str,
+        root: String,
+        worktree: Option<String>,
+        stop_on_settle: bool,
+    ) -> Result<(), OchreError> {
         let mut env = HashMap::from([("T3CODE_PROJECT_ROOT".to_owned(), root)]);
         if let Some(path) = worktree {
             env.insert("T3CODE_WORKTREE_PATH".to_owned(), path);
@@ -4711,10 +4758,10 @@ impl Ochre {
             .terminal(thread_id, terminal_id)
             .is_none_or(|t| t.exit_status().is_some());
         let terminal = self.open_terminal_with(thread_id, terminal_id, 120, 30, env)?;
-        if script.stop_on_settle {
+        if stop_on_settle {
             self.note_stop_on_settle(thread_id, terminal_id);
         }
-        let input = format!(" {}\r", script.command);
+        let input = format!(" {command}\r");
         if !fresh {
             terminal
                 .write(input.as_bytes())
