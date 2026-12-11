@@ -822,8 +822,7 @@ fn column_heading(kit: &Kit, label: String) -> El {
 /// The Reasoning column: the model's effort levels, the chosen one checked; then an ACP agent's
 /// other session options (T3's traits menu: a radio group per select, On / Off per toggle).
 fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
-    if state.multi_models().is_some()
-        || state.picker_tab() != state.picker_provider()
+    if state.picker_tab() != state.picker_provider()
         || state.picker_tab_instance() != state.picker_instance()
     {
         return None;
@@ -941,12 +940,9 @@ fn reasoning_column(state: &AppState, kit: &Kit) -> Option<El> {
 }
 
 fn footer(state: &AppState, kit: &Kit) -> El {
-    // The speed and Ultracode toggles belong to one model, not to a multiple-model send.
-    let model = if state.multi_models().is_some() {
-        None
-    } else {
-        current_model(state)
-    };
+    // In a multiple-model send these belong to the composer's own model (T3's
+    // `selectedModelSelection`); the others start with their defaults.
+    let model = current_model(state);
     let mut bar = row()
         .w_full()
         .px(10.0)

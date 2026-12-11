@@ -441,6 +441,15 @@ impl AppState {
     /// Sends the draft once per selected model, each in a new thread and worktree. Returns
     /// `false` when the composer is not a multiple-model one and the ordinary send goes on.
     pub(crate) fn send_multi(&mut self, typed: &str) -> bool {
+        // The composer's own model carries the options chosen now (T3 swaps in its
+        // `selectedModelSelection`); the others keep their defaults.
+        let seed = self.seed_pick();
+        let options = self.cs().picker.options.clone();
+        if let Some(multi) = self.cs_mut().multi.as_mut() {
+            for pick in multi.iter_mut().filter(|p| p.same_model(&seed)) {
+                pick.options = options.clone();
+            }
+        }
         let Some(picks) = self.multi_models().map(<[ModelPick]>::to_vec) else {
             return false;
         };
@@ -1077,6 +1086,26 @@ mod tests {
         state.new_thread(ProjectId::from("q"));
         state.new_thread(ProjectId::from("p"));
         assert!(state.main_composer.multi.is_none());
+    }
+
+    #[test]
+    fn options_chosen_in_a_multiple_send_belong_to_the_composers_own_model() {
+        let mut state = state();
+        let slugs = catalog_slugs(&state);
+        state.pick_row(ProviderKind::ClaudeCode, slugs[1].clone(), true);
+        let own = state.seed_pick();
+        state
+            .cs_mut()
+            .picker
+            .options
+            .insert("effort".into(), "high".into());
+        // No base branch: the send stops at the warning, after the options were applied.
+        assert!(state.send_multi("fix it"));
+        let picks = state.cs().multi.clone().expect("still multiple");
+        for pick in &picks {
+            let expected = pick.same_model(&own).then_some("high");
+            assert_eq!(pick.options.get("effort").map(String::as_str), expected);
+        }
     }
 
     #[test]
