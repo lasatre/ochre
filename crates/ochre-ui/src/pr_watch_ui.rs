@@ -72,6 +72,16 @@ fn state_glyph(link: &PullRequestLink) -> El {
 
 /// The thread's linked pull requests other than the branch's own (shown in the row above).
 pub(crate) fn linked_rows(state: &AppState, kit: &Kit, branch_pr: Option<&str>) -> Option<El> {
+    linked_rows_in("", state, kit, branch_pr)
+}
+
+/// The rows under a key prefix, for a surface that shows them beside the details card's.
+pub(crate) fn linked_rows_in(
+    scope: &str,
+    state: &AppState,
+    kit: &Kit,
+    branch_pr: Option<&str>,
+) -> Option<El> {
     let branch = branch_pr
         .and_then(|u| link_for(state, u))
         .map(|l| l.url.clone());
@@ -83,13 +93,13 @@ pub(crate) fn linked_rows(state: &AppState, kit: &Kit, branch_pr: Option<&str>) 
         return None;
     }
     let hover = kit.c.text_base.alpha(0.08);
-    let mut rows = col().key("linked-prs").w_full();
+    let mut rows = col().key(format!("{scope}linked-prs")).w_full();
     for link in list {
         let open = link.state.as_deref().is_none_or(|s| s == "open");
         let watching = link.watch.is_some();
         let url = link.url.clone();
         let target = target_of(link);
-        let menu_key = format!("linked-pr-menu-{}-{}", link.repository, link.number);
+        let menu_key = format!("{scope}linked-pr-menu-{}-{}", link.repository, link.number);
         let menu_anchor = menu_key.clone();
         let title = link
             .title
@@ -97,7 +107,10 @@ pub(crate) fn linked_rows(state: &AppState, kit: &Kit, branch_pr: Option<&str>) 
             .unwrap_or_else(|| link.repository.clone());
         rows = rows.child(
             row()
-                .key(format!("linked-pr-{}-{}", link.repository, link.number))
+                .key(format!(
+                    "{scope}linked-pr-{}-{}",
+                    link.repository, link.number
+                ))
                 .w_full()
                 .h(32.0)
                 .px(10.0)
@@ -127,7 +140,7 @@ pub(crate) fn linked_rows(state: &AppState, kit: &Kit, branch_pr: Option<&str>) 
                 )
                 .children((watching && open).then(|| {
                     watch_eye(
-                        format!("linked-pr-eye-{}-{}", link.repository, link.number),
+                        format!("{scope}linked-pr-eye-{}-{}", link.repository, link.number),
                         link,
                         kit,
                     )

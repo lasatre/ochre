@@ -35,6 +35,17 @@ pub(crate) enum DetailMenu {
     Audience,
 }
 
+/// T3's assignee people search, for a tracker whose picker lists only the first pages.
+#[derive(Default)]
+pub(crate) struct AssigneeSearch {
+    pub(crate) query: TextEdit,
+    pub(crate) results: Vec<ochre_engine::issues::AssigneeCandidate>,
+    pub(crate) loading: bool,
+    pub(crate) searched: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) seq: u64,
+}
+
 pub(crate) enum Load {
     Loading,
     Failed(String),
@@ -53,6 +64,9 @@ pub(crate) struct DetailView {
     pub(crate) public: bool,
     pub(crate) posting: bool,
     pub(crate) menu: DetailMenu,
+    /// The subject whose reaction picker is open: `""` for the description, else a comment id.
+    pub(crate) react_menu: Option<String>,
+    pub(crate) assignee_search: Option<Box<AssigneeSearch>>,
     pub(crate) candidates: Option<Candidates>,
     pub(crate) candidates_loading: bool,
     pub(crate) title: Option<TextEdit>,
@@ -76,6 +90,8 @@ impl Default for DetailView {
             public: false,
             posting: false,
             menu: DetailMenu::None,
+            react_menu: None,
+            assignee_search: None,
             candidates: None,
             candidates_loading: false,
             title: None,
@@ -192,6 +208,23 @@ impl AppState {
                     view.candidates_loading = false;
                     if let Ok(c) = result {
                         view.candidates = Some(c);
+                    }
+                }
+            }
+            Reply::People { key, seq, result } => {
+                if let Some(search) = self
+                    .issue_view_mut(&key)
+                    .and_then(|v| v.assignee_search.as_mut())
+                    .filter(|s| s.seq == seq)
+                {
+                    search.loading = false;
+                    search.searched = true;
+                    match result {
+                        Ok(c) => {
+                            search.results = c.assignees;
+                            search.error = None;
+                        }
+                        Err(e) => search.error = Some(issue_error(&e)),
                     }
                 }
             }
@@ -325,6 +358,22 @@ impl AppState {
         });
     }
 
+    /// Reacts to the description (`subject` empty) or a comment, or takes the reaction back.
+    pub(crate) fn issue_react(&mut self, key: &str, subject: &str, content: &str, on: bool) {
+        let Some(r) = self.issue_ref_of(key) else {
+            return;
+        };
+        if let Some(view) = self.issue_view_mut(key) {
+            view.react_menu = None;
+        }
+        let ochre = self.ochre.clone();
+        let subject = (!subject.is_empty()).then(|| subject.to_owned());
+        let content = content.to_owned();
+        self.act(key, "react", async move {
+            ochre.issue_react(r, subject, content, on).await
+        });
+    }
+
     pub(crate) fn issue_post_comment(&mut self, key: &str) {
         let Some(r) = self.issue_ref_of(key) else {
             return;
@@ -438,6 +487,70 @@ impl AppState {
             let result = ochre.issue_candidates(scope, None).await;
             Incoming::Issue(Box::new(Reply::Candidates { key, result }))
         });
+    }
+
+    /// Searches the tracker for people to assign, by what the search box holds.
+    fn issue_search_people(&mut self, key: &str) {
+        let Some(r) = self.issue_ref_of(key) else {
+            return;
+        };
+        let Some(search) = self
+            .issue_view_mut(key)
+            .and_then(|v| v.assignee_search.as_mut())
+        else {
+            return;
+        };
+        let text = search.query.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        search.seq += 1;
+        search.loading = true;
+        let seq = search.seq;
+        let scope = ochre_engine::issues::service::ScopeRef {
+            project_id: r.project_id.clone(),
+            tracker: r.tracker.clone(),
+            host: r.host.clone(),
+            scope: r.scope.clone(),
+        };
+        let (ochre, key) = (self.ochre.clone(), key.to_owned());
+        self.spawn_message(async move {
+            let result = ochre.issue_candidates(scope, Some(text)).await;
+            Incoming::Issue(Box::new(Reply::People { key, seq, result }))
+        });
+    }
+
+    /// Assigns a person the search found, beside the assignees the picker knows.
+    fn issue_assign_found(&mut self, key: &str, id: &str) {
+        let Some(view) = self.issue_view_mut(key) else {
+            return;
+        };
+        view.assignee_search = None;
+        let mut next: Vec<String> = match (&view.detail, &view.candidates) {
+            (Some(d), Some(c)) => c
+                .assignees
+                .iter()
+                .filter(|p| {
+                    d.summary
+                        .assignees
+                        .iter()
+                        .any(|a| a.login.eq_ignore_ascii_case(&p.actor.login))
+                })
+                .map(|p| p.id.clone())
+                .collect(),
+            _ => vec![],
+        };
+        if !next.iter().any(|n| n == id) {
+            next.push(id.to_owned());
+        }
+        self.issue_update(
+            key,
+            "assignees",
+            Update {
+                assignees: Some(next),
+                ..Update::default()
+            },
+        );
     }
 
     /// Links the issue to a thread, or takes the link back.
@@ -1042,14 +1155,26 @@ pub(crate) fn detail_body(
                         ),
                 )
         }
-        None => col().w_full().child(markdown_pub(
-            &if detail.body.trim().is_empty() {
-                t!("_No description provided._")
-            } else {
-                detail.body.clone()
-            },
-            kit,
-        )),
+        None => col()
+            .w_full()
+            .gap(8.0)
+            .child(markdown_pub(
+                &if detail.body.trim().is_empty() {
+                    t!("_No description provided._")
+                } else {
+                    detail.body.clone()
+                },
+                kit,
+            ))
+            .children(reaction_bar(
+                key,
+                view,
+                detail,
+                "",
+                detail.reactions.as_deref(),
+                kit,
+                overlays,
+            )),
     };
     let edit_body = access.edit.then(|| {
         let (k, current) = (key.to_owned(), detail.body.clone());
@@ -1209,7 +1334,8 @@ pub(crate) fn detail_body(
         ));
     }
 
-    scroll = scroll.child(activity(state, key, view, detail, kit));
+    people_dialog(key, view, kit, overlays);
+    scroll = scroll.child(activity(key, view, detail, kit, overlays));
     let scroll = scroll.scroll_bar(kit);
 
     col()
@@ -1254,6 +1380,90 @@ pub(crate) fn detail_body(
         })
         .child(scroll)
         .child(composer(state, key, view, detail, &access, kit, overlays))
+}
+
+/// The people search of the assignee picker (T3's author search, for assignees).
+fn people_dialog(key: &str, view: &DetailView, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(search) = view.assignee_search.as_deref() else {
+        return;
+    };
+    let (k1, k2, k3) = (key.to_owned(), key.to_owned(), key.to_owned());
+    let mut body = col().w_full().px(16.0).pb(8.0).gap(6.0).child(
+        TextInput::new(&search.query)
+            .label(t!("Search people…"))
+            .placeholder(t!("Search people…"))
+            .width(None)
+            .on_edit(move |state: &mut AppState| {
+                &mut state
+                    .issues
+                    .details
+                    .get_mut(&k1)
+                    .expect("issue view")
+                    .assignee_search
+                    .get_or_insert_with(Box::default)
+                    .query
+            })
+            .on_submit(move |state: &mut AppState, _| state.issue_search_people(&k2))
+            .build(kit)
+            .key("issue-people-query"),
+    );
+    if let Some(error) = &search.error {
+        body = body.child(
+            text(error.clone())
+                .font(kit.ty.small)
+                .color(kit.c.danger.fg)
+                .wrap(),
+        );
+    } else if search.loading {
+        body = body.child(
+            text(t!("Loading…"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    } else if search.searched && search.results.is_empty() {
+        body = body.child(
+            text(t!("No matching people"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
+    for (i, person) in search.results.iter().enumerate() {
+        let (k, id) = (key.to_owned(), person.id.clone());
+        let label = person
+            .actor
+            .name
+            .clone()
+            .filter(|n| !n.is_empty() && *n != person.actor.login)
+            .map_or_else(
+                || person.actor.login.clone(),
+                |n| format!("{n} ({})", person.actor.login),
+            );
+        body = body.child(
+            row()
+                .key(format!("issue-people-result-{i}"))
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .w_full()
+                .px(10.0)
+                .py(7.0)
+                .radius(kit.radius.md)
+                .hover(kit.c.hover)
+                .on_press(move |state: &mut AppState| state.issue_assign_found(&k, &id))
+                .child(text(label).font(kit.ty.small).color(kit.c.text_base)),
+        );
+    }
+    Dialog::new("issue-people-dialog", t!("Assignees"))
+        .width(380.0)
+        .fit()
+        .open(true)
+        .on_close(move |state: &mut AppState| {
+            if let Some(v) = state.issue_view_mut(&k3) {
+                v.assignee_search = None;
+            }
+        })
+        .child(body)
+        .build(kit, overlays);
 }
 
 fn labels_row(
@@ -1485,7 +1695,21 @@ fn assignees_row(
                     }),
                 );
             }
-            if c.truncated || c.assignee_search {
+            if c.assignee_search {
+                let k = key.to_owned();
+                menu = menu.item(
+                    MenuItem::new(t!("Search people…"))
+                        .key("issue-assignees-search")
+                        .icon(&icons::SEARCH)
+                        .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                            if let Some(v) = state.issue_view_mut(&k) {
+                                v.menu = DetailMenu::None;
+                                v.assignee_search = Some(Box::default());
+                            }
+                            tx.focus("issue-people-query", true);
+                        }),
+                );
+            } else if c.truncated {
                 menu = menu.item(
                     MenuItem::new(t!("More people exist than are listed here."))
                         .key("issue-assignees-more"),
@@ -1509,8 +1733,54 @@ fn time_of(iso: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(iso).map_or(0, |d| d.timestamp_millis())
 }
 
-fn activity(state: &AppState, key: &str, view: &DetailView, d: &Detail, kit: &Kit) -> El {
-    let _ = state;
+/// The reaction bar of the description (`subject` empty) or a comment: only where the tracker has
+/// reactions; the picker only for someone who may comment.
+fn reaction_bar(
+    key: &str,
+    view: &DetailView,
+    d: &Detail,
+    subject: &str,
+    shown: Option<&[ochre_engine::github_pr::Reaction]>,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) -> Option<El> {
+    let shown = shown.filter(|_| d.capabilities.reactions)?;
+    let may = write_access(d).comment;
+    let (k, sub) = (key.to_owned(), subject.to_owned());
+    let react: crate::pr_reactions::React =
+        std::sync::Arc::new(move |state, content, on| state.issue_react(&k, &sub, content, on));
+    let (k, sub) = (key.to_owned(), subject.to_owned());
+    let toggle: crate::pr_reactions::Toggle = std::sync::Arc::new(move |state| {
+        if let Some(v) = state.issue_view_mut(&k) {
+            v.react_menu = if v.react_menu.as_deref() == Some(&sub) {
+                None
+            } else {
+                Some(sub.clone())
+            };
+        }
+    });
+    let k = key.to_owned();
+    let close: crate::pr_reactions::Toggle = std::sync::Arc::new(move |state| {
+        if let Some(v) = state.issue_view_mut(&k) {
+            v.react_menu = None;
+        }
+    });
+    crate::pr_reactions::pills(
+        &crate::pr_reactions::Pills {
+            prefix: "issue",
+            shown,
+            subject,
+            open: view.react_menu.as_deref() == Some(subject),
+            react,
+            toggle,
+            close,
+        },
+        may.then_some(overlays),
+        kit,
+    )
+}
+
+fn activity(key: &str, view: &DetailView, d: &Detail, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let mut items: Vec<(i64, Item)> = view
         .older
         .iter()
@@ -1560,6 +1830,15 @@ fn activity(state: &AppState, key: &str, view: &DetailView, d: &Detail, kit: &Ki
                 if !c.body.trim().is_empty() {
                     inner.push(markdown_pub(&c.body, kit));
                 }
+                inner.extend(reaction_bar(
+                    key,
+                    view,
+                    d,
+                    &c.id,
+                    c.reactions.as_deref(),
+                    kit,
+                    overlays,
+                ));
                 card(inner, format!("issue-comment-{}", c.id), kit)
             }
             Item::Event(e) => {
@@ -1844,16 +2123,22 @@ fn linked_ref(l: &ochre_core::IssueLink) -> Ref {
 /// The thread details card's rows for the issues linked to the open thread: the first, and the
 /// rest behind a "more" toggle. `None` when none is linked.
 pub(crate) fn linked_rows(state: &AppState, kit: &Kit) -> Option<El> {
+    linked_rows_in("", false, state, kit)
+}
+
+/// The same rows under a key prefix; `all` lists every issue without the "more" toggle (the
+/// Linked items tab).
+pub(crate) fn linked_rows_in(scope: &str, all: bool, state: &AppState, kit: &Kit) -> Option<El> {
     let thread = &state.thread.as_ref()?.summary.thread;
     if thread.issues.is_empty() {
         return None;
     }
-    let shown = if state.issues.linked_expanded {
+    let shown = if all || state.issues.linked_expanded {
         thread.issues.len()
     } else {
         1
     };
-    let mut out = col().key("details-issues").w_full();
+    let mut out = col().key(format!("{scope}details-issues")).w_full();
     for link in thread.issues.iter().take(shown) {
         let known = state.issues.linked.get(&link.identity());
         let r = linked_ref(link);
@@ -1891,7 +2176,7 @@ pub(crate) fn linked_rows(state: &AppState, kit: &Kit) -> Option<El> {
         }
         out = out.child(
             row()
-                .key(format!("details-issue-{}", link.identity()))
+                .key(format!("{scope}details-issue-{}", link.identity()))
                 .role("link")
                 .label(label.clone())
                 .help(label)
@@ -1926,11 +2211,11 @@ pub(crate) fn linked_rows(state: &AppState, kit: &Kit) -> Option<El> {
         );
     }
     let rest = thread.issues.len() - 1;
-    if rest > 0 {
+    if rest > 0 && !all {
         let expanded = state.issues.linked_expanded;
         out = out.child(
             row()
-                .key("details-issues-more")
+                .key(format!("{scope}details-issues-more"))
                 .role("button")
                 .label(if expanded {
                     t!("Show less")

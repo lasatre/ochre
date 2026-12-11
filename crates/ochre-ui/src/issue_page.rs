@@ -80,6 +80,12 @@ pub(crate) enum Reply {
         key: String,
         result: Result<ochre_engine::issues::Candidates, IssueError>,
     },
+    /// The people a search of the assignee picker found.
+    People {
+        key: String,
+        seq: u64,
+        result: Result<ochre_engine::issues::Candidates, IssueError>,
+    },
     /// A linked issue's state, read for a thread's row.
     Linked {
         identity: String,

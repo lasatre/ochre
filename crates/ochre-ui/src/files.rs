@@ -31,6 +31,8 @@ pub(crate) enum Tab {
     PullRequest(String),
     /// An issue of the open thread (T3's `issue` surface), by `issue_page::key_of_ref`.
     Issue(String),
+    /// The pull requests and issues linked to the open thread (T3's `pull-requests` surface).
+    Linked,
 }
 
 impl Tab {
@@ -43,6 +45,7 @@ impl Tab {
             Tab::Browser(id) => format!("browser:{id}"),
             Tab::PullRequest(key) => format!("pr:{key}"),
             Tab::Issue(key) => format!("issue:{key}"),
+            Tab::Linked => "linked".into(),
         }
     }
 
@@ -55,6 +58,7 @@ impl Tab {
             Tab::Browser(_) => t!("Browser"),
             Tab::PullRequest(key) => format!("#{}", key.rsplit('#').next().unwrap_or(key)),
             // The key's parts: tracker, host, scope, issue key, project.
+            Tab::Linked => t!("Linked items"),
             Tab::Issue(key) => {
                 let parts: Vec<&str> = key.split('\u{1}').collect();
                 match (parts.first(), parts.get(3)) {
@@ -428,7 +432,7 @@ impl AppState {
                 self.close_side_tab(id.clone());
             }
             Tab::Browser(id) => self.close_browser_tab(id),
-            Tab::PullRequest(_) | Tab::Issue(_) => {}
+            Tab::PullRequest(_) | Tab::Issue(_) | Tab::Linked => {}
         }
         if self.files.active >= index && self.files.active > 0 {
             self.files.active -= 1;
@@ -660,6 +664,7 @@ impl AppState {
                 Tab::Browser(id) => self.reopen_browser_tab(&id, tx),
                 Tab::PullRequest(key) => self.show_tab(Tab::PullRequest(key)),
                 Tab::Issue(key) => self.show_tab(Tab::Issue(key)),
+                Tab::Linked => self.show_tab(Tab::Linked),
             }
             break;
         }
@@ -771,6 +776,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             Tab::Browser(_) => &icons::GLOBE,
             Tab::PullRequest(_) => &icons::GIT_PR,
             Tab::Issue(_) => &icons::CIRCLE_DOT,
+            Tab::Linked => &icons::LINK,
         };
         let favicon = match tab {
             Tab::Browser(browser) => state.browser_favicon_el(browser),
@@ -915,6 +921,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::Browser(id)) => crate::browser_view::surface(state, id, kit, overlays),
         Some(Tab::PullRequest(key)) => crate::pr_detail::detail_body(state, key, kit, overlays),
         Some(Tab::Issue(key)) => crate::issue_detail::detail_body(state, key, true, kit, overlays),
+        Some(Tab::Linked) => linked_surface(state, kit),
         None => el(),
     };
     let wide = state.right_panel_maximized();
@@ -1616,6 +1623,91 @@ fn source(file: Rc<ReadFile>, path: &str, view: &FileView, kit: &Kit) -> El {
         viewport.scroll_xy()
     };
     viewport.child(rows)
+}
+
+/// T3's `pull-requests` surface: every pull request and issue linked to the open thread, each a
+/// row that opens it as a tab, with the counts in a footer.
+fn linked_surface(state: &AppState, kit: &Kit) -> El {
+    let links: &[ochre_core::PullRequestLink] = state
+        .thread
+        .as_ref()
+        .map_or(&[], |t| t.summary.thread.pull_requests.as_slice());
+    let prs = crate::pr_watch_ui::linked_rows_in("tab-", state, kit, None);
+    let issues = crate::issue_detail::linked_rows_in("tab-", true, state, kit);
+    if prs.is_none() && issues.is_none() {
+        return col()
+            .key("linked-items")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .gap(8.0)
+            .padding(24.0)
+            .child(glyph(&icons::LINK, 24.0, kit.c.icon_faint))
+            .child(
+                text(jsx!("No linked pull requests"))
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base),
+            )
+            .child(
+                text(jsx!(
+                    "Pull requests the agent opens from this thread land here. Link one yourself from a URL or a number."
+                ))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap()
+                .max_w(240.0),
+            );
+    }
+    let heading = |label: String| {
+        text(label)
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .px(8.0)
+            .py(4.0)
+    };
+    let open = links
+        .iter()
+        .filter(|l| l.state.as_deref().is_none_or(|s| s == "open"))
+        .count();
+    let mut body = col().w_full().px(6.0).py(6.0).gap(4.0);
+    if let Some(issues) = issues {
+        body = body.child(heading(jsx!("Issues"))).child(issues);
+        if prs.is_some() {
+            body = body.child(heading(jsx!("Pull requests")));
+        }
+    }
+    body = body.children(prs);
+    col()
+        .key("linked-items")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(body),
+        )
+        .children((!links.is_empty()).then(|| {
+            row()
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
+                .child(
+                    text(t!(
+                        "{openCount, plural, one {{openCount} open} other {{openCount} open}} · {linkCount, plural, one {{linkCount} linked} other {{linkCount} linked}}",
+                        openCount = open as u64,
+                        linkCount = links.len() as u64
+                    ))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+                )
+        }))
 }
 
 #[cfg(test)]

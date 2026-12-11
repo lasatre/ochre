@@ -1611,3 +1611,20 @@ route left open is Cursor's own CLI: if `cursor-agent` (or `agent`) offers a hea
 stream-json` style), a native adapter can be modelled on `provider/claude.rs` with a fake test double, as the Claude stream-json adapter is.
 TESTING-LATER has the next step: install the CLI, read `--help`, record a session, then build. Until then Cursor stays out of
 `ProviderKind` (`policy::KNOWN_DRIVERS` still parses a T3 policy that names it).
+## Parity batch C (branch gaps/c, stacked on gaps/b)
+
+Ported:
+- PR tools: `conversation.truncated` also when the comment reader stops at its 500-comment cap (`Gh::remarks_capped`); checks are kept per workflow and name (newest wins, an unfinished run outranks finished ones, a name two workflows share reads `workflow / name`; workflow names come from `actions/runs`), commit statuses carry their `description`; viewer-permission pre-checks with T3's refusal wording for labels (triage), reviewers, ready/draft, close/reopen and merge (`Gh::require_access`; permissions the host does not report count as enough); reviewer names matched case-insensitively to collaborators and `org/team` slugs (the page picker lists teams too).
+- Timeline row labels for the PR, CI and issue tools (`ochre-ui/src/tool_sentences.rs`, T3's `t3McpToolPresentation` and sentence table, including "Linked PR #12", failed rows, and the outcome label of an existing pull request or a queued merge). The group summary clauses (`summarizeT3ToolCalls`) are not ported: a group of such calls still reads "Used N tools".
+- Workflows: `issues.*` go through the issue tracker layer (GitHub, Linear, Jira; rows and reads are the tracker's neutral values in camelCase, `state` is `{category, name}` as in T3, `setState` takes a state name from `states`, `open`/`closed` still work); `pullRequests.act` also does enable-auto-merge, disable-auto-merge, delete-branch, revert and approve-workflows.
+- Issues: GitHub reactions on the issue and its comments (`reactionGroups`, add/remove through the service, comment ids are node ids checked to belong to the issue; UI reuses the PR reaction bar); the assignee picker's "Search people…" dialog for trackers that search (Enter runs the search); the Jira writer turns top-level Markdown tables into table nodes.
+- A thread's "pull-requests" surface: the Linked items tab (palette "Show linked items") with the issue and pull request rows and the counts footer.
+- Worktree setup card: Init submodules, Run setup script and Start agent stages, per-stage and total elapsed times, a Details toggle (branch, base, path, setup command), failed/cancelled headers with the error, Cancel and Work locally on the draft's launch (the worktree a cancelled launch made is removed), and the card for any launch (MCP, CLI, UI) on the thread's view while it runs or after it failed (`Ochre::worktree_setup_of`).
+
+Not ported, with reasons:
+- PR `visibility`: GitHub has no private pull requests (T3 sends it only for hosts that do).
+- Preview browser catching plain top-level navigations to PR links: T3's guest webContents has no will-navigate handler; the coordinator handles only OS-delivered links and the main window, so Ochre already matches.
+- Issue templates (`listTemplates`): Ochre has no new-issue form; agents write their own bodies.
+- Linked items tab: no checks/review/diff-stat signals, stack depth, speed actions, link source tooltips or "Link pull request" dialog (Ochre's link keeps only state and title).
+- Setup card: no spinner/shimmer (nothing repaints continuously); Cancel and Work locally only before the thread exists (a script that waits is stopped by closing its terminal); the finished summary row is not kept in the timeline; a task folder's worktrees cannot be cancelled once made; `worktreeSubmodules` is read from `t3.json` only (no Settings switch).
+- Reactions on Linear and Jira (T3 has them on GitHub only).

@@ -498,3 +498,11 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
   session with a tool call and an approval, write `ochre-fake-cursor` from it and an adapter modelled on `provider/claude.rs`; if the
   CLI only has an interactive TUI or an editor-bound agent, Cursor stays out. T3's own provider uses `@cursor/sdk` in a Node process
   (proprietary licence), which Ochre does not ship.
+## Parity batch C
+- GitHub issue reactions against a real repository: react on an issue and on a comment of an issue, then remove it; expect the counts and your highlighted pill to follow.
+- Jira "Search people…" in the Assignees picker (a real site with more than one page of assignable users): type a name, press Enter, pick a person; expect the assignee to be added to the existing ones.
+- Jira table writer: edit a Jira description that holds a Markdown table; expect a real table in Jira.
+- Worktree setup card with a real remote: launch a worktree thread with "Start from remote" on a slow network and with a repository that has submodules; expect Fetch, Check out, Init submodules rows with elapsed times, then Cancel mid-fetch removes the worktree and keeps the message; Work locally sends it in the project folder.
+- A project setup action that waits: expect the Run setup script row to run and fail the launch on a non-zero exit.
+- Viewer-permission refusals on a repository where the account has read access only (labels, reviewers, close, merge).
+- Review requests to an organization team (`org/team`) on a real repository.

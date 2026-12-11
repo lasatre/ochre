@@ -2,6 +2,7 @@
 //! one pill per emoji with its count, the viewer's own highlighted, and a picker for the rest.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ochre_engine::github_pr::Reaction;
 use ochre_i18n::t;
@@ -226,16 +227,61 @@ pub(crate) fn bar(
         .get(subject)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    let (k, sub) = (key.to_owned(), subject.to_owned());
+    let react: React = Arc::new(move |state, content, on| state.react(&k, &sub, content, on));
+    let sub = subject.to_owned();
+    let toggle: Toggle = Arc::new(move |state| {
+        state.pr.react_menu = if state.pr.react_menu.as_deref() == Some(&sub) {
+            None
+        } else {
+            Some(sub.clone())
+        };
+    });
+    let close: Toggle = Arc::new(|state| state.pr.react_menu = None);
+    let open = state.pr.react_menu.as_deref() == Some(subject);
+    pills(
+        &Pills {
+            prefix: "pr",
+            shown,
+            subject,
+            open,
+            react,
+            toggle,
+            close,
+        },
+        picker,
+        kit,
+    )
+}
+
+/// What a subject's reaction bar acts on, so a pull request and an issue share the pills.
+pub(crate) type React = Arc<dyn Fn(&mut AppState, &str, bool) + Send + Sync>;
+pub(crate) type Toggle = Arc<dyn Fn(&mut AppState) + Send + Sync>;
+
+pub(crate) struct Pills<'a> {
+    /// The key prefix: `pr` or `issue`.
+    pub(crate) prefix: &'a str,
+    pub(crate) shown: &'a [Reaction],
+    pub(crate) subject: &'a str,
+    pub(crate) open: bool,
+    pub(crate) react: React,
+    pub(crate) toggle: Toggle,
+    pub(crate) close: Toggle,
+}
+
+/// The bar itself: one pill per kind, the viewer's own highlighted, and the picker.
+pub(crate) fn pills(p: &Pills<'_>, picker: Option<&mut Vec<El>>, kit: &Kit) -> Option<El> {
+    let (prefix, shown, subject) = (p.prefix, p.shown, p.subject);
     if shown.is_empty() && picker.is_none() {
         return None;
     }
     let mut r = row().w_full().gap(4.0).center_y().wrap();
     for (i, reaction) in shown.iter().enumerate() {
         let mine = reaction.mine.is_some();
-        let (k, s, c) = (key.to_owned(), subject.to_owned(), reaction.content.clone());
+        let (react, c) = (p.react.clone(), reaction.content.clone());
         r = r.child(
             row()
-                .key(format!("pr-reaction-{subject}-{i}"))
+                .key(format!("{prefix}-reaction-{subject}-{i}"))
                 .role("button")
                 .label(t!(
                     "{reaction}, {count}",
@@ -264,7 +310,7 @@ pub(crate) fn bar(
                     Color::TRANSPARENT
                 })
                 .hover(kit.c.hover)
-                .on_press(move |state: &mut AppState| state.react(&k, &s, &c, !mine))
+                .on_press(move |state: &mut AppState| react(state, &c, !mine))
                 .child(text(emoji(&reaction.content)).font(kit.ty.small))
                 .child(
                     text(reaction.count.to_string())
@@ -274,12 +320,11 @@ pub(crate) fn bar(
         );
     }
     if let Some(overlays) = picker {
-        let open = state.pr.react_menu.as_deref() == Some(subject);
-        let sub = subject.to_owned();
-        let mut menu = Menu::new(format!("pr-react-menu-{subject}"))
+        let (toggle, close) = (p.toggle.clone(), p.close.clone());
+        let mut menu = Menu::new(format!("{prefix}-react-menu-{subject}"))
             .label(t!("Add a reaction"))
             .trigger(
-                el().key(format!("pr-react-add-{subject}"))
+                el().key(format!("{prefix}-react-add-{subject}"))
                     .role("button")
                     .label(t!("Add a reaction"))
                     .help(t!("Add a reaction"))
@@ -291,28 +336,22 @@ pub(crate) fn bar(
                     .border(1.0, kit.c.border_muted)
                     .hover(kit.c.hover)
                     .child(glyph(&icons::PLUS, 12.0, kit.c.icon_muted))
-                    .on_press(move |state: &mut AppState| {
-                        state.pr.react_menu = if state.pr.react_menu.as_deref() == Some(&sub) {
-                            None
-                        } else {
-                            Some(sub.clone())
-                        };
-                    }),
+                    .on_press(move |state: &mut AppState| toggle(state)),
             )
-            .open(open)
-            .on_close(|state: &mut AppState| state.pr.react_menu = None)
+            .open(p.open)
+            .on_close(move |state: &mut AppState| close(state))
             .min_width(120.0);
         for content in ochre_engine::github_pr::REACTION_ORDER {
             let on = shown
                 .iter()
                 .any(|x| x.content == content && x.mine.is_some());
-            let (k, s) = (key.to_owned(), subject.to_owned());
+            let react = p.react.clone();
             menu = menu.item(
                 MenuItem::new(emoji(content))
                     .a11y_label(name(content))
-                    .key(format!("pr-react-{subject}-{content}"))
+                    .key(format!("{prefix}-react-{subject}-{content}"))
                     .checked(on)
-                    .on_select(move |state: &mut AppState| state.react(&k, &s, content, !on)),
+                    .on_select(move |state: &mut AppState| react(state, content, !on)),
             );
         }
         r = r.child(menu.build(kit, overlays));

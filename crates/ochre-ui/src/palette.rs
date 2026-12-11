@@ -48,6 +48,8 @@ pub(crate) enum PaletteAction {
     ArchiveCurrent,
     UnarchiveCurrent,
     DeleteCurrent,
+    /// T3's "Show linked items": the thread's pull requests and issues in the right panel.
+    ShowLinkedItems,
     /// T3's "Pin project" / "Unpin project" on the current project.
     PinProject,
     /// T3's "Copy prompt link" and "Copy prompt link with repo and model".
@@ -356,6 +358,18 @@ fn actions(state: &AppState) -> Vec<Row> {
                     Target::Action(PaletteAction::ArchiveCurrent),
                 )
                 .keywords(title.clone()),
+            );
+        }
+        if !thread.summary.thread.pull_requests.is_empty()
+            || !thread.summary.thread.issues.is_empty()
+        {
+            list.push(
+                row_of(
+                    t!("Show linked items"),
+                    Glyph::Icon(&icons::LINK),
+                    Target::Action(PaletteAction::ShowLinkedItems),
+                )
+                .keywords("pull requests issues linked stack prs"),
             );
         }
         list.push(
