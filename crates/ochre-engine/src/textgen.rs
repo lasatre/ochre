@@ -216,6 +216,24 @@ pub fn branch_name_prompt(
     prompt
 }
 
+/// The structured reply of a title prompt.
+pub(crate) fn title_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "title": { "type": "string" }, "needsRefinement": { "type": "boolean" } },
+        "required": ["title", "needsRefinement"],
+    })
+}
+
+/// The structured reply of a branch name prompt.
+pub(crate) fn branch_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "branch": { "type": "string" } },
+        "required": ["branch"],
+    })
+}
+
 /// A branch name fragment for `prompt` (see [`branch_name_prompt`]), from the cheap model.
 pub async fn branch_name(
     binary: &Path,
@@ -373,6 +391,262 @@ async fn run_claude(
         .ok_or_else(|| "the reply had no structured output".into())
 }
 
+/// Codex's structured output needs a strict schema: every object closed, every property
+/// required (an optional one stays allowed as null).
+fn strict_schema(schema: &Value) -> Value {
+    let mut schema = schema.clone();
+    fn walk(v: &mut Value) {
+        let Some(object) = v.as_object_mut() else {
+            return;
+        };
+        if let Some(items) = object.get_mut("items") {
+            walk(items);
+        }
+        let required: Vec<String> = object
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|r| {
+                r.iter()
+                    .filter_map(|k| k.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+            let names: Vec<String> = properties.keys().cloned().collect();
+            for (name, property) in properties.iter_mut() {
+                walk(property);
+                if !required.contains(name)
+                    && let Some(kind) = property.get("type").and_then(Value::as_str)
+                {
+                    property["type"] = json!([kind, "null"]);
+                }
+            }
+            object.insert("required".into(), json!(names));
+            object.insert("additionalProperties".into(), json!(false));
+        }
+    }
+    walk(&mut schema);
+    schema
+}
+
+/// One read-only `codex exec` run of `model` that answers `prompt` with JSON matching `schema`
+/// (T3's `CodexTextGeneration`): ephemeral, no plugins, apps or hooks, every MCP server the user
+/// enabled switched off, and a read-only sandbox, so the run may read the checkout in `cwd` but
+/// change nothing. Used for text generation and, with a longer `timeout`, for review guides.
+pub async fn generate_codex(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+    prompt: &str,
+    schema: &Value,
+    model: &str,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let dir = std::env::temp_dir().join(format!("ochre-codex-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let result = run_codex(binary, env, cwd, prompt, schema, model, timeout, &dir).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_codex(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+    prompt: &str,
+    schema: &Value,
+    model: &str,
+    timeout: Duration,
+    dir: &Path,
+) -> Result<Value, String> {
+    let schema_file = dir.join("schema.json");
+    let output_file = dir.join("output.json");
+    std::fs::write(&schema_file, strict_schema(schema).to_string()).map_err(|e| e.to_string())?;
+    std::fs::write(&output_file, "").map_err(|e| e.to_string())?;
+    let no_plugins = [
+        "--config",
+        "features.connectors=false",
+        "--config",
+        "features.plugins=false",
+        "--config",
+        "features.apps=false",
+    ];
+    // A user's MCP server could act on the prompt: the enabled ones are switched off.
+    let enabled = codex_enabled_mcp(binary, env, cwd, &no_plugins).await;
+    let mut args: Vec<String> = vec!["exec".into()];
+    if !enabled.is_empty() {
+        let table = enabled
+            .iter()
+            .map(|n| format!("{}={{enabled=false}}", json!(n)))
+            .collect::<Vec<_>>()
+            .join(",");
+        args.extend(["--config".into(), format!("mcp_servers={{{table}}}")]);
+    }
+    args.extend(no_plugins.map(str::to_owned));
+    args.extend(
+        enabled
+            .iter()
+            .filter(|n| !n.contains(['.', '=']))
+            .flat_map(|n| {
+                [
+                    "--config".to_owned(),
+                    format!("mcp_servers.{n}.enabled=false"),
+                ]
+            }),
+    );
+    args.extend(["--ephemeral", "--skip-git-repo-check", "-s", "read-only"].map(str::to_owned));
+    if !model.is_empty() {
+        args.extend(["--model".into(), model.to_owned()]);
+    }
+    args.extend(
+        [
+            "--config",
+            "model_reasoning_effort=\"low\"",
+            "--config",
+            "features.codex_hooks=false",
+            "--config",
+            "features.hooks=false",
+            "--output-schema",
+        ]
+        .map(str::to_owned),
+    );
+    args.push(schema_file.display().to_string());
+    args.push("--output-last-message".into());
+    args.push(output_file.display().to_string());
+    args.push("-".into());
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.args(&args)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let run = async {
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start Codex: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        stdin
+            .write_all(prompt.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        drop(stdin);
+        child.wait_with_output().await.map_err(|e| e.to_string())
+    };
+    let out = match tokio::time::timeout(timeout, run).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err("Codex CLI request timed out.".into()),
+    };
+    if !out.status.success() {
+        let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        let detail = if detail.is_empty() {
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        } else {
+            detail
+        };
+        return Err(if detail.is_empty() {
+            format!("Codex CLI command failed with {}.", out.status)
+        } else {
+            format!("Codex CLI command failed: {detail}")
+        });
+    }
+    let text = std::fs::read_to_string(&output_file)
+        .map_err(|e| format!("Failed to read Codex output file: {e}"))?;
+    json_object(&text).ok_or_else(|| "Codex returned invalid structured output.".to_owned())
+}
+
+/// `codex mcp list --json`: the names of the servers that are on (none when it cannot tell).
+async fn codex_enabled_mcp(
+    binary: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
+    no_plugins: &[&str],
+) -> Vec<String> {
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.args(no_plugins)
+        .args(["mcp", "list", "--json"])
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|servers| {
+            servers
+                .iter()
+                .filter(|s| s["enabled"] == true)
+                .filter_map(|s| s["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The agent that runs a one-shot generation (the writer model's agent).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Writer {
+    Claude,
+    Codex,
+    OpenCode,
+    Pi,
+}
+
+impl Writer {
+    pub fn of(kind: ochre_core::ProviderKind) -> Option<Self> {
+        use ochre_core::ProviderKind as K;
+        Some(match kind {
+            K::ClaudeCode => Self::Claude,
+            K::Codex => Self::Codex,
+            K::OpenCode => Self::OpenCode,
+            K::Pi => Self::Pi,
+            _ => return None,
+        })
+    }
+}
+
+/// One generation by `writer`, with the JSON object the reply holds. `args` are the provider's
+/// own launch arguments (only Pi takes them).
+#[allow(clippy::too_many_arguments)]
+pub async fn generate_by(
+    writer: Writer,
+    binary: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: &Path,
+    prompt: &str,
+    schema: &Value,
+    model: &str,
+    timeout: Duration,
+) -> Result<Value, String> {
+    match writer {
+        Writer::Claude => generate(binary, env, cwd, prompt, schema, model, timeout).await,
+        Writer::Codex => generate_codex(binary, env, cwd, prompt, schema, model, timeout).await,
+        Writer::OpenCode => generate_acp(binary, env, cwd, prompt, model, timeout).await,
+        Writer::Pi => {
+            let text = crate::provider::pi_wire::generate_text(
+                binary, args, env, cwd, prompt, model, timeout,
+            )
+            .await?;
+            json_object(&text).ok_or_else(|| "Pi returned invalid structured output.".to_owned())
+        }
+    }
+}
+
 /// One OpenCode run of `model` over ACP that answers `prompt` with a JSON object, or why it
 /// could not. The session may use no tools: its config denies every permission, and a
 /// permission request is refused.
@@ -497,7 +771,7 @@ fn json_object(text: &str) -> Option<Value> {
 /// the first line without a surrounding quote pair, collapses whitespace and caps at 120
 /// characters. An empty title or the placeholder "title" is rejected, which leaves the thread's
 /// title alone.
-fn clean(raw: &str) -> Option<String> {
+pub(crate) fn clean(raw: &str) -> Option<String> {
     let raw = serde_json::from_str::<Value>(raw)
         .ok()
         .and_then(|v| v["title"].as_str().map(str::to_owned))

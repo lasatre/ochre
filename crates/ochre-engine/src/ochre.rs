@@ -2223,16 +2223,15 @@ impl Ochre {
         message: &str,
         naming: &crate::settings::Settings,
     ) {
-        let spec = self.launch_spec(ProviderKind::ClaudeCode);
-        if !spec.enabled {
-            return;
-        }
         let mode = naming.branch_naming_mode;
         let prompt =
             crate::textgen::branch_name_prompt(message, mode, &naming.branch_name_instructions);
         let cwd = std::path::PathBuf::from(path);
-        let Some(fragment) =
-            crate::textgen::branch_name(&spec.binary, &spec.env, &cwd, &prompt).await
+        let Some(fragment) = self
+            .generate_short(&cwd, &prompt, &crate::textgen::branch_schema())
+            .await
+            .and_then(|v| v["branch"].as_str().map(|b| b.trim().to_owned()))
+            .filter(|b| !b.is_empty())
         else {
             return;
         };
@@ -2416,13 +2415,14 @@ impl Ochre {
         cwd: &str,
         prompt: &str,
     ) -> Option<String> {
-        let spec = self.launch_spec(ProviderKind::ClaudeCode);
-        if !spec.enabled {
-            return None;
-        }
-        let title =
-            crate::textgen::title(&spec.binary, &spec.env, std::path::Path::new(cwd), prompt)
-                .await?;
+        let title = self
+            .generate_short(
+                std::path::Path::new(cwd),
+                prompt,
+                &crate::textgen::title_schema(),
+            )
+            .await
+            .and_then(|v| crate::textgen::clean(v["title"].as_str()?))?;
         let current = self.read(|s| s.threads.get(thread_id).map(|t| t.title.clone()))?;
         if current != expected || current == title {
             return (current == title).then_some(title);

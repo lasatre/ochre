@@ -45,8 +45,33 @@ impl Ochre {
 
     /// The log folders of the agents the user allowed (`all`: of every agent).
     fn usage_roots(&self, all: bool) -> Vec<crate::usage::Root> {
-        let access = self.settings().usage_access;
-        crate::usage::roots(&self.claude_env())
+        let settings = self.settings();
+        let access = settings.usage_access.clone();
+        let mut roots = crate::usage::roots(&self.claude_env());
+        // Pi's sessions Ochre launches live where its provider settings say: the environment
+        // moves them, and a `--session-dir` launch argument moves only these (terminal sessions
+        // stay in Pi's own folder, which is read too).
+        let pi = settings.provider(ProviderKind::Pi);
+        let env: Vec<(String, String)> = pi.env.into_iter().collect();
+        let launch = crate::provider::pi_wire::launch_session_dir(&pi.args);
+        for dir in [
+            launch.map(|l| crate::provider::pi_wire::sessions_dir(&env, Some(&l))),
+            Some(crate::provider::pi_wire::sessions_dir(&env, None)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !roots
+                .iter()
+                .any(|r| r.provider == Provider::Pi && r.dir == dir)
+            {
+                roots.push(crate::usage::Root {
+                    provider: Provider::Pi,
+                    dir,
+                });
+            }
+        }
+        roots
             .into_iter()
             .filter(|r| all || access.get(r.provider.key()).map(String::as_str) == Some("allowed"))
             .collect()

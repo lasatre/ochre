@@ -210,6 +210,8 @@ pub struct Launch<'a> {
     /// A probe: no session file, offline (Pi's startup catalog refresh renews OAuth tokens, and a
     /// stop mid-request would lose the rotated one), and the user's own extensions unless asked.
     pub probe: bool,
+    /// No session file, but online (a one-shot that asks a model).
+    pub ephemeral: bool,
     pub disable_extensions: bool,
     pub disable_tools: bool,
 }
@@ -228,7 +230,7 @@ pub fn launch_args(l: &Launch) -> Vec<String> {
         );
     }
     let mut args: Vec<String> = vec!["--mode".into(), "rpc".into()];
-    if l.probe {
+    if l.probe || l.ephemeral {
         args.push("--no-session".into());
     } else if let Some(session) = l.session {
         args.push("--session".into());
@@ -702,12 +704,32 @@ impl OneShot {
         env: &[(String, String)],
         cwd: &Path,
     ) -> Option<OneShot> {
+        Self::start_with(
+            binary,
+            extra,
+            env,
+            cwd,
+            Launch {
+                probe: true,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// A one-shot with the given launch rules (`args` is filled in from `extra`).
+    pub async fn start_with(
+        binary: &Path,
+        extra: &[String],
+        env: &[(String, String)],
+        cwd: &Path,
+        launch: Launch<'_>,
+    ) -> Option<OneShot> {
         let args = resolve_launch_args(extra).ok()?;
         let mut cmd = tokio::process::Command::new(binary);
         cmd.args(launch_args(&Launch {
             args: &args,
-            probe: true,
-            ..Default::default()
+            ..launch
         }))
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(cwd)
@@ -726,6 +748,23 @@ impl OneShot {
             lines,
             next_id: 0,
         })
+    }
+
+    /// The next event Pi sends (anything that is not a response).
+    pub async fn next_event(&mut self) -> Result<Value, String> {
+        loop {
+            let line = self
+                .lines
+                .next_line()
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("Pi exited.")?;
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim_end_matches('\r'))
+                && v["type"] != "response"
+            {
+                return Ok(v);
+            }
+        }
     }
 
     /// The data of a command's response, or the error's text.
@@ -760,6 +799,94 @@ impl OneShot {
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// T3's `PiTextGeneration`: one prompt in an ephemeral Pi with no extensions and no tools, whose
+/// last assistant text is returned. `model` is `provider/id` or `default`.
+pub async fn generate_text(
+    binary: &Path,
+    extra: &[String],
+    env: &[(String, String)],
+    cwd: &Path,
+    prompt: &str,
+    model: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let work = async {
+        let mut shot = OneShot::start_with(
+            binary,
+            extra,
+            env,
+            cwd,
+            Launch {
+                ephemeral: true,
+                disable_extensions: true,
+                disable_tools: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .ok_or("Could not start Pi.")?;
+        if model != INHERIT_MODEL && !model.is_empty() {
+            let inventory = shot
+                .request(json!({ "type": "get_available_models" }))
+                .await
+                .unwrap_or(Value::Null);
+            let reported = inventory["models"].as_array().cloned().unwrap_or_default();
+            let (provider, id) = resolve_slug(model, &reported)
+                .ok_or_else(|| format!("Pi model '{model}' must use provider/model format."))?;
+            shot.request(json!({ "type": "set_model", "provider": provider, "modelId": id }))
+                .await
+                .map_err(|e| {
+                    format!(
+                        "Pi rejected model '{model}': {e}. A model from a Pi extension or package cannot be used here, because text generation runs Pi with --no-extensions."
+                    )
+                })?;
+        }
+        shot.request(json!({ "type": "prompt", "message": prompt }))
+            .await?;
+        // A provider failure arrives on the assistant's message end; the latest one counts.
+        let mut failure: Option<String> = None;
+        loop {
+            let event = shot.next_event().await?;
+            if event["type"] == "agent_settled" {
+                break;
+            }
+            if event["type"] == "message_end" && event["message"]["role"] == "assistant" {
+                failure = (event["message"]["stopReason"] == "error").then(|| {
+                    // The raw text can echo credentials: only a leading HTTP status is kept.
+                    let status = event["message"]["errorMessage"]
+                        .as_str()
+                        .and_then(|m| m.get(..3))
+                        .filter(|s| {
+                            s.starts_with(['4', '5']) && s.chars().all(|c| c.is_ascii_digit())
+                        });
+                    match status {
+                        Some(code) => format!(
+                            "Pi could not generate text: the model provider returned HTTP {code}."
+                        ),
+                        None => "Pi could not generate text: the model provider reported an error."
+                            .to_owned(),
+                    }
+                });
+            }
+        }
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        let data = shot
+            .request(json!({ "type": "get_last_assistant_text" }))
+            .await?;
+        let text = data["text"].as_str().unwrap_or_default().trim().to_owned();
+        if text.is_empty() {
+            return Err("Pi returned empty output.".into());
+        }
+        Ok(text)
+    };
+    match tokio::time::timeout(timeout, work).await {
+        Ok(r) => r,
+        Err(_) => Err("Pi request timed out.".into()),
+    }
+}
 
 /// What Pi reports without a turn: its models and their options, the active one, and the slash
 /// commands and skills it knows (`None` when it cannot start or answer).

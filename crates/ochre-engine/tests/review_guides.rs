@@ -387,3 +387,63 @@ async fn the_tools_start_and_read_guides_for_a_named_pull_request() {
     assert_eq!(read["guide"]["headSha"], head);
     assert!(read["run"].is_null());
 }
+
+#[tokio::test]
+async fn codex_can_write_a_guide_in_its_read_only_sandbox() {
+    let (e, r, head) = prepared().await;
+    turn_on(&e);
+    let script = e.home.join("codex-guide.json");
+    std::fs::write(
+        &script,
+        json!({ "stops": [{
+            "title": "The feature file", "summary": "Adds a file.",
+            "attention": { "kind": "product", "note": "Name?" },
+            "excerpts": [{ "path": "feature.txt", "side": "new", "start": 1, "end": 1, "caption": "x" }],
+            "files": [], "notes": [], "questions": [],
+        }] })
+        .to_string(),
+    )
+    .unwrap();
+    let log = e.home.join("codex.log");
+    let mut settings = e.ochre.settings();
+    let mut codex = ochre_engine::settings::ProviderSettings::default_for(ProviderKind::Codex);
+    codex.enabled = true;
+    codex.binary = Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-codex")));
+    codex.env.insert(
+        "OCHRE_FAKE_CODEX_EXEC".into(),
+        script.to_string_lossy().into_owned(),
+    );
+    codex.env.insert(
+        "OCHRE_FAKE_CODEX_LOG".into(),
+        log.to_string_lossy().into_owned(),
+    );
+    codex.env.insert(
+        "OCHRE_FAKE_CODEX_MCP_LIST".into(),
+        r#"[{"name":"docs","enabled":true},{"name":"off","enabled":false}]"#.into(),
+    );
+    settings.providers.insert(ProviderKind::Codex, codex);
+    settings.source_control.review_guide_provider = ProviderKind::Codex;
+    settings.source_control.review_guide_model = Some("gpt-fake".into());
+    e.ochre.update_settings(settings).unwrap();
+    e.ochre.guide_generate(&r).await.unwrap();
+    let done = finish(&e, &r).await;
+    assert!(done.run.is_none(), "{done:?}");
+    let guide = done.guide.expect("stored");
+    assert_eq!(
+        (guide.head_sha.as_str(), guide.model.as_str()),
+        (head.as_str(), "gpt-fake")
+    );
+    assert_eq!(guide.stops.len(), 1);
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let exec = logged
+        .lines()
+        .find(|l| l.starts_with("argv exec"))
+        .expect("codex exec ran");
+    assert!(exec.contains("-s read-only"), "{exec}");
+    assert!(exec.contains("--ephemeral"), "{exec}");
+    assert!(exec.contains("--model gpt-fake"), "{exec}");
+    // The user's enabled MCP server is switched off for the run, the disabled one left alone.
+    assert!(exec.contains("mcp_servers.docs.enabled=false"), "{exec}");
+    assert!(!exec.contains("mcp_servers.off"), "{exec}");
+    assert!(logged.contains("<pr_title>Add feature</pr_title>"));
+}

@@ -1084,6 +1084,21 @@ impl AppState {
                             self.invalidate_turn_diffs(thread_id, turn_ids);
                         }
                     }
+                    // An editor dialog's text starts in its answer field.
+                    for event in events.iter() {
+                        if let Event::RequestUpserted { request } = event
+                            && request.decision.is_none()
+                            && let ochre_core::RequestKind::Questions { questions } = &request.kind
+                        {
+                            for q in questions {
+                                if let Some(initial) = &q.initial_answer {
+                                    self.question_answers
+                                        .entry(Self::answer_key(&request.id, &q.question))
+                                        .or_insert_with(|| TextEdit::new(initial.clone()));
+                                }
+                            }
+                        }
+                    }
                 }
                 Incoming::Resync => {
                     changed = true;

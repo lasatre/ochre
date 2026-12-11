@@ -1063,7 +1063,7 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
     pub question: String,
     #[serde(default)]
@@ -1073,6 +1073,9 @@ pub struct Question {
     pub options: Vec<QuestionOption>,
     #[serde(default)]
     pub multi_select: bool,
+    /// What the answer field starts with (Pi's editor dialog prefill).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_answer: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

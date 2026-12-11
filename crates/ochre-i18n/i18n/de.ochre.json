@@ -254,7 +254,7 @@
   "7c53c84019ef29d9": "Status",
   "7cab2013d17881b7": "Angeheftet · {path}",
   "7cb911ec8bf9b680": "Bearer-Token",
-  "7d1390cc266d9279": "Muss ein Coding-Agent sein: Er liest den Pull Request in vielen Schritten. Aus verwendet das Schreibmodell, wenn es ein Claude-Modell ist, sonst Claudes Sonnet.",
+  "a0e82fb1d1208eaa": "Muss ein Coding-Agent sein: Er liest den Pull Request in vielen Schritten. Aus verwendet das Schreibmodell, wenn es ein Claude-Code- oder Codex-Modell ist, sonst Claudes Sonnet.",
   "7e3f63c2efcaf894": "PR-Ansicht umbenennen",
   "7e4785bec0237863": "Beim nächsten Start freigeben",
   "7ed23e9dafa0d8a8": "Kommentare dürfen bis zu {value} Zeichen lang sein.",

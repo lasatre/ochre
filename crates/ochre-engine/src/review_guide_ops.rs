@@ -21,6 +21,7 @@ use super::Ochre;
 /// How long a reading agent may take; T3 lets a guide run for minutes.
 const RUN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
+const NOT_READY_CODEX: &str = "Codex is the review guide model but is not enabled. Enable Codex in Settings \u{2192} Providers, or pick another review guide model in Settings \u{2192} Commits & pull requests.";
 const NOT_READY: &str = "Review guides need a coding agent that can read the checkout. None is ready. Pick Claude Code as the review guide model in Settings → Commits & pull requests.";
 
 fn now_iso() -> String {
@@ -168,25 +169,35 @@ impl Ochre {
         ))
     }
 
-    /// The agent and model that write guides: the guide model, else the writer model when it
-    /// is a Claude model, else Claude's `sonnet`. Only Claude Code reads a checkout.
-    fn guide_model(&self) -> String {
+    /// The agent and model that write guides: the guide model, else the writer model when its
+    /// agent can read a checkout (Claude Code, Codex), else Claude's `sonnet`.
+    fn guide_model(&self) -> (ProviderKind, String) {
         let sc = self.settings().source_control;
-        sc.review_guide_model
-            .or_else(|| {
-                (sc.writer_provider == ProviderKind::ClaudeCode)
-                    .then_some(sc.writer_model)
-                    .flatten()
-            })
-            .unwrap_or_else(|| "sonnet".to_owned())
+        let reads = |k: ProviderKind| matches!(k, ProviderKind::ClaudeCode | ProviderKind::Codex);
+        if let Some(model) = sc.review_guide_model {
+            let kind = if reads(sc.review_guide_provider) {
+                sc.review_guide_provider
+            } else {
+                ProviderKind::ClaudeCode
+            };
+            return (kind, model);
+        }
+        match sc.writer_model {
+            Some(model) if reads(sc.writer_provider) => (sc.writer_provider, model),
+            _ => (ProviderKind::ClaudeCode, "sonnet".to_owned()),
+        }
     }
 
     async fn guide_write(&self, r: &PageRef, detail: Detail, head: String) -> Result<(), String> {
-        let spec = self.launch_spec(ProviderKind::ClaudeCode);
+        let (kind, model) = self.guide_model();
+        let spec = self.launch_spec(kind);
         if !spec.enabled {
-            return Err(NOT_READY.into());
+            return Err(if kind == ProviderKind::Codex {
+                NOT_READY_CODEX.into()
+            } else {
+                NOT_READY.into()
+            });
         }
-        let model = self.guide_model();
         let root = self.page_root(r)?;
         let threads = self
             .pr_page_activity(r)
@@ -281,16 +292,30 @@ impl Ochre {
                 instructions: &self.settings().source_control.review_guide_instructions,
                 stack: &layers,
             });
-            let generated = crate::textgen::generate_reading(
-                &spec.binary,
-                &spec.env,
-                &path,
-                &prompt,
-                &output_schema(),
-                &model,
-                RUN_TIMEOUT,
-            )
-            .await
+            let generated = if kind == ProviderKind::Codex {
+                // The same read-only sandbox serves text generation and investigation.
+                crate::textgen::generate_codex(
+                    &spec.binary,
+                    &spec.env,
+                    &path,
+                    &prompt,
+                    &output_schema(),
+                    &model,
+                    RUN_TIMEOUT,
+                )
+                .await
+            } else {
+                crate::textgen::generate_reading(
+                    &spec.binary,
+                    &spec.env,
+                    &path,
+                    &prompt,
+                    &output_schema(),
+                    &model,
+                    RUN_TIMEOUT,
+                )
+                .await
+            }
             .map_err(|e| format!("The review guide could not be written: {e}"))?;
             let stops = normalize(parse_generated(&generated)?, &change);
             Ok::<_, String>(stops)

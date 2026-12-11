@@ -8,14 +8,15 @@
 //! - `cmd:<command>`: a `bash` call (asks first unless full access); a decline blocks it.
 //! - `write:<file>=<text>`: a `write` call that writes `<file>` in the cwd on approval.
 //! - `read:<file>`: a `read` call (never asks).
-//! - `select`, `confirm`, `input`, `editor`: an extension dialog; the reply echoes the answer.
+//! - `select`, `confirm`, `input`, `editor`: an extension dialog (`editor` prefills `draft`; `expire`
+//!   is an input with a 300 ms timeout); the reply echoes the answer.
 //! - `notify`: an extension notification, then a reply. `reason`: a thinking block first.
 //! - `env`: replies with what the extension's environment held (mode, MCP URL and token, path).
 //! - `fail`: the assistant message ends with an error. `reject`: Pi refuses the prompt.
 //! - `hang`: waits for `abort` (ends aborted) or a steering message (echoes it, then ends).
 //! - `/ochre-service-tier <id>`: the extension's command: remembers the tier, no agent run.
 //! - `/compact` (the `compact` command): a compaction.
-//! - anything else: replies `echo: <prompt> [model=.. thinking=.. tier=.. turns=N]`.
+//! - anything else (with `OCHRE_FAKE_PI_REPLY` set: that text): replies `echo: <prompt> [model=.. thinking=.. tier=.. turns=N]`.
 //!
 //! `OCHRE_FAKE_PI_LOG=<file>` appends the arguments, the environment's Ochre variables and every
 //! frame it reads. `OCHRE_FAKE_PI_NO_MODELS=1` lists no model (signed out). `--version` answers
@@ -71,6 +72,8 @@ fn models() -> Value {
 }
 
 struct Fake {
+    /// The text of the last assistant message (`get_last_assistant_text`).
+    last_text: String,
     rx: Receiver<String>,
     held: VecDeque<Value>,
     session: PathBuf,
@@ -113,6 +116,7 @@ impl Fake {
             dir.join(format!("{}_{id}.jsonl", now_iso()))
         });
         let mut fake = Fake {
+            last_text: String::new(),
             rx,
             held: VecDeque::new(),
             cwd: cwd.clone(),
@@ -244,6 +248,9 @@ impl Fake {
                 &frame,
                 json!({ "leafId": self.leaf, "entries": self.entries }),
             ),
+            "get_last_assistant_text" => {
+                self.respond(&frame, json!({ "text": self.last_text }));
+            }
             "get_session_stats" => self.respond(&frame, json!({})),
             "set_model" => {
                 let (p, i) = (
@@ -330,6 +337,7 @@ impl Fake {
     }
 
     fn assistant(&mut self, text: &str, thinking: Option<&str>, error: Option<&str>) {
+        self.last_text = text.to_owned();
         emit(&json!({ "type": "message_start", "message": { "role": "assistant" } }));
         let mut index = 0;
         if let Some(t) = thinking {
@@ -516,6 +524,17 @@ impl Fake {
                         .map_or("cancelled".to_owned(), str::to_owned);
                     self.assistant(&format!("edited: {answer}"), None, None);
                 }
+                "expire" => {
+                    // A dialog with a 300 ms timeout, which the client answers by cancelling.
+                    let r = self.dialog(
+                        "input",
+                        json!({ "title": "Quick", "placeholder": "answer fast", "timeout": 300 }),
+                    );
+                    let answer = r["value"]
+                        .as_str()
+                        .map_or("cancelled".to_owned(), str::to_owned);
+                    self.assistant(&format!("typed: {answer}"), None, None);
+                }
                 "notify" => {
                     emit(
                         &json!({ "type": "extension_ui_request", "id": "n1", "method": "notify",
@@ -567,6 +586,8 @@ impl Fake {
                         self.thinking,
                         self.turns()
                     );
+                    // `OCHRE_FAKE_PI_REPLY`: the exact text to answer with (JSON for text generation).
+                    let reply = std::env::var("OCHRE_FAKE_PI_REPLY").unwrap_or(reply);
                     self.assistant(&reply, None, None);
                 }
             },

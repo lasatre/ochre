@@ -1099,6 +1099,20 @@ fn main() {
         println!("codex-cli 0.0.0-fake");
         return;
     }
+    // The CLI's other commands the engine runs: `mcp list --json` and `exec`.
+    if let Some(i) = args.iter().position(|a| a == "mcp") {
+        log(&format!("argv {}", args.join(" ")));
+        if args.get(i + 1).map(String::as_str) == Some("list") {
+            match std::env::var("OCHRE_FAKE_CODEX_MCP_LIST") {
+                Ok(list) => println!("{list}"),
+                Err(_) => println!("[]"),
+            }
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("exec") {
+        return exec(&args);
+    }
     if args.first().map(String::as_str) != Some("app-server") {
         eprintln!("ochre-fake-codex: only `app-server` is supported");
         std::process::exit(2);
@@ -1121,5 +1135,49 @@ fn main() {
     fake.load();
     while let Some(v) = fake.input.next() {
         fake.handle(v);
+    }
+}
+
+/// `codex exec --output-schema S --output-last-message O -`: reads the prompt and writes an object
+/// that fits the schema (`OCHRE_FAKE_CODEX_EXEC` names a file holding the reply to give instead).
+fn exec(args: &[String]) {
+    log(&format!("argv {}", args.join(" ")));
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let mut prompt = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut prompt);
+    log(&format!("prompt {}", prompt.trim()));
+    let schema: Value = value("--output-schema")
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let reply = match std::env::var("OCHRE_FAKE_CODEX_EXEC")
+        .ok()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+    {
+        Some(text) => text,
+        None => {
+            let mut out = serde_json::Map::new();
+            for (name, property) in schema["properties"].as_object().into_iter().flatten() {
+                let kind = property["type"].as_str().unwrap_or("string");
+                out.insert(
+                    name.clone(),
+                    match kind {
+                        "boolean" => json!(false),
+                        "array" => json!([]),
+                        "object" => json!({}),
+                        _ => json!(format!("fake {name}")),
+                    },
+                );
+            }
+            Value::Object(out).to_string()
+        }
+    };
+    if let Some(file) = value("--output-last-message") {
+        let _ = std::fs::write(file, reply);
     }
 }

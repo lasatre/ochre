@@ -254,7 +254,7 @@
   "7c53c84019ef29d9": "Status",
   "7cab2013d17881b7": "Fäst · {path}",
   "7cb911ec8bf9b680": "Bearer-token",
-  "7d1390cc266d9279": "Måste vara en kodningsagent: den läser pull requesten i många steg. Av använder skrivmodellen om den är en Claude-modell, annars Claude Sonnet.",
+  "a0e82fb1d1208eaa": "Måste vara en kodningsagent: den läser pull requesten i många steg. Av använder skrivmodellen om den är en Claude Code- eller Codex-modell, annars Claude Sonnet.",
   "7e3f63c2efcaf894": "Byt namn på PR-vy",
   "7e4785bec0237863": "Frigör vid nästa start",
   "7ed23e9dafa0d8a8": "Kommentarer får innehålla upp till {value} tecken.",

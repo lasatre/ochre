@@ -574,6 +574,14 @@ async fn extension_dialogs_become_question_cards_and_answers_go_back() {
     ] {
         e.ochre.send(&thread, prompt).await.unwrap();
         e.ochre.wait(&thread, WAIT).await.unwrap();
+        if prompt == "editor" {
+            // The editor dialog's text starts in the answer field.
+            let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+            let RequestKind::Questions { questions } = &request.kind else {
+                panic!("{:?}", request.kind);
+            };
+            assert_eq!(questions[0].initial_answer.as_deref(), Some("draft"));
+        }
         e.answer(
             &thread,
             RequestDecision::Answer {
@@ -799,4 +807,98 @@ async fn a_missing_session_file_starts_a_fresh_session_on_the_next_message() {
     assert!(message.contains("is gone"), "{message}");
     e.send(&thread, "three").await;
     assert_eq!(e.last_turn(&thread).status, TurnStatus::Completed);
+}
+
+#[tokio::test]
+async fn pi_writes_text_in_an_ephemeral_run_without_tools_or_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("pi.log");
+    let env = vec![
+        ("OCHRE_FAKE_PI_LOG".to_owned(), log.display().to_string()),
+        (
+            "OCHRE_FAKE_PI_REPLY".to_owned(),
+            r#"{"title":"A Pi title"}"#.to_owned(),
+        ),
+        (
+            "PI_CODING_AGENT_DIR".to_owned(),
+            dir.path().join("agent").display().to_string(),
+        ),
+    ];
+    let reply = ochre_engine::textgen::generate_by(
+        ochre_engine::textgen::Writer::Pi,
+        Path::new(env!("CARGO_BIN_EXE_ochre-fake-pi")),
+        &[],
+        &env,
+        dir.path(),
+        "name it",
+        &serde_json::json!({}),
+        "fake/plain",
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply["title"], "A Pi title");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    for flag in ["--no-session", "--no-extensions", "--no-tools"] {
+        assert!(logged.contains(flag), "{flag} in {logged}");
+    }
+    assert!(logged.contains("set_model"), "{logged}");
+    // A model Pi does not list is refused with its name.
+    let err = ochre_engine::textgen::generate_by(
+        ochre_engine::textgen::Writer::Pi,
+        Path::new(env!("CARGO_BIN_EXE_ochre-fake-pi")),
+        &[],
+        &env,
+        dir.path(),
+        "name it",
+        &serde_json::json!({}),
+        "fake/missing",
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("fake/missing"), "{err}");
+}
+
+#[tokio::test]
+async fn a_dialog_with_a_timeout_is_cancelled_and_its_card_closes() {
+    let e = env().await;
+    let (thread, _) = e.launch("expire").await;
+    // Nobody answers: Pi's 300 ms timeout passes, the dialog is cancelled and the turn goes on.
+    e.until("the turn to finish", |e| {
+        e.last_turn(&thread).status == TurnStatus::Completed
+    })
+    .await;
+    assert_eq!(e.last_text(&thread), "typed: cancelled");
+    assert!(e.ochre.pending_requests(Some(&thread)).is_empty());
+    let request = e
+        .ochre
+        .read(|s| s.requests.values().next().cloned())
+        .unwrap();
+    assert!(
+        matches!(request.decision, Some(RequestDecision::Deny { .. })),
+        "{request:?}"
+    );
+}
+
+#[tokio::test]
+async fn usage_reads_the_session_folder_a_launch_argument_names() {
+    let e = env().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("s.jsonl"), "{}\n").unwrap();
+    let mut settings = e.ochre.settings();
+    let mut pi = settings.provider(ProviderKind::Pi);
+    pi.args = vec!["--session-dir".into(), dir.path().display().to_string()];
+    settings.providers.insert(ProviderKind::Pi, pi);
+    e.ochre.update_settings(settings).unwrap();
+    let asked = e.ochre.usage_access_requests();
+    let pi = asked
+        .iter()
+        .find(|(p, _)| *p == ochre_engine::usage::Provider::Pi)
+        .expect("Pi has files to read");
+    assert!(
+        pi.1.iter().any(|d| Path::new(d) == dir.path()),
+        "{:?}",
+        pi.1
+    );
 }

@@ -1067,3 +1067,34 @@ async fn a_running_commands_output_streams_before_the_row_has_it() {
         Some("compiling\nlinking\n")
     );
 }
+
+#[tokio::test]
+async fn text_generation_runs_codex_exec_with_a_strict_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log.txt");
+    // SAFETY-free: the fake reads its log path from the process environment it is given.
+    let env = vec![("OCHRE_FAKE_CODEX_LOG".to_owned(), log.display().to_string())];
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": { "title": { "type": "string" }, "hint": { "type": "string" } },
+        "required": ["title"],
+    });
+    let reply = ochre_engine::textgen::generate_codex(
+        Path::new(env!("CARGO_BIN_EXE_ochre-fake-codex")),
+        &env,
+        dir.path(),
+        "name it",
+        &schema,
+        "gpt-fake-mini",
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    // The fake answers each property of the schema it was given; both were there, and `hint`
+    // (optional) was kept as a nullable property.
+    assert_eq!(reply["title"], "fake title");
+    assert_eq!(reply["hint"], "fake hint");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.contains("prompt name it"), "{logged}");
+    assert!(logged.contains("--model gpt-fake-mini"), "{logged}");
+}

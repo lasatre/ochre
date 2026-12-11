@@ -27,9 +27,9 @@ pub struct Agent {
     pub binary_env: Option<&'static str>,
 }
 
-/// Claude Code, OpenCode (`opencode --prompt` opens its terminal UI on a prompt) and Antigravity
-/// (`agy --prompt-interactive`). Codex is not here: Ochre does not run it yet.
-pub const AGENTS: [Agent; 3] = [
+/// Claude Code, Codex (`codex "<prompt>"`), OpenCode (`opencode --prompt` opens its terminal UI
+/// on a prompt) and Antigravity (`agy --prompt-interactive`).
+pub const AGENTS: [Agent; 4] = [
     Agent {
         id: "claude",
         command: "claude",
@@ -40,6 +40,17 @@ pub const AGENTS: [Agent; 3] = [
         prompt_args: &[],
         takes_model: true,
         binary_env: Some("OCHRE_CLAUDE_BIN"),
+    },
+    Agent {
+        id: "codex",
+        command: "codex",
+        label: "Codex",
+        state_env: "CODEX_HOME",
+        default_state_dir: ".codex",
+        state_subdir: "",
+        prompt_args: &[],
+        takes_model: true,
+        binary_env: Some("OCHRE_CODEX_BIN"),
     },
     Agent {
         id: "opencode",
@@ -66,7 +77,7 @@ pub const AGENTS: [Agent; 3] = [
 ];
 
 /// The `--agent` values.
-pub const AGENT_IDS: [&str; 3] = ["claude", "opencode", "antigravity"];
+pub const AGENT_IDS: [&str; 4] = ["claude", "codex", "opencode", "antigravity"];
 
 /// An agent found on this machine.
 #[derive(Clone, Debug)]
@@ -96,7 +107,7 @@ pub enum CliError {
     #[error("`{0}` is not installed or was not found on PATH.")]
     Unavailable(String),
     #[error(
-        "Multiple supported agent CLIs are installed and there is no terminal to ask which to use. Re-run with --agent claude, --agent opencode, or --agent antigravity."
+        "Multiple supported agent CLIs are installed and there is no terminal to ask which to use. Re-run with --agent claude, --agent codex, --agent opencode, or --agent antigravity."
     )]
     ChoiceRequired,
     #[error("Could not start `{0}`.")]

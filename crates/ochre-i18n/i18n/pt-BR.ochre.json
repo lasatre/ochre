@@ -254,7 +254,7 @@
   "7c53c84019ef29d9": "Status",
   "7cab2013d17881b7": "Fixado · {path}",
   "7cb911ec8bf9b680": "Token Bearer",
-  "7d1390cc266d9279": "Precisa ser um agente de programação: ele lê o pull request em várias etapas. Desativado usa o modelo de escrita quando é um modelo Claude; caso contrário, o Claude Sonnet.",
+  "a0e82fb1d1208eaa": "Precisa ser um agente de programação: ele lê o pull request em várias etapas. Desativado usa o modelo de escrita quando é um modelo Claude Code ou Codex; caso contrário, o Claude Sonnet.",
   "7e3f63c2efcaf894": "Renomear visualização de PR",
   "7e4785bec0237863": "Recuperar na próxima inicialização",
   "7ed23e9dafa0d8a8": "Os comentários podem ter até {value} caracteres.",

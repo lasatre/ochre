@@ -885,6 +885,7 @@ impl Translator {
                         })
                         .collect(),
                     multi_select: false,
+                    initial_answer: None,
                 }],
             },
             decision: None,

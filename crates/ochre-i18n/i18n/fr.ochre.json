@@ -254,7 +254,7 @@
   "7c53c84019ef29d9": "Statut",
   "7cab2013d17881b7": "Épinglé · {path}",
   "7cb911ec8bf9b680": "Jeton Bearer",
-  "7d1390cc266d9279": "Doit être un agent de code : il lit la pull request en de nombreuses étapes. Désactivé, il utilise le modèle de rédaction s'il s'agit d'un modèle Claude, sinon Claude Sonnet.",
+  "a0e82fb1d1208eaa": "Doit être un agent de code : il lit la pull request en de nombreuses étapes. Désactivé, il utilise le modèle de rédaction s'il s'agit d'un modèle Claude Code ou Codex, sinon Claude Sonnet.",
   "7e3f63c2efcaf894": "Renommer la vue de PR",
   "7e4785bec0237863": "Récupérer au prochain démarrage",
   "7ed23e9dafa0d8a8": "Les commentaires peuvent contenir jusqu’à {value} caractères.",

@@ -373,6 +373,34 @@ impl Ochre {
         (kind, self.launch_spec(kind), model)
     }
 
+    /// A short generation by the writer model (titles, branch names) in `cwd`, `None` (logged)
+    /// when it is not available or fails: these are niceties, never a reason to fail anything.
+    pub(crate) async fn generate_short(
+        &self,
+        cwd: &Path,
+        prompt: &str,
+        schema: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        let (kind, spec, model) = self.writer(cwd);
+        if !spec.enabled {
+            return None;
+        }
+        crate::textgen::generate_by(
+            crate::textgen::Writer::of(kind).unwrap_or(crate::textgen::Writer::Claude),
+            &spec.binary,
+            &spec.args,
+            &spec.env,
+            cwd,
+            prompt,
+            schema,
+            &model,
+            Duration::from_secs(60),
+        )
+        .await
+        .map_err(|e| tracing::debug!(error = %e, "text generation failed"))
+        .ok()
+    }
+
     async fn write(
         &self,
         cwd: &Path,
@@ -385,24 +413,18 @@ impl Ochre {
             return Err("No text generation provider is available. Enable a provider that can generate text in Settings → Providers.".into());
         }
         let timeout = Duration::from_secs(180);
-        let result = match kind {
-            ProviderKind::OpenCode => {
-                crate::textgen::generate_acp(&spec.binary, &spec.env, cwd, prompt, &model, timeout)
-                    .await
-            }
-            _ => {
-                crate::textgen::generate(
-                    &spec.binary,
-                    &spec.env,
-                    cwd,
-                    prompt,
-                    &schema,
-                    &model,
-                    timeout,
-                )
-                .await
-            }
-        };
+        let result = crate::textgen::generate_by(
+            crate::textgen::Writer::of(kind).unwrap_or(crate::textgen::Writer::Claude),
+            &spec.binary,
+            &spec.args,
+            &spec.env,
+            cwd,
+            prompt,
+            &schema,
+            &model,
+            timeout,
+        )
+        .await;
         result.map_err(|e| format!("Text generation failed in {operation}: {e}"))
     }
 
@@ -426,24 +448,18 @@ impl Ochre {
             "required": ["transcription"],
         });
         let timeout = Duration::from_secs(120);
-        let out = match kind {
-            ProviderKind::OpenCode => {
-                crate::textgen::generate_acp(&spec.binary, &spec.env, &cwd, prompt, &model, timeout)
-                    .await
-            }
-            _ => {
-                crate::textgen::generate(
-                    &spec.binary,
-                    &spec.env,
-                    &cwd,
-                    prompt,
-                    &schema,
-                    &model,
-                    timeout,
-                )
-                .await
-            }
-        }
+        let out = crate::textgen::generate_by(
+            crate::textgen::Writer::of(kind).unwrap_or(crate::textgen::Writer::Claude),
+            &spec.binary,
+            &spec.args,
+            &spec.env,
+            &cwd,
+            prompt,
+            &schema,
+            &model,
+            timeout,
+        )
+        .await
         .map_err(|e| format!("Text generation failed in transcript cleanup: {e}"))?;
         out["transcription"]
             .as_str()

@@ -512,7 +512,7 @@ fn several_agents_without_a_terminal_need_the_agent_flag() {
     let r = run(&both, false, "", None, None, 0);
     assert_eq!(
         r.code.expect_err("choice").to_string(),
-        "Multiple supported agent CLIs are installed and there is no terminal to ask which to use. Re-run with --agent claude, --agent opencode, or --agent antigravity."
+        "Multiple supported agent CLIs are installed and there is no terminal to ask which to use. Re-run with --agent claude, --agent codex, --agent opencode, or --agent antigravity."
     );
     assert!(r.launches.is_empty());
     // --agent settles it without asking.
@@ -562,7 +562,7 @@ fn with_no_agent_the_files_are_printed_for_a_manual_run() {
     assert_eq!(r.code.expect("ok"), 0);
     assert!(r.launches.is_empty());
     assert!(r.out.starts_with(
-        "No supported agent CLI (claude, opencode, agy) was found on this machine.\n\nThe triage prompt and machine context were written to:\n  "
+        "No supported agent CLI (claude, codex, opencode, agy) was found on this machine.\n\nThe triage prompt and machine context were written to:\n  "
     ));
     assert!(r.out.contains(PROMPT_FILE_NAME));
     assert!(r.out.contains("context.md"));
@@ -587,4 +587,17 @@ fn a_failed_agent_gets_retry_guidance() {
     assert!(r.out.contains(
         "To retry, start `claude` yourself with any flags it suggested, or use any coding agent, and give it this prompt:\nRead the file \""
     ));
+}
+
+#[test]
+fn codex_takes_the_prompt_as_its_argument_and_its_model_flag() {
+    let r = run(&[fake("codex")], false, "", None, Some("m"), 0);
+    r.code.expect("ok");
+    let args: Vec<_> = r.launches[0]
+        .args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(&args[..2], ["--model", "m"]);
+    assert_eq!(args.len(), 3);
 }

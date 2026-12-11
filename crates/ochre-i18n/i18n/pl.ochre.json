@@ -254,7 +254,7 @@
   "7c53c84019ef29d9": "Status",
   "7cab2013d17881b7": "Przypięty · {path}",
   "7cb911ec8bf9b680": "Token Bearer",
-  "7d1390cc266d9279": "Musi to być agent programistyczny: czyta pull request w wielu krokach. Wyłączone używa modelu piszącego, jeśli to model Claude, w przeciwnym razie Claude Sonnet.",
+  "a0e82fb1d1208eaa": "Musi to być agent programistyczny: czyta pull request w wielu krokach. Wyłączone używa modelu piszącego, jeśli to model Claude Code lub Codex, w przeciwnym razie Claude Sonnet.",
   "7e3f63c2efcaf894": "Zmień nazwę widoku PR",
   "7e4785bec0237863": "Odzyskaj przy następnym uruchomieniu",
   "7ed23e9dafa0d8a8": "Komentarze mogą mieć do {value} znaków.",

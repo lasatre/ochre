@@ -995,6 +995,7 @@ fn answering_questions_and_pinning_wake_a_snoozed_thread() {
         header: String::new(),
         options: vec![],
         multi_select: false,
+        initial_answer: None,
     };
     run(
         &mut s,

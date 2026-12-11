@@ -2108,7 +2108,9 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         let mut picks: Vec<(String, ochre_core::ProviderKind, String)> = Vec::new();
         for kind in [
             ochre_core::ProviderKind::ClaudeCode,
+            ochre_core::ProviderKind::Codex,
             ochre_core::ProviderKind::OpenCode,
+            ochre_core::ProviderKind::Pi,
         ] {
             if !state.settings.provider(kind).enabled {
                 continue;
@@ -2229,20 +2231,31 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
     let separate = sc.review_guide_model.is_some();
     let mut control = row().gap(12.0).center_y();
     if separate {
-        let picks: Vec<(String, String)> = state
-            .ochre
-            .model_names(ochre_core::ProviderKind::ClaudeCode)
-            .iter()
-            .map(|m| (m.name.clone(), m.slug.clone()))
-            .collect();
+        // Only the agents that read a checkout: Claude Code and, when enabled, Codex.
+        let mut picks: Vec<(String, ochre_core::ProviderKind, String)> = Vec::new();
+        for kind in [
+            ochre_core::ProviderKind::ClaudeCode,
+            ochre_core::ProviderKind::Codex,
+        ] {
+            if kind != ochre_core::ProviderKind::ClaudeCode
+                && !state.settings.provider(kind).enabled
+            {
+                continue;
+            }
+            for m in state.ochre.model_names(kind).iter() {
+                picks.push((m.name.clone(), kind, m.slug.clone()));
+            }
+        }
         let grouped: Vec<(&str, &str)> = picks
             .iter()
-            .map(|(name, _)| (ochre_core::ProviderKind::ClaudeCode.label(), name.as_str()))
+            .map(|(name, kind, _)| (kind.label(), name.as_str()))
             .collect();
         let current = picks
             .iter()
-            .find(|(_, slug)| sc.review_guide_model.as_deref() == Some(slug))
-            .map(|(name, _)| name.as_str())
+            .find(|(_, kind, slug)| {
+                *kind == sc.review_guide_provider && sc.review_guide_model.as_deref() == Some(slug)
+            })
+            .map(|(name, _, _)| name.as_str())
             .or(sc.review_guide_model.as_deref());
         control = control.child(
             Select::grouped("settings-guide-model", &grouped)
@@ -2257,7 +2270,16 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
                 })
                 .on_close(|state: &mut AppState| state.guide_select_open = false)
                 .on_choose(move |state: &mut AppState, option, _| {
-                    if let Some((_, slug)) = picks.iter().find(|(name, _)| name == option) {
+                    // A name both agents use stays with the agent already picked.
+                    let pick = picks
+                        .iter()
+                        .find(|(name, kind, _)| {
+                            name == option
+                                && *kind == state.settings.source_control.review_guide_provider
+                        })
+                        .or_else(|| picks.iter().find(|(name, _, _)| name == option));
+                    if let Some((_, kind, slug)) = pick {
+                        state.settings.source_control.review_guide_provider = *kind;
                         state.settings.source_control.review_guide_model = Some(slug.clone());
                         state.save_settings();
                     }
@@ -2277,6 +2299,7 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
                     .find(|m| m.slug.contains("sonnet"))
                     .map_or_else(|| "sonnet".to_owned(), |m| m.slug.clone());
                 let sc = &mut state.settings.source_control;
+                sc.review_guide_provider = ochre_core::ProviderKind::ClaudeCode;
                 sc.review_guide_model = match sc.review_guide_model {
                     Some(_) => None,
                     None => Some(sonnet),
@@ -2290,7 +2313,7 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
         kit,
         &t!("Review guide model"),
         Some(&t!(
-            "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model when that is a Claude model, else Claude's Sonnet."
+            "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model when that is a Claude Code or Codex model, else Claude's Sonnet."
         )),
         control,
     ));

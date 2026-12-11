@@ -188,6 +188,7 @@ pub fn parse(params: &Value, flavor: FormFlavor) -> Option<Vec<FormQuestion>> {
                 header,
                 options,
                 multi_select: matches!(kind, Field::Multi { .. }),
+                initial_answer: None,
             },
             field_kind: kind,
         });

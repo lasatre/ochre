@@ -136,6 +136,8 @@ pub struct Translator {
     requests: HashMap<String, Served>,
     /// Confirmations the user allowed for the session, keyed as T3 does by title and message.
     session_approvals: std::collections::HashSet<String>,
+    /// Dialogs that expire (Pi's `timeout`): when, as epoch milliseconds, and the open card.
+    expiries: HashMap<String, (Millis, Request)>,
     models: Vec<Value>,
     window: Option<u64>,
     baseline: Option<(String, String)>,
@@ -158,6 +160,7 @@ impl Translator {
             turn: None,
             requests: HashMap::new(),
             session_approvals: std::collections::HashSet::new(),
+            expiries: HashMap::new(),
             models: Vec::new(),
             window: None,
             baseline: None,
@@ -391,6 +394,7 @@ impl Translator {
         };
         turn.interrupted = true;
         turn.steps.clear();
+        self.expiries.clear();
         let mut out: Vec<Action> = self
             .requests
             .drain()
@@ -413,6 +417,7 @@ impl Translator {
     }
 
     pub fn answer(&mut self, native_id: &str, decision: &RequestDecision) -> Vec<Action> {
+        self.expiries.remove(native_id);
         let Some(served) = self.requests.remove(native_id) else {
             return Vec::new();
         };
@@ -444,6 +449,37 @@ impl Translator {
             f.extend(b.clone());
         }
         vec![Action::Write(frame)]
+    }
+
+    /// When the next dialog expires (epoch milliseconds).
+    pub fn next_expiry(&self) -> Option<Millis> {
+        self.expiries.values().map(|(at, _)| *at).min()
+    }
+
+    /// Dialogs past their timeout are cancelled, as T3 cancels them: Pi is told, and the card
+    /// closes as declined.
+    pub fn expire(&mut self, now: Millis) -> Vec<Action> {
+        let due: Vec<String> = self
+            .expiries
+            .iter()
+            .filter(|(_, (at, _))| *at <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut out = Vec::new();
+        for id in due {
+            let Some((_, mut request)) = self.expiries.remove(&id) else {
+                continue;
+            };
+            self.requests.remove(&id);
+            out.push(Action::Write(
+                json!({ "type": "extension_ui_response", "id": id, "cancelled": true }),
+            ));
+            request.decision = Some(RequestDecision::Deny {
+                message: Some("The request expired.".into()),
+            });
+            out.push(Action::Out(SessionOutput::Request(request)));
+        }
+        out
     }
 
     // ---- lines from Pi ----
@@ -1097,6 +1133,7 @@ impl Translator {
                                                 })
                                                 .collect(),
                                             multi_select: false,
+                                            initial_answer: None,
                                         }],
                                     },
                                     Served::ConfirmQuestion(question),
@@ -1135,6 +1172,9 @@ impl Translator {
                                     },
                                     options,
                                     multi_select: false,
+                                    initial_answer: (method == "editor").then(|| {
+                                        v["prefill"].as_str().unwrap_or_default().to_owned()
+                                    }),
                                 }],
                             },
                             Served::Question(question),
@@ -1142,15 +1182,21 @@ impl Translator {
                     }
                 };
                 self.requests.insert(native.clone(), served);
-                vec![Action::Out(SessionOutput::Request(Request {
+                let request = Request {
                     id: RequestId::new(),
                     thread_id: self.thread_id.clone(),
                     turn_id,
-                    native_id: native,
+                    native_id: native.clone(),
                     kind,
                     decision: None,
                     created_at: now,
-                }))]
+                };
+                // Pi treats zero as no timeout and a negative one as already expired.
+                if let Some(timeout) = v["timeout"].as_i64().filter(|t| *t != 0) {
+                    self.expiries
+                        .insert(native, (now + timeout.max(0), request.clone()));
+                }
+                vec![Action::Out(SessionOutput::Request(request))]
             }
             _ => Vec::new(),
         }
@@ -1185,6 +1231,7 @@ impl Translator {
         }
         let mut out = self.complete_open_streams();
         self.requests.clear();
+        self.expiries.clear();
         let Some(turn) = self.turn.as_mut() else {
             return out;
         };
@@ -1573,6 +1620,16 @@ async fn run(
                 None => std::future::pending::<()>().await,
             }
         };
+        let expires = s.tr.next_expiry().map(|at| {
+            tokio::time::Instant::now()
+                + std::time::Duration::from_millis((at - now_ms()).max(0) as u64)
+        });
+        let expiry = async {
+            match expires {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let abort_by = s.abort_by;
         let stuck = async {
             match abort_by {
@@ -1611,6 +1668,10 @@ async fn run(
                 s.proc = None;
                 s.deadline = None;
                 s.fail_all("Pi did not answer in time. Check that `pi --mode rpc` runs.".into());
+            }
+            () = expiry => {
+                let actions = s.tr.expire(now_ms());
+                s.apply(actions).await;
             }
             () = stuck => {
                 s.abort_by = None;
