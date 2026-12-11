@@ -147,6 +147,7 @@ impl AppState {
         if view.pending() || matches!(view.load, FileLoad::Image(_)) {
             return;
         }
+        let mut old_text = None;
         match result {
             Ok(file) => {
                 let same = match (&view.editor, &view.load) {
@@ -163,7 +164,7 @@ impl AppState {
                     let caret = edit.focus;
                     edit.replace_text(&file.contents);
                     edit.set_caret(caret.min(file.contents.len()));
-                    view.plain = file.contents.clone();
+                    old_text = Some(std::mem::replace(&mut view.plain, file.contents.clone()));
                     view.saved = file.contents.clone();
                 } else if !file.truncated && file.byte_length <= crate::files::EDIT_MAX_BYTES {
                     // A file that was too large to edit shrank, or one that failed came back.
@@ -174,7 +175,13 @@ impl AppState {
                     view.plain = file.contents.clone();
                     view.saved = file.contents.clone();
                 }
+                let contents = file.contents.clone();
                 view.load = FileLoad::Text(std::rc::Rc::new(file));
+                // The agent changed the file under open comments: they move with their lines
+                // (T3's `remapFileCommentAnnotations`).
+                if let Some(old_text) = old_text {
+                    self.remap_file_comments(&path, &old_text, &contents, &[]);
+                }
             }
             Err(error) => {
                 view.editor = None;
@@ -390,6 +397,29 @@ mod tests {
             },
         );
         state.file_read("a.txt".into(), Ok(read(contents)));
+    }
+
+    #[test]
+    fn a_draft_follows_its_line_when_the_file_changes_on_disk() {
+        let mut state = state();
+        open(&mut state, "a\nb\nc\n");
+        state.review_draft = Some(crate::review_ui::ReviewDraft {
+            target: crate::review_ui::DraftTarget::File {
+                path: "a.txt".into(),
+                anchor: 3,
+                focus: 3,
+            },
+            edit: Default::default(),
+        });
+        state.file_reloaded("a.txt".into(), Ok(read("x\ny\na\nb\nc\n")));
+        let Some(crate::review_ui::ReviewDraft {
+            target: crate::review_ui::DraftTarget::File { anchor, focus, .. },
+            ..
+        }) = &state.review_draft
+        else {
+            panic!("draft kept");
+        };
+        assert_eq!((*anchor, *focus), (5, 5));
     }
 
     #[test]

@@ -211,6 +211,19 @@ impl AppState {
             })
             .collect();
         let old_text = std::mem::replace(&mut view.plain, new_text.clone());
+        self.remap_file_comments(path, &old_text, &new_text, &moved_to);
+        self.file_edited(path);
+    }
+
+    /// Moves a file's comments and its open draft from where `old_text` had them to where
+    /// `new_text` has those lines; `moved_to` holds the lines the gap chips already say.
+    pub(crate) fn remap_file_comments(
+        &mut self,
+        path: &str,
+        old_text: &str,
+        new_text: &str,
+        moved_to: &[(String, usize)],
+    ) {
         let (old, new): (Vec<&str>, Vec<&str>) = (
             old_text.split('\n').collect(),
             new_text.split('\n').collect(),
@@ -236,7 +249,7 @@ impl AppState {
             let e2 = end_of(&c.context_id, e);
             let s2 = map_line(&old, &new, s).clamp(1, e2);
             let id = c.context_id.trim_start_matches("review-comment_");
-            let next = ReviewComment::for_file(id, path, s2, e2, &c.text, &new_text);
+            let next = ReviewComment::for_file(id, path, s2, e2, &c.text, new_text);
             if next != c {
                 self.cs_mut()
                     .edit
@@ -262,7 +275,6 @@ impl AppState {
         if rebuilt {
             self.composer_changed();
         }
-        self.file_edited(path);
     }
 
     /// Keys at a gap chip pass over it, so it never takes a keypress: Backspace after it
