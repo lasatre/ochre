@@ -122,6 +122,89 @@ impl Ochre {
         Ok(())
     }
 
+    /// T3's `replaceCustomThemeCollection`: the themes of one collection replaced as a set (an
+    /// Open VSX extension installed or updated). A removed theme in use falls back to the
+    /// default; a new theme may not take the id of a theme outside the collection.
+    pub fn replace_theme_collection(
+        &self,
+        collection_id: &str,
+        themes: Vec<Theme>,
+    ) -> Result<Vec<Theme>, String> {
+        let in_collection =
+            |t: &Theme| t.collection.as_ref().is_some_and(|c| c.id == collection_id);
+        let current = self.custom_themes();
+        let kept: Vec<Theme> = current
+            .iter()
+            .filter(|t| !in_collection(t))
+            .cloned()
+            .collect();
+        if let Some(clash) = themes
+            .iter()
+            .find(|t| themes::is_reserved(&t.id) || kept.iter().any(|k| k.id == t.id))
+        {
+            return Err(format!(
+                "A theme named \"{}\" is already installed.",
+                clash.label
+            ));
+        }
+        let gone: Vec<String> = current
+            .iter()
+            .filter(|t| in_collection(t) && !themes.iter().any(|n| n.id == t.id))
+            .map(|t| t.id.clone())
+            .collect();
+        let mut list = kept;
+        list.extend(themes.iter().cloned().map(|t| Theme {
+            built_in: false,
+            ..t
+        }));
+        self.save_themes(list)?;
+        if !gone.is_empty() {
+            let mut s = self.settings();
+            let mut changed = false;
+            for slot in [&mut s.appearance.light_theme, &mut s.appearance.dark_theme] {
+                if gone.contains(slot) {
+                    *slot = "default".into();
+                    changed = true;
+                }
+            }
+            if changed {
+                self.update_settings(s).map_err(|e| e.to_string())?;
+                let _ = self.inner.updates.send(Update::Themes);
+            }
+        }
+        Ok(themes)
+    }
+
+    /// Searches Open VSX for color themes (blocks; call off the UI thread).
+    pub fn search_open_vsx_themes(
+        &self,
+        query: &str,
+        sort: themes::openvsx::Sort,
+    ) -> Result<Vec<themes::openvsx::Extension>, String> {
+        themes::openvsx::search(&themes::openvsx::base_url(), query, sort)
+    }
+
+    /// An Open VSX result's icon (blocks).
+    pub fn open_vsx_icon(&self, icon_url: &str) -> Option<Vec<u8>> {
+        themes::openvsx::fetch_icon(&themes::openvsx::base_url(), icon_url)
+    }
+
+    /// Downloads an Open VSX extension and installs its themes as one collection, replacing the
+    /// collection's earlier install (blocks). Returns the themes and whether this was an update.
+    pub fn install_open_vsx_theme(
+        &self,
+        extension: &themes::openvsx::Extension,
+    ) -> Result<(Vec<Theme>, bool), String> {
+        let updated = self.custom_themes().iter().any(|t| {
+            t.collection
+                .as_ref()
+                .is_some_and(|c| c.id == extension.collection_id)
+        });
+        let imported = themes::openvsx::import(extension)?;
+        let themes = self.replace_theme_collection(&imported.collection.id, imported.themes)?;
+        Ok((themes, updated))
+    }
+
     /// Makes a theme the one in use (T3's `setTheme` / `assignHalf`): a theme with both
     /// appearances takes both halves; one with a single appearance takes only that half.
     pub fn use_theme(&self, id: &str) -> Result<Theme, String> {

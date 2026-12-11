@@ -16,6 +16,13 @@ use ochre_engine::source_control::Cta;
 use crate::app::AppState;
 use crate::icons;
 use crate::theme;
+use crate::view::glyph;
+
+const PANEL_WIDTH: f32 = 360.0;
+/// The panel's height before it is resized (header, up to 460 of colors, footer).
+const PANEL_HEIGHT: f32 = 560.0;
+const PANEL_MIN: (f32, f32) = (280.0, 220.0);
+const PANEL_MAX: (f32, f32) = (900.0, 1200.0);
 
 /// Theme files are a few KB; T3 reads at most this much of one.
 const FILE_LIMIT: u64 = 256 * 1024;
@@ -180,6 +187,9 @@ pub(crate) struct ThemeDraft {
     /// Where the panel was dragged: settled offset, and the drag in progress.
     offset: (f32, f32),
     drag: (f32, f32),
+    /// The size the person gave the panel (T3's resize grip), and the grip drag in progress.
+    size: Option<(f32, f32)>,
+    resize: (f32, f32),
 }
 
 /// The import dialog (T3's "Add a theme").
@@ -191,6 +201,8 @@ pub(crate) struct ImportDialog {
     clashes: Vec<themes::Theme>,
     /// Themes from the same batch that did not clash, installed together with the answer.
     pending: Vec<themes::Theme>,
+    /// The Open VSX search above the file import.
+    pub(crate) search: crate::theme_search::ThemeSearch,
 }
 
 fn default_colors(mode: Mode) -> Colors {
@@ -243,7 +255,21 @@ impl ThemeDraft {
             error: None,
             offset: (0.0, 0.0),
             drag: (0.0, 0.0),
+            size: None,
+            resize: (0.0, 0.0),
         }
+    }
+
+    /// The panel's width and, once resized, height: T3's 280 by 220 points at least.
+    fn panel_size(&self) -> (f32, Option<f32>) {
+        let w = (self.size.map_or(PANEL_WIDTH, |s| s.0) - self.resize.0)
+            .clamp(PANEL_MIN.0, PANEL_MAX.0);
+        let h = self
+            .size
+            .map(|s| s.1)
+            .or((self.resize.1 != 0.0).then_some(PANEL_HEIGHT))
+            .map(|h| (h - self.resize.1).clamp(PANEL_MIN.1, PANEL_MAX.1));
+        (w, h)
     }
 
     fn current(&self) -> &Colors {
@@ -614,6 +640,15 @@ impl AppState {
             return;
         }
         self.theme_import = None;
+        self.announce_import(done_added, done_updated);
+    }
+
+    /// Says what an import did, and makes a single theme the one in use (T3's `onImportedMany`).
+    pub(crate) fn announce_import(
+        &mut self,
+        done_added: Vec<themes::Theme>,
+        done_updated: Vec<themes::Theme>,
+    ) {
         let all: Vec<&themes::Theme> = done_added.iter().chain(&done_updated).collect();
         if let [only] = all[..] {
             let title = if done_added.is_empty() {
@@ -889,7 +924,7 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .key("theme-editor")
         .role("dialog")
         .label(title)
-        .w(360.0)
+        .w(d.panel_size().0)
         .radius(kit.radius.xl)
         .fill(kit.c.layer_01)
         .border(1.0, kit.c.border_base)
@@ -908,6 +943,9 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
             false
         })
         .child(header);
+    if let (Some(h), false) = (d.panel_size().1, d.minimized) {
+        panel = panel.h(h);
+    }
     if d.minimized {
         overlays.push(panel);
         return;
@@ -1095,8 +1133,13 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .w_full()
         .px(12.0)
         .gap(12.0)
-        .max_h(460.0)
-        .scroll(rune::ScrollSpec::default())
+        .scroll(rune::ScrollSpec::default());
+    let body = if d.panel_size().1.is_some() {
+        body.grow(1.0).shrink().min_h(0.0)
+    } else {
+        body.max_h(460.0)
+    };
+    let body = body
         .child(name)
         .children(d.error.clone().map(|e| {
             text(e)
@@ -1119,7 +1162,38 @@ pub(crate) fn editor(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         )
         .child(colors_head)
         .child(fields);
-    panel = panel.child(body).child(footer);
+    // T3's resize grip. The panel is anchored at the window's bottom right, so the grip sits at
+    // the opposite corner and dragging it up and left makes the panel larger.
+    let grip = el()
+        .key("theme-editor-resize")
+        .role("button")
+        .label(t!("Resize the theme editor"))
+        .help(t!("Resize the theme editor"))
+        .absolute(0.0, 0.0)
+        .size(18.0, 18.0)
+        .center()
+        .cursor(rune::Cursor::ResizeNwse)
+        .on_drag(|state: &mut AppState, g: &mut rune::Drag, _: &mut Tx| {
+            let Some(d) = draft(state) else {
+                return;
+            };
+            match g.phase {
+                Phase::Down => {
+                    // Start from the size drawn now, so the first move does not jump.
+                    let (w, h) = d.panel_size();
+                    d.size = Some((w, h.unwrap_or(PANEL_HEIGHT)));
+                    d.resize = (0.0, 0.0);
+                }
+                Phase::Move => d.resize = (-g.dx, -g.dy),
+                Phase::Up => {
+                    let (w, h) = d.panel_size();
+                    d.size = Some((w, h.unwrap_or(PANEL_HEIGHT)));
+                    d.resize = (0.0, 0.0);
+                }
+            }
+        })
+        .child(glyph(&icons::GRIP, 10.0, kit.c.icon_faint));
+    panel = panel.child(body).child(footer).child(grip);
     overlays.push(panel);
 }
 
@@ -1252,6 +1326,20 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .w_full()
         .padding(16.0)
         .gap(12.0)
+        .child(crate::theme_search::section(state, &dialog.search, kit))
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(el().h(1.0).grow(1.0).fill(kit.c.border_muted))
+                .child(
+                    text(jsx!("or import a file").to_uppercase())
+                        .font(kit.ty.caption())
+                        .color(kit.c.text_faint),
+                )
+                .child(el().h(1.0).grow(1.0).fill(kit.c.border_muted)),
+        )
         .child(
             row()
                 .w_full()
@@ -1319,7 +1407,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .child(add.disabled(empty).build(kit).key("theme-import-add")),
         );
     Dialog::new("theme-import", jsx!("Add a theme"))
-        .width(520.0)
+        .width(640.0)
         .fit()
         .open(true)
         .on_close(close)
@@ -1402,7 +1490,10 @@ pub(crate) fn section_actions(kit: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .variant(ButtonVariant::Ghost)
                 .icon(&icons::PLUS)
-                .on_press(|state: &mut AppState| state.theme_import = Some(Box::default()))
+                .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                    state.theme_import = Some(Box::default());
+                    tx.focus_when_shown("theme-search-input", false);
+                })
                 .build(kit)
                 .key("theme-add"),
         )

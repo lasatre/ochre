@@ -1,6 +1,7 @@
 //! Themes: the built-in ones (T3's `themePalettes.ts`, exported to `resources/themes.json`) and
 //! the user's own, in T3's theme file format (`version: 1`).
 
+pub mod openvsx;
 pub mod palette;
 pub mod vscode;
 

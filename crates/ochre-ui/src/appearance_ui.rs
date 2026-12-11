@@ -3,7 +3,7 @@
 //! context; each row's reset button shows only while its value differs from the default.
 
 use ochre_engine::settings::{Appearance, EffortDisplay, HtmlPreviewWidth};
-use ochre_i18n::{Msg, msg, t};
+use ochre_i18n::{Msg, jsx, msg, t};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::{Kit, Slider, Switch};
 
@@ -533,7 +533,77 @@ fn size_of(t: &mut ochre_engine::settings::Typography, slot: usize) -> &mut u8 {
     }
 }
 
-fn font_row(state: &AppState, kit: &Kit, f: FontRow) -> El {
+/// The font families installed on this computer (T3's `queryInstalledFontFamilies`), sorted and
+/// listed once.
+fn installed_fonts() -> &'static [String] {
+    static FAMILIES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut collection = fontique::Collection::new(fontique::CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        });
+        let mut names: Vec<String> = collection
+            .family_names()
+            // Dot-prefixed faces are the system's own and often refuse to draw in an app.
+            .filter(|n| !n.starts_with('.'))
+            .map(str::to_owned)
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        names.dedup();
+        names
+    })
+}
+
+/// The chevron that opens the installed families, with a search (T3's `FontFamilyPicker`).
+fn font_picker(state: &AppState, kit: &Kit, f: FontRow, overlays: &mut Vec<El>) -> El {
+    let slot = f.slot;
+    let default = if slot == 0 || slot == 1 {
+        t!("System default")
+    } else {
+        t!("System monospace")
+    };
+    let mut options = vec![rune_kit::ComboboxOption::new("", default)];
+    if state.font_pickers[slot].is_open() {
+        options.extend(
+            installed_fonts()
+                .iter()
+                .map(|n| rune_kit::ComboboxOption::new(n.clone(), n.clone())),
+        );
+    }
+    let current = family_of(&state.settings.appearance.typography, slot).to_owned();
+    let trigger = el()
+        .key(format!("appearance-font-pick-{slot}"))
+        .role("button")
+        .label(t!("Choose an installed font"))
+        .help(t!("Choose an installed font"))
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(kit.radius.md)
+        .hover(kit.c.hover)
+        .child(rune::icon(&icons::CHEVRON_DOWN, 14.0).color(kit.c.icon_muted));
+    rune_kit::Combobox::new(
+        format!("appearance-font-combo-{slot}"),
+        &state.font_pickers[slot],
+        &options,
+        move |state: &mut AppState| &mut state.font_pickers[slot],
+    )
+    .label(t!("Choose an installed font"))
+    .search_placeholder(t!("Search fonts\u{2026}"))
+    .empty_message(jsx!("No fonts found."))
+    .current(Some(current.as_str()))
+    .width(280.0)
+    .max_height(280.0)
+    .trigger(trigger)
+    .on_choose(move |state: &mut AppState, family: &str, _tx| {
+        state.font_edits[slot].replace_text(family);
+        state.font_edit_at = None;
+        state.commit_font(slot);
+    })
+    .build(kit, overlays)
+}
+
+fn font_row(state: &AppState, kit: &Kit, f: FontRow, overlays: &mut Vec<El>) -> El {
     let t = &state.settings.appearance.typography;
     let size = {
         let mut copy = t.clone();
@@ -616,6 +686,7 @@ fn font_row(state: &AppState, kit: &Kit, f: FontRow) -> El {
             }
         }))
         .child(family)
+        .child(font_picker(state, kit, f, overlays))
         .child(size_select);
     col()
         .w_full()
@@ -649,15 +720,15 @@ fn preview_line(state: &AppState, kit: &Kit, f: FontRow) -> El {
         .child(text(sample).font(style).color(kit.c.text_muted))
 }
 
-pub(crate) fn typography_section(state: &AppState, kit: &Kit) -> Vec<El> {
+pub(crate) fn typography_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec<El> {
     let t = &state.settings.appearance.typography;
-    let mut rows = vec![font_row(state, kit, INTERFACE)];
+    let mut rows = vec![font_row(state, kit, INTERFACE, overlays)];
     if t.separate_fonts {
-        rows.push(font_row(state, kit, PROMPT));
-        rows.push(font_row(state, kit, CODE));
-        rows.push(font_row(state, kit, TERMINAL));
+        rows.push(font_row(state, kit, PROMPT, overlays));
+        rows.push(font_row(state, kit, CODE, overlays));
+        rows.push(font_row(state, kit, TERMINAL, overlays));
     } else {
-        rows.push(font_row(state, kit, MONOSPACE));
+        rows.push(font_row(state, kit, MONOSPACE, overlays));
     }
     let wrap = t.word_wrap;
     rows.push(settings_row(

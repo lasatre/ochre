@@ -98,6 +98,7 @@ mod terminal_view;
 mod terminals;
 mod theme;
 mod theme_editor;
+mod theme_search;
 mod timeline_minimap;
 mod tools_ui;
 mod triage_ui;

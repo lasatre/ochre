@@ -5060,3 +5060,51 @@ async fn a_goal_sent_into_running_work_stops_it_first_and_never_steers() {
     assert_eq!(turns[1].status, TurnStatus::Completed);
     assert_eq!(goal_of(&e, &thread).unwrap().objective, "finish the port");
 }
+
+#[tokio::test]
+async fn a_theme_collection_is_replaced_as_a_set_and_cannot_take_another_themes_id() {
+    use ochre_engine::themes::parse_file;
+    let e = env().await;
+    let make = |id: &str, name: &str, collection: Option<&str>| {
+        let mut file = serde_json::json!({
+            "version": 1, "id": id, "name": name, "appearance": "dark",
+            "canvas": "#101018", "accent": "#6688ff", "colors": { "canvas": "#101018" },
+        });
+        if let Some(c) = collection {
+            file["collection"] = serde_json::json!({ "id": c, "label": "Night" });
+        }
+        parse_file(&file).unwrap()
+    };
+    let coll = "open-vsx:acme.night";
+    e.ochre.install_theme(make("mine", "Mine", None)).unwrap();
+    e.ochre
+        .replace_theme_collection(
+            coll,
+            vec![
+                make("night-a", "Night A", Some(coll)),
+                make("night-b", "Night B", Some(coll)),
+            ],
+        )
+        .unwrap();
+    assert_eq!(e.ochre.custom_themes().len(), 3);
+    e.ochre.use_theme("night-b").unwrap();
+    // An update drops the variant that is gone, and the theme in use falls back to the default.
+    e.ochre
+        .replace_theme_collection(coll, vec![make("night-a", "Night A", Some(coll))])
+        .unwrap();
+    let ids: Vec<String> = e
+        .ochre
+        .custom_themes()
+        .iter()
+        .map(|t| t.id.clone())
+        .collect();
+    assert_eq!(ids, ["mine", "night-a"]);
+    assert_eq!(e.ochre.settings().appearance.dark_theme, "default");
+    // The collection may not take the id of a theme outside it.
+    let err = e
+        .ochre
+        .replace_theme_collection(coll, vec![make("mine", "Mine", Some(coll))])
+        .unwrap_err();
+    assert!(err.contains("already installed"), "{err}");
+    assert_eq!(e.ochre.custom_themes().len(), 2);
+}
