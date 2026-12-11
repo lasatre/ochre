@@ -11,9 +11,11 @@
 
 mod auth;
 mod methods;
+pub mod network;
 mod session;
 mod socket;
 mod terminal;
+mod throttle;
 mod tickets;
 
 pub use auth::pairing_allowed;
@@ -31,6 +33,8 @@ pub(crate) struct Host {
     /// `endpoint.json`'s token: the owner.
     token: Arc<str>,
     tickets: Tickets,
+    /// Failed pairing attempts, per client.
+    throttle: Arc<throttle::Throttle>,
 }
 
 /// The routes to merge into the owner's server. The server must be started with
@@ -40,6 +44,7 @@ pub fn router(ochre: Ochre, token: String) -> Router {
         ochre,
         token: token.into(),
         tickets: Tickets::default(),
+        throttle: Arc::default(),
     };
     auth::routes()
         .route("/rpc", axum::routing::any(socket::upgrade))

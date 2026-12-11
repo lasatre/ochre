@@ -441,25 +441,41 @@ async fn revoke_others_keeps_the_caller() {
 #[tokio::test]
 async fn pairing_over_plain_http_from_elsewhere_is_refused_unless_allowed() {
     // The rule itself.
-    assert!(pairing_allowed(true, None, false), "this machine");
+    let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
     assert!(
-        pairing_allowed(true, Some("https"), false),
+        pairing_allowed(ip("127.0.0.1"), None, false),
+        "this machine"
+    );
+    assert!(
+        pairing_allowed(ip("127.0.0.1"), Some("https"), false),
         "a TLS proxy on this machine"
     );
     assert!(
-        !pairing_allowed(true, Some("http"), false),
+        !pairing_allowed(ip("127.0.0.1"), Some("http"), false),
         "a proxy that saw plain http"
     );
     assert!(
-        !pairing_allowed(false, None, false),
-        "another machine over plain http"
+        pairing_allowed(ip("192.168.1.77"), None, false),
+        "a device on the local network, as T3 allows"
     );
     assert!(
-        !pairing_allowed(false, Some("https"), false),
+        pairing_allowed(ip("100.100.1.2"), None, false),
+        "a tailnet device"
+    );
+    assert!(
+        !pairing_allowed(ip("198.51.100.4"), None, false),
+        "a public address over plain http"
+    );
+    assert!(
+        !pairing_allowed(ip("198.51.100.4"), Some("https"), false),
         "a header from a stranger proves nothing"
     );
-    assert!(pairing_allowed(false, None, true), "the owner allowed it");
-    assert!(pairing_allowed(true, Some("http"), true));
+    assert!(!pairing_allowed(ip("192.168.1.77"), Some("http"), false));
+    assert!(
+        pairing_allowed(ip("198.51.100.4"), None, true),
+        "the owner allowed it"
+    );
+    assert!(pairing_allowed(ip("127.0.0.1"), Some("http"), true));
 
     // And it is wired in: a forwarded `http` is refused until the owner opts in.
     let s = served().await;
@@ -554,4 +570,241 @@ async fn wire_access_methods_need_the_admin_scope() {
     assert!(error.is_none());
     let (_, error) = call(admin, "access_revoke_session", json!({ "id": "s_none" })).await;
     assert_eq!(error.unwrap().code, "not-found");
+}
+
+struct Net {
+    s: Served,
+}
+
+/// A host with its own listeners, as the owner starts it, and a fake adapter list that offers a
+/// loopback address (the only one a test machine surely has): 127.0.0.2.
+async fn served_net() -> Net {
+    let s = served().await;
+    let app = router(s.ochre.clone(), "owner-token".into());
+    let tools = s.ochre.reach().tools().with_addresses(|| {
+        vec![ochre_engine::reach::Candidate {
+            ip: "127.0.0.2".parse().unwrap(),
+            kind: ochre_engine::reach::AddrKind::Lan,
+            iface: "test".into(),
+        }]
+    });
+    s.ochre.reach().set_tools(tools);
+    crate::network::start(&s.ochre, app);
+    for _ in 0..200 {
+        if s.ochre.reach().status().host_port != 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    Net { s }
+}
+
+async fn status_until(
+    ochre: &ochre_engine::Ochre,
+    ok: impl Fn(&ochre_engine::reach::ReachStatus) -> bool,
+) -> ochre_engine::reach::ReachStatus {
+    for _ in 0..200 {
+        let status = ochre.reach().status();
+        if ok(&status) {
+            return status;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("status never settled: {:?}", ochre.reach().status());
+}
+
+async fn http_at(host: &str, port: u16, path: &str) -> Option<(u16, String)> {
+    let url = format!("http://{host}:{port}{path}");
+    tokio::task::spawn_blocking(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(3)))
+            .build()
+            .into();
+        let mut r = agent.get(&url).call().ok()?;
+        Some((r.status().as_u16(), r.body_mut().read_to_string().ok()?))
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_host_listens_on_loopback_always_and_on_the_network_only_when_asked() {
+    let net = served_net().await;
+    let reach = net.s.ochre.reach();
+    let port = status_until(&net.s.ochre, |s| s.host_port != 0)
+        .await
+        .host_port;
+    // Loopback answers as this Ochre, with its id, before any credential.
+    let (code, body) = http_at("127.0.0.1", port, "/.well-known/ochre/environment")
+        .await
+        .unwrap();
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["home_id"],
+        reach.home_id()
+    );
+    // Off: nothing on the other address, and the loopback port is remembered.
+    assert!(
+        http_at("127.0.0.2", port, "/.well-known/ochre/environment")
+            .await
+            .is_none()
+    );
+    assert_eq!(reach.settings().host_port, port);
+
+    reach.change(|s| s.network_access = true).unwrap();
+    let status = status_until(&net.s.ochre, |s| !s.listening.is_empty()).await;
+    assert_eq!(status.listening[0].ip.to_string(), "127.0.0.2");
+    let (code, _) = http_at("127.0.0.2", port, "/.well-known/ochre/environment")
+        .await
+        .unwrap();
+    assert_eq!(code, 200);
+    let routes = reach.routes();
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.id == "lan:127.0.0.2" && r.url == format!("http://127.0.0.2:{port}/"))
+    );
+    // Not MCP, not the hooks: only the host routes are served here.
+    let (code, _) = http_at("127.0.0.2", port, "/mcp").await.unwrap();
+    assert_eq!(code, 404);
+    // Credentials are still needed.
+    let (code, _) = http_at("127.0.0.2", port, "/api/auth/session")
+        .await
+        .unwrap();
+    assert_eq!(code, 401);
+
+    // A connection held open is cut when Network access goes off, and the address stops answering.
+    let mut held = tokio::net::TcpStream::connect(("127.0.0.2", port))
+        .await
+        .unwrap();
+    reach.change(|s| s.network_access = false).unwrap();
+    status_until(&net.s.ochre, |s| s.listening.is_empty()).await;
+    let mut buf = [0u8; 8];
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::io::AsyncReadExt::read(&mut held, &mut buf),
+    )
+    .await
+    .expect("the held connection ended");
+    assert!(matches!(read, Ok(0) | Err(_)));
+    assert!(
+        http_at("127.0.0.2", port, "/.well-known/ochre/environment")
+            .await
+            .is_none()
+    );
+    assert!(
+        http_at("127.0.0.1", port, "/.well-known/ochre/environment")
+            .await
+            .is_some(),
+        "loopback stays"
+    );
+}
+
+#[tokio::test]
+async fn a_chosen_address_that_is_gone_is_reported() {
+    let net = served_net().await;
+    let reach = net.s.ochre.reach();
+    reach
+        .change(|s| {
+            s.network_access = true;
+            s.interface = Some("10.9.9.9".into());
+        })
+        .unwrap();
+    let status = status_until(&net.s.ochre, |s| s.network_error.is_some()).await;
+    assert_eq!(
+        status.network_error,
+        Some(ochre_engine::reach::NetworkProblem::AddressGone {
+            address: "10.9.9.9".into()
+        })
+    );
+    assert!(status.listening.is_empty());
+}
+
+#[tokio::test]
+async fn network_settings_belong_to_the_owner_on_this_machine() {
+    let net = served_net().await;
+    let port = status_until(&net.s.ochre, |s| s.host_port != 0)
+        .await
+        .host_port;
+    let s = Served {
+        _home: tempfile::tempdir().unwrap(),
+        ochre: net.s.ochre.clone(),
+        port,
+    };
+    assert_eq!(
+        http(port, "GET", "/api/network", &[], None).await.status,
+        401
+    );
+    // A paired device, even with every permission, does not change what the machine exposes.
+    let g = grant(&s, &["read", "operate", "files", "admin"]).await;
+    let paired = pair(&s, g["secret"].as_str().unwrap(), None).await;
+    let token = bearer(&paired.body["token"]);
+    let r = http(
+        port,
+        "POST",
+        "/api/network",
+        &[("authorization", &token)],
+        Some(json!({"network_access": true})),
+    )
+    .await;
+    assert_eq!(r.status, 403, "{:?}", r.body);
+    assert!(!net.s.ochre.reach().settings().network_access);
+    // The owner can.
+    let r = http(
+        port,
+        "POST",
+        "/api/network",
+        &[OWNER],
+        Some(json!({"network_access": true})),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    assert_eq!(r.body["settings"]["network_access"], true);
+    assert_eq!(r.body["status"]["listening"][0]["ip"], "127.0.0.2");
+    assert!(
+        r.body["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["kind"] == "lan")
+    );
+    // A named tunnel without a token is refused with the reason.
+    let r = http(
+        port,
+        "POST",
+        "/api/network",
+        &[OWNER],
+        Some(json!({"tunnel": {"mode": "named"}})),
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    assert!(r.body["message"].as_str().unwrap().contains("token"));
+    let r = http(port, "GET", "/api/network", &[OWNER], None).await;
+    assert_eq!(r.body["has_tunnel_token"], false);
+}
+
+#[tokio::test]
+async fn guessing_pairing_secrets_is_slowed_down_per_client() {
+    let s = served().await;
+    for _ in 0..crate::throttle::PER_CLIENT {
+        let r = pair(&s, "not-a-secret", None).await;
+        assert_eq!(r.status, 400, "{:?}", r.body);
+    }
+    let r = pair(&s, "not-a-secret", None).await;
+    assert_eq!(r.status, 429, "{:?}", r.body);
+    // Even the right secret waits: the client is held, not told which guess was close.
+    let g = grant(&s, &["read"]).await;
+    let held = pair(&s, g["secret"].as_str().unwrap(), None).await;
+    assert_eq!(held.status, 429);
+    // Another client (as a proxy names it) is not held.
+    let other = http(
+        s.port,
+        "POST",
+        "/api/auth/pair",
+        &[("cf-connecting-ip", "203.0.113.50")],
+        Some(json!({"secret": g["secret"]})),
+    )
+    .await;
+    assert_eq!(other.status, 200, "{:?}", other.body);
 }

@@ -76,18 +76,47 @@ fn status_of(e: &WireError) -> StatusCode {
     }
 }
 
-/// T3's never-downgrade rule: a pairing link is not redeemed from another machine over plain
-/// HTTP unless the owner chose to allow it. A peer on this machine is fine, as is a reverse proxy
-/// on it (a tunnel or `tailscale serve`) as long as it does not say the client used `http`.
+/// T3's never-downgrade rule, as a LAN needs it. A pairing link is redeemed from a client on this
+/// machine or on a private network (the only ones a network listener lets in; T3 pairs over plain
+/// HTTP there too), and from behind a reverse proxy on this machine (a tunnel, `tailscale serve`)
+/// as long as the proxy does not say the client used `http`. The owner can opt in to the rest
+/// with `ochre auth insecure on`.
 pub fn pairing_allowed(
-    peer_is_loopback: bool,
+    peer: std::net::IpAddr,
     forwarded_proto: Option<&str>,
     opted_in: bool,
 ) -> bool {
     if opted_in {
         return true;
     }
-    peer_is_loopback && !forwarded_proto.is_some_and(|p| p.eq_ignore_ascii_case("http"))
+    if forwarded_proto.is_some_and(|p| p.eq_ignore_ascii_case("http")) {
+        return false;
+    }
+    peer.is_loopback() || ochre_engine::reach::interfaces::accepts_private_connection(peer, peer)
+}
+
+/// Who a request says it is, for the pairing brake: the client behind a local proxy when the
+/// proxy names it (Tailscale appends to `X-Forwarded-For`, Cloudflare sets `CF-Connecting-IP`),
+/// else the peer.
+fn client_key(peer: std::net::IpAddr, headers: &HeaderMap) -> String {
+    if peer.is_loopback() {
+        let named = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .or_else(|| {
+                headers
+                    .get("x-forwarded-for")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.rsplit(',').next())
+                    .map(str::trim)
+            })
+            .filter(|v| !v.is_empty() && v.len() <= 64);
+        if let Some(named) = named {
+            return named.to_owned();
+        }
+    }
+    peer.to_string()
 }
 
 async fn pair(
@@ -100,16 +129,26 @@ async fn pair(
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok());
     let access = host.ochre.access();
-    if !pairing_allowed(
-        peer.ip().is_loopback(),
-        forwarded,
-        access.allow_insecure_pairing(),
-    ) {
+    let client = client_key(peer.ip(), &headers);
+    if let Err(wait) = host.throttle.check(&client, std::time::Instant::now()) {
+        let mut response = error(
+            StatusCode::TOO_MANY_REQUESTS,
+            WireError::new(
+                "too-many-attempts",
+                "too many failed pairing attempts; wait a minute and try again",
+            ),
+        );
+        if let Ok(v) = HeaderValue::from_str(&wait.as_secs().max(1).to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return response;
+    }
+    if !pairing_allowed(peer.ip(), forwarded, access.allow_insecure_pairing()) {
         return error(
             StatusCode::FORBIDDEN,
             WireError::new(
                 "forbidden",
-                "pairing over plain HTTP from another machine is off; use HTTPS, or allow it with `ochre auth insecure on`",
+                "pairing from outside the private networks, or through a proxy that says the client used plain HTTP, is off; use HTTPS, or allow it with `ochre auth insecure on`",
             ),
         );
     }
@@ -121,10 +160,12 @@ async fn pair(
     ) {
         Ok(p) => p,
         Err(e) => {
+            host.throttle.failed(&client, std::time::Instant::now());
             let e = access_error(e);
             return error(status_of(&e), e);
         }
     };
+    host.throttle.succeeded(&client);
     let secure = forwarded.is_some_and(|p| p.eq_ignore_ascii_case("https"));
     let cookie = format!(
         "{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{}",
@@ -266,8 +307,76 @@ async fn pair_page() -> Html<&'static str> {
     Html(include_str!("pair.html"))
 }
 
+/// Who a probe sees: only this Ochre's data folder answers with its id, so another app or another
+/// Ochre on a Serve port or a tunnel's name is told apart before any credential goes there.
+async fn environment(State(host): State<Host>) -> Response {
+    Json(json!({ "name": "Ochre", "home_id": host.ochre.reach().home_id() })).into_response()
+}
+
+/// The owner (`endpoint.json`'s token), from this machine: network exposure is decided where the
+/// process runs, not by a paired device (T3: "must be controlled where the server process is
+/// launched").
+fn local_owner(host: &Host, peer: SocketAddr, headers: &HeaderMap) -> Result<(), Box<Response>> {
+    let p = host.principal(headers).ok_or_else(|| Box::new(denied()))?;
+    if p.session_id.is_some() || !peer.ip().is_loopback() {
+        return Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            WireError::new(
+                "forbidden",
+                "network settings are changed on this machine by its owner",
+            ),
+        )));
+    }
+    Ok(())
+}
+
+async fn network_view(
+    State(host): State<Host>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    match local_owner(&host, peer, &headers) {
+        Ok(()) => Json(host.ochre.reach().view()).into_response(),
+        Err(r) => *r,
+    }
+}
+
+async fn network_change(
+    State(host): State<Host>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(patch): Json<ochre_engine::reach::Patch>,
+) -> Response {
+    if let Err(r) = local_owner(&host, peer, &headers) {
+        return *r;
+    }
+    let reach = host.ochre.reach();
+    if let Err(message) = reach.apply(patch) {
+        return error(StatusCode::BAD_REQUEST, WireError::new("invalid", message));
+    }
+    // The listeners follow the settings a moment later; answer with what they settled on.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let status = reach.status();
+        let wanted: Vec<_> = reach.wanted_addresses().iter().map(|c| c.ip).collect();
+        let bound: Vec<_> = status.listening.iter().map(|l| l.ip).collect();
+        let mut sorted = wanted.clone();
+        sorted.sort();
+        let mut have = bound;
+        have.sort();
+        if sorted == have || status.network_error.is_some() || std::time::Instant::now() > deadline
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Json(reach.view()).into_response()
+}
+
 pub(crate) fn routes() -> Router<Host> {
     Router::new()
+        .route("/.well-known/ochre/environment", get(environment))
+        .route("/api/network", get(network_view).post(network_change))
         .route("/api/ws-ticket", post(mint_ticket))
         .route("/api/auth/pair", post(pair))
         .route("/api/auth/session", get(who))

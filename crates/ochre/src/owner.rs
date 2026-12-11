@@ -31,17 +31,28 @@ pub async fn become_owner(port: u16) -> anyhow::Result<(Ochre, File)> {
     config.mcp_port = listener.local_addr()?.port();
     let ochre = Ochre::open(config).await?;
     ochre.start_keep_awake();
-    let host = ochre.clone();
-    let endpoint = ochre_mcp::serve_on_with(ochre.clone(), listener, move |token| {
-        ochre_host::router(host, token.to_owned())
-    })
-    .await?;
+    // The host routes ride on MCP's loopback port and are also served on their own listeners
+    // (loopback for Tailscale and the tunnel, and the private networks when the user turns Network
+    // access on); MCP and the hooks are never on those.
+    let host_router = ochre_host::router(
+        ochre.clone(),
+        ochre_mcp::load_or_create_token(&config_home(&ochre))?,
+    );
+    let routes = host_router.clone();
+    let endpoint = ochre_mcp::serve_on_with(ochre.clone(), listener, move |_| routes).await?;
     tracing::info!(url = %endpoint.url(), "MCP listening");
+    ochre_host::network::start(&ochre, host_router);
+    ochre.reach().start();
     Ok((ochre, lock))
 }
 
-pub async fn serve(port: u16) -> anyhow::Result<()> {
+fn config_home(ochre: &Ochre) -> std::path::PathBuf {
+    ochre.config().home.clone()
+}
+
+pub async fn serve(port: u16, reach: ochre_engine::reach::Patch) -> anyhow::Result<()> {
     let (ochre, _lock) = become_owner(port).await?;
+    ochre.reach().apply(reach).map_err(anyhow::Error::msg)?;
     let endpoint = std::fs::read_to_string(Endpoint::path(&ochre.config().home))?;
     eprintln!("ochre: serving {endpoint}");
     wait_for_stop().await
