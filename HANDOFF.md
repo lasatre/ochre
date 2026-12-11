@@ -1779,11 +1779,11 @@ Not done, with reasons:
 - A `send_to_user` message is an assistant message in the timeline: it stays out of the work group and the "Worked for" fold, shows in Zen mode, takes thread-title links, and its reply button quotes it.
 - Code block "Run in terminal" shows for a closed shell fence of any length; a fence the text leaves open (the fake provider's echo appends text after the closing fence) has none, as in T3.
 
-## Other source-control hosts (branch `feat/forges`, stacked on `gaps/c`, 2026-12-11)
+## Other source-control hosts (branches `feat/forges` then `feat/forges2`, stacked on `gaps/c`, 2026-12-11)
 
-Part 1 of the port of T3's `packages/source-control-*`: the seam, host detection, GitHub Enterprise and GitLab.
-Part 2 is left: Forgejo/Gitea (`gt`/`fj`), Azure DevOps (`az`), Bitbucket Cloud (REST), GitCafe, Cursor Origin, TanStack Source,
-and the Forgejo and Azure issue trackers.
+The port of T3's `packages/source-control-*`. Part 1 (`feat/forges`): the seam, host detection, GitHub Enterprise and GitLab.
+Part 2 (`feat/forges2`, below under "Part 2"): Forgejo/Gitea, Azure DevOps, Bitbucket Cloud, GitCafe, Cursor Origin, TanStack Source,
+the Forgejo and Azure trackers, GitLab publish and per-surface wording.
 
 **Built.**
 - `ochre-engine/src/forge/`: the `Forge` trait (T3's `PullRequestProvider`: every operation the page, tools, git actions and watch call, with default
@@ -1820,3 +1820,42 @@ state only when the list carries `head_pipeline`). Per-comment reactions on GitL
 (head repository is shown, checkout is not). T3's 30-second shared read cache. Settings has the host row but no MCP/CLI tool to set it (edit settings.json).
 The wording is one global term rather than per-row: with GitHub and GitLab projects in one window it reads "change request" in the list and follows the last
 loaded detail or git status elsewhere.
+
+### Part 2 (branch `feat/forges2`)
+
+**Shape.** `forge/generic.rs`: a `Host` trait (list, get, checks, comments, threads, commits, diff, `enrich`, and the writes a host has, with
+"does not support this" defaults) and `Generic<H>`, which derives the page, list rows, detail, view, watch and activity reads and forwards the writes.
+Each host is its routes and JSON shapes. `forge/http.rs`: the REST client (credential only to the base's origin and path, redirects by hand within
+the API, timeout, per-origin concurrency gate). `forge/fakes.rs`: a route table plus a loopback `MockServer` (the stand-in for every REST host).
+`forge/creds.rs`: `Creds` (Settings secrets then env), `Bases` (`OCHRE_FORGEJO_BASE_URL`, `OCHRE_BITBUCKET_API_BASE_URL`, `OCHRE_GITCAFE_API_BASE_URL`,
+`OCHRE_ORIGIN_API_BASE_URL`, `OCHRE_TANSTACK_API_BASE_URL`), `feature_flag` (`OCHRE_FEATURE_FLAGS=tanstack_source`, T3's gate; no Labs switch).
+`ForgeEnv` now carries `gt`, `fj`, `az`, `origin` (env `OCHRE_GT_BIN`/`OCHRE_FJ_BIN`/`OCHRE_AZ_BIN`/`OCHRE_ORIGIN_BIN`, `OCHRE_FJ_KEYS`), creds and bases.
+Detection (`kind_of_host`): codeberg.org or a `forgejo`/`gitea` segment; dev.azure.com, `*.dev.azure.com`, `*.visualstudio.com`; bitbucket.org and
+`*.bitbucket.org`; git.cafe and staging.git.cafe; origin.cursor.com; source.tanstack.com (only with the flag). A server `fj` or `gt` is signed in to is Forgejo.
+Azure ssh/legacy remotes and Bitbucket ssh hosts are normalized to their web spelling (`detect::normalize`). Checkout of a change request fetches the
+host's own ref (`ForgeKind::fetch_refspec`: `refs/pull/N/head`, GitLab's `refs/merge-requests/N/head`, the head branch on Azure and Bitbucket); this also fixes part 1's
+GitLab checkout and review-guide checkout, which asked for GitHub's ref.
+
+**Built.**
+- Forgejo (`forge/forgejo/`, `issues/forgejo.rs`, `ochre-fake-gt`): `fj`'s token from `keys.json` over HTTP (same origin and path prefix, manual redirects, `fj whoami` renewal),
+  else `gt api --include --host`; statuses as checks with branch-protection required marks (T3's glob), auto-merge from the timeline, merge styles incl. fast-forward-only,
+  update by merge/rebase, inline review comments, reactions, labels (org labels too); no reply/resolve/draft. Issues: list, detail with timeline events and linked PRs, comments with reactions, create/update/state, candidates.
+- Azure DevOps (`forge/azure/`, `issues/azure.rs`, `ochre-fake-az`): `az repos pr` + `az devops invoke` with `--detect`, text through `--option=@tempfile`, the Windows launcher's interpreter run directly,
+  policies as checks, merge/squash/auto-complete/draft/abandon/reviewers; the diff is built by git from the two branches (T3 assembles it from blobs). Work items by WIQL with a keyset cursor, states by category, Bug Repro Steps, type fallback on create.
+- Bitbucket Cloud (`forge/bitbucket/`): access token (Bearer) or email+API token (Basic), 4 in flight, 30 s, 3 redirects, `OCHRE_BITBUCKET_API_BASE_URL`.
+- GitCafe, Cursor Origin, TanStack Source (`forge/niche/`, `ochre-fake-origin` for `origin auth token`).
+- Settings > Source control > "Source control hosts": Bitbucket access token, Atlassian email, API token, GitCafe token (and TanStack's with the flag), T3's strings; tokens in the secret store (`forge_ops::SourceSecret`). The project host picker lists every host.
+- GitLab publish: `GitLabForge::create_repository` (namespace id, then the project) and `publish_namespaces`; the Publish dialog has a GitLab card and a Namespace picker (nested groups work: the repository is split at its last slash); MCP `git_publish` takes `provider`.
+- Wording: `ochre_i18n::wording::scoped` words each surface for its own host at render time (git panel, PR detail, PR list); the global load-time term is gone.
+- Tests: `tests/forgejo.rs`, `azure.rs`, `bitbucket.rs`, `niche_hosts.rs` (route tables or loopback servers answering T3's shapes), JSON parse tests in each `json.rs`, detection and normalization unit tests.
+
+**Not ported (reasons).**
+- A project host-kind tool over MCP/CLI: T3 has no such setting (hosts are recognized from remotes), and Ochre's override lives in settings, which are UI-only (ADR-007).
+- Stacks (GitCafe's native stacks, TanStack's), CI run logs and re-runs (TanStack, GitCafe), TanStack's event stream and GitCafe's reactions/labels/reviewer lookups: large and rarely used; the capability flags say so and the tools refuse in words.
+- GitCafe's `cafe` CLI credential helper, Origin's avatars from `origin pr list --json` and its `/mergeability` call (the prepared merge commit answers), Azure's blob-zip diff (Ochre builds it with git), Azure reactions on comments, Forgejo issue templates, Forgejo's fast-forward in the merge-method UI (the method is accepted from agents), publish to Forgejo/Azure/Bitbucket (only GitHub and GitLab publish).
+- Forgejo over `fj` for a server mounted under a URL subpath (T3 also drops it for `fj`; use `gt`).
+- Part 1's gaps that remain: GitLab request-changes and stacks, GraphQL list fields, per-comment reactions on GitLab issues, fork merge requests whose source project differs, T3's 30 s shared read cache.
+- Intermediate commits were verified with the host tests, clippy and fmt; the full `cargo test --workspace` ran at the start and end of part 2.
+
+**Snapshots** (headless, fake `gt` and `az`): see the report; scripts `dev/ui-scripts/forge-forgejo.json` and `forge-azure.json` (env `OCHRE_GT_BIN`, `OCHRE_FAKE_GT_STATE`, `OCHRE_AZ_BIN`, `OCHRE_FAKE_AZ_STATE`; two projects with codeberg.org and dev.azure.com remotes).
+

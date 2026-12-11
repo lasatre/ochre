@@ -1,0 +1,1 @@
+{"events": [{"t": 0.5, "type": "tap", "key": "open-pull-requests"}, {"t": 30.0, "type": "mark", "name": "list"}, {"t": 31.0, "type": "tap", "key": "pr-row-dev.azure.com/acme/proj/_git/web#42"}, {"t": 60.0, "type": "mark", "name": "detail"}]}
