@@ -161,6 +161,28 @@ workflow("flaky", { version: 1, payload: Schema.Struct({}) },
 }
 
 #[test]
+fn resume_after_rests_at_least_fifteen_seconds() {
+    let h = Harness::new();
+    h.file(
+        "quick.ts",
+        r#"
+const { workflow, step } = T3;
+workflow("quick", { version: 1, payload: Schema.Struct({}), resumeAfter: ["1 second"] },
+  Effect.fn(function* () {
+    yield* step("bad", { returns: Schema.Void }, Effect.fail(new Error("boom")));
+  }));
+"#,
+    );
+    let run = h.start("quick", json!({}));
+    assert_eq!(h.status(&run), "paused");
+    let at = h.engine.run(&run).unwrap().run.resume_at.unwrap();
+    assert_eq!(
+        at - h.platform.now.load(std::sync::atomic::Ordering::SeqCst),
+        15_000
+    );
+}
+
+#[test]
 fn ask_is_answered_and_none_on_timeout() {
     let h = Harness::new();
     h.file(
@@ -325,6 +347,66 @@ workflow("hard", { version: 1, payload: Schema.Struct({}) },
     let r = h.engine.run(&hard).unwrap().run;
     assert!(r.held);
     assert!(r.resume_at.is_none());
+}
+
+#[test]
+fn a_retried_step_does_not_send_its_signal_twice() {
+    let h = Harness::new();
+    h.file(
+        "gate.ts",
+        r#"
+const { workflow, wait } = T3;
+workflow("gate", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () {
+    const v = yield* wait("go", { returns: Schema.Struct({ n: Schema.Number }), channel: "c", timeout: "1 hour" });
+    return Option.isSome(v) ? v.value.n : -1;
+  }));
+workflow("sender", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () {
+    yield* T3.step("send", { returns: Schema.Void, retry: { times: 1 } }, Effect.gen(function* () {
+      yield* T3.signal({ workflow: "gate", channel: "c" }, { n: 1 });
+      const e = T3.store.entry("tries", Schema.Number);
+      const cur = yield* e.get;
+      const n = (cur._tag === "Some" ? cur.value : 0) + 1;
+      yield* e.set(n);
+      if (n < 2) return yield* Effect.fail(new Error("again"));
+    }));
+  }));
+"#,
+    );
+    let a = h.start("gate", json!({}));
+    assert_eq!(h.status(&a), "waiting");
+    let s = h.start("sender", json!({}));
+    assert_eq!(h.status(&s), "completed");
+    assert_eq!(h.status(&a), "completed");
+    assert_eq!(h.engine.store_list("tries").unwrap()[0].1, json!(2));
+    // The retry's signal was the same one: nothing is buffered for a later wait.
+    let b = h.start("gate", json!({}));
+    assert_eq!(h.status(&b), "waiting");
+}
+
+#[test]
+fn a_failed_store_transaction_undoes_its_writes_and_lets_go() {
+    let h = Harness::new();
+    h.file(
+        "tx.ts",
+        r#"
+const { workflow } = T3;
+workflow("tx", { version: 1, payload: Schema.Struct({}) },
+  Effect.fn(function* () {
+    yield* T3.step("t", { returns: Schema.Void }, T3.store.transaction(Effect.gen(function* () {
+      const e = T3.store.entry("v", Schema.Number);
+      yield* e.set(1);
+      return yield* Effect.fail(new Error("undo"));
+    })));
+  }));
+"#,
+    );
+    let r = h.start("tx", json!({}));
+    assert_eq!(h.status(&r), "paused");
+    assert!(h.engine.store_list("v").unwrap().is_empty());
+    // The failed transaction let go of the store.
+    assert!(h.engine.store_set("w", json!(1)).is_ok());
 }
 
 #[test]

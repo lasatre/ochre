@@ -19,6 +19,8 @@ use crate::schedule;
 pub const OFF_MESSAGE: &str = "Workflows are off. Turn them on in Settings → Labs → Workflows, or without a desktop, set \"workflowsEnabled\": true in settings.json in Ochre's home folder.";
 
 const MAX_DRIVES: usize = 6;
+/// T3 sweeps for paused runs every 15 s, so a shorter `resumeAfter` rests that long.
+const MIN_RESUME_MS: u64 = 15_000;
 const POLL_FORGE_MS: Millis = 60_000;
 const SIGNAL_TTL_MS: Millis = 7 * 24 * 3_600_000;
 const NO_CHECKS_AFTER_MS: Millis = 2 * 60_000;
@@ -207,6 +209,9 @@ pub struct Core {
     forge_polled: Mutex<HashMap<String, Millis>>,
     hook_runs: Mutex<VecDeque<Millis>>,
     this: Mutex<Option<std::sync::Weak<Core>>>,
+    /// The run inside a `store.transaction`; other runs' store calls wait until it ends.
+    kv_owner: Mutex<Option<String>>,
+    kv_free: std::sync::Condvar,
 }
 
 #[derive(Clone)]
@@ -257,6 +262,8 @@ impl Engine {
             skipped_kept: AtomicUsize::new(500),
             driving: Mutex::new(HashMap::new()),
             ticking: Mutex::new(()),
+            kv_owner: Mutex::new(None),
+            kv_free: std::sync::Condvar::new(),
             forge_polled: Mutex::new(HashMap::new()),
             hook_runs: Mutex::new(VecDeque::new()),
             this: Mutex::new(None),
@@ -1070,7 +1077,7 @@ impl Core {
         } else {
             meta.resume_after_ms
                 .get(attempt as usize)
-                .map(|ms| now + *ms as i64)
+                .map(|ms| now + (*ms).max(MIN_RESUME_MS) as i64)
         };
         let _ = self.db.set_run(
             id,
@@ -1684,6 +1691,14 @@ impl Core {
         if let Some(run) = address["runId"].as_str() {
             let wait = address["wait"].as_str().unwrap_or("");
             let now = self.now();
+            if let Some(id) = id {
+                if self.db.signal_id_seen(id, now).map_err(s)? {
+                    return Ok("delivered".into());
+                }
+                self.db
+                    .remember_signal_id(id, now + ttl.unwrap_or(SIGNAL_TTL_MS))
+                    .map_err(s)?;
+            }
             match self.db.entry(run, wait).map_err(s)? {
                 Some(e) if e.kind == "queue" => {
                     return Err("A queue step cannot be signalled.".into());
@@ -2597,7 +2612,47 @@ fn pick<'a>(arg: &'a Value, key: &str) -> Option<&'a Value> {
     arg.get(key).filter(|v| !v.is_null())
 }
 
+impl Drop for DriveHost {
+    fn drop(&mut self) {
+        let mut owner = self.core.kv_owner.lock().unwrap_or_else(|e| e.into_inner());
+        if owner.as_deref() == Some(self.run_id.as_str()) {
+            *owner = None;
+            self.core.kv_free.notify_all();
+        }
+    }
+}
+
 impl DriveHost {
+    /// Waits while another run holds a store transaction; `take` makes this run the holder.
+    fn kv_gate(&self, take: bool) -> Result<(), String> {
+        let core = &self.core;
+        let mut owner = core.kv_owner.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while owner.as_deref().is_some_and(|o| o != self.run_id) {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err("Another run's store.transaction did not finish in time.".into());
+            }
+            owner = core
+                .kv_free
+                .wait_timeout(owner, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        if take {
+            *owner = Some(self.run_id.clone());
+        }
+        Ok(())
+    }
+
+    fn kv_release(&self) {
+        let mut owner = self.core.kv_owner.lock().unwrap_or_else(|e| e.into_inner());
+        if owner.as_deref() == Some(self.run_id.as_str()) {
+            *owner = None;
+            self.core.kv_free.notify_all();
+        }
+    }
+
     fn put(&self, arg: &Value) -> Result<Value, String> {
         let core = &self.core;
         let now = core.now();
@@ -2753,6 +2808,7 @@ impl DriveHost {
 
     fn kv_write(&self, key: &str, value: Option<&Value>) -> Result<(), String> {
         let core = &self.core;
+        self.kv_gate(false)?;
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(frame) = st.undo.last_mut() {
@@ -2826,11 +2882,14 @@ impl Host for DriveHost {
                 core.release_one(&self.run_id, arg["name"].as_str().unwrap_or(""));
                 Ok(Value::Null)
             }
-            "kvget" => Ok(core
-                .db
-                .kv_get(arg["key"].as_str().unwrap_or(""))
-                .map_err(s)?
-                .unwrap_or(Value::Null)),
+            "kvget" => {
+                self.kv_gate(false)?;
+                Ok(core
+                    .db
+                    .kv_get(arg["key"].as_str().unwrap_or(""))
+                    .map_err(s)?
+                    .unwrap_or(Value::Null))
+            }
             "kvset" => {
                 self.kv_write(arg["key"].as_str().unwrap_or(""), Some(&arg["value"]))?;
                 Ok(Value::Null)
@@ -2839,23 +2898,33 @@ impl Host for DriveHost {
                 self.kv_write(arg["key"].as_str().unwrap_or(""), None)?;
                 Ok(Value::Null)
             }
-            "kvlist" => Ok(Value::Array(
-                core.db
-                    .kv_list(arg["prefix"].as_str().unwrap_or(""))
-                    .map_err(s)?
-                    .into_iter()
-                    .map(|(k, v)| json!({ "key": k, "value": v }))
-                    .collect(),
-            )),
+            "kvlist" => {
+                self.kv_gate(false)?;
+                Ok(Value::Array(
+                    core.db
+                        .kv_list(arg["prefix"].as_str().unwrap_or(""))
+                        .map_err(s)?
+                        .into_iter()
+                        .map(|(k, v)| json!({ "key": k, "value": v }))
+                        .collect(),
+                ))
+            }
             "kvtx" => {
+                let action = arg["action"].as_str().unwrap_or("");
+                if action == "begin" {
+                    self.kv_gate(true)?;
+                }
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                match arg["action"].as_str().unwrap_or("") {
+                match action {
                     "begin" => st.undo.push(Vec::new()),
                     "commit" => {
                         if let Some(frame) = st.undo.pop()
                             && let Some(outer) = st.undo.last_mut()
                         {
                             outer.extend(frame);
+                        }
+                        if st.undo.is_empty() {
+                            self.kv_release();
                         }
                     }
                     _ => {
@@ -2866,6 +2935,9 @@ impl Host for DriveHost {
                                     None => core.db.kv_delete(&key),
                                 };
                             }
+                        }
+                        if st.undo.is_empty() {
+                            self.kv_release();
                         }
                     }
                 }

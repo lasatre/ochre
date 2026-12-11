@@ -136,6 +136,8 @@
       const once = E.ensuring(
         E.suspend(() => {
           state.stepDepth++;
+          state.stepName = name;
+          state.signalsSent = new Map();
           return code;
         }),
         E.sync(() => {
@@ -596,17 +598,24 @@
     if (address.runId !== undefined) return { runId: address.runId, wait: address.wait };
     return { workflow: address.workflow ?? null, channel: address.channel };
   };
-  let signalCount = 0;
   const signal = (address, value, options) =>
     E.sync(() => {
       needStep("signal");
       checkOptions("signal", options, ["id", "ttl"]);
+      const to = addressOf(address);
+      // Like T3, a signal without an id is named by its step, where it goes and how many it sent
+      // there before, so a retried step does not send it twice.
+      const where = (to.runId !== undefined ? ["run", to.runId, to.wait] : ["key", to.workflow, to.channel])
+        .map((part) => encodeURIComponent(part ?? ""))
+        .join("/");
+      const sent = state.signalsSent ?? (state.signalsSent = new Map());
+      const before = sent.get(where) ?? 0;
+      sent.set(where, before + 1);
       return host("signal", {
-        address: addressOf(address),
+        address: to,
         value,
-        id: options?.id ?? null,
+        id: options?.id ?? `${state.run.id}/${state.stepName ?? "onEnd"}/signal/${where}/${before}`,
         ttlMs: options?.ttl === undefined ? null : msOf("signal's ttl", options.ttl),
-        n: signalCount++,
       });
     });
   const signalAll = (address, value) =>
