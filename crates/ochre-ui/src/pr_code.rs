@@ -132,7 +132,7 @@ impl AppState {
             .as_ref()
             .map(|d| d.patch.clone())
             .unwrap_or_default();
-        view.code.view = DiffState::new(diff::parse(&patch));
+        view.code.view = crate::diff_sources::fresh_diff_state(diff::parse(&patch));
         view.code.view.set_mode(mode);
         view.code.view.set_wrap(wrap);
         self.sync_pr_annotations(key);

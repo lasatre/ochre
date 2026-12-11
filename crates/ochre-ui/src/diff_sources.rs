@@ -426,7 +426,7 @@ impl AppState {
             });
         let (layout, wrap) = (self.settings.diffs.layout, self.diff_wrap);
         if let Some(panel) = &mut self.diff_panel {
-            panel.view = DiffState::new(diff::parse(patches.as_deref().unwrap_or("")));
+            panel.view = fresh_diff_state(diff::parse(patches.as_deref().unwrap_or("")));
             panel.view.set_mode(mode(layout));
             panel.view.set_wrap(wrap);
             if let Some(file) = panel.selected_file {
@@ -734,6 +734,18 @@ impl AppState {
 /// Whether `folder` sits in a git work tree, by its `.git` entry (a folder, or a file in a
 /// linked worktree): a key press must not wait on a git process.
 /// T3's `isTestChangedFile`: tests and their mocks, fixtures and snapshots.
+/// A state whose revision no earlier state has had: rune memoizes a built row by its key
+/// (`df0`, ...) and the revision, so a state of the same shape would show the old lines.
+pub(crate) fn fresh_diff_state(files: Vec<diff::FileDiff>) -> DiffState {
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let mut state = DiffState::new(files);
+    for _ in 0..generation {
+        state.set_annotations(Vec::new());
+    }
+    state
+}
+
 pub(crate) fn is_test_path(path: &str) -> bool {
     matches!(crate::git_actions::classify(path), "tests" | "mocks")
 }
