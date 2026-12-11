@@ -181,6 +181,8 @@ pub(crate) struct Browser {
     pub(crate) fake: Option<Rc<ochre_webview::fake::FakeFactory>>,
     factory_failed: bool,
     pub(crate) pages: HashMap<String, Page>,
+    /// Tabs whose audio is muted (T3's "Mute tab").
+    pub(crate) muted: std::collections::HashSet<String>,
     /// Where each tab's protocol events go for the agent browser tools.
     pub(crate) agent_links:
         HashMap<String, tokio::sync::broadcast::Sender<ochre_engine::automation::CdpEvent>>,

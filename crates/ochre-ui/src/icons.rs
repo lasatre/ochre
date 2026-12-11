@@ -14,6 +14,10 @@ icon!(
     SIDEBAR,
     r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#
 );
+icon!(
+    VOLUME_X,
+    r#"<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>"#
+);
 icon!(ARROW_LEFT, r#"<path d="m15 18-6-6 6-6"/>"#);
 icon!(ARROW_RIGHT, r#"<path d="m9 18 6-6-6-6"/>"#);
 icon!(

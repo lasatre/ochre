@@ -962,9 +962,9 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
         }
     }
     // The terminal sits under the composer across the whole column, as T3's bottom panel.
-    if state.terminal_open && state.selected.is_some() {
+    if state.terminal_open && state.selected.is_some() && !state.terminal_docked() {
         main = main.child(crate::appearance_ui::panel_motion(
-            terminal_view::terminal_drawer(state, kit),
+            terminal_view::terminal_drawer(state, kit, false),
             state,
             rune::Edge::Bottom,
         ));

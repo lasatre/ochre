@@ -192,6 +192,9 @@ impl View for WryView {
         self.cdp
             .call("Page.reload", serde_json::json!({"ignoreCache": true}));
     }
+    fn set_muted(&self, muted: bool) {
+        self.cdp.set_muted(muted);
+    }
     fn open_devtools(&self) {
         if let Some(webview) = self.slot.borrow().as_ref() {
             webview.open_devtools();

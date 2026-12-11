@@ -164,6 +164,8 @@ pub trait View {
     /// Emulates a device of this CSS size (`width`, `height`) shown at `scale`; none ends it.
     fn set_device(&self, device: Option<(u32, u32, f32)>);
     fn hard_reload(&self);
+    /// Mutes or unmutes the page's audio.
+    fn set_muted(&self, muted: bool);
     fn open_devtools(&self);
     fn clear_cookies(&self);
     fn clear_cache(&self);

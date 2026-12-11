@@ -128,6 +128,9 @@ impl View for FakeView {
     fn clear_cache(&self) {
         self.0.log("clear cache");
     }
+    fn set_muted(&self, muted: bool) {
+        self.0.log(format!("muted {muted}"));
+    }
     fn find(&self, text: &str, forward: bool, new_session: bool) {
         self.0
             .log(format!("find {text} forward={forward} new={new_session}"));

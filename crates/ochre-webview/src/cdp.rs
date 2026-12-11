@@ -14,7 +14,8 @@ use std::rc::Rc;
 
 use serde_json::Value;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2_11, ICoreWebView2DevToolsProtocolEventReceivedEventArgs2,
+    ICoreWebView2, ICoreWebView2_8, ICoreWebView2_11,
+    ICoreWebView2DevToolsProtocolEventReceivedEventArgs2,
     ICoreWebView2DevToolsProtocolEventReceiver,
 };
 use webview2_com::{
@@ -36,6 +37,14 @@ impl Cdp {
         Self {
             webview,
             receivers: RefCell::default(),
+        }
+    }
+
+    /// Mutes or unmutes the page's audio; nothing on a runtime too old to have it.
+    pub fn set_muted(&self, muted: bool) {
+        if let Ok(webview) = self.webview.cast::<ICoreWebView2_8>() {
+            // SAFETY: the webview is alive (we hold it) and we are on its UI thread.
+            let _ = unsafe { webview.SetIsMuted(muted) };
         }
     }
 

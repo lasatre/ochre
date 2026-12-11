@@ -33,6 +33,8 @@ pub(crate) enum Tab {
     Issue(String),
     /// The pull requests and issues linked to the open thread (T3's `pull-requests` surface).
     Linked,
+    /// The thread's terminals docked in the panel (T3's `terminal` surface).
+    Terminal,
 }
 
 impl Tab {
@@ -46,6 +48,7 @@ impl Tab {
             Tab::PullRequest(key) => format!("pr:{key}"),
             Tab::Issue(key) => format!("issue:{key}"),
             Tab::Linked => "linked".into(),
+            Tab::Terminal => "terminal".into(),
         }
     }
 
@@ -59,6 +62,7 @@ impl Tab {
             Tab::PullRequest(key) => format!("#{}", key.rsplit('#').next().unwrap_or(key)),
             // The key's parts: tracker, host, scope, issue key, project.
             Tab::Linked => t!("Linked items"),
+            Tab::Terminal => t!("Terminal"),
             Tab::Issue(key) => {
                 let parts: Vec<&str> = key.split('\u{1}').collect();
                 match (parts.first(), parts.get(3)) {
@@ -143,6 +147,10 @@ pub(crate) struct Files {
     /// The launcher's "Open browser in a profile" list is open.
     pub(crate) launcher_profiles: bool,
     pub(crate) hover: Option<String>,
+    /// Tabs picked with Shift-click, by id, to move or close together.
+    pub(crate) selected: Vec<String>,
+    /// Where the tab strip is scrolled: offset, furthest offset and viewport width, as last drawn.
+    pub(crate) strip_scroll: Rc<std::cell::Cell<[f32; 3]>>,
     pub(crate) copied: Option<String>,
     /// T3's "Show file explorer": the tree beside an open file.
     pub(crate) explorer: bool,
@@ -358,6 +366,77 @@ impl AppState {
         self.save_side_tabs();
     }
 
+    /// Shift-click: adds the tab to the selection or takes it out. The first one also selects
+    /// the tab that was open.
+    pub(crate) fn toggle_tab_selected(&mut self, index: usize) {
+        let Some(id) = self.files.tabs.get(index).map(Tab::id) else {
+            return;
+        };
+        if self.files.selected.is_empty()
+            && let Some(active) = self.files.tabs.get(self.files.active).map(Tab::id)
+            && active != id
+        {
+            self.files.selected.push(active);
+        }
+        match self.files.selected.iter().position(|s| *s == id) {
+            Some(at) => {
+                self.files.selected.remove(at);
+            }
+            None => self.files.selected.push(id),
+        }
+    }
+
+    /// T3's "Close selected tabs".
+    pub(crate) fn close_selected_tabs(&mut self) {
+        let picked: Vec<usize> = self
+            .files
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| self.files.selected.contains(&t.id()))
+            .map(|(i, _)| i)
+            .collect();
+        self.files.selected.clear();
+        self.close_tabs_where(|i| !picked.contains(&i));
+    }
+
+    /// A drag of `steps` places: the selected tabs move together when the dragged one is in the
+    /// selection, else only the dragged tab does.
+    pub(crate) fn move_tabs(&mut self, index: usize, steps: isize) {
+        let Some(dragged) = self.files.tabs.get(index).map(Tab::id) else {
+            return;
+        };
+        if !self.files.selected.contains(&dragged) {
+            self.files.selected.clear();
+            self.move_tab(index, (index as isize + steps).max(0) as usize);
+            return;
+        }
+        let target = (index as isize + steps).clamp(0, self.files.tabs.len() as isize - 1) as usize;
+        let target_id = self.files.tabs[target].id();
+        if self.files.selected.contains(&target_id) {
+            return;
+        }
+        let active = self.files.tabs.get(self.files.active).cloned();
+        let (moving, mut rest): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.files.tabs)
+            .into_iter()
+            .partition(|t| self.files.selected.contains(&t.id()));
+        let at = rest.iter().position(|t| t.id() == target_id).unwrap_or(0);
+        let at = if steps > 0 { at + 1 } else { at };
+        for (n, tab) in moving.into_iter().enumerate() {
+            rest.insert(at + n, tab);
+        }
+        self.files.tabs = rest;
+        if let Some(active) = active {
+            self.files.active = self
+                .files
+                .tabs
+                .iter()
+                .position(|t| *t == active)
+                .unwrap_or(0);
+        }
+        self.save_side_tabs();
+    }
+
     /// Closes every tab whose index `keep` rejects, highest first.
     fn close_tabs_where(&mut self, keep: impl Fn(usize) -> bool) {
         for index in (0..self.files.tabs.len()).rev() {
@@ -379,6 +458,23 @@ impl AppState {
                 .item(rune::PopupItem::new("copy-path", t!("Copy path")))
                 .separator();
         }
+        if let Tab::Browser(id) = &tab {
+            let muted = self.browser.muted.contains(id);
+            menu = menu
+                .item(
+                    rune::PopupItem::new("duplicate", t!("Duplicate"))
+                        .enabled(self.browser.tab(id).is_some_and(|t| t.nav.url().is_some())),
+                )
+                .item(rune::PopupItem::new(
+                    "toggle-mute",
+                    if muted {
+                        t!("Unmute tab")
+                    } else {
+                        t!("Mute tab")
+                    },
+                ))
+                .separator();
+        }
         if let Tab::Side(_) = &tab {
             menu = menu
                 .item(rune::PopupItem::new(
@@ -387,8 +483,13 @@ impl AppState {
                 ))
                 .separator();
         }
+        let selected = self.files.selected.contains(&tab.id());
         menu = menu
-            .item(rune::PopupItem::new("close", t!("Close")))
+            .item(if selected {
+                rune::PopupItem::new("close-selected", t!("Close selected tabs"))
+            } else {
+                rune::PopupItem::new("close", t!("Close"))
+            })
             .item(rune::PopupItem::new("close-others", t!("Close others")).enabled(count > 1))
             .item(
                 rune::PopupItem::new("close-right", t!("Close to the right"))
@@ -404,12 +505,23 @@ impl AppState {
                         tx.copy(path.clone());
                     }
                 }
+                Some("duplicate") => {
+                    if let Tab::Browser(id) = &tab {
+                        state.duplicate_browser_tab(id, tx);
+                    }
+                }
+                Some("toggle-mute") => {
+                    if let Tab::Browser(id) = &tab {
+                        state.toggle_tab_muted(id);
+                    }
+                }
                 Some("open-in-main") => {
                     if let Tab::Side(id) = &tab {
                         state.open_side_in_main(id.clone(), tx);
                     }
                 }
                 Some("close") => state.close_tab(index),
+                Some("close-selected") => state.close_selected_tabs(),
                 Some("close-others") => {
                     state.close_tabs_where(|i| i == index);
                 }
@@ -418,6 +530,30 @@ impl AppState {
                 _ => {}
             },
         );
+    }
+
+    /// T3's "Duplicate": a new browser tab on the same page, in the same profile.
+    pub(crate) fn duplicate_browser_tab(&mut self, id: &str, tx: &mut Tx) {
+        let Some(tab) = self.browser.tab(id).cloned() else {
+            return;
+        };
+        let Some(url) = tab.nav.url().map(str::to_owned) else {
+            return;
+        };
+        self.open_browser_tab_in(Some(&url), Some(&tab.profile_id), tx);
+    }
+
+    /// T3's "Mute tab" / "Unmute tab".
+    pub(crate) fn toggle_tab_muted(&mut self, id: &str) {
+        let muted = !self.browser.muted.contains(id);
+        if muted {
+            self.browser.muted.insert(id.to_owned());
+        } else {
+            self.browser.muted.remove(id);
+        }
+        if let Some(page) = self.browser.pages.get(id) {
+            page.view().set_muted(muted);
+        }
     }
 
     pub(crate) fn close_tab(&mut self, index: usize) {
@@ -437,6 +573,7 @@ impl AppState {
             }
             Tab::Browser(id) => self.close_browser_tab(id),
             Tab::PullRequest(_) | Tab::Issue(_) | Tab::Linked => {}
+            Tab::Terminal => self.terminal_open = false,
         }
         if self.files.active >= index && self.files.active > 0 {
             self.files.active -= 1;
@@ -669,6 +806,7 @@ impl AppState {
                 Tab::PullRequest(key) => self.show_tab(Tab::PullRequest(key)),
                 Tab::Issue(key) => self.show_tab(Tab::Issue(key)),
                 Tab::Linked => self.show_tab(Tab::Linked),
+                Tab::Terminal => self.open_terminal_tab(tx),
             }
             break;
         }
@@ -765,7 +903,15 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         .shrink()
         .min_w(0.0)
         .gap(4.0)
-        .center_y();
+        .center_y()
+        .scroll_x();
+    {
+        let seen = state.files.strip_scroll.clone();
+        strip = strip.on_scroll_offset(move |at: rune::ScrollPos| {
+            seen.set([at.offset[0], at.max[0], at.viewport[0]]);
+        });
+    }
+    let selected_ids = &state.files.selected;
     for (index, tab) in state.files.tabs.iter().enumerate() {
         let id = tab.id();
         let active = index == state.files.active;
@@ -792,6 +938,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             Tab::PullRequest(_) => &icons::GIT_PR,
             Tab::Issue(_) => &icons::CIRCLE_DOT,
             Tab::Linked => &icons::LINK,
+            Tab::Terminal => &icons::TERMINAL_SQUARE,
         };
         let favicon = match tab {
             Tab::Browser(browser) => state.browser_favicon_el(browser),
@@ -816,7 +963,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 .h(24.0)
                 .max_w(144.0)
                 .shrink()
-                .min_w(0.0)
+                .min_w(96.0)
                 .pl(6.0)
                 .pr(8.0)
                 .gap(2.0)
@@ -824,14 +971,25 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 .radius(kit.radius.md)
                 .fill(if active {
                     kit.c.layer_02
+                } else if selected_ids.contains(&id) {
+                    kit.c.layer_02.alpha(0.8)
                 } else {
                     Color::TRANSPARENT
                 })
+                .border(
+                    if selected_ids.contains(&id) { 1.0 } else { 0.0 },
+                    kit.c.text_accent.alpha(0.6),
+                )
                 .hover(kit.c.layer_02.alpha(0.6))
                 .on_hover(move |state: &mut AppState| {
                     state.files.hover = Some(hover_id.clone());
                 })
-                .on_press(move |state: &mut AppState| {
+                .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                    if tx.mods().shift {
+                        state.toggle_tab_selected(index);
+                        return;
+                    }
+                    state.files.selected.clear();
                     state.files.active = index;
                     state.files.add_menu = false;
                     state.save_side_tabs();
@@ -845,7 +1003,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                         if drag.phase == rune::Phase::Up && !drag.cancelled() {
                             let steps = (drag.dx / TAB_STEP).round() as isize;
                             if steps != 0 {
-                                state.move_tab(index, (index as isize + steps).max(0) as usize);
+                                state.move_tabs(index, steps);
                             }
                         }
                     },
@@ -885,6 +1043,26 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                     }
                     .then(|| el().size(6.0, 6.0).radius(3.0).fill(kit.c.text_muted)),
                 )
+                .children(match tab {
+                    Tab::Browser(browser) if state.browser.muted.contains(browser) => {
+                        let unmute = browser.clone();
+                        Some(
+                            el().key(format!("right-tab-unmute-{id}"))
+                                .role("button")
+                                .label(t!("Unmute tab"))
+                                .help(t!("Unmute tab"))
+                                .size(16.0, 16.0)
+                                .center()
+                                .radius(kit.radius.sm)
+                                .hover(kit.c.hover)
+                                .on_press(move |state: &mut AppState| {
+                                    state.toggle_tab_muted(&unmute)
+                                })
+                                .child(glyph(&icons::VOLUME_X, 12.0, kit.c.text_muted)),
+                        )
+                    }
+                    _ => None,
+                })
                 .child(
                     text(title)
                         .font(kit.ty.small)
@@ -899,7 +1077,54 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
                 ),
         );
     }
-    strip = strip.child(add_menu(state, kit, overlays));
+    // T3's "Scroll tabs left" / "Scroll tabs right" appear once the tabs overflow.
+    let [offset, furthest, _] = state.files.strip_scroll.get();
+    let overflow = furthest > 1.0 || state.files.tabs.len() * 96 > 380;
+    let arrow = |key: &'static str, icon: &'static rune::Icon, label: String, by: f32| {
+        el().key(key)
+            .role("button")
+            .label(label.clone())
+            .help(label)
+            .focusable(true)
+            .size(20.0, 24.0)
+            .center()
+            .radius(kit.radius.sm)
+            .hover(kit.c.hover)
+            .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                let [offset, furthest, _] = state.files.strip_scroll.get();
+                tx.scroll_to_x(
+                    "right-panel-tabs",
+                    (offset + by).clamp(0.0, furthest.max(0.0)),
+                );
+            })
+            .child(glyph(icon, 14.0, kit.c.icon_muted))
+    };
+    let strip = row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .center_y()
+        .children((overflow && offset > 1.0).then(|| {
+            arrow(
+                "right-panel-tabs-left",
+                &icons::ARROW_LEFT,
+                t!("Scroll tabs left"),
+                -160.0,
+            )
+        }))
+        .child(strip)
+        .children(
+            (overflow && (furthest - offset > 1.0 || furthest <= 1.0)).then(|| {
+                arrow(
+                    "right-panel-tabs-right",
+                    &icons::ARROW_RIGHT,
+                    t!("Scroll tabs right"),
+                    160.0,
+                )
+            }),
+        )
+        .child(add_menu(state, kit, overlays));
     let header = row()
         .w_full()
         .h(44.0)
@@ -937,15 +1162,22 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::PullRequest(key)) => crate::pr_detail::detail_body(state, key, kit, overlays),
         Some(Tab::Issue(key)) => crate::issue_detail::detail_body(state, key, true, kit, overlays),
         Some(Tab::Linked) => linked_surface(state, kit),
+        Some(Tab::Terminal) => crate::terminal_view::terminal_drawer(state, kit, true),
         None => el(),
     };
     let wide = state.right_panel_maximized();
-    let panel = col()
-        .key("right-panel")
-        .w(state.panel_width(crate::resize::Panel::Right));
+    // T3 shows the panel as a sheet over the chat below 980 px (`RightPanelSheet`).
+    let window = state.browser.window_size()[0];
+    let sheet = window > 0.0 && window < 980.0 && !wide_panel(state);
+    let width = state.panel_width(crate::resize::Panel::Right);
+    let panel = col().key("right-panel").w(if sheet {
+        width.min(window - 40.0)
+    } else {
+        width
+    });
     // `grow` resets the flex basis too, so a panel at its width must not ask for it.
     let panel = if wide { panel.grow(1.0) } else { panel };
-    panel
+    let panel = panel
         .h_full()
         .shrink()
         .min_w(0.0)
@@ -954,7 +1186,16 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
         .child(header)
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body))
-        .children((!wide).then(|| crate::resize::handle(crate::resize::Panel::Right, kit)))
+        .children((!wide).then(|| crate::resize::handle(crate::resize::Panel::Right, kit)));
+    if sheet {
+        panel.pin(None, Some(0.0), Some(0.0), Some(0.0))
+    } else {
+        panel
+    }
+}
+
+fn wide_panel(state: &AppState) -> bool {
+    state.right_panel_maximized()
 }
 
 /// T3's `RightPanelMaximizeControl`.
@@ -1030,6 +1271,22 @@ fn browser_item(state: &AppState, has_thread: bool) -> MenuItem {
 /// T3's "Add panel surface" menu, with Ochre's surfaces.
 fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let has_thread = state.thread.is_some();
+    let thread = state.thread.as_ref().map(|t| &t.summary.thread);
+    let (has_pr, has_linked) = thread.map_or((false, false), |t| {
+        (
+            !t.pull_requests.is_empty(),
+            !t.pull_requests.is_empty() || !t.issues.is_empty(),
+        )
+    });
+    // T3 says why a surface is unavailable in the row, in place of what it does.
+    let hint = |available: bool, reason: String, plain: Option<String>| {
+        if available { plain } else { Some(reason) }
+    };
+    let with = |item: MenuItem, text: Option<String>| match text {
+        Some(text) => item.description(text),
+        None => item,
+    };
+    let in_git = state.git.status.as_ref().is_some_and(|s| s.is_repo);
     Menu::new("right-panel-add")
         .label(t!("Add panel surface"))
         .trigger(
@@ -1047,8 +1304,11 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
         )
         .open(state.files.add_menu)
         .on_close(|state: &mut AppState| state.files.add_menu = false)
-        .item(browser_item(state, has_thread))
-        .item(
+        .item(with(
+            browser_item(state, has_thread),
+            hint(has_thread, t!("Available when a project is open."), None),
+        ))
+        .item(with(
             MenuItem::new(t!("Terminal"))
                 .key("add-surface-terminal")
                 .icon(&icons::TERMINAL_SQUARE)
@@ -1056,11 +1316,10 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .disabled(!has_thread)
                 .on_select_tx(|state: &mut AppState, tx: &mut Tx| {
                     state.files.add_menu = false;
-                    if !state.terminal_open {
-                        state.toggle_terminal(tx);
-                    }
+                    state.open_terminal_tab(tx);
                 }),
-        )
+            hint(has_thread, t!("Available when a project is open."), None),
+        ))
         .item(
             MenuItem::new(t!("Files"))
                 .key("add-surface-files")
@@ -1068,7 +1327,7 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .shortcut("F")
                 .on_select(|state: &mut AppState| state.open_files_tab()),
         )
-        .item(
+        .item(with(
             MenuItem::new(t!("Diff"))
                 .key("add-surface-diff")
                 .icon(&icons::DIFF)
@@ -1081,8 +1340,37 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                         state.show_tab(Tab::Diff);
                     }
                 }),
-        )
-        .item(
+            hint(
+                has_thread && in_git,
+                t!("Available for Git repositories."),
+                None,
+            ),
+        ))
+        .item(with(
+            MenuItem::new(t!("Pull request"))
+                .key("add-surface-pull-request")
+                .icon(&icons::GIT_PR)
+                .shortcut("P")
+                .disabled(!has_pr)
+                .on_select(|state: &mut AppState| {
+                    state.files.add_menu = false;
+                    state.open_thread_pull_request();
+                }),
+            hint(has_pr, t!("No pull request on this branch yet."), None),
+        ))
+        .item(with(
+            MenuItem::new(t!("Linked items"))
+                .key("add-surface-linked")
+                .icon(&icons::LINK)
+                .shortcut("L")
+                .disabled(!has_linked)
+                .on_select(|state: &mut AppState| {
+                    state.files.add_menu = false;
+                    state.show_tab(Tab::Linked);
+                }),
+            hint(has_linked, t!("No linked items available."), None),
+        ))
+        .item(with(
             MenuItem::new(t!("Side chat"))
                 .key("add-surface-side-chat")
                 .icon(&icons::MESSAGES_SQUARE)
@@ -1092,8 +1380,55 @@ fn add_menu(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     state.files.add_menu = false;
                     state.start_side_chat(None, None);
                 }),
-        )
+            Some(
+                state
+                    .side_chat_reason()
+                    .unwrap_or(crate::side_chat_ui::LAUNCHER_DESCRIPTION)
+                    .text(),
+            ),
+        ))
         .build(kit, overlays)
+}
+
+impl AppState {
+    /// T3's Terminal surface: the drawer's terminals as a tab of the panel, where the bottom
+    /// drawer would be.
+    pub(crate) fn open_terminal_tab(&mut self, tx: &mut Tx) {
+        if self.selected.is_none() {
+            return;
+        }
+        if self.terminal_layout().is_none_or(|l| l.count() == 0) {
+            self.new_terminal(tx);
+        }
+        self.terminal_open = true;
+        self.open_thread_terminals();
+        self.show_tab(Tab::Terminal);
+        self.focus_active_terminal(tx);
+    }
+
+    /// The terminals sit in the panel's Terminal tab, not the bottom drawer.
+    pub(crate) fn terminal_docked(&self) -> bool {
+        self.files.tabs.contains(&Tab::Terminal)
+    }
+
+    /// T3's "Pull request" surface: the thread's newest linked pull request as a tab.
+    pub(crate) fn open_thread_pull_request(&mut self) {
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let Some(link) = thread.summary.thread.pull_requests.last().cloned() else {
+            return;
+        };
+        let project = thread.summary.thread.project_id.to_string();
+        self.open_pull_request_target(&ochre_engine::pr_page::LinkTarget {
+            project_id: project,
+            host: link.host,
+            repository: link.repository,
+            number: link.number,
+            reveal: None,
+            tab: ochre_engine::pr_page::LinkTab::Summary,
+        });
+    }
 }
 
 fn subheader(kit: &Kit) -> El {

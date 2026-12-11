@@ -280,6 +280,19 @@ impl AppState {
         if self.selected.is_none() {
             return;
         }
+        if self.terminal_docked() {
+            // The terminals live in a panel tab: the toggle closes it.
+            if let Some(at) = self
+                .files
+                .tabs
+                .iter()
+                .position(|t| *t == crate::files::Tab::Terminal)
+            {
+                self.close_tab(at);
+            }
+            tx.focus("composer", false);
+            return;
+        }
         if self.terminal_open {
             self.hide_terminal(tx);
             return;

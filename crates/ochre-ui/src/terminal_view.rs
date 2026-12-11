@@ -14,7 +14,7 @@ use crate::terminals::{Group, MAX_PER_GROUP, Split, input_key, label};
 /// T3's `ThreadTerminalDrawer`: the active group's panes, and once a thread has more than one
 /// terminal, the terminal list on the right (`w-36`). No title bar: with one terminal its
 /// four actions float at the top right.
-pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
+pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit, docked: bool) -> El {
     let resize_handle = el()
         .key("terminal-resize")
         .absolute(0.0, 0.0)
@@ -23,11 +23,15 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
         .hit()
         .cursor(Cursor::ResizeNs)
         .on_drag(|state: &mut AppState, drag: &mut Drag, _| resize_terminal_drawer(state, drag));
+    let height = |el: El| {
+        if docked {
+            el.h_full()
+        } else {
+            el.h(state.drawer_height())
+        }
+    };
     let Some(layout) = state.terminal_layout() else {
-        return col()
-            .key("terminal-drawer")
-            .w_full()
-            .h(state.drawer_height())
+        return height(col().key("terminal-drawer").w_full())
             .center()
             .gap(8.0)
             .fill(kit.c.bg_deep)
@@ -102,16 +106,16 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
         body = body.child(terminal_list(state, kit));
     }
 
-    let mut drawer = col()
-        .key("terminal-drawer")
-        .w_full()
-        .h(state.drawer_height())
+    let mut drawer = height(col().key("terminal-drawer").w_full())
         .shrink()
         .min_h(0.0)
         .fill(kit.c.bg_deep)
-        .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_muted)
+        .border_sides(
+            [if docked { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
+            kit.c.border_muted,
+        )
         .child(body)
-        .child(resize_handle);
+        .children((!docked).then_some(resize_handle));
     if !many {
         drawer = drawer.child(
             row()
