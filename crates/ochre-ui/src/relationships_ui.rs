@@ -2,7 +2,7 @@
 //! (`ThreadRelationshipsControl.tsx`): the thread's parent, forks and subagents, and its side
 //! chats, each a row that opens the thread.
 
-use ochre_core::{Thread, ThreadActivity, ThreadId};
+use ochre_core::{Millis, Thread, ThreadActivity, ThreadId, TurnStatus};
 use ochre_engine::ThreadSummary;
 use ochre_engine::settings::SideThreadOpenTarget;
 use ochre_i18n::t;
@@ -35,6 +35,115 @@ pub(crate) struct Related {
     /// Whether the parent row is a subagent's.
     pub(crate) of_agent: bool,
     created_at: i64,
+    /// When the agent worked, for a subagent row's elapsed label (filled from the turns).
+    pub(crate) timing: Option<Timing>,
+    /// The agent's last turn failed.
+    pub(crate) failed: bool,
+}
+
+/// When a child thread's work began and, once it stopped, ended (T3's `deriveSubagentElapsedMs`
+/// inputs): an `end` of `None` is a child still working.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Timing {
+    pub(crate) start: Millis,
+    pub(crate) end: Option<Millis>,
+}
+
+impl Timing {
+    pub(crate) fn elapsed(&self, now: Millis) -> Millis {
+        (self.end.unwrap_or(now) - self.start).max(0)
+    }
+}
+
+/// The time `child`'s turns span: from the first start, to the last end unless a turn is open.
+pub(crate) fn child_timing(state: &AppState, child: &ThreadId) -> Option<Timing> {
+    state.ochre.read(|s| {
+        let mut start: Option<Millis> = None;
+        let mut end: Option<Millis> = None;
+        let mut live = false;
+        for turn in s.turns_of(child) {
+            let began = turn.started_at.unwrap_or(turn.created_at);
+            start = Some(start.map_or(began, |at| at.min(began)));
+            if turn.status.is_open() {
+                live = true;
+            } else if let Some(ended) = turn.ended_at {
+                end = Some(end.map_or(ended, |at| at.max(ended)));
+            }
+        }
+        let start = start?;
+        if live {
+            Some(Timing { start, end: None })
+        } else {
+            end.map(|end| Timing {
+                start,
+                end: Some(end),
+            })
+        }
+    })
+}
+
+/// Whether `child`'s last turn failed.
+pub(crate) fn child_failed(state: &AppState, child: &ThreadId) -> bool {
+    state.ochre.read(|s| {
+        s.turns_of(child)
+            .max_by_key(|t| t.created_at)
+            .is_some_and(|t| matches!(t.status, TurnStatus::Failed { .. }))
+    })
+}
+
+/// T3's `AgentElapsed` text: "12s", "2m 05s", "1h 05m"; `compact` is the lineage row's "12s",
+/// "2m", "1.5h".
+pub(crate) fn format_elapsed(millis: Millis, compact: bool) -> String {
+    let seconds = (millis.max(0) / 1_000) as u64;
+    let minutes = seconds / 60;
+    if compact {
+        return if seconds < 60 {
+            t!(
+                "{seconds}s",
+                context = "elapsed time, seconds",
+                seconds = seconds
+            )
+        } else if minutes < 60 {
+            t!(
+                "{minutes}m",
+                context = "elapsed time, minutes",
+                minutes = minutes
+            )
+        } else {
+            let hours = if minutes >= 600 {
+                (minutes / 60).to_string()
+            } else {
+                let tenths = minutes / 6;
+                if tenths.is_multiple_of(10) {
+                    (tenths / 10).to_string()
+                } else {
+                    format!("{}.{}", tenths / 10, tenths % 10)
+                }
+            };
+            t!("{hours}h", context = "elapsed time, hours", hours = hours)
+        };
+    }
+    if minutes == 0 {
+        return t!(
+            "{seconds}s",
+            context = "elapsed time, seconds",
+            seconds = seconds
+        );
+    }
+    if minutes < 60 {
+        return t!(
+            "{minutes}m {seconds}s",
+            context = "elapsed time, minutes and seconds",
+            minutes = minutes,
+            seconds = format!("{:02}", seconds % 60)
+        );
+    }
+    t!(
+        "{hours}h {minutes}m",
+        context = "elapsed time, hours and minutes",
+        hours = minutes / 60,
+        minutes = format!("{:02}", minutes % 60)
+    )
 }
 
 impl Related {
@@ -131,6 +240,8 @@ pub(crate) fn relations<'a>(
             activity: summary.activity,
             of_agent,
             created_at: summary.thread.created_at,
+            timing: None,
+            failed: false,
         });
     }
     let mut forks = Vec::new();
@@ -169,6 +280,8 @@ pub(crate) fn relations<'a>(
             activity: summary.activity,
             of_agent: false,
             created_at: child.created_at,
+            timing: None,
+            failed: false,
         };
         match kind {
             Kind::SideChat => out.side_chats.push(related),
@@ -191,7 +304,12 @@ pub(crate) fn relations<'a>(
 /// `None` when neither has a row.
 pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
     let a = &state.settings.appearance;
-    let relations = relations(thread, state.threads.iter().chain(&state.archived));
+    let mut relations = relations(thread, state.threads.iter().chain(&state.archived));
+    for r in relations.active.iter_mut().chain(&mut relations.previous) {
+        r.timing = child_timing(state, &r.id);
+        r.failed = child_failed(state, &r.id);
+    }
+    let now = crate::view::now_millis();
     let lineage = crate::details_items::visible(a, "lineage") && relations.lineage_shown();
     let side = crate::details_items::visible(a, "sideChats") && !relations.side_chats.is_empty();
     if !lineage && !side {
@@ -215,17 +333,23 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
         };
         let (related, active) = (shown(&relations.related), shown(&relations.active));
         for r in &relations.related[..related] {
-            section = section.child(relation_row(r, kit));
+            section = section.child(relation_row(r, now, kit));
         }
         for r in &relations.active[..active] {
-            section = section.child(relation_row(r, kit));
+            section = section.child(relation_row(r, now, kit));
         }
         let hidden = (relations.related.len() - related) + (relations.active.len() - active);
         if hidden > 0 {
             section = section.child(show_more(hidden, key, kit));
         }
         if !relations.previous.is_empty() {
-            section = section.child(previous_agents(state, thread, &relations.previous, kit));
+            section = section.child(previous_agents(
+                state,
+                thread,
+                &relations.previous,
+                now,
+                kit,
+            ));
         }
         out = out.child(section);
     }
@@ -246,7 +370,7 @@ pub(crate) fn block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> 
             INITIAL_ROWS.min(relations.side_chats.len())
         };
         for r in &relations.side_chats[..count] {
-            section = section.child(relation_row(r, kit));
+            section = section.child(relation_row(r, now, kit));
         }
         if relations.side_chats.len() > count {
             section = section.child(show_more(relations.side_chats.len() - count, key, kit));
@@ -291,7 +415,13 @@ fn show_more(hidden: usize, key: String, kit: &Kit) -> El {
 }
 
 /// The collapsed "Previous agents" group.
-fn previous_agents(state: &AppState, thread: &Thread, previous: &[Related], kit: &Kit) -> El {
+fn previous_agents(
+    state: &AppState,
+    thread: &Thread,
+    previous: &[Related],
+    now: Millis,
+    kit: &Kit,
+) -> El {
     let key = format!("lineage-previous:{}", thread.id);
     let open = state.expanded.contains(&key);
     let toggle = key.clone();
@@ -335,7 +465,7 @@ fn previous_agents(state: &AppState, thread: &Thread, previous: &[Related], kit:
     );
     if open {
         for r in previous {
-            group = group.child(relation_row(r, kit));
+            group = group.child(relation_row(r, now, kit));
         }
     }
     group
@@ -351,12 +481,31 @@ fn relation_icon(kind: Kind) -> &'static rune::Icon {
 }
 
 /// One related thread: its mark with a status dot, the title, a hover arrow and the status.
-fn relation_row(r: &Related, kit: &Kit) -> El {
+fn relation_row(r: &Related, now: Millis, kit: &Kit) -> El {
     let dot = match r.activity {
         ThreadActivity::Running | ThreadActivity::WaitingOnRequest => kit.c.info.icon,
         ThreadActivity::Idle => kit.c.text_muted.alpha(0.45),
     };
-    let status = status_label(r.activity);
+    // T3 shows a subagent's elapsed time where the status would be, unless it failed.
+    let elapsed = (r.kind == Kind::Subagent && !r.failed)
+        .then(|| r.timing.map(|t| format_elapsed(t.elapsed(now), true)))
+        .flatten();
+    let status = if r.failed {
+        t!("Failed")
+    } else {
+        status_label(r.activity)
+    };
+    let trailing = match elapsed {
+        Some(elapsed) => text(elapsed)
+            .font(kit.ty.small)
+            .color(kit.c.text_muted)
+            .key(format!("relation-elapsed-{}", r.id)),
+        None => text(status.clone()).font(kit.ty.small).color(if r.failed {
+            kit.c.danger.icon
+        } else {
+            kit.c.text_muted
+        }),
+    };
     let mark = el()
         .size(16.0, 16.0)
         .child(glyph(relation_icon(r.kind), 16.0, kit.c.text_muted))
@@ -400,7 +549,7 @@ fn relation_row(r: &Related, kit: &Kit) -> El {
                 .group_opacity(0.0, 1.0)
                 .a11y_hidden(),
         )
-        .child(text(status).font(kit.ty.small).color(kit.c.text_muted));
+        .child(trailing);
     if !side {
         return base.on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
             state.select_thread(open.clone(), tx)
@@ -437,6 +586,30 @@ fn side_menu(id: ThreadId, press: PointerPress, tx: &mut Tx) {
     );
 }
 
+impl AppState {
+    /// Redraws once a second while a subagent of the open thread works, so its elapsed label
+    /// counts (T3 ticks the text in place).
+    pub(crate) fn subagent_elapsed_tick(&mut self, tx: &mut Tx) -> bool {
+        let Some(open) = self.selected.clone() else {
+            return false;
+        };
+        let working = self.threads.iter().any(|s| {
+            s.activity != ThreadActivity::Idle
+                && (crate::sidebar::parent_of(&s.thread).as_ref() == Some(&open)
+                    || s.thread
+                        .side_chat
+                        .as_ref()
+                        .is_some_and(|side| side.parent_thread_id == open))
+        });
+        if !working {
+            return false;
+        }
+        let due = self.clock >= self.subagent_tick_at;
+        crate::app::wake_every(self.clock, &mut self.subagent_tick_at, 1.0, tx);
+        due
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,6 +627,28 @@ mod tests {
             failed: false,
             latest_user_message_at: None,
         }
+    }
+
+    #[test]
+    fn elapsed_labels_read_as_t3s_agent_elapsed() {
+        assert_eq!(format_elapsed(12_900, false), "12s");
+        assert_eq!(format_elapsed(125_000, false), "2m 05s");
+        assert_eq!(format_elapsed(3_900_000, false), "1h 05m");
+        assert_eq!(format_elapsed(12_900, true), "12s");
+        assert_eq!(format_elapsed(125_000, true), "2m");
+        assert_eq!(format_elapsed(5_400_000, true), "1.5h");
+        assert_eq!(format_elapsed(7_200_000, true), "2h");
+        assert_eq!(format_elapsed(36_000_000, true), "10h");
+        let working = Timing {
+            start: 1_000,
+            end: None,
+        };
+        assert_eq!(working.elapsed(13_000), 12_000);
+        let done = Timing {
+            start: 1_000,
+            end: Some(4_000),
+        };
+        assert_eq!(done.elapsed(99_000), 3_000);
     }
 
     #[test]

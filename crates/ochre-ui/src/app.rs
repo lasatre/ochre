@@ -630,6 +630,8 @@ pub(crate) struct AppState {
     pub(crate) browser: Box<crate::browser_ui::Browser>,
     /// The sidebar's machine-pressure notice.
     pub(crate) pressure_notice: Box<crate::pressure_notice::PressureNotice>,
+    /// When the working subagents' elapsed labels next redraw.
+    pub(crate) subagent_tick_at: f64,
     /// `/usage-limits`'s panel: the provider and its limits when asked.
     /// Diagrams showing their code (`scope#index`), and the one expanded.
     pub(crate) diagram_code: std::collections::HashSet<String>,
@@ -909,6 +911,7 @@ impl AppState {
                 Box::new(browser)
             },
             pressure_notice: Default::default(),
+            subagent_tick_at: 0.0,
             diagram_code: Default::default(),
             system_dark: Default::default(),
             applied_families: None,
@@ -1019,6 +1022,7 @@ impl AppState {
         changed |= self.mcp_dialog_tick();
         self.html_images_sweep();
         changed |= self.pressure_notice_tick(tx);
+        changed |= self.subagent_elapsed_tick(tx);
         changed |= self.pr_page_tick(clock, tx);
         changed |= self.pr_detail_tick(clock, tx);
         changed |= self.issue_page_tick(clock, tx);

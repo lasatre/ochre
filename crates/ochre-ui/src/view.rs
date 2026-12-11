@@ -2371,6 +2371,9 @@ fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) 
                 .join(" ")
         })
         .filter(|d| !d.is_empty());
+    // T3's `SubagentElapsed` at the row's end: ticks while the child works.
+    let elapsed = crate::relationships_ui::child_timing(state, child)
+        .map(|t| crate::relationships_ui::format_elapsed(t.elapsed(now_millis()), false));
     let open = child.clone();
     let dot = if live {
         kit.c.info.icon
@@ -2425,6 +2428,12 @@ fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) 
                 .font(kit.ty.small)
                 .color(kit.c.text_faint)
         }))
+        .children(elapsed.map(|elapsed| {
+            text(elapsed)
+                .font(kit.ty.small)
+                .color(kit.c.text_faint)
+                .key(format!("subagent-elapsed-{}", item.id))
+        }))
         .child(text("\u{203a}").font(kit.ty.small).color(kit.c.text_faint))
 }
 
@@ -2458,10 +2467,15 @@ fn render_subagent(item: &Item, state: &AppState, kit: &Kit) -> El {
                 .and_then(|prompt| prompt.lines().next())
         })
         .map_or_else(|| t!("Subagent"), str::to_owned);
+    // Only a working call has a known elapsed time: its end is not recorded.
     let status = if output.is_some() {
         t!("Finished", context = "subagent task outcome")
     } else {
-        t!("Working")
+        let elapsed = crate::relationships_ui::format_elapsed(
+            now_millis().saturating_sub(item.created_at),
+            false,
+        );
+        format!("{} {elapsed}", t!("Working"))
     };
     row()
         .key(item.id.to_string())
