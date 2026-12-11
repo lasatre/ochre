@@ -427,3 +427,11 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Pi: an extension `editor` dialog opens with its text in the answer field; a dialog with a timeout closes by itself; usage with `--session-dir` in Pi's launch arguments; Pi as the writer model (a model the user's `models.json` defines; one from an extension is refused with a message).
 - Devin: a turn that runs a shell command shows its output in the tool row (needs a Devin account); Antigravity: send an image, a PDF and a text file (agent sees them), ask for a multi-step task (plan row), type `/logout`, install on a nearly full disk (refused).
 - Mistral Vibe: provoke a rate limit (retry notices, then a usage limit); GLM: the context meter shows tokens after a turn.
+
+## Parity batch D (gaps/d)
+- Toast replacement: in a release build, let one thread finish twice in a row while Ochre is in the background; expect one toast for it in Notification Center (the second replaced the first), clicking it focuses that thread, and no sound beyond Ochre's own.
+- Prompt link with `pr=`: with a project whose remote is the repository and a real pull request, open `ochre://new?pr=owner/name%23N&prompt=hi`; expect "Check out" to make a worktree on the PR head, run the setup action and open a thread there with `hi` in the composer. With a thread already linked to that pull request, expect that thread to open instead.
+- Auto clone: open a link naming a repository you do not have; "Clone" should clone under `<home>/projects` (needs network and git auth), then open the draft with the prompt.
+- `worktree_handoff`: in a real Claude Code thread ask the agent to call it with a branch and a continuation prompt; expect the worktree, the move when the turn ends, the setup action, then the continuation turn in the worktree with the conversation resumed.
+- Submodules: create a worktree of a repository with real (https/ssh) submodules; expect them checked out, and empty with `"worktreeSubmodules": "none"` in t3.json.
+

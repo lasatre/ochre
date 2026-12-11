@@ -930,8 +930,7 @@ the installer's Start-menu shortcut exists and PowerShell's id otherwise (dev); 
 loop through the same sender and waker `spawn_message` uses, which focuses the window and opens the thread. The taskbar count
 is rune's own `WindowHandle::set_taskbar` badge (an overlay icon with the count and "9+"), so ADR-021 needed no change and
 `ochre-webview` gained no unsafe code; its disc is rune's Windows 11 red, not T3's `#e5484d`. Cleared on focus and when its
-thread opens. Not ported: the toast `tag` replacing an earlier toast of the same thread (the WinRT wrapper has no tag for
-plain toasts; `notification_tag` is kept and logged), closing toasts that left Notification Center, and the browser
+thread opens. A thread's newer toast replaces its older one in Notification Center (`ochre-os` `show_toast` sets `ToastNotification.Tag` and a group; the wrapper crate is gone). Not ported: closing toasts that left Notification Center, and the browser
 permission flow. Headless checks must not pop real toasts: in debug builds `OCHRE_NOTIFY_LOG=<file>` writes sounds, toasts
 and badge counts as JSON lines instead (`OCHRE_NOTIFY_CLICK=1` also fires the click).
 
@@ -1148,10 +1147,10 @@ Not ported / decisions:
 - No macOS profile (`.mobileconfig`) or Linux path: Ochre is Windows-first (`/etc/ochre/policy.json` is read off Windows for tests).
 - Settings paths are Ochre's snake_case `settings.json` paths, not T3's camelCase. Ochre saves its whole settings file, so a
   policy default (unlocked) applies until the first save and is then the user's value; T3 keeps defaults out of the file.
-  Policy-managed text-generation selections (T3 clears `textGenerators`) are not touched. Locks reach project overrides only
+  A writer or review guide model whose provider the policy bars is cleared (T3's `textGenerators` clearing; Ochre has no other text-generator field). Locks reach project overrides only
   for the keys a project can override. Only a subset of settings rows dim as "Managed by" (the rest are refused on save, with the
   error banner); an `acp_agents` lock is by agent id.
-- The window shows no "restart needed" nudge; `ochre policy show` is how an admin checks.
+- No "restart needed" nudge in the window: T3 has none either (only `policy show` says whether the running server loaded the installed policy, which `ochre policy show` ports).
 
 **Background service** (`ochre/src/service.rs`; T3 `apps/server/src/cloud/bootService.ts`, `serviceLauncher.ts`, `cli/service.ts`,
 `docs/user/background-service.md`). `ochre service install|status|restart|uninstall [--home]`: a Task Scheduler task
@@ -1185,12 +1184,8 @@ keys the MSI also writes (the wxs header no longer says "no URL scheme").
 
 Not ported:
 - T3's hosted landing page on app.t3.codes ("open in the app / browser / download page", Remember my choice) is T3's server.
-- Thread prompt links (`/<environment>/<thread>?prompt=`) and thread references (they name T3 environments); a link that
-  names a pull request opens a draft in that repository's project with the pull request URL appended, not T3's "Check out"
-  worktree handoff or its lookup of the thread already linked to that pull request.
-- A link whose repository is missing offers Clone (the add-project clone flow, which asks for a folder) and "Use without
-  project", not T3's automatic clone and reopen; the prompt is not kept across the clone ("open the link again").
-- Model names in a link are not checked against the provider's catalog (T3 falls back to the default model with a note).
+- Thread prompt links (`/<environment>/<thread>?prompt=`) and thread references (they name T3 environments).
+- A pull request link (`pr=`) finds the newest non-archived thread that has the pull request linked (`thread_linked_to_pull_request`, local threads only; T3 also asks other environments) and opens it with the prompt in its composer; else, with the repository here, a toast asks "Check out {pullRequest}?" and the button makes the worktree (`pr_page_checkout`) and opens a thread there with the prompt. A missing repository's "Clone" button clones under `<home>/projects` (Ochre has no new-projects-root setting, T3's ghq layout is not ported) and opens the link again in the new project, keeping the prompt (T3 asks to open a pull request link again). A model the catalog does not offer falls back to the default with T3's note (no catalog loaded yet: the name is taken as is).
 
 ## Multi-repo projects (branch `feat/multi-repo`, 2026-12-10)
 
@@ -1199,15 +1194,15 @@ Ported from T3's `docs/user/multi-repo-projects.md`, `WorkspaceFolders.ts`, `Tas
 **Where it lives.** `ochre-engine`: `workspace_folders.rs` (discovery one level plus one inside plain folders, `t3.json` `ignoreRepositories`, `.code-workspace`, `.gitmodules`, 128 added folders), `task_folders.rs` (plan, create, remove, restore, add repository, rename, links, layout commands, approvals as sha256 in `<home>/layout-approvals.json`), `multi_repo.rs` (facade: `project_folders`, `track_folders`, `layout_commands`, `approve_layout_commands`, `thread_folders`, `thread_repositories`, `restore_task_folder`), `project_file.rs` (`worktreeLayout`, `ignoreRepositories`). The thread's record is `WorktreeRef.task_folder` (no separate task-folder table); `path` is where the project folder sits inside it. Turns carry `folder_checkpoints` (one before/after pair per other repository); `RecordFolderCheckpoint`, `SetTaskFolder` are the new commands. `diff_in`, `diff_all`, `review_diff_in`, `review_commits_in`, `rollback_report` are the per-repository reads. Claude Code gets `--add-dir` for folders outside its cwd. UI: `repositories_ui.rs` (repositories control, details sections, settings sections, Add folder and approval dialogs); the diff panel has a repository picker; the one git panel follows the open section (`repos.target`). CLI `ochre project create|add --track`, `project update --track/--untrack`, `thread launch --repository`; MCP `project_create/update/read`, `thread_launch repositories`, `thread_diff repository`, `worktree_status`, `thread_rollback` (`unrestored_repositories`). Layout commands use `T3_*` and `OCHRE_*` variables; agents get no approve tool or CLI.
 
 **Not ported, and why**
-- Submodule checkout (`git submodule update --init`) in a new worktree: Ochre's single-repo worktrees do not do it either.
+- Submodules: new worktrees (thread, task-folder checkout, restore) run `git submodule update --init --recursive` (`ochre_git::init_submodules`, failures only logged); `worktreeSubmodules` is read from `t3.json` only (top-level, none), T3's settings and project-override fields for it are not ported, and there is no "Init submodules" setup stage (no setup-stage UI).
 - T3's task-folder database row, workspace lease and "record before checkout" crash recovery: the record is on the thread, and a failed create rolls back in place; a crash mid-create can leave a folder under the worktrees directory that cleanup's orphan report lists.
 - Mobile Git sheet and the web-only picker limits: no mobile.
-- Per-repository base branch other than one text field; repositories the project tracks outside the project's anchor on another drive are refused as in T3.
-- Cleanup of a task folder applies the time rules (deleted, inactive, settled) and keeps any checkout with local changes; the "unchanged" and "merged" git rules are not applied to it.
+- Per-repository base branch: T3 has the same single text field, so nothing is missing; repositories the project tracks outside the project's anchor on another drive are refused as in T3.
+- Cleanup of a task folder applies the time rules (deleted, inactive, settled) and keeps any checkout with local changes; the "unchanged" and "merged" git rules are not applied to it, as in T3 (which says they compare one branch with one default branch).
 - The last repository choice and base branch of each project are kept in `<home>/repository-choices.json`, as T3 persists them; thread pins stay in memory for the run, as T3 keeps them for the session only.
 - Windows without symlink rights: plain-folder files fall back to junctions for folders and hard links (or copies) for files, recorded in `.ochre-linked.json` so removal tells them from files the thread wrote; an editor that saves by rename breaks a hard link.
-- The `worktree_handoff` agent tool does not exist in Ochre, so only `thread_launch` and delegated worktrees take part.
-- The progress of a multi-repository create is not shown ("Creating worktree N of M").
+- `worktree_handoff` (agent tool, `worktree_handoff.rs`): the worktree is made at once and the move waits for the turn to end; T3 moves during the turn. The result's `continuation.delivery` is always `queued`.
+- "Creating worktree N of M" is not shown: T3 shows it in its worktree setup stage list, which Ochre has no UI for (far more work than value).
 - Branch picker and branch rename UI act on the project folder only; a plain project folder has no branch controls (as T3).
 
 ## Codex (branch `feat/codex`, stacked on `feat/multi-repo`, 2026-12-10)
@@ -1369,16 +1364,15 @@ Ported from T3's `apps/server/src/workflows`, `skills/t3-workflows`, `docs/user/
 **Differences from T3, and why.**
 - Scripts cannot import Node built-ins (`node:fs`, `node:crypto`): QuickJS has none (far more work than value). Relative `.ts` helpers in the workflows folder work.
 - A signal's value is checked against the wait's Schema when the run reads it, not when it is sent (the schema lives in the script, not in the database). A misfit pauses the run at that wait.
-- `store.transaction` undoes its own writes when the effect fails; it does not isolate other runs meanwhile (T3 uses a SQL transaction).
-- A default signal id does not dedupe a step's retry (T3 derives one from the step); pass `{ id }` to dedupe.
+- `store.transaction` undoes its own writes when the effect fails and, while it runs, other runs' store calls wait for it (a lock held by the run, 30 s at most), which is the isolation T3 gets from a SQL transaction; a signal without an `id` takes T3's default from the step, where it goes and how many it sent there before, so a retried step does not send twice (both run-addressed and channel signals).
 - `agent`'s `environment` (linked environments) is refused: Ochre has one machine.
 - Agents hand back `returns` data through main's `submit_output` (T3's `t3_submit_output`): the step's turn is sent with `send_for_output`, so it carries the schema and the instructions, and `Platform::agent_status` reads the accepted value off the turn. A correction after a turn that ended with none accepted carries the same schema.
 - Issue and pull request calls and triggers work on GitHub only, through `gh api` (Ochre has no issue tracker layer): `issues.list/read/comment/setState/create` and `pullRequests.list/read/comment/act(merge, ready, draft, close, reopen, update-branch)/wait` (`ready` and `draft` use the engine's GraphQL mutations; delete-branch, auto-merge, revert and approve-workflows are not actions here); an issue's `states` are open and closed.
 - `t3_workflow_stop` is not ported: it stops Claude Code's own Workflow tool in a thread (another feature), not these scripts. `WorkflowOpeningBlock` is that feature too; the thread header chip here links an agent thread back to its run instead.
 - The page has no environment picker, no thread side pane (a step opens its thread in the chat), no per-environment filters, and does not show T3's "Beside the run" panes or the references list; the editor now colours TypeScript as the file viewer does (batch E), and saving blocks the window for the length of one script load.
 - The page refreshes on engine changes; the "Needs you" filter lists runs with an open question or paused, not individual questions.
-- Hooks are not blocked by the managed policy's webhook switch.
-- Tick granularity is 2 s; a `resumeAfter` shorter than that acts as 2 s (T3: 15 s).
+- Hooks are blocked by the managed policy's `webhookTasks` limit (403 `blocked_by_policy`, as T3).
+- A `resumeAfter` shorter than 15 s rests 15 s (T3's sweep interval).
 - Test environment: in this sandbox `cargo test` hands tests a `PATH` over 8,191 characters, and `cmd.exe` then loses its `PATH`, so the four `task_folders` layout tests and one `multi_repo` test fail with "git/ping is not recognized" (unrelated to workflows; everything else passes).
 
 ## Dictation in the pull request and issue composers (2026-12-10)
