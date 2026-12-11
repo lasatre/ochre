@@ -35,6 +35,10 @@ pub(crate) struct ChatState {
     pub(crate) refreshing: HashSet<ochre_core::ProviderKind>,
     /// "Restore branch" is checking the thread's branch out.
     pub(crate) restoring_branch: bool,
+    /// The path field of the Save plan dialog.
+    pub(crate) plan_path: rune::TextEdit,
+    /// The path "Save to workspace" last used for a plan.
+    pub(crate) last_plan_path: String,
     /// A fork from an assistant message that has not finished.
     pub(crate) forking: HashSet<String>,
 }
@@ -398,6 +402,9 @@ impl AppState {
             let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
             let _ = tx.open_url(&url);
         } else if url == LABEL_LINK {
+        } else if let Some(id) = thread_link_id(url) {
+            // T3's `t3-thread://` links open the thread, as a thread chip does.
+            self.open_thread_chip(ochre_core::ThreadId::from(id), tx.mods().cmd, tx);
         } else if let Some(target) = self.file_link(url) {
             self.open_file_link(&target, force_system);
         } else {
@@ -556,10 +563,85 @@ pub(crate) fn scroll_to_end(state: &AppState, key: &str, kit: &Kit) -> El {
         )
 }
 
+/// The thread a `t3-thread://<id>` or `t3-thread://v2/<environment>/<id>` link names (T3's
+/// `parseThreadLinkHref`).
+pub(crate) fn thread_link_id(url: &str) -> Option<&str> {
+    let rest = url.trim().strip_prefix("t3-thread://")?;
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let id = match rest.strip_prefix("v2/") {
+        Some(path) => {
+            let (environment, thread) = path.split_once('/')?;
+            (!environment.is_empty()).then_some(thread)?
+        }
+        None => rest,
+    };
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+/// A reply's `<t3-thread://...>` autolinks as links labelled with the thread's title, which the
+/// renderer draws as T3's thread chips (the link text is otherwise the address itself).
+pub(crate) fn with_thread_titles<'a>(
+    state: &AppState,
+    source: &'a str,
+) -> std::borrow::Cow<'a, str> {
+    if !source.contains("<t3-thread://") {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("<t3-thread://") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let end = after
+            .find(['>', ' ', '\n'])
+            .filter(|i| after[*i..].starts_with('>'));
+        let Some(end) = end else {
+            out.push('<');
+            rest = after;
+            continue;
+        };
+        let url = &after[..end];
+        let title = thread_link_id(url)
+            .and_then(|id| {
+                state.ochre.read(|s| {
+                    s.threads
+                        .get(&ochre_core::ThreadId::from(id))
+                        .map(|t| t.title.clone())
+                })
+            })
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| t!("Thread"));
+        let label: String = title
+            .chars()
+            .flat_map(|c| {
+                let escaped = c.is_ascii_punctuation().then_some('\\');
+                escaped.into_iter().chain(std::iter::once(c))
+            })
+            .collect();
+        out.push_str(&format!("[{label}]({url})"));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::user_markdown;
     use crate::view::InlineRef;
+
+    #[test]
+    fn thread_links_name_their_thread() {
+        use super::thread_link_id;
+        assert_eq!(thread_link_id("t3-thread://abc"), Some("abc"));
+        assert_eq!(
+            thread_link_id("t3-thread://v2/env-1/thread-9"),
+            Some("thread-9")
+        );
+        assert_eq!(thread_link_id("t3-thread://v2/env-1"), None);
+        assert_eq!(thread_link_id("https://example.com"), None);
+    }
 
     #[test]
     fn references_become_escaped_links_and_positions_follow() {

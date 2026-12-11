@@ -66,7 +66,7 @@ fn preview(markdown: &str) -> String {
 }
 
 /// A file name for "Download as markdown": the sanitized title, else `plan.md`.
-fn file_name(markdown: &str) -> String {
+pub(crate) fn file_name(markdown: &str) -> String {
     let stem: String = title(markdown)
         .chars()
         .map(|c| {
@@ -105,7 +105,11 @@ pub(crate) fn card(
         .item(rune::PopupItem::new(
             "download",
             jsx!("Download as markdown"),
-        ));
+        ))
+        .item(
+            rune::PopupItem::new("save", jsx!("Save to workspace"))
+                .enabled(state.workspace_root().is_some()),
+        );
     let actions_key = format!("{key}-actions");
     let anchor = actions_key.clone();
     let header = row()
@@ -151,8 +155,12 @@ pub(crate) fn card(
                     tx.popup_menu(
                         menu.clone(),
                         anchor.as_str(),
-                        move |_: &mut AppState, picked, tx: &mut Tx| match picked {
+                        move |state: &mut AppState, picked, tx: &mut Tx| match picked {
                             Some("copy") => tx.copy(source.clone()),
+                            Some("save") => {
+                                let source = source.clone();
+                                state.open_plan_save(&source, tx)
+                            }
                             Some("download") => {
                                 let text = source.clone();
                                 tx.save_file(
@@ -224,6 +232,169 @@ pub(crate) fn card(
                 .build(kit),
             )
         }))
+}
+
+/// T3's "Save plan to workspace" dialog.
+pub(crate) struct PlanSave {
+    markdown: String,
+    saving: bool,
+    last_path: String,
+}
+
+impl crate::app::AppState {
+    pub(crate) fn open_plan_save(&mut self, markdown: &str, tx: &mut Tx) {
+        let initial = if self.chat.last_plan_path.is_empty() {
+            file_name(markdown)
+        } else {
+            self.chat.last_plan_path.clone()
+        };
+        let path = &mut self.chat.plan_path;
+        path.replace_text(&initial);
+        let end = path.text.len();
+        path.set_caret(end);
+        self.plan_save = Some(Box::new(PlanSave {
+            markdown: markdown.to_owned(),
+            saving: false,
+            last_path: initial,
+        }));
+        tx.focus_when_shown("plan-save-path", true);
+    }
+
+    pub(crate) fn close_plan_save(&mut self) {
+        if self.plan_save.as_ref().is_some_and(|p| !p.saving) {
+            self.plan_save = None;
+        }
+    }
+
+    pub(crate) fn save_plan(&mut self) {
+        let Some(root) = self.workspace_root() else {
+            self.toast(
+                t!("Workspace path is unavailable"),
+                Some(t!(
+                    "This thread does not have a workspace path to save into."
+                )),
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+            return;
+        };
+        if self.plan_save.as_ref().is_none_or(|p| p.saving) {
+            return;
+        }
+        let path = self.chat.plan_path.text.trim().to_owned();
+        if path.is_empty() {
+            self.toast(
+                t!("Enter a workspace path"),
+                None,
+                true,
+                ochre_engine::source_control::Cta::None,
+            );
+            return;
+        }
+        let Some(save) = self.plan_save.as_mut() else {
+            return;
+        };
+        save.saving = true;
+        save.last_path = path.clone();
+        let markdown = save.markdown.clone();
+        self.spawn_message(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                ochre_engine::workspace::create_file(&root, &path, &markdown)
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+            crate::app::Incoming::PlanSaved(result)
+        });
+    }
+
+    pub(crate) fn plan_saved(&mut self, result: Result<String, String>) {
+        let Some(save) = self.plan_save.take() else {
+            return;
+        };
+        match result {
+            Ok(path) => {
+                self.chat.last_plan_path = save.last_path;
+                self.toast(
+                    t!("Plan saved to workspace"),
+                    Some(path),
+                    false,
+                    ochre_engine::source_control::Cta::None,
+                );
+            }
+            Err(error) => {
+                self.plan_save = Some(Box::new(PlanSave {
+                    saving: false,
+                    ..*save
+                }));
+                self.toast(
+                    t!("Could not save plan"),
+                    Some(error),
+                    true,
+                    ochre_engine::source_control::Cta::None,
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn save_dialog(state: &crate::app::AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    use rune_kit::{Button, ButtonVariant, Dialog, TextInput};
+    let Some(save) = state.plan_save.as_deref() else {
+        return;
+    };
+    let saving = save.saving;
+    let root = state
+        .workspace_root()
+        .map(|r| r.display().to_string())
+        .unwrap_or_else(|| t!("the workspace"));
+    Dialog::new("plan-save", jsx!("Save plan to workspace"))
+        .description(t!("Enter a path relative to {root}.", root = root.as_str()))
+        .width(520.0)
+        .fit()
+        .open(true)
+        .close_disabled(saving)
+        .on_close(|state: &mut crate::app::AppState| state.close_plan_save())
+        .child(
+            col().w_full().px(16.0).pb(8.0).child(
+                TextInput::new(&state.chat.plan_path)
+                    .label(jsx!("Workspace path"))
+                    .placeholder(file_name(&save.markdown))
+                    .width(None)
+                    .disabled(saving)
+                    .on_edit(|state: &mut crate::app::AppState| &mut state.chat.plan_path)
+                    .on_submit(|state: &mut crate::app::AppState, _| state.save_plan())
+                    .build(kit)
+                    .key("plan-save-path"),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .padding(16.0)
+                .gap(8.0)
+                .justify_end()
+                .child(
+                    Button::new(jsx!("Cancel"))
+                        .variant(ButtonVariant::Outline)
+                        .disabled(saving)
+                        .on_press(|state: &mut crate::app::AppState| state.close_plan_save())
+                        .build(kit),
+                )
+                .child(
+                    Button::new(if saving { t!("Saving...") } else { t!("Save") })
+                        .variant(if saving {
+                            ButtonVariant::Loading
+                        } else {
+                            ButtonVariant::Submit
+                        })
+                        .disabled(saving)
+                        .on_press(|state: &mut crate::app::AppState| state.save_plan())
+                        .build(kit)
+                        .key("plan-save-submit"),
+                ),
+        )
+        .build(kit, overlays);
 }
 
 #[cfg(test)]

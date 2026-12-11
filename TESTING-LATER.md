@@ -520,3 +520,5 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Over-long prompt: paste more than 120,000 characters and send; expect the alert, nothing sent, and the alert following the text as it shrinks.
 - Editing a queued message with a real running turn: press the pencil on a queued row; expect "Editing in the composer" and Cancel; send replaces the queued message, Cancel brings the old draft back.
 - Model favorites: star a model, open the star tab in the rail; expect it listed with its provider icon; pick it from there across providers.
+- Save to workspace: plan card menu > Save to workspace in a real plan-mode thread; expect the dialog with the last path, the file written under the thread's folder and the toast.
+- `t3-thread://` links: have an agent with the Ochre MCP server mention a thread it launched (`<t3-thread://<id>>`); expect the title as the link and a click opening the thread.

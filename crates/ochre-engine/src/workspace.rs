@@ -294,6 +294,30 @@ pub fn search(
     }
 }
 
+/// T3's `projects.writeFile` for a new file (a plan saved to the workspace): `relative` inside
+/// `root`, its folders made, an existing file replaced. Returns the path as saved, relative.
+pub fn create_file(root: &Path, relative: &str, contents: &str) -> Result<String, ReadError> {
+    let relative = relative.trim();
+    if relative.is_empty() || relative.ends_with(['/', '\\']) {
+        return Err(ReadError::NotAFile);
+    }
+    let path = inside(root, relative)?;
+    if path.is_dir() {
+        return Err(ReadError::NotAFile);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| ReadError::Failed)?;
+        // A link made the folder resolve elsewhere.
+        if let (Ok(real), Ok(real_root)) = (parent.canonicalize(), root.canonicalize())
+            && !real.starts_with(&real_root)
+        {
+            return Err(ReadError::ResolvesOutsideRoot);
+        }
+    }
+    std::fs::write(&path, contents).map_err(|_| ReadError::Failed)?;
+    Ok(relative.trim_start_matches("./").replace('\\', "/"))
+}
+
 /// T3's `projects.writeFile` for an open file: replaces an existing workspace file's text
 /// (through a temporary file, so a failed write leaves the old one).
 pub fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), ReadError> {
@@ -661,6 +685,24 @@ fn marked_ranges(text: &str) -> (String, Vec<(usize, usize)>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_file_is_made_with_its_folders_and_stays_inside() {
+        let dir = std::env::temp_dir().join(format!("ochre-create-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert_eq!(
+            create_file(&dir, "docs/plans/plan.md", "# Plan").as_deref(),
+            Ok("docs/plans/plan.md")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("docs/plans/plan.md")).expect("read"),
+            "# Plan"
+        );
+        assert!(create_file(&dir, "../escape.md", "x").is_err());
+        assert!(create_file(&dir, "docs/", "x").is_err());
+        assert!(create_file(&dir, "", "x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn entry(path: &str) -> Entry {

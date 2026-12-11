@@ -534,5 +534,7 @@
   "e51977116ba33d32": "Un KEY=VALUE par ligne ; META_API_KEY facture cette instance par clé d'API au lieu de muse login.",
   "26c885944938830f": "Branche modifiée depuis",
   "5851239c5531b216": "Ce fil s'est exécuté pour la dernière fois sur {threadBranch}. L'envoi continuera sur {currentBranch}.",
-  "6d7b98e7b94b3291": "Joindre un dossier"
+  "6d7b98e7b94b3291": "Joindre un dossier",
+  "89b35b8b6902e8f3": "l'espace de travail",
+  "fecec0be2ee4cad4": "Saisissez un chemin relatif à {root}."
 }

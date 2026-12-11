@@ -534,5 +534,7 @@
   "e51977116ba33d32": "Jedno KEY=VALUE w wierszu; META_API_KEY rozlicza tę instancję kluczem API zamiast muse login.",
   "26c885944938830f": "Zmieniono gałąź z",
   "5851239c5531b216": "Ten wątek ostatnio działał na {threadBranch}. Wysłanie będzie kontynuowane na {currentBranch}.",
-  "6d7b98e7b94b3291": "Dołącz folder"
+  "6d7b98e7b94b3291": "Dołącz folder",
+  "89b35b8b6902e8f3": "obszaru roboczego",
+  "fecec0be2ee4cad4": "Wpisz ścieżkę względem {root}."
 }

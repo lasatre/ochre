@@ -116,6 +116,8 @@ pub(crate) enum Incoming {
     TraceIdCopyDone(String),
     /// A message copy button's check mark timed out.
     CopyTickDone(String),
+    /// A plan was saved into the workspace (the path as saved), or why not.
+    PlanSaved(Result<String, String>),
     /// "Fork from this response" finished (its button's key).
     ForkFromTurnDone {
         key: String,
@@ -692,6 +694,8 @@ pub(crate) struct AppState {
     pub(crate) keybindings_page: Box<crate::keybindings_ui::Page>,
     pub(crate) row_layout_drag: Option<((usize, usize), (f32, f32))>,
     pub(crate) diagram_expanded: Option<String>,
+    /// T3's "Save plan to workspace" dialog.
+    pub(crate) plan_save: Option<Box<crate::plan_card::PlanSave>>,
     /// The chat view's own controls (copy ticks, folds, forks).
     pub(crate) chat: Box<crate::message_actions::ChatState>,
     /// Each added agent's Native sessions row and custom model field.
@@ -971,6 +975,7 @@ impl AppState {
             keybindings_page: Default::default(),
             row_layout_drag: None,
             diagram_expanded: None,
+            plan_save: None,
             chat: Default::default(),
             acp_sessions: Default::default(),
             acp_custom_model_edits: Default::default(),
@@ -1327,6 +1332,10 @@ impl AppState {
                 }
                 Incoming::TraceIdCopyDone(cell) => {
                     self.trace_id_copy_done(cell);
+                    changed = true;
+                }
+                Incoming::PlanSaved(result) => {
+                    self.plan_saved(result);
                     changed = true;
                 }
                 Incoming::CopyTickDone(key) => {

@@ -108,6 +108,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     {
         let from = overlays.len();
         rollback_dialog(state, &kit, &mut overlays);
+        crate::plan_card::save_dialog(state, &kit, &mut overlays);
         state
             .browser
             .track(&mut overlays, from, "rollback_dialog", true);
@@ -1707,6 +1708,8 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             } else {
                 source
             };
+            let titled = crate::message_actions::with_thread_titles(state, source);
+            let source: &str = &titled;
             let marks = crate::find::markdown_highlights(state, &item.id, source, kit);
             assistant_markdown(
                 state,
@@ -3150,7 +3153,7 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
                 .any(|r| r.decision.is_none() && matches!(r.kind, RequestKind::ToolApproval { .. }))
         {
             panel = panel.child(
-                text(t!(
+                text(jsx!(
                     "Provider process is gone. Interrupt or restart the run to respond."
                 ))
                 .key("provider-process-gone")
