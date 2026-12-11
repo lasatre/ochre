@@ -336,7 +336,7 @@ Not ported, with reasons.
   pin buttons; T3's workspace lease around removal (Ochre has no lease); docs/user pages.
 - Side chats: T3's "worktree still being set up" refusal has nothing to refuse (a thread's worktree exists before the
   thread does). The delete confirmation follows the new Settings > General "Delete confirmation" switch
-  (`confirm_thread_delete`, on by default; it also governs deleting a thread). Batch H (after 4.7) ported the subagent roll-up (banner "Subagent waiting", child approval cards, sidebar need dot and the snoozed
+  (`confirm_thread_delete`, on by default; it also governs deleting a thread). Batch H (after 4.7) ported subagents as panel tabs (a subagent opens as a `Tab::Side` beside its parent or in its place from timeline rows, Lineage rows and the banner's side chats; no header, the tab's close never deletes it, provider subagents show T3's read-only bar), the subagent roll-up (banner "Subagent waiting", child approval cards, sidebar need dot and the snoozed
   thread's early wake count every side chat, delegated task and subagent under a thread at any depth: `ochre_core::side_chat::descendants`),
   Lineage merge-back (the fork's parent row), Stop on a working delegated task, "Disconnect agent session" (`Ochre::disconnect_session`),
   general thread @-mentions (the `@` menu lists other listed threads and the open thread's own side chats) and the thread chip hover card in

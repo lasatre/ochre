@@ -499,12 +499,7 @@ impl AppState {
             let Some(view) = self.ochre.read_thread(&id) else {
                 continue;
             };
-            let beside = view
-                .summary
-                .thread
-                .side_chat
-                .as_ref()
-                .is_some_and(|side| side.parent_thread_id == parent);
+            let beside = ochre_core::side_chat::child_parent(&view.summary.thread) == Some(&parent);
             if !beside {
                 continue;
             }
@@ -546,8 +541,13 @@ impl AppState {
     /// A closed tab lets go of its side chat; one that never ran is deleted with it
     /// (`useRightPanelSurfaceClose`).
     pub(crate) fn close_side_tab(&mut self, id: ThreadId) {
+        // Only a side chat is thrown away with its tab; a subagent is the parent's work.
+        let subagent = is_subagent_tab(self, &id);
         self.side_chats.panes.remove(&id);
         self.side_chats.slots.remove(&id);
+        if subagent {
+            return;
+        }
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             match ochre.delete_thread_if_unused(&id).await {
@@ -739,14 +739,29 @@ fn has_user_message(view: &ThreadView) -> bool {
         .any(|item| matches!(item.kind, ochre_core::ItemKind::UserMessage { .. }))
 }
 
-/// A side chat's tab title.
+/// A side chat's or subagent's tab title (T3 drops the "Subagent:" prefix of a subagent's).
 pub(crate) fn tab_title(state: &AppState, id: &ThreadId) -> String {
+    let Some(view) = state.side_chats.panes.get(id).and_then(|p| p.view.as_ref()) else {
+        return DEFAULT_TITLE.text();
+    };
+    let title = non_empty_title(&view.summary);
+    if view.summary.thread.side_chat.is_some() {
+        return title;
+    }
+    title
+        .strip_prefix("Subagent:")
+        .map(str::trim)
+        .map_or(title.clone(), str::to_owned)
+}
+
+/// Whether the tab's thread is a subagent rather than a side chat.
+pub(crate) fn is_subagent_tab(state: &AppState, id: &ThreadId) -> bool {
     state
         .side_chats
         .panes
         .get(id)
         .and_then(|p| p.view.as_ref())
-        .map_or_else(|| DEFAULT_TITLE.text(), |v| non_empty_title(&v.summary))
+        .is_some_and(|v| v.summary.thread.side_chat.is_none())
 }
 
 /// The side chats, delegated tasks and subagents under `parent`, at any depth, that wait on the
@@ -905,6 +920,7 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
             .hover(kit.c.hover)
             .child(glyph(icon, 14.0, kit.c.icon_muted))
     };
+    let subagent = is_subagent_tab(state, id);
     let header = row()
         .w_full()
         .h(36.0)
@@ -952,10 +968,14 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                 .on_press(move |state: &mut AppState| state.close_side_pane(&close_id)),
         );
     let body = match view {
-        None => text(jsx!("This side chat was deleted."))
-            .font(kit.ty.small)
-            .color(kit.c.text_muted)
-            .padding(12.0),
+        None => text(if subagent {
+            jsx!("This thread is no longer available.")
+        } else {
+            jsx!("This side chat was deleted.")
+        })
+        .font(kit.ty.small)
+        .color(kit.c.text_muted)
+        .padding(12.0),
         Some(view) => col()
             .w_full()
             .grow(1.0)
@@ -968,14 +988,20 @@ pub(crate) fn pane(state: &AppState, id: &ThreadId, kit: &Kit) -> El {
                 &format!("side-timeline-{id}"),
                 true,
             ))
-            .child(crate::view::composer(state, kit, &Some(id.clone()))),
+            .child(
+                match crate::view::provider_subagent_bar_of(state, kit, &view.summary.thread) {
+                    Some(bar) => bar,
+                    None => crate::view::composer(state, kit, &Some(id.clone())),
+                },
+            ),
     };
     let (drop_id, hover_id) = (id.clone(), id.clone());
     col()
         .key(format!("side-pane-{id}"))
         .w_full()
         .h_full()
-        .child(header)
+        // The tab names and closes a subagent: only a side chat gets a header of its own.
+        .children((!subagent).then_some(header))
         .child(body)
         // Files dropped on the pane attach to its composer, not the main one's.
         .on_drop_files(

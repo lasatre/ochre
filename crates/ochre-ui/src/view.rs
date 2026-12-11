@@ -2209,7 +2209,15 @@ fn provider_child(item: &Item, state: &AppState) -> Option<ThreadId> {
 /// T3's `ProviderSubagentBar`, in place of the composer: a provider's own subagent runs on its
 /// own and takes no messages.
 fn provider_subagent_bar(state: &AppState, kit: &Kit) -> Option<El> {
-    let thread = &state.thread.as_ref()?.summary.thread;
+    provider_subagent_bar_of(state, kit, &state.thread.as_ref()?.summary.thread)
+}
+
+/// The bar for `thread` when it is a provider's own subagent (in the main view or a panel tab).
+pub(crate) fn provider_subagent_bar_of(
+    state: &AppState,
+    kit: &Kit,
+    thread: &ochre_core::Thread,
+) -> Option<El> {
     let parent = thread.provider_subagent.as_ref()?.parent_thread_id.clone();
     let (icon, tint) = crate::model_picker::provider_icon(thread.provider);
     // Named as the model picker names it; no model is the provider's default one.
@@ -2409,7 +2417,11 @@ fn render_delegated(item: &Item, child: &ThreadId, state: &AppState, kit: &Kit) 
         .center_y()
         .radius(kit.radius.sm)
         .hover(kit.c.text_base.alpha(0.04))
-        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| state.select_thread(open.clone(), tx))
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            // T3 opens a subagent beside its parent or in its place, as the click asks.
+            let intent = crate::side_chat_ui::intent_of(tx.mods().cmd, false);
+            state.open_side_chat(open.clone(), intent, tx)
+        })
         .child(
             row()
                 .gap(2.0)

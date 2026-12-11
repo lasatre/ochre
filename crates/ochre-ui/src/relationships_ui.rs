@@ -588,7 +588,8 @@ fn relation_row(r: &Related, now: Millis, kit: &Kit) -> El {
         );
     let (open, press_id, middle_id, menu_id) =
         (r.id.clone(), r.id.clone(), r.id.clone(), r.id.clone());
-    let side = r.kind == Kind::SideChat;
+    // Side chats and subagents open beside the thread or in its place, as the click asks.
+    let side = matches!(r.kind, Kind::SideChat | Kind::Subagent);
     let base = row()
         .key(format!("relation-{}", r.id))
         .role("button")
