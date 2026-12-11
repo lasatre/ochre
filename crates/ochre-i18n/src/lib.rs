@@ -23,6 +23,7 @@ pub mod icu;
 pub mod key;
 pub mod locale;
 pub mod scan;
+pub mod wording;
 
 mod catalog;
 
@@ -148,7 +149,7 @@ fn resolve(
     {
         return text;
     }
-    icu::format(source, DEFAULT_LOCALE, args).unwrap_or_else(|| source.to_owned())
+    wording::apply(icu::format(source, DEFAULT_LOCALE, args).unwrap_or_else(|| source.to_owned()))
 }
 
 /// What [`t!`] expands to.
@@ -169,8 +170,7 @@ fn resolve_jsx(
     active
         .and_then(|active| active.catalog.as_ref())
         .and_then(|catalog| catalog.get(key_of(source, context, Format::Jsx)))
-        .unwrap_or(source)
-        .to_owned()
+        .map_or_else(|| wording::apply(source.to_owned()), str::to_owned)
 }
 
 /// What [`jsx!`] expands to.

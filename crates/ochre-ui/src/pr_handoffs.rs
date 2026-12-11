@@ -30,7 +30,7 @@ pub(crate) fn add_items(
             .icon(&icons::MESSAGE_CIRCLE)
             .description(t!(
                 "Opens a thread that knows which {term, select, mr {merge request} cr {change request} other {pull request}} you mean.",
-                term = "other"
+                term = ochre_i18n::wording::term().icu()
             ))
             .on_select(move |state: &mut AppState| {
                 close(state);
@@ -41,7 +41,7 @@ pub(crate) fn add_items(
     menu = menu.item(
         MenuItem::new(t!(
             "Explain this {term, select, mr {MR} cr {change request} other {PR}}",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ))
         .key("pr-act-explain")
         .icon(&icons::FILE_SEARCH)

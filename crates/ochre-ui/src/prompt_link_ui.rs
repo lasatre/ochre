@@ -223,7 +223,7 @@ impl AppState {
             Err(error) => self.toast(
                 t!(
                     "Could not prepare the {term, select, mr {merge request} cr {change request} other {pull request}} checkout",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ),
                 Some(error),
                 true,

@@ -17,6 +17,7 @@ use crate::github_pr::{
 pub mod detect;
 pub mod github;
 pub mod gitlab;
+pub mod viewed;
 
 pub use detect::{ForgeEnv, ForgeTarget, kind_of_host};
 pub use github::GitHubForge;
@@ -152,6 +153,16 @@ impl ForgeKind {
         match self {
             Self::GitHub => crate::github::NOT_AUTHENTICATED,
             Self::GitLab => GITLAB_NOT_AUTHENTICATED,
+        }
+    }
+}
+
+/// A message the engine words for an agent, in the host's own terms.
+pub fn reword(kind: ForgeKind, text: String) -> String {
+    match kind {
+        ForgeKind::GitHub => text,
+        ForgeKind::GitLab => {
+            ochre_i18n::wording::apply_for(ochre_i18n::wording::Term::Merge, &text)
         }
     }
 }

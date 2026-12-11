@@ -205,6 +205,8 @@ impl Default for MergeMethods {
 /// The pull request as the page's detail shows it (T3's `PullRequestDetail`).
 #[derive(Clone, Debug)]
 pub struct Detail {
+    /// The host this was read from.
+    pub forge: crate::forge::ForgeKind,
     pub number: u64,
     pub title: String,
     pub body: String,
@@ -415,6 +417,7 @@ impl Gh {
         };
         let allowed = |key: &str| repository[key].as_bool() != Some(false);
         Ok(Detail {
+            forge: crate::forge::ForgeKind::GitHub,
             number,
             title: v["title"].as_str().unwrap_or_default().to_owned(),
             body: v["body"].as_str().unwrap_or_default().to_owned(),

@@ -29,6 +29,7 @@ impl Ochre {
             gh: found(&self.inner.config.gh_binary, "gh"),
             glab: found(&self.inner.config.glab_binary, "glab"),
             kind,
+            cwd: Some(cwd.to_owned()),
         }
     }
 

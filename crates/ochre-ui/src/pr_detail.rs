@@ -453,10 +453,13 @@ impl AppState {
                 if seq != view.seq {
                     return;
                 }
-                if let Ok(detail) = &result
-                    && view.seen_head.is_none()
-                {
-                    view.seen_head = detail.head_sha.clone();
+                if let Ok(detail) = &result {
+                    ochre_i18n::wording::set(ochre_i18n::wording::Term::of_hosts([
+                        detail.forge == ochre_engine::forge::ForgeKind::GitLab
+                    ]));
+                    if view.seen_head.is_none() {
+                        view.seen_head = detail.head_sha.clone();
+                    }
                 }
                 view.detail.answer(result);
             }
@@ -539,7 +542,7 @@ impl AppState {
                         let title = match action {
                             "review-approve" => t!(
                                 "{term, select, mr {Merge request} cr {Change request} other {Pull request}} approved",
-                                term = "other"
+                                term = ochre_i18n::wording::term().icu()
                             ),
                             "review-changes" => t!("Changes requested"),
                             _ => t!("Review submitted"),
@@ -745,7 +748,7 @@ impl AppState {
             Err(error) => self.toast(
                 t!(
                     "Could not prepare the {term, select, mr {merge request} cr {change request} other {pull request}} checkout",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ),
                 Some(error),
                 true,
@@ -796,11 +799,11 @@ pub(crate) fn success_label(action: &str) -> String {
         "draft" => t!("Converted to draft"),
         "close" => t!(
             "{term, select, mr {Merge request} cr {Change request} other {Pull request}} closed",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ),
         "reopen" => t!(
             "{term, select, mr {Merge request} cr {Change request} other {Pull request}} reopened",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ),
         "update-branch" => t!("Branch updated with the base branch"),
         "enable-auto-merge" => t!("Auto-merge enabled"),
@@ -808,7 +811,7 @@ pub(crate) fn success_label(action: &str) -> String {
         "delete-branch" => t!("Branch deleted"),
         "revert" => t!(
             "Revert {term, select, mr {merge request} cr {change request} other {pull request}} opened",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ),
         "approve-workflows" => t!("Workflows approved"),
         "stack-merge" => t!("Stack merge request completed"),
@@ -822,17 +825,17 @@ pub(crate) fn failure_label(action: &str) -> String {
     match action {
         "merge" => t!(
             "Could not merge this {term, select, mr {merge request} cr {change request} other {pull request}}",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ),
         "ready" => t!("Could not mark this ready for review"),
         "draft" => t!("Could not convert this to a draft"),
         "close" => t!(
             "Could not close this {term, select, mr {merge request} cr {change request} other {pull request}}",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ),
         "reopen" => t!(
             "Could not reopen this {term, select, mr {merge request} cr {change request} other {pull request}}",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ),
         "update-branch" => t!("Could not update this branch"),
         "enable-auto-merge" => t!("Could not enable auto-merge"),
@@ -840,7 +843,7 @@ pub(crate) fn failure_label(action: &str) -> String {
         "delete-branch" => t!("Could not delete this branch"),
         "revert" => t!(
             "Could not open a revert {term, select, mr {merge request} cr {change request} other {pull request}}",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ),
         "approve-workflows" => t!("Could not approve workflows"),
         "stack-merge" => t!("Could not merge the stack"),
@@ -1676,8 +1679,10 @@ fn base_freshness(
                 }),
         )
         .open(open)
-        .on_close(|state: &mut AppState| state.pr.menu = Dropdown::None)
-        .item(
+        .on_close(|state: &mut AppState| state.pr.menu = Dropdown::None);
+    // GitLab has no merge-the-base-into-the-branch operation.
+    let menu = if detail.forge.capabilities().update_branch_merge {
+        menu.item(
             MenuItem::new(t!("Update with merge commit"))
                 .key("pr-update-merge")
                 .on_select(move |state: &mut AppState| {
@@ -1691,20 +1696,23 @@ fn base_freshness(
                     )
                 }),
         )
-        .item(
-            MenuItem::new(t!("Update with rebase"))
-                .key("pr-update-rebase")
-                .on_select(move |state: &mut AppState| {
-                    state.pr_act(
-                        &key_b,
-                        "update-branch",
-                        PrRun::Page(PageAction::UpdateBranch {
-                            rebase: true,
-                            expected_head: head_b.clone(),
-                        }),
-                    )
-                }),
-        );
+    } else {
+        menu
+    };
+    let menu = menu.item(
+        MenuItem::new(t!("Update with rebase"))
+            .key("pr-update-rebase")
+            .on_select(move |state: &mut AppState| {
+                state.pr_act(
+                    &key_b,
+                    "update-branch",
+                    PrRun::Page(PageAction::UpdateBranch {
+                        rebase: true,
+                        expected_head: head_b.clone(),
+                    }),
+                )
+            }),
+    );
     row()
         .gap(6.0)
         .center_y()
@@ -1961,7 +1969,7 @@ fn actions_menu(
                     } else {
                         t!(
                             "Close {term, select, mr {merge request} cr {change request} other {pull request}}",
-                            term = "other"
+                            term = ochre_i18n::wording::term().icu()
                         )
                     },
                     "pr-act-close",
@@ -1976,7 +1984,7 @@ fn actions_menu(
                 item(
                     t!(
                         "Reopen {term, select, mr {merge request} cr {change request} other {pull request}}",
-                        term = "other"
+                        term = ochre_i18n::wording::term().icu()
                     ),
                     "pr-act-reopen",
                 )

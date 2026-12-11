@@ -4049,6 +4049,7 @@ dependencies = [
  "markup5ever",
  "ochre-core",
  "ochre-git",
+ "ochre-i18n",
  "ochre-import",
  "ochre-os",
  "ochre-terminal",

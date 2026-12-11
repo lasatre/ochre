@@ -440,6 +440,11 @@ impl AppState {
                 }
                 match result {
                     Ok(list) => {
+                        ochre_i18n::wording::set(ochre_i18n::wording::Term::of_hosts(
+                            list.kinds
+                                .values()
+                                .map(|k| *k == ochre_engine::forge::ForgeKind::GitLab),
+                        ));
                         self.pr.list = Some(list);
                         self.pr.load = Some(ListLoad::Loaded);
                     }

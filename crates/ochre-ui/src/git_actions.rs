@@ -77,7 +77,9 @@ pub(crate) fn quick_action(st: Option<&VcsStatus>, busy: bool) -> QuickAction {
     };
     let has_primary_remote = st.local.has_primary_remote;
     let is_default = st.local.is_default_ref;
-    let has_open_pr = st.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
+    // A remote on no known host has no change requests to open, which reads as one already open.
+    let has_open_pr =
+        st.forge.is_none() || st.pr.as_ref().is_some_and(|p| p.state == PrState::Open);
     let ahead = st.ahead > 0;
     let behind = st.behind > 0;
     let default_delta = st.ahead_of_default.unwrap_or(st.ahead) > 0;
@@ -208,7 +210,7 @@ pub(crate) fn menu_items(st: Option<&VcsStatus>, busy: bool) -> Vec<MenuItem> {
             && st.ahead > 0
             && (st.has_upstream || can_push_without_upstream)),
     };
-    if has_open_pr {
+    if has_open_pr || st.forge.is_none() {
         return vec![commit, push];
     }
     let pr = MenuItem {
@@ -663,6 +665,10 @@ impl AppState {
             .insert(cwd.clone(), (self.clock, status.pr.clone()));
         if self.git_folder().as_ref() == Some(&cwd) {
             self.git.loading = false;
+            // The details panel words its pull request the way the checkout's host does.
+            ochre_i18n::wording::set(ochre_i18n::wording::Term::of_hosts([
+                status.forge == Some(ochre_engine::forge::ForgeKind::GitLab)
+            ]));
             self.git.status = Some(status);
         }
     }
@@ -2723,6 +2729,7 @@ mod tests {
     fn status(f: impl FnOnce(&mut VcsStatus)) -> VcsStatus {
         let mut s = VcsStatus {
             is_repo: true,
+            forge: Some(ochre_engine::forge::ForgeKind::GitHub),
             local: LocalStatus {
                 ref_name: Some("feature".into()),
                 has_primary_remote: true,

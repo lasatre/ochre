@@ -1061,7 +1061,7 @@ pub(crate) fn timeline(
                 actor.map(|a| a.login.as_str()),
                 t!(
                     "opened this {term, select, mr {merge request} cr {change request} other {pull request}}",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ),
                 at,
                 None,
@@ -1146,7 +1146,7 @@ pub(crate) fn timeline(
                 actor.map(|a| a.login.as_str()),
                 t!(
                     "{term, select, mr {Merge request} cr {Change request} other {Pull request}} merged",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ),
                 at,
                 None,
@@ -1158,7 +1158,7 @@ pub(crate) fn timeline(
                 None,
                 t!(
                     "{term, select, mr {Merge request} cr {Change request} other {Pull request}} closed",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ),
                 at,
                 None,

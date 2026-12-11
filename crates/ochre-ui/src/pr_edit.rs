@@ -354,7 +354,7 @@ pub(crate) fn title_view(view: &DetailView, detail: &Detail, key: &str, kit: &Ki
             TextInput::new(edit)
                 .label(t!(
                     "{term, select, mr {Merge request} cr {Change request} other {Pull request}} title",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ))
                 .width(None)
                 .on_edit(move |state: &mut AppState| {
@@ -438,11 +438,11 @@ pub(crate) fn description_view(
             TextArea::new(edit)
                 .label(t!(
                     "{term, select, mr {Merge request} cr {Change request} other {Pull request}} description",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ))
                 .placeholder(t!(
                     "Describe this {term, select, mr {merge request} cr {change request} other {pull request}}",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ))
                 .width(None)
                 .auto_grow(4, 16)

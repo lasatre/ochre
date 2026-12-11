@@ -515,7 +515,7 @@ pub(crate) fn code_tab(
             None => message(
                 t!(
                     "Loading {term, select, mr {merge request} cr {change request} other {pull request}} diff...",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ),
                 false,
             ),
@@ -945,7 +945,14 @@ fn composer_popover(
     .key("pr-composer-mode");
     let body = match composer.mode {
         ComposerMode::Comment => comment_form(state, view, detail, key, kit),
-        ComposerMode::Review => review_form(state, view, can_verdict, key, kit),
+        ComposerMode::Review => review_form(
+            state,
+            view,
+            can_verdict,
+            detail.forge.capabilities().request_changes,
+            key,
+            kit,
+        ),
     };
     // T3's popover is 520 points wide; the kit's default clamps at 320.
     let mut wide = kit.clone();
@@ -956,7 +963,7 @@ fn composer_popover(
     rune_kit::Popover::new("pr-composer")
         .label(t!(
             "{term, select, mr {Merge request} cr {Change request} other {Pull request}} composer",
-            term = "other"
+            term = ochre_i18n::wording::term().icu()
         ))
         .trigger(trigger)
         .placement(rune_kit::Placement::BottomEnd)
@@ -1058,7 +1065,7 @@ fn comment_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str,
             TextArea::new(&c.comment)
                 .label(t!(
                     "Comment on {term, select, mr {merge request} cr {change request} other {pull request}}",
-                    term = "other"
+                    term = ochre_i18n::wording::term().icu()
                 ))
                 .placeholder(t!("Leave a comment"))
                 .width(None)
@@ -1078,7 +1085,14 @@ fn comment_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str,
         .child(actions)
 }
 
-fn review_form(state: &AppState, view: &DetailView, can_verdict: bool, key: &str, kit: &Kit) -> El {
+fn review_form(
+    state: &AppState,
+    view: &DetailView,
+    can_verdict: bool,
+    request_changes: bool,
+    key: &str,
+    kit: &Kit,
+) -> El {
     let c = &view.composer;
     let pending = view.code.drafts.len();
     let verdict = if can_verdict {
@@ -1098,22 +1112,28 @@ fn review_form(state: &AppState, view: &DetailView, can_verdict: bool, key: &str
         key.to_owned(),
         key.to_owned(),
     );
-    let verdict_labels = [
+    let mut verdict_labels = vec![
         t!("Comment", context = "review verdict"),
         t!("Approve", context = "review verdict"),
-        t!("Request changes"),
     ];
-    let mut actions = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .flex_wrap()
-        .justify_end()
-        .children(crate::voice_pill::controls(
-            state,
-            kit,
-            &crate::voice_ui::Target::PrReview(key.to_owned()),
-        ));
+    let mut verdicts = vec![Verdict::Comment, Verdict::Approve];
+    // GitLab has no request-changes verdict.
+    if request_changes {
+        verdict_labels.push(t!("Request changes"));
+        verdicts.push(Verdict::RequestChanges);
+    }
+    let mut actions =
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .flex_wrap()
+            .justify_end()
+            .children(crate::voice_pill::controls(
+                state,
+                kit,
+                &crate::voice_ui::Target::PrReview(key.to_owned()),
+            ));
     if pending > 0 {
         actions = actions.child(
             el().key("pr-review-discard")
@@ -1132,24 +1152,16 @@ fn review_form(state: &AppState, view: &DetailView, can_verdict: bool, key: &str
     actions = actions.child(el().grow(1.0));
     if can_verdict {
         actions = actions.child(
-            SegmentedControl::new(
-                &verdict_labels,
-                Some(match verdict {
-                    Verdict::Comment => 0,
-                    Verdict::Approve => 1,
-                    Verdict::RequestChanges => 2,
-                }),
-            )
-            .label(t!("Review verdict"))
-            .fit()
-            .on_pick(move |state: &mut AppState, i, _| {
-                if let Some(v) = state.pr_view_mut(&k_verdict) {
-                    v.composer.verdict =
-                        [Verdict::Comment, Verdict::Approve, Verdict::RequestChanges][i];
-                }
-            })
-            .build(kit)
-            .key("pr-review-verdict"),
+            SegmentedControl::new(&verdict_labels, verdicts.iter().position(|v| *v == verdict))
+                .label(t!("Review verdict"))
+                .fit()
+                .on_pick(move |state: &mut AppState, i, _| {
+                    if let Some(v) = state.pr_view_mut(&k_verdict) {
+                        v.composer.verdict = verdicts[i];
+                    }
+                })
+                .build(kit)
+                .key("pr-review-verdict"),
         );
     }
     actions = actions.child(

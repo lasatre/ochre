@@ -222,6 +222,92 @@ impl App {
         ))
     }
 
+    /// The forge a workflow's pull request call goes through for `host`.
+    fn pr_forge(&self, root: &str, host: &str) -> std::sync::Arc<dyn crate::forge::Forge> {
+        self.ochre
+            .forge_in(Some(root.to_owned()).filter(|r| !r.is_empty()), host)
+    }
+
+    /// A change request as workflow files read it: GitHub's REST shape, whatever the host.
+    fn neutral_pr(v: &crate::github_pr::PrView) -> Value {
+        use crate::github::PrState;
+        json!({
+            "number": v.number, "title": v.title, "body": v.body, "html_url": v.url,
+            "state": if v.state == PrState::Open { "open" } else { "closed" },
+            "merged_at": (v.state == PrState::Merged).then_some("merged"),
+            "draft": v.is_draft,
+            "head": { "ref": v.head_branch, "sha": v.head_sha },
+            "base": { "ref": v.base_branch },
+            "user": { "login": v.author },
+        })
+    }
+
+    /// `pullRequests.act` on a host other than GitHub, through its capabilities.
+    fn neutral_act(
+        &self,
+        forge: &dyn crate::forge::Forge,
+        host: &str,
+        repo: &str,
+        number: u64,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let caps = forge.capabilities();
+        let action = args["action"].as_str().unwrap_or("");
+        let words = forge.kind().change_request();
+        let allowed = match action {
+            "merge" => caps.merge,
+            "ready" => caps.ready,
+            "draft" => caps.draft,
+            "close" => caps.close,
+            "reopen" => caps.reopen,
+            "update-branch" => caps.update_branch,
+            "enable-auto-merge" | "disable-auto-merge" => caps.auto_merge,
+            "revert" => caps.revert,
+            "delete-branch" => caps.delete_branch,
+            "approve-workflows" => caps.approve_workflows,
+            other => {
+                return Err(format!(
+                    "\"{other}\" is not an action on a {}: merge, ready, draft, close, reopen, update-branch, enable-auto-merge, disable-auto-merge, delete-branch, revert, approve-workflows.",
+                    words.singular
+                ));
+            }
+        };
+        if !allowed {
+            return Err(format!(
+                "{} does not support \"{action}\" on a {}.",
+                forge.kind().label(),
+                words.singular
+            ));
+        }
+        let head = || -> Result<String, String> {
+            Ok(forge
+                .pr_view(host, repo, number)?
+                .head_sha
+                .unwrap_or_default())
+        };
+        match action {
+            "close" => forge.set_open(host, repo, number, false)?,
+            "reopen" => forge.set_open(host, repo, number, true)?,
+            "ready" | "draft" => forge.set_ready(host, repo, number, action == "ready")?,
+            "update-branch" => forge.update_branch(host, repo, number, &head()?, true)?,
+            "delete-branch" => forge.delete_branch(host, repo, number)?,
+            "disable-auto-merge" => forge.disable_auto_merge(host, repo, number)?,
+            "revert" => forge.revert_pull_request(host, repo, number)?,
+            _ => forge.merge_pull_request(
+                host,
+                repo,
+                number,
+                &crate::github_pr::MergeRequest {
+                    method: args["mergeMethod"].as_str().unwrap_or("merge").to_owned(),
+                    auto: action == "enable-auto-merge",
+                    expected_head_sha: head()?,
+                    stack: None,
+                },
+            )?,
+        }
+        Ok(Value::Null)
+    }
+
     fn pr_row(
         &self,
         v: &Value,
@@ -447,8 +533,37 @@ impl Platform for App {
                     .ochre
                     .read(|s| s.projects.get(&id).map(|p| p.name.clone()))
                     .unwrap_or_default();
-                let gh = self.gh(&root);
+                let forge = self.pr_forge(&root, &host);
                 let state = args["state"].as_str().unwrap_or("open");
+                if forge.kind() != crate::forge::ForgeKind::GitHub {
+                    let page = forge.search_pull_requests(
+                        &host,
+                        &repo,
+                        state,
+                        "all",
+                        args["query"].as_str().filter(|q| !q.is_empty()),
+                        args["limit"].as_u64().unwrap_or(30).min(100),
+                        None,
+                    )?;
+                    let kind = forge.kind().key();
+                    return Ok(Value::Array(
+                        page.rows
+                            .iter()
+                            .map(|r| {
+                                json!({
+                                    "projectId": id, "projectTitle": title, "provider": kind,
+                                    "host": host, "repository": repo, "number": r.number,
+                                    "title": r.title, "url": r.url,
+                                    "state": crate::github_pr::state_name(r.state),
+                                    "isDraft": r.is_draft, "headBranch": r.head_branch,
+                                    "baseBranch": r.base_branch, "createdAt": r.updated_at,
+                                    "updatedAt": r.updated_at,
+                                })
+                            })
+                            .collect(),
+                    ));
+                }
+                let gh = self.gh(&root);
                 let limit = args["limit"].as_u64().unwrap_or(30).min(100).to_string();
                 let v = gh.request(
                     &host,
@@ -505,6 +620,14 @@ impl Platform for App {
             }
             "pullRequests.comment" => {
                 let (host, repo, n, root) = self.address(&args["pr"])?;
+                let forge = self.pr_forge(&root, &host);
+                if forge.kind() != crate::forge::ForgeKind::GitHub {
+                    let number: u64 = n
+                        .parse()
+                        .map_err(|_| "Not a change request number.".to_owned())?;
+                    forge.comment(&host, &repo, number, args["body"].as_str().unwrap_or(""))?;
+                    return Ok(Value::Null);
+                }
                 self.gh(&root).request(
                     &host,
                     "POST",
@@ -586,6 +709,13 @@ impl Platform for App {
             }
             "pullRequests.read" => {
                 let (host, repo, n, root) = self.address(args)?;
+                let forge = self.pr_forge(&root, &host);
+                if forge.kind() != crate::forge::ForgeKind::GitHub {
+                    let number: u64 = n
+                        .parse()
+                        .map_err(|_| "Not a change request number.".to_owned())?;
+                    return Ok(Self::neutral_pr(&forge.pr_view(&host, &repo, number)?));
+                }
                 let v = self.gh(&root).request(
                     &host,
                     "GET",
@@ -596,6 +726,13 @@ impl Platform for App {
             }
             "pullRequests.act" => {
                 let (host, repo, n, root) = self.address(&args["pr"])?;
+                let forge = self.pr_forge(&root, &host);
+                if forge.kind() != crate::forge::ForgeKind::GitHub {
+                    let number: u64 = n
+                        .parse()
+                        .map_err(|_| "Not a change request number.".to_owned())?;
+                    return self.neutral_act(&*forge, &host, &repo, number, args);
+                }
                 let gh = self.gh(&root);
                 match args["action"].as_str().unwrap_or("") {
                     "merge" => {
@@ -689,7 +826,10 @@ impl Platform for App {
                 let number: u64 = n
                     .parse()
                     .map_err(|_| "Not a pull request number.".to_owned())?;
-                let read = self.gh(&root).watch_read(&host, &repo, number)?;
+                let kind = self.pr_forge(&root, &host).kind();
+                let read = self
+                    .pr_forge(&root, &host)
+                    .watch_read(&host, &repo, number)?;
                 use crate::github::{CheckStatus, Mergeability, PrState};
                 let listed: Vec<_> = read.checks.iter().collect();
                 let counted: Vec<_> = if listed.iter().any(|c| c.required) {
@@ -708,7 +848,7 @@ impl Platform for App {
                     "state": match read.state { PrState::Open => "open", PrState::Closed => "closed", PrState::Merged => "merged" },
                     "checks": if counted.is_empty() { "none" } else if pending { "pending" } else if failing { "failing" } else { "passing" },
                     "mergeability": match read.mergeability { Mergeability::Clean => "mergeable", Mergeability::Conflicting => "conflicting", Mergeability::Unknown => "unknown" },
-                    "url": format!("https://{host}/{repo}/pull/{number}"),
+                    "url": crate::pr_watch::change_request_url(kind, &host, &repo, number),
                 }))
             }
             other => Err(format!("`{other}` is not supported on this host.")),

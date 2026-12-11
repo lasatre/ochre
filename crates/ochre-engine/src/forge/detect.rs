@@ -30,10 +30,10 @@ pub fn kind_of_host(host: &str) -> Option<ForgeKind> {
 
 /// Whether a signed-in `gh`/`glab` knows `host` (`auth status --hostname`), remembered for a
 /// few minutes so a status refresh does not spawn the CLI each time.
-fn signed_in(binary: &Path, kind: ForgeKind, host: &str) -> bool {
-    type Seen = Mutex<HashMap<(PathBuf, String), (Instant, bool)>>;
+fn signed_in(binary: &Path, kind: ForgeKind, host: &str, cwd: Option<&Path>) -> bool {
+    type Seen = Mutex<HashMap<(PathBuf, String, Option<PathBuf>), (Instant, bool)>>;
     static CACHE: OnceLock<Seen> = OnceLock::new();
-    let key = (binary.to_owned(), host.to_owned());
+    let key = (binary.to_owned(), host.to_owned(), cwd.map(Path::to_owned));
     let cache = CACHE.get_or_init(Default::default);
     if let Some((at, found)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
         && at.elapsed() < Duration::from_secs(300)
@@ -45,6 +45,9 @@ fn signed_in(binary: &Path, kind: ForgeKind, host: &str) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(cwd) = cwd {
+        c.current_dir(cwd);
+    }
     if kind == ForgeKind::GitHub {
         c.env("GH_PROMPT_DISABLED", "1");
     }
@@ -65,6 +68,8 @@ pub struct ForgeEnv {
     pub glab: Option<PathBuf>,
     /// The project's setting for its remote's host (`None`: detect).
     pub kind: Option<ForgeKind>,
+    /// The checkout the CLIs are asked from.
+    pub cwd: Option<PathBuf>,
 }
 
 /// Where a checkout's change requests live.
@@ -93,7 +98,7 @@ impl ForgeEnv {
         .find_map(|(kind, binary)| {
             binary
                 .as_deref()
-                .filter(|b| signed_in(b, kind, host))
+                .filter(|b| signed_in(b, kind, host, self.cwd.as_deref()))
                 .map(|_| kind)
         })
     }

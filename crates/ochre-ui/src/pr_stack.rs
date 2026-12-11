@@ -379,7 +379,7 @@ pub(crate) fn dialog(
             t!(
                 "{count, plural, one {Merge {count} {term, select, mr {merge request} cr {change request} other {pull request}}?} other {Merge {count} {term, select, mr {merge requests} cr {change requests} other {pull requests}}?}}",
                 count = count,
-                term = "other"
+                term = ochre_i18n::wording::term().icu()
             ),
             t!(
                 "Merge #{number} and its unmerged layers below into {base} using {method}. {host} checks their rules before merging or queueing them and rebases the remaining stack after merging.",
@@ -394,7 +394,7 @@ pub(crate) fn dialog(
             t!(
                 "{count, plural, one {Auto-merge {count} {term, select, mr {merge request} cr {change request} other {pull request}}?} other {Auto-merge {count} {term, select, mr {merge requests} cr {change requests} other {pull requests}}?}}",
                 count = count,
-                term = "other"
+                term = ochre_i18n::wording::term().icu()
             ),
             t!(
                 "Merge #{number} and its unmerged layers below into {base} using {method} once every one of them meets the requirements on {host}. This may happen immediately.",
@@ -409,7 +409,7 @@ pub(crate) fn dialog(
             t!(
                 "{count, plural, one {Rebase {count} {term, select, mr {merge request} cr {change request} other {pull request}}?} other {Rebase {count} {term, select, mr {merge requests} cr {change requests} other {pull requests}}?}}",
                 count = count,
-                term = "other"
+                term = ochre_i18n::wording::term().icu()
             ),
             t!(
                 "Rebase the remote branches from bottom to top onto {base}. This rewrites branch history and may restart checks. If a layer fails, earlier updates remain.",

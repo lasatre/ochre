@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 ochre-core.workspace = true
+ochre-i18n = { path = "../ochre-i18n" }
 ochre-wire.workspace = true
 ochre-git = { path = "../ochre-git" }
 ochre-terminal = { path = "../ochre-terminal" }

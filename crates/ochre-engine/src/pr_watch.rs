@@ -738,6 +738,13 @@ pub struct Wake {
     pub notification: Notification,
 }
 
+/// A wake in the words of the host's change requests.
+fn reworded(kind: crate::forge::ForgeKind, mut wake: Wake) -> Wake {
+    wake.text = crate::forge::reword(kind, wake.text);
+    wake.notification.summary = crate::forge::reword(kind, wake.notification.summary);
+    wake
+}
+
 fn stamp(link: &PullRequestLink, watch_ended: bool) -> NotifiedPullRequest {
     NotifiedPullRequest {
         host: link.host.clone(),
@@ -1241,6 +1248,7 @@ impl Ochre {
         let mut start_read = None;
         if watching && !was_watching {
             let gh = self.forge_in(cwd, &target.host);
+            let kind = gh.kind();
             let t = target.clone();
             let read = tokio::task::spawn_blocking(move || {
                 gh.watch_read(&t.host, &t.repository, t.number)
@@ -1253,7 +1261,7 @@ impl Ochre {
                     let state = state_name(read.state);
                     outcome.watching = false;
                     outcome.state = Some(state.into());
-                    outcome.next = Some(already_ended_next(state));
+                    outcome.next = Some(crate::forge::reword(kind, already_ended_next(state)));
                     return Ok(outcome);
                 }
                 outcome.checks_state = checks_state(&read.checks).map(str::to_owned);
@@ -1425,6 +1433,7 @@ impl Ochre {
                 url: first.1.url.clone(),
             };
             let gh = self.forge_in(first.2.clone(), &target.host);
+            let kind = gh.kind();
             let since = members
                 .iter()
                 .filter_map(|m| m.1.watch.as_ref().map(|w| w.remarks_through))
@@ -1469,7 +1478,7 @@ impl Ochre {
                                 wakes
                                     .entry(thread.clone())
                                     .or_default()
-                                    .push(give_up_message(link));
+                                    .push(reworded(kind, give_up_message(link)));
                             }
                         }
                     }
@@ -1493,7 +1502,7 @@ impl Ochre {
                         wakes
                             .entry(thread.clone())
                             .or_default()
-                            .push(end_message(link, &read));
+                            .push(reworded(kind, end_message(link, &read)));
                     }
                     continue;
                 }
@@ -1515,11 +1524,9 @@ impl Ochre {
                     .await;
                 if stored && !report.changes.is_empty() {
                     let head = report.next.head_sha.clone();
-                    wakes.entry(thread.clone()).or_default().push(watch_message(
-                        link,
-                        &read.base_branch,
-                        head.as_deref(),
-                        &report,
+                    wakes.entry(thread.clone()).or_default().push(reworded(
+                        kind,
+                        watch_message(link, &read.base_branch, head.as_deref(), &report),
                     ));
                 }
             }

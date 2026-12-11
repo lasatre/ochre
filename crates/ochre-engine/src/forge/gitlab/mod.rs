@@ -4,6 +4,9 @@
 mod cli;
 mod json;
 
+pub use cli::Glab;
+pub(crate) use cli::project;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -18,14 +21,13 @@ use crate::github_page::{
 };
 use crate::github_pr::{
     CheckLog, CheckRef, CheckRerun, DiffPage, LineComment, MergeRequest, PrPage, PrRow, PrView,
-    Reaction, ReviewThread, ThreadComment, is_head_sha, tail_log_lines,
+    Reaction, ReviewThread, Stack, ThreadComment, is_head_sha, tail_log_lines,
 };
 use crate::pr_page::{
     ChecksState, DraftFilter, Involvement, ListEntry, ListState, Mergeability, ReviewDecision,
 };
 
 use super::{Capabilities, Forge, ForgeError, ForgeKind};
-use cli::{Glab, project};
 
 const DIFF_MAX_BYTES: usize = 8 * 1024 * 1024;
 const LOG_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -631,6 +633,7 @@ impl Forge for GitLabForge {
             .or_else(|| v["changes_count"].as_u64())
             .unwrap_or(0);
         Ok(Detail {
+            forge: ForgeKind::GitLab,
             number,
             title: json::text(&v["title"]),
             body: json::text(&v["description"]),
@@ -1452,6 +1455,10 @@ impl Forge for GitLabForge {
             ),
         )?;
         Ok(())
+    }
+
+    fn stack_of(&self, _host: &str, _repo: &str, _number: u64) -> Result<Option<Stack>, String> {
+        Ok(None)
     }
 
     fn files_viewed(

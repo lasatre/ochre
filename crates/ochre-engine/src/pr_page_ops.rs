@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use ochre_core::ProjectId;
 use ochre_git::vcs;
 
-use crate::forge::Forge;
+use crate::forge::{Forge, ViewedFiles};
 use crate::github_page::{Activity, Detail, SearchInput, group_checks};
 use crate::pr_page::{
     Involvement, ListEntry, ListFilters, ListState, RepositoryProject, matches_filters,
@@ -34,6 +34,7 @@ pub struct PageProject {
     pub host: String,
     pub repository: String,
     pub root: PathBuf,
+    pub kind: crate::forge::ForgeKind,
 }
 
 impl PageProject {
@@ -76,6 +77,8 @@ pub struct PageList {
     pub hosts: Vec<String>,
     /// There are no projects on GitHub to list.
     pub no_projects: bool,
+    /// The kind of host each of `hosts` is.
+    pub kinds: BTreeMap<String, crate::forge::ForgeKind>,
 }
 
 /// A pull request the page works on: the project that reads it, and its repository.
@@ -89,10 +92,9 @@ pub struct PageRef {
 
 impl PageRef {
     pub fn url(&self) -> String {
-        format!(
-            "https://{}/{}/pull/{}",
-            self.host, self.repository, self.number
-        )
+        let kind =
+            crate::forge::kind_of_host(&self.host).unwrap_or(crate::forge::ForgeKind::GitHub);
+        crate::pr_watch::change_request_url(kind, &self.host, &self.repository, self.number)
     }
 
     /// A stable key for caches and tabs.
@@ -192,11 +194,11 @@ impl Ochre {
                 continue;
             }
             let root = PathBuf::from(root);
-            if let Some((host, repository)) =
-                crate::pull_requests::default_repo(&self.forge_env(&root), &root)
-            {
+            if let Some(target) = self.forge_env(&root).target(&root) {
+                let (host, repository, kind) = (target.host, target.repo, target.kind);
                 out.push(PageProject {
                     project_id: id,
+                    kind,
                     title: name,
                     host,
                     repository,
@@ -233,7 +235,7 @@ impl Ochre {
 
     fn page_target(r: &PageRef) -> TargetInput {
         TargetInput {
-            url: Some(r.url()),
+            url: None,
             repository: Some(r.repository.clone()),
             number: Some(r.number),
             host: Some(r.host.clone()),
@@ -286,6 +288,7 @@ impl Ochre {
         });
         let mut out = PageList {
             hosts,
+            kinds: projects.iter().map(|p| (p.host.clone(), p.kind)).collect(),
             ..Default::default()
         };
         for job in jobs.collect::<Vec<_>>() {
@@ -410,14 +413,25 @@ impl Ochre {
         .await
     }
 
-    /// GitHub's viewed marks: path to `VIEWED`, `UNVIEWED` or `DISMISSED`.
+    /// The viewed marks: path to `VIEWED`, `UNVIEWED` or `DISMISSED`. GitHub keeps them on the
+    /// pull request; a host with none (GitLab) has them kept here, by each file's diff.
     pub async fn pr_page_files_viewed(
         &self,
         r: &PageRef,
     ) -> Result<BTreeMap<String, String>, String> {
-        let r = r.clone();
+        let (r, home) = (r.clone(), self.config_home());
         self.page_job(&r.clone(), move |gh| {
-            gh.files_viewed(&r.host, &r.repository, r.number)
+            if gh.capabilities().viewed_files == ViewedFiles::Host {
+                return gh.files_viewed(&r.host, &r.repository, r.number);
+            }
+            let patch = gh.pr_diff(&r.host, &r.repository, r.number, None)?.patch;
+            Ok(crate::forge::viewed::marks(
+                &home,
+                &r.host,
+                &r.repository,
+                r.number,
+                &patch,
+            ))
         })
         .await
     }
@@ -428,9 +442,21 @@ impl Ochre {
         path: &str,
         viewed: bool,
     ) -> Result<(), String> {
-        let (r, path) = (r.clone(), path.to_owned());
+        let (r, path, home) = (r.clone(), path.to_owned(), self.config_home());
         self.page_job(&r.clone(), move |gh| {
-            gh.set_file_viewed(&r.host, &r.repository, r.number, &path, viewed)
+            if gh.capabilities().viewed_files == ViewedFiles::Host {
+                return gh.set_file_viewed(&r.host, &r.repository, r.number, &path, viewed);
+            }
+            let patch = gh.pr_diff(&r.host, &r.repository, r.number, None)?.patch;
+            crate::forge::viewed::set(
+                &home,
+                &r.host,
+                &r.repository,
+                r.number,
+                &path,
+                viewed,
+                &patch,
+            )
         })
         .await
     }
