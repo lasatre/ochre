@@ -23,21 +23,6 @@ fn host_id() -> &'static str {
     ID.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
 }
 
-/// Names the data folder; kept in it, so it survives restarts and moves with the folder.
-fn home_id(home: &std::path::Path) -> String {
-    let path = home.join("home-id");
-    if let Ok(id) = std::fs::read_to_string(&path)
-        && !id.trim().is_empty()
-    {
-        return id.trim().to_owned();
-    }
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    if let Err(e) = std::fs::write(&path, &id) {
-        tracing::warn!(error = %e, "could not save home-id");
-    }
-    id
-}
-
 pub struct Session {
     ctx: Ctx,
     scopes: Scopes,
@@ -72,7 +57,7 @@ impl Session {
         ServerMessage::Hello {
             protocol: PROTOCOL,
             host_id: host_id().to_owned(),
-            home_id: home_id(&self.ctx.ochre.config().home),
+            home_id: self.ctx.ochre.reach().home_id().to_owned(),
             features: ["shell-stream", "thread-stream", "terminal", "files"]
                 .map(String::from)
                 .to_vec(),
@@ -309,7 +294,8 @@ impl Session {
             Update::Themes => self.reread(Reread::Themes).await,
             Update::Keybindings => self.reread(Reread::Keybindings).await,
             // The window's own: links wait for it, not for a remote client.
-            Update::PromptLink | Update::PromptSuggestion(_) => {}
+            // Reachability is the owner's to see and change, not a remote client's.
+            Update::PromptLink | Update::PromptSuggestion(_) | Update::Reach => {}
         }
     }
 

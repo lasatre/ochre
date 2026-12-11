@@ -37,6 +37,7 @@ pub mod project_file;
 pub mod prompt_link;
 pub mod provider;
 pub mod provider_updates;
+pub mod reach;
 pub mod reclaim;
 pub mod recording;
 pub mod review_guide;

@@ -1247,7 +1247,9 @@ impl AppState {
                     self.acp_added(agent_id, result);
                     changed = true;
                 }
-                Incoming::Update(Update::UsageLimits | Update::Keybindings) => changed = true,
+                Incoming::Update(Update::UsageLimits | Update::Keybindings | Update::Reach) => {
+                    changed = true
+                }
                 Incoming::Update(Update::Themes) => {
                     self.settings = self.ochre.settings();
                     crate::theme::set_custom(&self.ochre.custom_themes());

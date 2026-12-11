@@ -217,6 +217,9 @@ pub enum Update {
     Themes,
     /// The keybindings file changed; read it with [`Ochre::keybindings`].
     Keybindings,
+    /// Network access, Tailscale or the tunnel changed settings or state; read them with
+    /// [`Ochre::reach`].
+    Reach,
 }
 
 struct LaunchSpec {
@@ -404,6 +407,7 @@ pub struct Ochre {
 struct Inner {
     config: Config,
     access: access::Access,
+    reach: Arc<crate::reach::Reach>,
     mcp_port: std::sync::atomic::AtomicU16,
     tasks: scheduled_tasks::Tasks,
     hooks: scheduled_webhooks::Hooks,
@@ -555,9 +559,11 @@ impl Ochre {
         let terminals_for_ports = terminals.clone();
         let config_home = config.home.clone();
         let mcp_port = config.mcp_port;
+        let updates = broadcast::channel(4096).0;
         let ochre = Self {
             inner: Arc::new(Inner {
                 access: access::Access::open(&config.home, provider::now_ms()),
+                reach: crate::reach::Reach::open(&config.home, updates.clone()),
                 config,
                 mcp_port: std::sync::atomic::AtomicU16::new(mcp_port),
                 thread_tokens: Default::default(),
@@ -569,7 +575,7 @@ impl Ochre {
                 policy,
                 state: RwLock::new(state),
                 store: tokio::sync::Mutex::new(store),
-                updates: broadcast::channel(4096).0,
+                updates,
                 sessions: Mutex::new(HashMap::new()),
                 terminals,
                 files: Default::default(),
@@ -1158,6 +1164,11 @@ impl Ochre {
     /// Pairing links and sessions (`<home>/auth.json`).
     pub fn access(&self) -> &access::Access {
         &self.inner.access
+    }
+
+    /// Network access, Tailscale and the Cloudflare tunnel (`<home>/network.json`).
+    pub fn reach(&self) -> &Arc<crate::reach::Reach> {
+        &self.inner.reach
     }
 
     /// Committed events with a seq above `since`, oldest first, at most `limit`. Remote clients
