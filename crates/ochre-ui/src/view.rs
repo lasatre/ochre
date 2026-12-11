@@ -3012,12 +3012,14 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             Vec::new()
         } else {
             state.ochre.read(|s| {
-                s.pending_requests(None)
-                    .filter(|r| matches!(r.kind, RequestKind::ToolApproval { .. }))
-                    .filter_map(|r| {
-                        let t = s.threads.get(&r.thread_id)?;
-                        (t.delegated_from.as_ref()?.parent_thread_id == *me)
-                            .then(|| (t.title.clone(), r.clone()))
+                // Every side chat, delegated task and subagent under this thread, at any depth.
+                let family = ochre_core::side_chat::descendants(s.threads.values(), me);
+                family
+                    .iter()
+                    .flat_map(|t| {
+                        s.pending_requests(Some(&t.id))
+                            .filter(|r| matches!(r.kind, RequestKind::ToolApproval { .. }))
+                            .map(|r| (t.title.clone(), r.clone()))
                     })
                     .collect()
             })

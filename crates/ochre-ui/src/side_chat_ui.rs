@@ -734,22 +734,16 @@ pub(crate) fn tab_title(state: &AppState, id: &ThreadId) -> String {
         .map_or_else(|| DEFAULT_TITLE.text(), |v| non_empty_title(&v.summary))
 }
 
-/// The side chats of `parent` that wait on the user, with what each asks (T3 rolls a side
-/// chat's approvals and questions up to its parent).
+/// The side chats, delegated tasks and subagents under `parent`, at any depth, that wait on the
+/// user, with what each asks (T3 rolls a child's approvals and questions up to its parent).
 pub(crate) fn waiting_side_chats<'a>(
     state: &'a AppState,
     parent: &ThreadId,
 ) -> Vec<(&'a ThreadSummary, Need)> {
-    state
-        .threads
-        .iter()
-        .filter(|s| {
-            !s.thread.archived
-                && s.thread
-                    .side_chat
-                    .as_ref()
-                    .is_some_and(|side| &side.parent_thread_id == parent)
-        })
+    let found = ochre_core::side_chat::descendants(state.threads.iter().map(|s| &s.thread), parent);
+    found
+        .into_iter()
+        .filter_map(|t| state.threads.iter().find(|s| s.thread.id == t.id))
         .filter_map(|s| need_of(s).map(|need| (s, need)))
         .collect()
 }
@@ -779,7 +773,7 @@ pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
     let title = waiting_title(
         &waiting
             .iter()
-            .map(|(_, need)| (*need == Need::Approval, true))
+            .map(|(summary, need)| (*need == Need::Approval, summary.thread.side_chat.is_some()))
             .collect::<Vec<_>>(),
     );
     let (icon, action) = match first_need {
@@ -787,17 +781,25 @@ pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
         Need::Input => (&icons::MESSAGE_CIRCLE, jsx!("Open question")),
     };
     let link = |key: String, id: ThreadId, label: String, color: rune::Color| {
+        let side = state
+            .threads
+            .iter()
+            .any(|s| s.thread.id == id && s.thread.side_chat.is_some());
         el().key(key)
             .role("button")
             .label(label.clone())
             .focusable(true)
             .radius(kit.radius.sm)
             .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
-                state.open_side_chat(
-                    id.clone(),
-                    OpenIntent::Place(SideThreadOpenTarget::Panel),
-                    tx,
-                )
+                if side {
+                    state.open_side_chat(
+                        id.clone(),
+                        OpenIntent::Place(SideThreadOpenTarget::Panel),
+                        tx,
+                    )
+                } else {
+                    state.select_thread(id.clone(), tx)
+                }
             })
             .child(text(label).font(kit.ty.small).color(color).truncate())
     };
@@ -820,7 +822,13 @@ pub(crate) fn waiting_banner(state: &AppState, kit: &Kit) -> Option<El> {
         row()
             .key("side-chat-waiting")
             .role("status")
-            .label(t!("Side chat waiting"))
+            .label(
+                if waiting.iter().all(|(s, _)| s.thread.side_chat.is_some()) {
+                    t!("Side chat waiting")
+                } else {
+                    t!("Subagent waiting")
+                },
+            )
             .w_full()
             .min_h(32.0)
             .px(4.0)
@@ -1076,6 +1084,34 @@ pub(crate) mod tests {
             title_from_first_message: false,
             archived_with_parent: false,
         }
+    }
+
+    #[test]
+    fn every_child_at_any_depth_rolls_up_to_the_parent() {
+        let parent = fixture("parent");
+        let mut task = fixture("task");
+        task.delegated_from = Some(ochre_core::Delegation {
+            parent_thread_id: "parent".into(),
+            wake: true,
+            delivered: false,
+        });
+        let mut inner = fixture("inner");
+        inner.provider_subagent = Some(ochre_core::ProviderSubagent {
+            parent_thread_id: "task".into(),
+            tool_use_id: "t".into(),
+        });
+        let mut side = fixture("side");
+        side.side_chat = Some(side_of("parent"));
+        let mut gone = fixture("gone");
+        gone.side_chat = Some(side_of("parent"));
+        gone.archived = true;
+        let unrelated = fixture("other");
+        let all = [parent.clone(), task, inner, side, gone, unrelated];
+        let ids: Vec<String> = ochre_core::side_chat::descendants(&all, &parent.id)
+            .iter()
+            .map(|t| t.id.to_string())
+            .collect();
+        assert_eq!(ids, ["task", "side", "inner"]);
     }
 
     #[test]

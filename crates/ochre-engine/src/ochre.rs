@@ -5671,8 +5671,18 @@ fn raised_hand(s: &State, t: &Thread) -> Option<Millis> {
     let snooze = t.shelf.snooze.as_ref()?;
     let since = snooze.at;
     let after = |at: Millis| since.is_none_or(|s| at > s);
-    let mut woke = s
-        .pending_requests(Some(&t.id))
+    // A child asking counts too (T3's `pendingSubagentRequest`): its approvals and questions
+    // wake the parent just as its own would.
+    let family: Vec<ThreadId> = std::iter::once(t.id.clone())
+        .chain(
+            ochre_core::side_chat::descendants(s.threads.values(), &t.id)
+                .into_iter()
+                .map(|c| c.id.clone()),
+        )
+        .collect();
+    let mut woke = family
+        .iter()
+        .flat_map(|id| s.pending_requests(Some(id)))
         .filter(|r| match r.kind {
             RequestKind::ToolApproval { .. } => true,
             RequestKind::Questions { .. } => after(r.created_at),

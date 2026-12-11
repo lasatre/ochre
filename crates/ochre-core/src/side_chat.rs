@@ -169,6 +169,39 @@ pub fn deletion_cascade(state: &State, parent: &ThreadId) -> Vec<ThreadId> {
     queue
 }
 
+/// The thread `t` hangs under: its side chat's parent, the thread that delegated it, or the one
+/// whose provider subagent it is (T3's lineage parent for these three relationships).
+pub fn child_parent(t: &Thread) -> Option<&ThreadId> {
+    t.side_chat
+        .as_ref()
+        .map(|s| &s.parent_thread_id)
+        .or_else(|| t.delegated_from.as_ref().map(|d| &d.parent_thread_id))
+        .or_else(|| t.provider_subagent.as_ref().map(|p| &p.parent_thread_id))
+}
+
+/// Every side chat, delegated task and subagent under `root`, at any depth, nearest first (T3's
+/// `childThreadInputsAtom` walk). Archived threads are left out.
+pub fn descendants<'a>(
+    threads: impl IntoIterator<Item = &'a Thread>,
+    root: &ThreadId,
+) -> Vec<&'a Thread> {
+    let all: Vec<&Thread> = threads.into_iter().filter(|t| !t.archived).collect();
+    let mut seen = vec![root.clone()];
+    let mut out: Vec<&Thread> = Vec::new();
+    let mut i = 0;
+    while i < seen.len() {
+        let at = seen[i].clone();
+        for t in &all {
+            if child_parent(t) == Some(&at) && !seen.contains(&t.id) {
+                seen.push(t.id.clone());
+                out.push(t);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 pub fn side_chats_of(state: &State, parent: &ThreadId) -> Vec<ThreadId> {
     state
         .threads
