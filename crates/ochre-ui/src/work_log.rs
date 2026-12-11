@@ -135,6 +135,9 @@ pub(crate) fn label(item: &Item) -> String {
     let ItemKind::ToolCall { name, input, .. } = &item.kind else {
         return t!("Thought", context = "noun, a reasoning step");
     };
+    if let Some(label) = crate::tool_sentences::row_label(item) {
+        return label;
+    }
     let detail = match kind(item) {
         Some(Kind::Command) => {
             input_str(input, "command").map(|c| c.lines().next().unwrap_or(c).to_owned())
@@ -165,6 +168,9 @@ pub(crate) fn live_label(item: &Item) -> String {
     let ItemKind::ToolCall { input, name, .. } = &item.kind else {
         return t!("Thinking");
     };
+    if let Some(label) = crate::tool_sentences::row_label(item) {
+        return label;
+    }
     let subject = match kind(item) {
         Some(Kind::Command) => input_str(input, "command").map(program).unwrap_or(name),
         _ => name,
@@ -360,6 +366,59 @@ mod tests {
         let file = r#"{"toolIcon":{"_tag":"website","pageUrl":"file:///x"}}"#;
         let local = tool("mcp__ochre__preview_act", json!({}), Some(file), false);
         assert_eq!(page_url(&local), None);
+    }
+
+    #[test]
+    fn pull_request_tools_read_like_t3_rows() {
+        let call = |name: &str, input: Value, out: Option<&str>| {
+            label(&tool(&format!("mcp__ochre__{name}"), input, out, false))
+        };
+        let url = json!({ "url": "https://github.com/o/r/pull/12" });
+        assert_eq!(
+            call("link_pull_request", url.clone(), None),
+            "Linking PR #12"
+        );
+        assert_eq!(call("link_pull_request", url, Some("{}")), "Linked PR #12");
+        assert_eq!(
+            call("pull_request_read", json!({}), None),
+            "Reading a pull request"
+        );
+        assert_eq!(
+            call("pull_request_list", json!({ "query": "bug" }), Some("{}")),
+            "Searched pull requests"
+        );
+        assert_eq!(call("ci_rerun", json!({}), Some("{}")), "Re-ran CI");
+        assert_eq!(
+            call(
+                "pull_request_create",
+                json!({}),
+                Some(r#"{"created":false}"#)
+            ),
+            "Found 1 open pull request"
+        );
+        assert_eq!(
+            call("pull_request_merge", json!({ "auto": true }), Some("{}")),
+            "Queued 1 pull request to merge"
+        );
+        assert_eq!(
+            call(
+                "pull_request_merge",
+                json!({}),
+                Some(r#"{"state":"merged"}"#)
+            ),
+            "Merged a pull request"
+        );
+        let failed = tool("mcp__ochre__pull_request_merge", json!({}), Some("x"), true);
+        assert_eq!(label(&failed), "Failed to merge a pull request");
+        assert_eq!(
+            label(&tool(
+                "mcp__other__pull_request_read",
+                json!({}),
+                None,
+                false
+            )),
+            "mcp__other__pull_request_read"
+        );
     }
 
     #[test]

@@ -101,6 +101,7 @@ mod theme;
 mod theme_editor;
 mod theme_search;
 mod timeline_minimap;
+mod tool_sentences;
 mod tools_ui;
 mod triage_ui;
 mod usage;
