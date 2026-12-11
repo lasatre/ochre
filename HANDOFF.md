@@ -1674,3 +1674,63 @@ Skipped, with reasons:
 - Item 30, attachment state chips: Ochre saves attachments as they are added and does not keep them across a restart, so there is no "not saved with this draft" state to flag. (Draft attachments are lost on restart; T3 keeps them.)
 - The copy button's clipboard flavour for context chips (`COMPOSER_CONTEXT_CLIPBOARD_MIME`) and the Favorites section inside a provider's list (the Favorites tab is there).
 
+
+## MCP audit fixes (branch gaps/mcp, 2026-12-11)
+
+The audit compared `apps/server/src/mcp/**` with `ochre-mcp`. Ochre keeps unprefixed names and snake_case fields; everything
+else follows T3 (schemas, limits, texts, annotations). Tool results speak in T3's "runs" as Ochre turns: `run_id` is a turn id.
+
+Done:
+- `thread_wait`: `run_id`, `timeout_ms` (default 30000, clamped to 45000), `until_delegated_work_settled`, `until_output`;
+  result `thread_id`, `run_id`, `status`, `timed_out`, `next` (a running task of the caller's, no pending question), `result_run`,
+  `output`, and Ochre's `activity` and `pending_requests` (the CLI follows `activity`). The CLI waits in 45 s calls.
+  Engine: `thread_run.rs` (`wait_run`).
+- `thread_send`: `message` (max 120000), `mode` auto|queue|steer|restart, `fresh_context`, `client_request_id`, T3's text; result
+  `thread_id`, `link`, `message_id`, `run_id`, `task_id` (a send to a delegated child restarts that task and re-arms its wake),
+  `status`, `delivery` started|queued|steered|restarted. `client_request_id` replays the first result for the last 512 keys until Ochre
+  restarts (T3 derives durable command ids from it).
+- `thread_read`: `view`, `after_position`/`before_position`, `limit` (clamped 100, default 10), `run_limit`, `max_chars_per_item`
+  (clamped), result `thread`, `recent_runs`, `items` (with `position`), `next_position`, `has_more`, `earlier_position`. Reading a
+  delegated child's final result marks it delivered. Not read-only in the hints, as T3's.
+- `thread_launch` (T3's shape): `title` required, `generate_title`, `model_selection`, `runtime_mode` + `interaction_mode` (Ochre's
+  plan mode is the interaction mode; `permission_mode` is gone from the tools), `workspace_strategy` (worktree | existing_worktree |
+  root, with `repositories`), `message`, `attachments`, `output_schema`, `client_request_id`; a thread inherits its caller's project,
+  model and modes. Result `thread_id`, `link`, `project_id`, `model_selection`, `run_id`, `status`. `delegate_task` takes
+  `runtime_mode`/`interaction_mode` (with `inherit`), `target.provider_instance`, and clamps `timeout_ms` to 45 s.
+- New tools: `create_threads` (1-20, in the caller's checkout, all or none), `send_to_user` (the timeline shows its result as the
+  agent's own Markdown, also for an imported T3 thread's `sentMessage`), `background_wait` (Claude Code threads: the turn stays open
+  across Claude's `result` until the awaited tasks report finished, `task_started`/`task_notification`), `environment_preferences_update`.
+  Hidden from outside clients: `create_threads`, `send_to_user`, `background_wait`, `worktree_status`.
+- `thread_interrupt`: `run_id`, `reason`, `stop`, `client_request_id`. Without `stop` only the run stops and the queue goes on
+  (`Command::InterruptRun`); with it the Stop button's meaning plus the thread's PR watches end and its delegates stop
+  (`Command::Stop`, `stop_thread`). `task_cancel` takes `reason` and does the same for the task's thread; `task_status` says
+  `waiting_for_children` and `has_pending_child_runs`; a task whose delegates still work is not delivered yet.
+- `queue`: `edit` (max 100000; Ochre inlines attachments in the text, so an edit replaces them), `reorder` (`before_run_id` or null),
+  `queued_run_id`; the queue order is `Turn.queue_order`.
+- Tool annotations: T3's title/readOnly/destructive/idempotent/openWorld per tool (`hints` in `tools.rs`); unset hints take Effect's
+  defaults as T3 does.
+- `project_update`: `workspace_root`, `default_model_selection` (provider and model; a project's options are not kept),
+  `auto_pull`, `default_thread_env_mode`; the last three are project overrides (`ProjectOverrides`). New settings:
+  `default_thread_env_mode` (the new-thread draft starts in a worktree when it says so) and `auto_pull` (after a remote status read a
+  branch that is only behind, with a clean tree, is fast-forwarded: `auto_pull.rs`). `project_list` pages; `theme_set` and the
+  preferences tool need a full-access thread.
+- Texts: thread/orchestration instructions follow T3's (worktree base guidance, "mention a thread by its link", Workflow only when
+  asked, the Monitor/ScheduleWakeup polling ban, native subagent text with Codex, the browser section when the thread has the browser
+  tools); ACP agents get the Plan/Default interaction mode text with their prompt (and again when it changes), so Plan is now offered
+  for ACP agents; Claude's system prompt gets `<runtime_info>`, `send_to_user` and `background_wait` guidance.
+- Drift: `thread_update` is rename|regenerate_title, `thread_shelve` needs `snoozed_until` for snooze (no `until`, no `wake`),
+  `thread_fork` needs `action`, `thread_configure` takes `model_selection` and reports `runtime_mode`/`interaction_mode`,
+  `thread_search` and `thread_list` give `current_thread_id`, `link` and `all_projects`, `mcp_server_update` has T3's server shape.
+- Thread links are `t3-thread://<thread id>` (the scheme Ochre's timeline already reads in imported T3 text).
+
+Not done, with reasons:
+- Clickable thread links in the timeline and a Settings control for `default_thread_env_mode`/`auto_pull`: UI, owned by the chat UI work.
+  The tools and settings are in place.
+- `t3_pending_request` `read` and its approval wording: Ochre's `request_list`/`request_respond` list approvals for outside clients
+  by design (agents cannot answer approvals; that is enforced).
+- `t3_thread_list` per-thread `pullRequests`, `pendingBackgroundTasks`, `blockedOnThreadWait`: Ochre has no such state per thread.
+- `orchestrator_capabilities` `features`/`constraints`/`omittedModels` fields, `include_matching_remote_refs` on `git_refs`, the ACP
+  deferred `tool_call` proxy and the "reminder" alias of `tool_search`: not needed by Ochre's agents.
+- `t3_thread_send_attachments`/`prepare_upload`/`discard`: `thread_send.attachments` takes paths or base64 directly (by design).
+- A turn that Claude Code ends while background tasks are awaited is held open; a thread the user never stops stays Working until the
+  task reports, the user presses Stop, or the session exits.

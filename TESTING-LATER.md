@@ -534,3 +534,22 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Pairing link brake: from a second machine, post 11 wrong secrets to `/api/auth/pair` quickly; expect a 429 with Retry-After and that a good link works again after a minute.
 - Proxies and the brake key: through a real tunnel, failures from one visitor must not lock out another (the client is read from `CF-Connecting-IP`).
 
+
+
+## MCP audit fixes (real agents using the new tools)
+- Claude Code: ask an agent to start a long background command (`Bash` with `run_in_background`), then `background_wait` with its task
+  id before ending the turn. Expect the thread to stay Working, its follow-up text to land in the same turn once the command finishes,
+  and Stop to end it. Check the task id the tool accepts is the one Claude Code reports in `task_started` (the fake claude does not
+  emit one).
+- Claude Code: `send_to_user` with a draft and a code block mid-turn; expect the Markdown to show as an assistant message in the timeline
+  and the final reply not to repeat it. Check Claude loads the tool without ToolSearch (`anthropic/alwaysLoad`).
+- Any agent: `thread_launch` with `workspace_strategy: {type: "worktree", base_ref: "origin/main", start_from_origin: true}`, then
+  `thread_wait` in 45 s calls until `timed_out` is false; `thread_interrupt` with `stop: true` on a thread with a delegate and a PR watch.
+- A delegated task whose own delegate is still running: `task_status` must say `waiting_for_children`, and the parent must not be woken
+  until the grandchild result reached the child.
+- `create_threads` from a thread in a worktree: the new threads must work in that same worktree.
+- ACP agents (OpenCode, Kiro, Grok): switch a thread to Plan mode and check the agent answers with a plan and edits nothing; switch back
+  and check the Default text arrives with the next prompt.
+- `auto_pull` on a real repository: turn it on with `project_update`, push from elsewhere, and check the checkout fast-forwards after the
+  next status refresh and is left alone with uncommitted changes or local commits.
+- `project_update` with `workspace_root`: threads keep their own worktrees; check the project picker and Files tab follow the new folder.
