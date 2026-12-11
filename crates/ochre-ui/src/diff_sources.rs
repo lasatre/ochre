@@ -327,8 +327,33 @@ impl AppState {
     pub(crate) fn select_diff_file(&mut self, file: usize, tx: &mut Tx) {
         if let Some(panel) = &mut self.diff_panel {
             panel.selected_file = Some(file);
-            panel.view.scroll_to_file(file, tx);
         }
+        let shown = self.panel_files().map(|files| self.diff_shown(&files));
+        if let Some(panel) = &mut self.diff_panel {
+            let at = shown.and_then(|shown| shown.iter().position(|&i| i == file));
+            panel.view.scroll_to_file(at.unwrap_or(file), tx);
+        }
+    }
+
+    /// Indices of the files the panel shows: T3's "Hide test files" leaves out tests and mocks,
+    /// except the file the reader asked for.
+    pub(crate) fn diff_shown(&self, files: &[FileDiff]) -> Vec<usize> {
+        let selected = self.diff_panel.as_ref().and_then(|p| p.selected_file);
+        let hide = self.settings.diffs.hide_test_files;
+        (0..files.len())
+            .filter(|&i| !hide || Some(i) == selected || !is_test_path(&files[i].path))
+            .collect()
+    }
+
+    pub(crate) fn toggle_diff_hide_tests(&mut self, tx: &mut Tx) {
+        self.settings.diffs.hide_test_files = !self.settings.diffs.hide_test_files;
+        self.save_settings();
+        self.rebuild_panel_diff(tx);
+    }
+
+    pub(crate) fn toggle_diff_tree(&mut self) {
+        self.settings.diffs.file_tree = !self.settings.diffs.file_tree;
+        self.save_settings();
     }
 
     pub(crate) fn set_diff_menus(&mut self, menus: DiffMenus) {
@@ -388,20 +413,25 @@ impl AppState {
 
     pub(crate) fn rebuild_panel_diff(&mut self, tx: &mut Tx) {
         let files = self.panel_files();
-        let patches = files.as_deref().map(|files| {
-            files
-                .iter()
-                .map(|file| file.patch.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
+        let shown = files.as_deref().map(|files| self.diff_shown(files));
+        let patches = files
+            .as_deref()
+            .zip(shown.as_deref())
+            .map(|(files, shown)| {
+                shown
+                    .iter()
+                    .map(|&i| files[i].patch.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
         let (layout, wrap) = (self.settings.diffs.layout, self.diff_wrap);
         if let Some(panel) = &mut self.diff_panel {
             panel.view = DiffState::new(diff::parse(patches.as_deref().unwrap_or("")));
             panel.view.set_mode(mode(layout));
             panel.view.set_wrap(wrap);
             if let Some(file) = panel.selected_file {
-                panel.view.scroll_to_file(file, tx);
+                let at = shown.and_then(|shown| shown.iter().position(|&i| i == file));
+                panel.view.scroll_to_file(at.unwrap_or(file), tx);
             }
         }
     }
@@ -703,6 +733,11 @@ impl AppState {
 
 /// Whether `folder` sits in a git work tree, by its `.git` entry (a folder, or a file in a
 /// linked worktree): a key press must not wait on a git process.
+/// T3's `isTestChangedFile`: tests and their mocks, fixtures and snapshots.
+pub(crate) fn is_test_path(path: &str) -> bool {
+    matches!(crate::git_actions::classify(path), "tests" | "mocks")
+}
+
 fn in_git_folder(folder: &std::path::Path) -> bool {
     !folder.as_os_str().is_empty() && folder.ancestors().any(|dir| dir.join(".git").exists())
 }

@@ -422,6 +422,10 @@ pub struct Diffs {
     pub layout: DiffLayout,
     /// T3's `diffIgnoreWhitespace`: the diff panel starts hiding whitespace-only edits.
     pub ignore_whitespace: bool,
+    /// T3's `t3code.diffHideTestFiles`: the diff panel leaves out test files and mocks.
+    pub hide_test_files: bool,
+    /// T3's diff file tree toggle: the file list beside the diff.
+    pub file_tree: bool,
 }
 
 impl Default for Diffs {
@@ -429,6 +433,8 @@ impl Default for Diffs {
         Self {
             layout: DiffLayout::Stacked,
             ignore_whitespace: true,
+            hide_test_files: false,
+            file_tree: true,
         }
     }
 }

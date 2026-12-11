@@ -384,8 +384,47 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
         _ if files.as_deref().is_none_or(Vec::is_empty) => {
             centered_message(&t!("No net changes in this selection."), kit)
         }
+        _ if state
+            .diff_shown(files.as_deref().map_or(&[][..], |files| files.as_slice()))
+            .is_empty() =>
+        {
+            let hidden = files.as_deref().map_or(0, |files| test_count(files));
+            col()
+                .w_full()
+                .grow(1.0)
+                .center()
+                .padding(12.0)
+                .gap(8.0)
+                .child(
+                    text(t!(
+                        "{count, plural, one {{count} test file hidden} other {{count} test files hidden}}",
+                        count = hidden
+                    ))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_faint),
+                )
+                .child(
+                    row()
+                        .key("diff-show-tests")
+                        .role("button")
+                        .label(t!("Show test files"))
+                        .h(24.0)
+                        .px(8.0)
+                        .center()
+                        .radius(kit.radius.md)
+                        .fill(kit.c.layer_02)
+                        .focusable(true)
+                        .on_press_tx(|state: &mut AppState, tx| state.toggle_diff_hide_tests(tx))
+                        .child(
+                            text(t!("Show test files"))
+                                .font(kit.ty.small_medium)
+                                .color(kit.c.text_base),
+                        ),
+                )
+        }
         _ => {
             let files = files.unwrap_or_default();
+            let shown = state.diff_shown(&files);
             let list = col()
                 .w(152.0)
                 .h_full()
@@ -395,8 +434,8 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                     row().w_full().h(34.0).px(10.0).center_y().child(
                         text(format!(
                             "{} {}",
-                            files.len(),
-                            if files.len() == 1 { "file" } else { "files" }
+                            shown.len(),
+                            if shown.len() == 1 { "file" } else { "files" }
                         ))
                         .font(kit.ty.small_medium)
                         .color(kit.c.text_muted),
@@ -409,7 +448,8 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                         .shrink()
                         .min_h(0.0)
                         .scroll(ScrollSpec::default())
-                        .children(files.iter().enumerate().map(|(index, file)| {
+                        .children(shown.iter().map(|&index| {
+                            let file = &files[index];
                             let selected = panel.selected_file == Some(index);
                             row()
                                 .key(format!("diff-panel-file:{}", file.path))
@@ -490,7 +530,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
                 .shrink()
                 .min_h(0.0)
                 .min_w(0.0)
-                .child(list)
+                .children(state.settings.diffs.file_tree.then_some(list))
                 .child(col().grow(1.0).shrink().min_w(0.0).min_h(0.0).child(diff))
         }
     };
@@ -665,6 +705,40 @@ fn panel_header(
             kit,
             |state: &mut AppState, tx| state.toggle_diff_whitespace(tx),
         ));
+    let tests = files.map_or(0, |files| test_count(files));
+    if tests > 0 {
+        let hidden = state.settings.diffs.hide_test_files;
+        right = right.child(tool(
+            "diff-hide-tests",
+            &icons::FLASK_CONICAL_OFF,
+            &if hidden {
+                t!(
+                    "{count, plural, one {Show {count} hidden test file} other {Show {count} hidden test files}}",
+                    count = tests
+                )
+            } else {
+                t!("Hide test files")
+            },
+            hidden,
+            kit,
+            |state: &mut AppState, tx| state.toggle_diff_hide_tests(tx),
+        ));
+    }
+    if files.is_some_and(|files| !files.is_empty()) {
+        let open = state.settings.diffs.file_tree;
+        right = right.child(tool(
+            "diff-file-tree",
+            &icons::FOLDER_TREE,
+            &if open {
+                t!("Hide file tree")
+            } else {
+                t!("Show file tree")
+            },
+            open,
+            kit,
+            |state: &mut AppState, _| state.toggle_diff_tree(),
+        ));
+    }
 
     row()
         .w_full()
@@ -676,6 +750,13 @@ fn panel_header(
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
         .child(left)
         .child(right)
+}
+
+fn test_count(files: &[FileDiff]) -> usize {
+    files
+        .iter()
+        .filter(|file| crate::diff_sources::is_test_path(&file.path))
+        .count()
 }
 
 /// A ghost icon button (T3's `icon-sm` Button or `sm` Toggle); `pressed` paints a toggle on.
