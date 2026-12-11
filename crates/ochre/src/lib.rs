@@ -2,6 +2,7 @@
 //! console on Windows) binaries.
 
 pub mod access_cli;
+pub mod network_cli;
 pub mod owner;
 pub mod policy_cli;
 pub mod scheme;

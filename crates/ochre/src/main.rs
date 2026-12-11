@@ -27,6 +27,15 @@ enum Cmd {
         /// Port for MCP over HTTP on 127.0.0.1; 0 picks a free one.
         #[arg(long, default_value_t = 0)]
         port: u16,
+        /// Turn Network access on (saved): listen on this machine's private addresses too.
+        #[arg(long)]
+        network: bool,
+        /// Turn Tailscale HTTPS on (saved).
+        #[arg(long)]
+        tailscale_serve: bool,
+        /// The HTTPS port for --tailscale-serve.
+        #[arg(long, requires = "tailscale_serve")]
+        tailscale_serve_port: Option<u16>,
     },
     /// MCP over stdio, for agents that launch a command (OpenClaw, Claude Code, Codex).
     Mcp,
@@ -127,10 +136,21 @@ enum Cmd {
         /// A name for the device, shown in Sharing & access.
         #[arg(long)]
         label: Option<String>,
-        /// The address the device will reach this machine at (default: this machine's loopback).
+        /// The address the device will reach this machine at (default: the first route another
+        /// device can use, see `ochre network status`).
         #[arg(long)]
         url: Option<String>,
+        /// Use this route from `ochre network status`: its id, or lan, tailnet, tailscale, tunnel
+        /// or loopback.
+        #[arg(long, conflicts_with = "url")]
+        route: Option<String>,
+        /// Turn Tailscale HTTPS on if needed and use its address.
+        #[arg(long, conflicts_with_all = ["url", "route"])]
+        tailscale: bool,
     },
+    /// Network access, Tailscale HTTPS and the Cloudflare tunnel: how other devices reach this machine.
+    #[command(subcommand)]
+    Network(ochre::network_cli::NetworkCmd),
     /// Paired devices and links.
     #[command(subcommand)]
     Auth(ochre::access_cli::AuthCmd),
@@ -1136,7 +1156,22 @@ fn main() -> ExitCode {
     let result = match cli.command {
         None => desktop(&rt, vec![], None),
         Some(Cmd::Ui { args }) => desktop(&rt, args, None),
-        Some(Cmd::Serve { port }) => rt.block_on(owner::serve(port)).map(|_| ExitCode::SUCCESS),
+        Some(Cmd::Serve {
+            port,
+            network,
+            tailscale_serve,
+            tailscale_serve_port,
+        }) => rt
+            .block_on(owner::serve(
+                port,
+                ochre_engine::reach::Patch {
+                    network_access: network.then_some(true),
+                    tailscale: tailscale_serve.then_some(true),
+                    tailscale_port: tailscale_serve_port,
+                    ..Default::default()
+                },
+            ))
+            .map(|_| ExitCode::SUCCESS),
         Some(Cmd::Mcp) => rt
             .block_on(owner::stdio_bridge())
             .map(|_| ExitCode::SUCCESS),
@@ -1144,12 +1179,23 @@ fn main() -> ExitCode {
         Some(Cmd::Doctor { fix, dry_run, home }) => doctor(fix, dry_run, home),
         Some(Cmd::Triage { agent, model, home }) => triage(agent, model, home),
         Some(Cmd::Policy(cmd)) => ochre::policy_cli::run(&rt, cmd).map(|()| ExitCode::SUCCESS),
-        Some(Cmd::Pair { scopes, label, url }) => rt
+        Some(Cmd::Pair {
+            scopes,
+            label,
+            url,
+            route,
+            tailscale,
+        }) => rt
             .block_on(ochre::access_cli::pair(ochre::access_cli::PairArgs {
                 scopes,
                 label,
                 url,
+                route,
+                tailscale,
             }))
+            .map(|()| ExitCode::SUCCESS),
+        Some(Cmd::Network(cmd)) => rt
+            .block_on(ochre::network_cli::run(cmd))
             .map(|()| ExitCode::SUCCESS),
         Some(Cmd::Auth(cmd)) => rt
             .block_on(ochre::access_cli::auth(cmd))
@@ -2390,6 +2436,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         | Cmd::Triage { .. }
         | Cmd::Policy(_)
         | Cmd::Pair { .. }
+        | Cmd::Network(_)
         | Cmd::Auth(_)
         | Cmd::Scheme(_)
         | Cmd::Service(_)

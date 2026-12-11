@@ -37,6 +37,10 @@ pub struct PairArgs {
     pub scopes: Vec<String>,
     pub label: Option<String>,
     pub url: Option<String>,
+    /// A route id or kind from `ochre network status`.
+    pub route: Option<String>,
+    /// Turn Tailscale HTTPS on and use its address.
+    pub tailscale: bool,
 }
 
 fn parse_scopes(names: &[String]) -> anyhow::Result<Vec<Scope>> {
@@ -95,15 +99,19 @@ pub fn qr_text(text: &str) -> anyhow::Result<String> {
 pub async fn pair(args: PairArgs) -> anyhow::Result<()> {
     let scopes = parse_scopes(&args.scopes)?;
     let endpoint = crate::owner::connect().await?;
+    // The address first: no link is made when there is nowhere to point it.
+    let (base, route) = crate::network_cli::pairing_base(
+        &endpoint,
+        args.url,
+        args.route.as_deref(),
+        args.tailscale,
+    )?;
     let created: CreatedGrant = serde_json::from_value(request(
         &endpoint,
         "POST",
         "/api/auth/grants",
         Some(json!({ "label": args.label, "scopes": scopes })),
     )?)?;
-    let base = args
-        .url
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoint.port));
     let url = pairing_url(&base, &created.secret);
     println!("{}", qr_text(&url)?);
     println!("{url}");
@@ -113,9 +121,12 @@ pub async fn pair(args: PairArgs) -> anyhow::Result<()> {
         created.label.as_deref().unwrap_or("a new device"),
         names.join(", ")
     );
+    if let Some(route) = route {
+        println!("Address: {} ({}).", route.url, route.label());
+    }
     if base.contains("127.0.0.1") || base.contains("localhost") {
         println!(
-            "\nThis address only works on this machine. Other devices need a route to it (Tailscale, a tunnel); pass it with --url."
+            "\nThis address only works on this machine. Other devices need a route to it: `ochre network on`, `ochre network tailscale on` or `ochre network tunnel quick`."
         );
     }
     Ok(())
