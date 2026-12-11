@@ -1112,6 +1112,29 @@ impl Ochre {
         Ok(removed)
     }
 
+    /// T3's `findPromptLinkPullRequestThread`: the most recently active thread that has this
+    /// GitHub pull request linked. Side chats (which inherit their parent's links), subagents,
+    /// workflow threads and archived threads are left out.
+    pub fn thread_linked_to_pull_request(&self, repository: &str, number: u64) -> Option<ThreadId> {
+        self.read(|s| {
+            s.threads
+                .values()
+                .filter(|t| {
+                    !t.archived
+                        && t.side_chat.is_none()
+                        && t.provider_subagent.is_none()
+                        && t.workflow.is_none()
+                        && t.pull_requests.iter().any(|l| {
+                            l.host.eq_ignore_ascii_case("github.com")
+                                && l.repository.eq_ignore_ascii_case(repository)
+                                && l.number == number
+                        })
+                })
+                .max_by_key(|t| t.updated_at)
+                .map(|t| t.id.clone())
+        })
+    }
+
     pub fn thread_pull_requests(
         &self,
         thread_id: &ThreadId,

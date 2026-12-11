@@ -5170,3 +5170,46 @@ async fn an_agent_hands_its_thread_off_to_a_new_worktree() {
         .await;
     assert!(taken.unwrap_err().starts_with("invalid_request"));
 }
+
+#[tokio::test]
+async fn a_pull_request_link_finds_the_newest_thread_that_has_it_linked() {
+    let e = env().await;
+    let (older, _) = e.launch("one").await;
+    let (newer, _) = e.launch("two").await;
+    let link = |number| PullRequestLink {
+        url: format!("https://github.com/acme/app/pull/{number}"),
+        host: "github.com".into(),
+        repository: "acme/app".into(),
+        number,
+        linked_at: 1,
+        state: None,
+        title: None,
+        watch: None,
+        ended_watch: None,
+    };
+    for thread in [&older, &newer] {
+        e.ochre
+            .dispatch(Command::SetThreadPullRequests {
+                thread_id: thread.clone(),
+                pull_requests: vec![link(7)],
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        e.ochre.thread_linked_to_pull_request("ACME/app", 7),
+        Some(newer.clone())
+    );
+    assert_eq!(e.ochre.thread_linked_to_pull_request("acme/app", 8), None);
+    e.ochre
+        .dispatch(Command::SetThreadArchived {
+            thread_id: newer.clone(),
+            archived: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.thread_linked_to_pull_request("acme/app", 7),
+        Some(older)
+    );
+}

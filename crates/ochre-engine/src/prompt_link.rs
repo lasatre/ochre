@@ -249,6 +249,20 @@ fn parse_params(url: &Url) -> Result<NewThreadLink, String> {
     })
 }
 
+/// The model a link names, as the provider's catalog spells it (T3's `resolveSelectableModel`):
+/// by slug or display name, in any case. `None` when the catalog offers no such model, and the
+/// provider's default stands in; with no catalog loaded yet the name is taken as it is.
+pub fn catalog_model(models: &[crate::models::ModelInfo], requested: &str) -> Option<String> {
+    let requested = requested.trim();
+    if models.is_empty() {
+        return Some(requested.to_owned());
+    }
+    models
+        .iter()
+        .find(|m| m.slug.eq_ignore_ascii_case(requested) || m.name.eq_ignore_ascii_case(requested))
+        .map(|m| m.slug.clone())
+}
+
 /// Whether `value` looks like a link meant for Ochre (what the OS hands the app): the
 /// `ochre:` scheme, or a hosted `/new` link.
 pub fn is_prompt_link(value: &str) -> bool {
@@ -482,5 +496,27 @@ mod tests {
         ] {
             assert!(parse_repository(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_linked_model_must_be_in_the_catalog() {
+        let model = |slug: &str, name: &str| crate::models::ModelInfo {
+            slug: slug.into(),
+            name: name.into(),
+            current: true,
+            default: false,
+            options: vec![],
+        };
+        let models = vec![
+            model("claude-opus-4-7", "Opus 4.7"),
+            model("haiku", "Haiku"),
+        ];
+        assert_eq!(
+            catalog_model(&models, "OPUS 4.7").as_deref(),
+            Some("claude-opus-4-7")
+        );
+        assert_eq!(catalog_model(&models, "haiku").as_deref(), Some("haiku"));
+        assert_eq!(catalog_model(&models, "gpt-9"), None);
+        assert_eq!(catalog_model(&[], "gpt-9").as_deref(), Some("gpt-9"));
     }
 }

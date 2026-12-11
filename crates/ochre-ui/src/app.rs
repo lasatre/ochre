@@ -206,6 +206,13 @@ pub(crate) enum Incoming {
         result: Result<(), String>,
     },
     ProjectCreated(Result<ProjectId, String>),
+    /// A prompt link's repository was cloned (T3's automatic clone); the link opens again.
+    LinkCloned {
+        link: String,
+        result: Result<ProjectId, String>,
+    },
+    /// A prompt link's pull request was checked out into a worktree.
+    LinkCheckedOut(Box<crate::prompt_link_ui::LinkCheckout>),
     ThreadLaunched {
         result: Result<ThreadId, String>,
         prompt: String,
@@ -1380,6 +1387,14 @@ impl AppState {
                     changed = true;
                     self.project_turned(title, result);
                     refresh = true;
+                }
+                Incoming::LinkCloned { link, result } => {
+                    changed = true;
+                    self.link_cloned(&link, result, tx);
+                }
+                Incoming::LinkCheckedOut(done) => {
+                    changed = true;
+                    self.link_checked_out(*done);
                 }
                 Incoming::ProjectCreated(result) => {
                     changed = true;

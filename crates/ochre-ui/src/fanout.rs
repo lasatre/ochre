@@ -229,10 +229,22 @@ pub(crate) enum ToastAction {
         text: String,
         notes: Vec<String>,
     },
-    /// Clone the repository a prompt link names (a GitHub clone URL).
+    /// A prompt link's prompt over the draft a thread already has.
+    ReplaceThreadDraft {
+        text: String,
+        notes: Vec<String>,
+    },
+    /// Clone the repository a prompt link names (the link), then open the link again.
     CloneRepository(String),
     /// Open the prompt link's draft in "No project".
     LinkWithoutProject(String),
+    /// A prompt link's pull request in a new worktree, with the link's prompt in the thread.
+    CheckOutPullRequest {
+        project: ProjectId,
+        repository: String,
+        number: u64,
+        prompt: Option<ochre_engine::prompt_link::LinkedPrompt>,
+    },
 }
 
 /// The draft a send cleared, which a failed send puts back.
@@ -722,8 +734,10 @@ impl AppState {
                 self.run_capture_action(action, toast, tx)
             }
             ToastAction::ReplaceDraft { .. }
+            | ToastAction::ReplaceThreadDraft { .. }
             | ToastAction::CloneRepository(_)
-            | ToastAction::LinkWithoutProject(_) => {
+            | ToastAction::LinkWithoutProject(_)
+            | ToastAction::CheckOutPullRequest { .. } => {
                 self.run_link_action(action, tx);
                 self.toasts.retain(|t| t.id != toast);
             }
