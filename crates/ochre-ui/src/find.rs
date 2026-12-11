@@ -118,20 +118,22 @@ fn colors(kit: &Kit) -> (Color, Color, Color, Color) {
 }
 
 /// The n-th match of `item` that is current, if any.
-fn current_in(state: &AppState, item: &ItemId) -> Option<usize> {
+pub(crate) fn current_in(state: &AppState, item: &ItemId) -> Option<usize> {
     let find = state.find.as_ref()?;
     let matches = state.find_matches();
     let (id, n) = matches.get(find.active.min(matches.len().saturating_sub(1)))?;
     (id == item).then_some(*n)
 }
 
-/// Highlights for an item's plain text (a user message).
-pub(crate) fn plain_highlights(
+/// Highlights for a user message's plain text, drawn as Markdown: each range is mapped by `map`
+/// into the Markdown source.
+pub(crate) fn plain_marks(
     state: &AppState,
     item: &Item,
     body: &str,
     kit: &Kit,
-) -> Vec<rune::TextHighlight> {
+    map: impl Fn(Range<usize>) -> Range<usize>,
+) -> Vec<(Vec<Range<usize>>, rune_kit::Highlight)> {
     let Some(query) = state
         .find
         .as_ref()
@@ -147,10 +149,12 @@ pub(crate) fn plain_highlights(
         .enumerate()
         .map(|(n, r)| {
             let on = current == Some(n);
-            rune::TextHighlight::new(r, if on { active_bg } else { bg })
-                .color(if on { active_fg } else { fg })
+            let h = rune_kit::Highlight::new()
+                .bg(if on { active_bg } else { bg })
+                .fg(if on { active_fg } else { fg })
                 .radius(0.0)
-                .pad(0.0)
+                .pad(0.0);
+            (vec![map(r)], h)
         })
         .collect()
 }

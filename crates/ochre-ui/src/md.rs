@@ -215,8 +215,20 @@ pub(crate) fn with_diagrams(
         .wrap_code(state.settings.appearance.typography.word_wrap)
         .on_link_tx(|state: &mut AppState, url: &str, tx: &mut rune::Tx| {
             let mods = tx.mods();
-            state.open_link(url, mods.cmd || mods.ctrl, tx);
-        });
+            state.open_chat_link(url, mods.cmd || mods.ctrl, tx);
+        })
+        // A thread chip's hover card.
+        .on_link_hover(
+            |state: &mut AppState, url: Option<&str>, rect, _: &mut Tx| {
+                let next = url
+                    .and_then(|u| u.strip_prefix(crate::view::THREAD_CHIP))
+                    .zip(rect)
+                    .map(|(id, rect)| (ochre_core::ThreadId::from(id), rect));
+                if state.chip_hover != next {
+                    state.chip_hover = next;
+                }
+            },
+        );
     markdown.diagram_frame(move |diagram, frame| {
         let key = format!("{scope}#{}", frame.index);
         let code = shown_code.contains(&frame.index);

@@ -2,12 +2,12 @@
 //! this response" and "Reply to this response" on assistant messages, and the fold on a long
 //! user message ("Show full message").
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ochre_core::{ItemId, TurnId};
 use ochre_i18n::t;
-use rune::{El, Icon, Tx, el, row};
+use rune::{El, Icon, Tx, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::{AppState, Incoming};
@@ -22,6 +22,10 @@ const COPY_TICK: Duration = Duration::from_millis(1_000);
 pub(crate) struct ChatState {
     /// The copy button showing its check mark.
     pub(crate) copied: Option<String>,
+    /// Long user messages the user opened ("Show full message").
+    pub(crate) unfolded: HashSet<String>,
+    /// How tall each user message body measured, by message key.
+    pub(crate) body_heights: HashMap<String, f32>,
     /// A fork from an assistant message that has not finished.
     pub(crate) forking: HashSet<String>,
 }
@@ -128,6 +132,23 @@ pub(crate) fn fork_button(state: &AppState, item_id: &ItemId, turn_id: &TurnId, 
         .child(glyph(&icons::GIT_FORK, 15.0, kit.c.icon_muted))
 }
 
+/// T3's "Reply to this response" button.
+fn reply_button(item_id: &ItemId, kit: &Kit) -> El {
+    let item_id = item_id.clone();
+    let label = t!("Reply to this response");
+    el().key(format!("reply-{item_id}"))
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .size(28.0, 28.0)
+        .center()
+        .radius(kit.radius.md)
+        .focusable(true)
+        .hover(kit.c.hover)
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| state.reply_to_response(&item_id, tx))
+        .child(glyph(&icons::REPLY, 15.0, kit.c.icon_muted))
+}
+
 /// The meta row under an assistant message: copy, fork, reply, then the time (T3's order).
 pub(crate) fn assistant_meta(buttons: Vec<El>, time: El) -> El {
     row()
@@ -178,5 +199,305 @@ pub(crate) fn assistant_buttons(
     if finished {
         buttons.push(fork_button(state, item_id, &item.turn_id, kit));
     }
+    if finished && !source.trim().is_empty() {
+        buttons.push(reply_button(item_id, kit));
+    }
     buttons
+}
+
+/// T3's `RESPONSE_OPENING_LENGTH`: how much of a response a reply quotes.
+const RESPONSE_OPENING_LENGTH: usize = 300;
+
+impl AppState {
+    /// "Reply to this response": the composer's next message carries a reference to it.
+    pub(crate) fn reply_to_response(&mut self, item_id: &ItemId, tx: &mut Tx) {
+        use ochre_core::ItemKind;
+        let Some(thread) = &self.thread else {
+            return;
+        };
+        let thread_id = thread.summary.thread.id.to_string();
+        let Some(source) = thread.items.iter().find_map(|i| match &i.kind {
+            ItemKind::AssistantText { text } if &i.id == item_id => Some(text.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let rendered = rune_kit::markdown::Rendered::new(&source);
+        let shown = rendered.texts().collect::<Vec<&str>>().join("\n");
+        let start = shown.len() - shown.trim_start().len();
+        let mut end = start;
+        let mut units = 0;
+        for (at, c) in shown[start..].char_indices() {
+            units += c.len_utf16();
+            if units > RESPONSE_OPENING_LENGTH {
+                break;
+            }
+            end = start + at + c.len_utf8();
+        }
+        let end = start + shown[start..end].trim_end().len();
+        let Some(citation) =
+            crate::review::Citation::new(&thread_id, &item_id.to_string(), &shown, start..end)
+        else {
+            return;
+        };
+        self.cs_mut().reply_to = Some((citation.link(), citation.label()));
+        tx.focus("composer", false);
+    }
+
+    /// Sending: the reply becomes the reference chip at the start of the message.
+    pub(crate) fn apply_reply(&mut self) {
+        let Some((link, label)) = self.cs().reply_to.clone() else {
+            return;
+        };
+        if self.cs().edit.text.trim().is_empty() && self.cs().pending.is_empty() {
+            return;
+        }
+        self.cs_mut().reply_to = None;
+        let edit = &mut self.cs_mut().edit;
+        if edit.pills().any(|(_, id)| id == link) {
+            return;
+        }
+        edit.set_caret(0);
+        edit.insert_pill(link, &label);
+        edit.insert(" ");
+    }
+}
+
+/// T3's reply banner: "Replying to", the quoted opening (press to scroll to it) and "Cancel reply".
+pub(crate) fn reply_banner(state: &AppState, kit: &Kit) -> Option<El> {
+    let (link, label) = state.cs().reply_to.clone()?;
+    let message_id = crate::review::Citation::parse(&link)?.message_id;
+    Some(
+        row()
+            .key("reply-to")
+            .role("status")
+            .w_full()
+            .min_h(32.0)
+            .px(4.0)
+            .gap(8.0)
+            .center_y()
+            .child(glyph(&icons::REPLY, 14.0, kit.c.icon_muted))
+            .child(
+                text(t!(
+                    "Replying to",
+                    context = "banner title; the message being replied to follows"
+                ))
+                .font(kit.ty.small_medium)
+                .color(kit.c.text_base),
+            )
+            .child(
+                text(label)
+                    .key("reply-to-source")
+                    .role("button")
+                    .focusable(true)
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .truncate()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        if state
+                            .thread
+                            .as_ref()
+                            .is_some_and(|t| t.summary.thread.id.to_string() == link_thread(&link))
+                        {
+                            tx.scroll_into_view(message_id.clone());
+                        }
+                    }),
+            )
+            .child(
+                el().key("reply-cancel")
+                    .role("button")
+                    .label(t!("Cancel reply"))
+                    .help(t!("Cancel reply"))
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(kit.radius.sm)
+                    .focusable(true)
+                    .hover(kit.c.hover)
+                    .on_press(|state: &mut AppState| state.cs_mut().reply_to = None)
+                    .child(glyph(&icons::CLOSE, 13.0, kit.c.icon_muted)),
+            ),
+    )
+}
+
+fn link_thread(link: &str) -> String {
+    crate::review::Citation::parse(link)
+        .map(|c| c.thread_id)
+        .unwrap_or_default()
+}
+
+/// The link target of a user message's inline attachment (T3's attachment chips).
+pub(crate) const ATTACHMENT_LINK: &str = "ochre-attachment:";
+/// A reference that opens nothing (a context chip whose file was not imported).
+const LABEL_LINK: &str = "ochre-label:";
+/// T3's `COLLAPSED_USER_MESSAGE` fold: it clips at `max-h-44` (11rem) and folds only when the
+/// body is at least twice that tall.
+const FOLDED_HEIGHT: f32 = 176.0;
+const FOLD_FADE: f32 = 28.0;
+
+/// A user message as Markdown (T3's `USER_MESSAGE_MARKDOWN`): the references are links with a
+/// look of their own. Returns the source and where body positions land in it.
+fn user_markdown(body: &str, refs: &[crate::view::InlineRef]) -> (String, Vec<(usize, usize)>) {
+    let mut out = String::with_capacity(body.len() + refs.len() * 24);
+    // (body position, bytes added just before it), for mapping highlights.
+    let mut added: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    for reference in refs {
+        out.push_str(&body[at..reference.range.start]);
+        let target = match &reference.file {
+            Some(file) if file.starts_with(crate::view::THREAD_CHIP) => file.clone(),
+            Some(file) => format!("{ATTACHMENT_LINK}{file}"),
+            None => LABEL_LINK.to_owned(),
+        };
+        out.push('[');
+        added.push((reference.range.start, 1));
+        for (i, c) in body[reference.range.clone()].char_indices() {
+            if c.is_ascii_punctuation() {
+                out.push('\\');
+                added.push((reference.range.start + i, 1));
+            }
+            out.push(c);
+        }
+        let close = format!("](<{target}>)");
+        added.push((reference.range.end, close.len()));
+        out.push_str(&close);
+        at = reference.range.end;
+    }
+    out.push_str(&body[at..]);
+    (out, added)
+}
+
+impl AppState {
+    /// A link in a chat message: an attachment or thread chip of a user message, else as any link.
+    pub(crate) fn open_chat_link(&mut self, url: &str, force_system: bool, tx: &mut Tx) {
+        if let Some(thread) = url.strip_prefix(crate::view::THREAD_CHIP) {
+            self.open_thread_chip(ochre_core::ThreadId::from(thread), tx.mods().cmd, tx);
+        } else if let Some(file) = url.strip_prefix(ATTACHMENT_LINK) {
+            let path = self.ochre.attachments_dir().join(file);
+            let url = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+            let _ = tx.open_url(&url);
+        } else if url != LABEL_LINK {
+            self.open_link(url, force_system, tx);
+        }
+    }
+}
+
+/// The body of a user message: Markdown, folded when it is tall (T3's "Show full message").
+pub(crate) fn user_body(
+    state: &AppState,
+    item: &ochre_core::Item,
+    body: &str,
+    refs: &[crate::view::InlineRef],
+    kit: &Kit,
+) -> El {
+    let key = item.id.to_string();
+    let (source, added) = user_markdown(body, refs);
+    let to_source = |pos: usize, end: bool| {
+        pos + added
+            .iter()
+            .filter(|(at, _)| if end { *at < pos } else { *at <= pos })
+            .map(|(_, len)| *len)
+            .sum::<usize>()
+    };
+    let marks = crate::find::plain_marks(state, item, body, kit, |r| {
+        to_source(r.start, false)..to_source(r.end, true)
+    });
+    let accent = kit.c.text_accent;
+    let muted = kit.c.text_muted;
+    let markdown = crate::md::with_diagrams(
+        rune_kit::Markdown::new(source)
+            .hard_breaks(true)
+            .link_style(move |url| {
+                let span = if url == LABEL_LINK {
+                    rune::Span::new(0, 0).color(muted)
+                } else {
+                    rune::Span::new(0, 0)
+                        .color(accent)
+                        .underline(accent.alpha(0.5))
+                };
+                Some((span, rune::LinkPaint::new()))
+            }),
+        state,
+        &key,
+        kit,
+    )
+    .highlights(marks)
+    .selectable(true)
+    .wrap_anywhere(true)
+    .build(kit);
+    let height = state.chat.body_heights.get(&key).copied().unwrap_or(0.0);
+    let tall = height >= 2.0 * FOLDED_HEIGHT;
+    let revealed = crate::find::current_in(state, &item.id).is_some();
+    let open = state.chat.unfolded.contains(&key) || revealed;
+    let measure_key = key.clone();
+    let content = rune::col()
+        .w_full()
+        .on_layout_tx(move |state: &mut AppState, rect, tx: &mut Tx| {
+            if state.chat.body_heights.insert(measure_key.clone(), rect[3]) != Some(rect[3]) {
+                tx.live_only();
+            }
+        })
+        .child(markdown);
+    let mut clip = rune::col().w_full().child(content);
+    if tall && !open {
+        clip = clip
+            .max_h(FOLDED_HEIGHT)
+            .clip_fade_linear(0.0, 0.0, 0.0, FOLD_FADE);
+    }
+    let toggle_key = key.clone();
+    let label = if open {
+        t!("Show less")
+    } else {
+        t!("Show full message")
+    };
+    rune::col().w_full().child(clip).children(tall.then(|| {
+        row().w_full().justify_end().pt(6.0).child(
+            rune_kit::Button::new(label)
+                .control_size(rune_kit::ControlSize::Small)
+                .variant(rune_kit::ButtonVariant::Ghost)
+                .on_press(move |state: &mut AppState| {
+                    if !state.chat.unfolded.remove(&toggle_key) {
+                        state.chat.unfolded.insert(toggle_key.clone());
+                    }
+                })
+                .build(kit)
+                .key(format!("unfold-{key}")),
+        )
+    }))
+}
+
+/// T3's `UserMessageIntentMarker`: "Steer" over a message that joined a running turn. Ochre does
+/// not know when the agent reads it, so the "waiting to be read" wording is not shown.
+pub(crate) fn steer_marker(state: &AppState, item: &ochre_core::Item, kit: &Kit) -> Option<El> {
+    use ochre_core::ItemKind;
+    let thread = state.thread.as_ref()?;
+    let position = thread
+        .items
+        .iter()
+        .filter(|i| i.turn_id == item.turn_id && matches!(i.kind, ItemKind::UserMessage { .. }))
+        .position(|i| i.id == item.id)?;
+    // Only the first of consecutive steers is labelled, as T3's `continuesSteer`.
+    if position != 1 {
+        return None;
+    }
+    let label = t!("Steered the active turn");
+    Some(
+        row()
+            .key(format!("steer-{}", item.id))
+            .gap(4.0)
+            .pr(4.0)
+            .center_y()
+            .help(label)
+            .child(glyph(&icons::REDO_2, 12.0, kit.c.text_muted))
+            .child(
+                text(t!(
+                    "Steer",
+                    context = "noun, a message that steers the running turn"
+                ))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+            ),
+    )
 }

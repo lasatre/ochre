@@ -2399,6 +2399,7 @@ impl AppState {
         crate::commands::restore(&mut self.cs_mut().edit, &text);
         self.cs_mut().history = None;
         self.cs_mut().stash_open = false;
+        self.cs_mut().reply_to = None;
     }
 
     /// Called on every composer edit: keeps the draft, and typing leaves history browsing.
@@ -2951,6 +2952,7 @@ impl AppState {
             // The agent cannot take the reason: decline, then send the message as usual.
             self.respond(request, RequestDecision::Deny { message: None });
         }
+        self.apply_reply();
         let typed = crate::commands::serialize(&self.cs().edit);
         if (typed.trim().is_empty() && self.cs().pending.is_empty())
             || (self.launching && self.subject.get_mut().is_none())

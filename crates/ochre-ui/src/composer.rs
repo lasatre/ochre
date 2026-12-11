@@ -62,6 +62,9 @@ pub(crate) struct ComposerState {
     )>,
     /// What failed sending from a side pane (the main thread's goes to the banner).
     pub(crate) error: Option<String>,
+    /// T3's "Reply to this response": the assistant citation (its chip id) and label that the
+    /// next message carries.
+    pub(crate) reply_to: Option<(String, String)>,
 }
 
 /// Which composer a call is for: `None` is the main thread's.
@@ -425,5 +428,21 @@ mod tests {
         state.toggle_right_panel();
         state.show_tab(crate::files::Tab::Side(side));
         assert!(state.right_panel_open());
+    }
+
+    #[test]
+    fn a_reply_becomes_a_reference_chip_when_the_message_is_sent() {
+        let mut state = state();
+        let citation =
+            crate::review::Citation::new("t", "m", "The answer is 42", 0..10).expect("c");
+        state.cs_mut().reply_to = Some((citation.link(), citation.label()));
+        // Nothing typed: the reply stays pending.
+        state.apply_reply();
+        assert!(state.cs().reply_to.is_some());
+        state.cs_mut().edit.replace_text("thanks");
+        state.apply_reply();
+        assert!(state.cs().reply_to.is_none());
+        assert_eq!(state.cs().edit.pills().count(), 1);
+        assert!(crate::commands::serialize(&state.cs().edit).contains("thanks"));
     }
 }

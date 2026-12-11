@@ -1613,7 +1613,6 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
             let copy_text = body.clone();
             // T3's "Copy prompt link" on a sent message.
             let message_link = ochre_engine::prompt_link::link_for(&body, None);
-            let attachments = state.ochre.attachments_dir();
             let turn_id = item.turn_id.clone();
             let action_id = item.turn_id.clone();
             col()
@@ -1622,6 +1621,7 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                 .items_end()
                 .gap(2.0)
                 .hover_group()
+                .children(crate::message_actions::steer_marker(state, item, kit))
                 .children(crate::annotation_card::cards(state, source, kit))
                 .children(crate::attachments::message_media(state, source, kit))
                 .child(
@@ -1634,56 +1634,9 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                         .radius(16.0)
                         .fill(kit.c.layer_02)
                         .gap(8.0)
-                        .child({
-                            let link = kit.c.text_accent;
-                            let spans = refs
-                                .iter()
-                                .map(|r| {
-                                    let span = rune::Span::new(r.range.start, r.range.end);
-                                    if r.file.is_some() {
-                                        span.color(link).underline(link.alpha(0.5))
-                                    } else {
-                                        span.color(kit.c.text_muted)
-                                    }
-                                })
-                                .collect();
-                            let marks = crate::find::plain_highlights(state, item, &body, kit);
-                            let mut body_el = rune::rich(body, spans)
-                                .font(kit.ty.ui)
-                                .color(kit.c.text_base)
-                                .wrap()
-                                .text_highlights(marks);
-                            for r in &refs {
-                                if let Some(file) = &r.file {
-                                    body_el = body_el
-                                        .link(rune::Link::new(r.range.clone(), file.clone()));
-                                }
-                            }
-                            body_el = body_el.on_link_hover(
-                                |state: &mut AppState, file: Option<&str>, rect, _: &mut Tx| {
-                                    let next = file
-                                        .and_then(|f| f.strip_prefix(THREAD_CHIP))
-                                        .zip(rect)
-                                        .map(|(id, rect)| (ThreadId::from(id), rect));
-                                    if state.chip_hover != next {
-                                        state.chip_hover = next;
-                                    }
-                                },
-                            );
-                            body_el.on_link(move |state: &mut AppState, file: &str, tx: &mut Tx| {
-                                if let Some(thread) = file.strip_prefix(THREAD_CHIP) {
-                                    let modified = tx.mods().cmd;
-                                    state.open_thread_chip(ThreadId::from(thread), modified, tx);
-                                    return;
-                                }
-                                let path = attachments.join(file);
-                                let url = format!(
-                                    "file:///{}",
-                                    path.display().to_string().replace('\\', "/")
-                                );
-                                let _ = tx.open_url(&url);
-                            })
-                        }),
+                        .child(crate::message_actions::user_body(
+                            state, item, &body, &refs, kit,
+                        )),
                 )
                 .child({
                     // T3's message actions: the time (its date in words on hover), then buttons.
@@ -1724,6 +1677,13 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
         }
         ItemKind::SecretRequest { .. } => crate::secret_card::render(item, state, kit),
         ItemKind::AssistantText { text: source } => {
+            // T3 says so when a finished reply has no text.
+            let empty = t!("(empty response)");
+            let source = if source.trim().is_empty() {
+                &empty
+            } else {
+                source
+            };
             let marks = crate::find::markdown_highlights(state, &item.id, source, kit);
             assistant_markdown(
                 state,
@@ -3198,6 +3158,9 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     if let Some(goal) = crate::goal_ui::banner(state, kit) {
         panel = panel.child(goal);
     }
+    if let Some(reply) = crate::message_actions::reply_banner(state, kit) {
+        panel = panel.child(reply);
+    }
     if let Some(panel_el) = crate::usage_page::composer_limits(state, kit) {
         panel = panel.child(panel_el);
     }
@@ -4343,7 +4306,7 @@ pub(crate) fn input_color() -> Color {
 }
 
 /// A link target that opens a thread chip's thread, among the attachment files links open.
-const THREAD_CHIP: &str = "thread-chip:";
+pub(crate) const THREAD_CHIP: &str = "thread-chip:";
 
 /// A reference inside a user message: where its label sits in the shown text, and the
 /// attachment file it opens, or the thread chip's (`None` for a T3 reference whose file was
