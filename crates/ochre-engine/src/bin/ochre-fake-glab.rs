@@ -794,7 +794,232 @@ fn merge_request(
     }
 }
 
-/// Issue routes are added with the GitLab issue tracker.
-fn issues(_call: &Call, _state: &mut Value, _proj: &str, _tail: &str, _me: &str) -> Option<Value> {
-    None
+fn issue_json(state: &Value, i: &Value) -> Value {
+    let mut v = i.clone();
+    let obj = v.as_object_mut().expect("object");
+    for k in ["project", "notes", "awards", "closed_by", "related"] {
+        obj.remove(k);
+    }
+    obj.entry("state").or_insert(json!("opened"));
+    obj.entry("created_at").or_insert(json!(now()));
+    obj.entry("updated_at").or_insert(json!(now()));
+    let project = i["project"].as_str().unwrap_or_default();
+    obj.entry("web_url").or_insert(json!(format!(
+        "https://gitlab.com/{project}/-/issues/{}",
+        i["iid"]
+    )));
+    obj.insert(
+        "user_notes_count".into(),
+        json!(i["notes"].as_array().map_or(0, Vec::len)),
+    );
+    let _ = state;
+    v
+}
+
+/// The issue routes: list and create, one issue with its notes, awards and linked merge
+/// requests.
+fn issues(call: &Call, state: &mut Value, proj: &str, tail: &str, me: &str) -> Option<Value> {
+    let rest = tail.strip_prefix("issues")?;
+    if !state["issues"].is_array() {
+        state["issues"] = json!([]);
+    }
+    if rest.is_empty() {
+        if call.method == "POST" {
+            let iid = state["issues"]
+                .as_array()
+                .map_or(0, |l| l.iter().filter(|i| i["project"] == proj).count())
+                as u64
+                + 1;
+            let users = state["users"].as_array().cloned().unwrap_or_default();
+            let assignees: Vec<Value> = call.body["assignee_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| users.iter().find(|u| u["id"] == *id).cloned())
+                .collect();
+            let labels: Vec<Value> = call.body["labels"]
+                .as_str()
+                .map(|l| {
+                    l.split(',')
+                        .filter(|n| !n.is_empty())
+                        .map(|n| json!(n))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let issue = json!({
+                "project": proj, "iid": iid, "title": call.body["title"],
+                "description": call.body["description"], "state": "opened",
+                "author": user_json(state, me), "assignees": assignees, "labels": labels, "notes": [],
+            });
+            state["issues"]
+                .as_array_mut()
+                .expect("issues")
+                .push(issue.clone());
+            log(
+                state,
+                json!({ "op": "create-issue", "iid": iid, "body": call.body }),
+            );
+            save(state);
+            return Some(issue_json(state, &issue));
+        }
+        let want = call.q("state").unwrap_or("all");
+        let list: Vec<Value> = state["issues"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| i["project"] == proj)
+            .filter(|i| want == "all" || i["state"].as_str().unwrap_or("opened") == want)
+            .filter(|i| {
+                call.q("author_username")
+                    .is_none_or(|a| i["author"]["username"] == a)
+            })
+            .filter(|i| {
+                call.q("assignee_username").is_none_or(|a| {
+                    i["assignees"]
+                        .as_array()
+                        .is_some_and(|l| l.iter().any(|u| u["username"] == a))
+                })
+            })
+            .filter(|i| {
+                call.q("search").is_none_or(|s| {
+                    let s = s.to_lowercase();
+                    i["title"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains(&s)
+                        || i["description"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(&s)
+                })
+            })
+            .filter(|i| {
+                call.q("labels").is_none_or(|w| {
+                    w.split(',').all(|w| {
+                        i["labels"]
+                            .as_array()
+                            .is_some_and(|l| l.iter().any(|x| x == w || x["name"] == w))
+                    })
+                })
+            })
+            .collect();
+        let rows: Vec<Value> = list.iter().map(|i| issue_json(state, i)).collect();
+        return Some(paged(call, rows));
+    }
+    let sub = rest.strip_prefix('/')?;
+    let (iid, action) = sub.split_once('/').unwrap_or((sub, ""));
+    let iid: u64 = iid.parse().ok()?;
+    let index = state["issues"]
+        .as_array()?
+        .iter()
+        .position(|i| i["project"] == proj && i["iid"] == iid);
+    let Some(index) = index else {
+        refuse(404, "404 Not Found");
+    };
+    let issue = state["issues"][index].clone();
+    let body = &call.body;
+    match (call.method.as_str(), action) {
+        ("GET", "") => Some(issue_json(state, &issue)),
+        ("PUT", "") => {
+            let users = state["users"].as_array().cloned().unwrap_or_default();
+            let i = &mut state["issues"][index];
+            for k in ["title", "description"] {
+                if !body[k].is_null() {
+                    i[k] = body[k].clone();
+                }
+            }
+            if let Some(l) = body["labels"].as_str() {
+                i["labels"] = Value::Array(
+                    l.split(',')
+                        .filter(|n| !n.is_empty())
+                        .map(|n| json!(n))
+                        .collect(),
+                );
+            }
+            if let Some(ids) = body["assignee_ids"].as_array() {
+                i["assignees"] = Value::Array(
+                    ids.iter()
+                        .filter_map(|id| users.iter().find(|u| u["id"] == *id).cloned())
+                        .collect(),
+                );
+            }
+            match body["state_event"].as_str() {
+                Some("close") => {
+                    i["state"] = json!("closed");
+                    i["closed_at"] = json!(now());
+                }
+                Some("reopen") => i["state"] = json!("opened"),
+                _ => {}
+            }
+            let updated = state["issues"][index].clone();
+            log(
+                state,
+                json!({ "op": "update-issue", "iid": iid, "body": body }),
+            );
+            save(state);
+            Some(issue_json(state, &updated))
+        }
+        ("GET", "notes") => {
+            let mut notes = issue["notes"].as_array().cloned().unwrap_or_default();
+            if call.q("sort") == Some("desc") {
+                notes.reverse();
+            }
+            Some(paged(call, notes))
+        }
+        ("POST", "notes") => {
+            let id = 5000 + issue["notes"].as_array().map_or(0, Vec::len) as u64;
+            let note = json!({ "id": id, "body": body["body"], "author": user_json(state, me), "created_at": now(), "system": false });
+            let i = &mut state["issues"][index];
+            if !i["notes"].is_array() {
+                i["notes"] = json!([]);
+            }
+            i["notes"].as_array_mut().expect("notes").push(note.clone());
+            log(
+                state,
+                json!({ "op": "issue-comment", "iid": iid, "body": body["body"] }),
+            );
+            save(state);
+            Some(note)
+        }
+        ("GET", "closed_by") => Some(issue["closed_by"].clone())
+            .filter(|v| v.is_array())
+            .or(Some(json!([]))),
+        ("GET", "related_merge_requests") => Some(issue["related"].clone())
+            .filter(|v| v.is_array())
+            .or(Some(json!([]))),
+        ("GET", "award_emoji") => Some(paged(
+            call,
+            issue["awards"].as_array().cloned().unwrap_or_default(),
+        )),
+        ("POST", "award_emoji") => {
+            let award = json!({ "id": 900 + issue["awards"].as_array().map_or(0, Vec::len) as u64, "name": body["name"], "user": user_json(state, me) });
+            let i = &mut state["issues"][index];
+            if !i["awards"].is_array() {
+                i["awards"] = json!([]);
+            }
+            i["awards"]
+                .as_array_mut()
+                .expect("awards")
+                .push(award.clone());
+            save(state);
+            Some(award)
+        }
+        ("DELETE", a) if a.starts_with("award_emoji/") => {
+            let id: u64 = a
+                .rsplit('/')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            state["issues"][index]["awards"]
+                .as_array_mut()
+                .expect("awards")
+                .retain(|x| x["id"] != id);
+            save(state);
+            Some(Value::Null)
+        }
+        _ => None,
+    }
 }

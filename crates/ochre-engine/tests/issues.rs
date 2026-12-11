@@ -78,6 +78,7 @@ fn ctx(home: &Path, projects: &[(&str, &str, &Path)]) -> Ctx {
         projects: projects
             .iter()
             .map(|(id, title, root)| ProjectInfo {
+                forge: None,
                 id: pid(id),
                 title: (*title).to_owned(),
                 root: root.to_path_buf(),

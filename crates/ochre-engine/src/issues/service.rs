@@ -17,9 +17,9 @@ use super::jira::JiraTracker;
 use super::linear::LinearTracker;
 use super::store::Store;
 use super::{
-    Candidates, Capabilities, Comment, CommentsPage, Create, Created, Detail, GITHUB, Involvement,
-    JIRA, LINEAR, LinkInfo, ListQuery, ListState, Reason, Sort, Summary, Target, Tracker,
-    TrackerError, Update, Whose,
+    Candidates, Capabilities, Comment, CommentsPage, Create, Created, Detail, GITHUB, GITLAB,
+    Involvement, JIRA, LINEAR, LinkInfo, ListQuery, ListState, Reason, Sort, Summary, Target,
+    Tracker, TrackerError, Update, Whose,
 };
 use crate::github::Gh;
 
@@ -147,6 +147,8 @@ pub struct ProjectInfo {
     pub id: ProjectId,
     pub title: String,
     pub root: PathBuf,
+    /// The project's own setting for what kind of host its remote is on.
+    pub forge: Option<crate::forge::ForgeKind>,
 }
 
 /// Addresses one issue: `scope` is the tracker's own container (`owner/repo`, a team key) and
@@ -269,7 +271,9 @@ struct Bound {
 }
 
 fn kind_of(tracker: &str) -> Option<&'static str> {
-    [GITHUB, LINEAR, JIRA].into_iter().find(|k| *k == tracker)
+    [GITHUB, GITLAB, LINEAR, JIRA]
+        .into_iter()
+        .find(|k| *k == tracker)
 }
 
 /// Lower case, so a scope keeps its cursor whichever project's spelling is read.
@@ -288,8 +292,8 @@ fn viewer_key(b: &Bound) -> String {
     }
 }
 
-/// The GitHub repositories a checkout reads issues from: the one its branch's pull requests go
-/// to, its primary remote, and an `upstream` remote (a fork reads its upstream and itself).
+/// The repositories a checkout reads issues from: the one its branch's pull requests go to, its
+/// primary remote, and an `upstream` remote (a fork reads its upstream and itself).
 fn git_repositories(root: &Path) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
     let mut add = |hr: Option<(String, String)>| {
@@ -334,10 +338,37 @@ impl Ctx {
         }
     }
 
+    fn glab(&self, root: &Path) -> crate::forge::gitlab::Glab {
+        crate::forge::gitlab::Glab {
+            binary: self
+                .glab_binary
+                .clone()
+                .or_else(|| which::which("glab").ok()),
+            cwd: root.to_path_buf(),
+        }
+    }
+
+    /// Which git host kind a project's repository on `host` is on.
+    fn host_kind(&self, p: &ProjectInfo, host: &str) -> Option<crate::forge::ForgeKind> {
+        crate::forge::ForgeEnv {
+            gh: self.gh_binary.clone().or_else(|| which::which("gh").ok()),
+            glab: self
+                .glab_binary
+                .clone()
+                .or_else(|| which::which("glab").ok()),
+            kind: p.forge,
+            cwd: Some(p.root.clone()),
+        }
+        .kind_for_host(host)
+    }
+
     fn tracker_for(&self, b: &Bound) -> Option<Box<dyn Tracker>> {
         Some(match b.tracker {
             GITHUB => Box::new(GitHubTracker {
                 gh: self.gh(&b.project.root),
+            }),
+            GITLAB => Box::new(super::gitlab::GitLabTracker {
+                glab: self.glab(&b.project.root),
             }),
             LINEAR => Box::new(LinearTracker {
                 credential: self.store.credential(LINEAR, b.account_id.as_deref()),
@@ -354,6 +385,13 @@ impl Ctx {
         Some(match tracker {
             GITHUB => GitHubTracker {
                 gh: Gh {
+                    binary: None,
+                    cwd: PathBuf::new(),
+                },
+            }
+            .capabilities(),
+            GITLAB => super::gitlab::GitLabTracker {
+                glab: crate::forge::gitlab::Glab {
                     binary: None,
                     cwd: PathBuf::new(),
                 },
@@ -390,9 +428,14 @@ impl Ctx {
                 }
             }
             for (host, repo) in git_repositories(&p.root) {
+                let tracker = match self.host_kind(p, &host) {
+                    Some(crate::forge::ForgeKind::GitHub) => GITHUB,
+                    Some(crate::forge::ForgeKind::GitLab) => GITLAB,
+                    None => continue,
+                };
                 out.push(Bound {
                     project: p.clone(),
-                    tracker: GITHUB,
+                    tracker,
                     host,
                     scope: repo,
                     account_id: None,
@@ -904,9 +947,17 @@ impl Ctx {
         if let Some(l) = super::jira::parse_issue_url(url) {
             return Some((JIRA, l.host, l.scope, l.key, Some(l.workspace)));
         }
+        // A host whose hostname does not name it, such as GitHub Enterprise Server or a
+        // self-hosted GitLab, is vouched for by a project on it.
+        if let Some((host, scope, key)) = super::gitlab::parse_issue_url(url) {
+            let vouched = host == "gitlab.com"
+                || self
+                    .bound(None, &[])
+                    .iter()
+                    .any(|b| b.tracker == GITLAB && b.host == host);
+            return vouched.then_some((GITLAB, host, scope, key, None));
+        }
         let (host, scope, key) = github::parse_issue_url(url)?;
-        // A host whose hostname does not name it, such as GitHub Enterprise Server, is vouched
-        // for by a project on it.
         let vouched = host == "github.com"
             || self
                 .bound(None, &[])
@@ -944,7 +995,7 @@ impl Ctx {
             Some(b) => (b, true),
             // Another repository on a git host is lent a project on the host; a standalone
             // tracker's team must be bound.
-            None if tracker == GITHUB => {
+            None if tracker == GITHUB || tracker == GITLAB => {
                 let mut b = pick(on_tracker.clone())?;
                 b.scope = scope.clone();
                 (b, false)

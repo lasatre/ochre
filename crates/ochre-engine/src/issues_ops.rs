@@ -47,6 +47,7 @@ impl Ochre {
 
     /// What the issue service needs of the app, read now.
     pub fn issue_ctx(&self) -> Ctx {
+        let overrides = self.settings().project_overrides;
         let projects = self.read(|s| {
             let mut list: Vec<_> = s
                 .projects
@@ -56,6 +57,7 @@ impl Ochre {
                     id: p.id.clone(),
                     title: p.name.clone(),
                     root: std::path::PathBuf::from(&p.root),
+                    forge: overrides.get(p.id.as_str()).and_then(|o| o.forge),
                 })
                 .collect();
             list.sort_by_key(|p| p.title.to_lowercase());

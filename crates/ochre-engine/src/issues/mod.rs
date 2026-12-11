@@ -9,6 +9,7 @@
 mod adf;
 pub mod connections;
 pub mod github;
+pub mod gitlab;
 pub mod jira;
 pub mod linear;
 pub mod prefs;
@@ -18,6 +19,7 @@ pub mod store;
 use serde::{Deserialize, Serialize};
 
 pub const GITHUB: &str = "github";
+pub const GITLAB: &str = "gitlab";
 pub const LINEAR: &str = "linear";
 pub const JIRA: &str = "jira";
 
