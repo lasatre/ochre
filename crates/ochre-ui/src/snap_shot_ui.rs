@@ -189,7 +189,12 @@ impl AppState {
 
 /// T3's `SnapShotAttachmentDetails`: app name and window title over the image's lower edge, and
 /// the button that opens its accessibility data.
-pub(crate) fn details_strip(file: &str, source: &Source, kit: &Kit) -> El {
+pub(crate) fn details_strip(
+    file: &str,
+    source: &Source,
+    icon: Option<rune::Pixels>,
+    kit: &Kit,
+) -> El {
     let includes = source.includes_accessibility();
     let file = file.to_owned();
     let label = if includes {
@@ -222,13 +227,19 @@ pub(crate) fn details_strip(file: &str, source: &Source, kit: &Kit) -> El {
                 .pt(24.0)
                 .center_y()
                 .fill(Color::BLACK.alpha(0.6))
-                .child(
-                    el().size(28.0, 28.0)
+                .child(match icon {
+                    // T3 shows the app's own icon, and its first letter without one.
+                    Some(pixels) => el()
+                        .size(28.0, 28.0)
+                        .radius(6.0)
+                        .pixels_fit(&pixels, rune::SurfaceFit::Fit),
+                    None => el()
+                        .size(28.0, 28.0)
                         .center()
                         .radius(6.0)
                         .fill(Color::WHITE.alpha(0.2))
                         .child(text(letter).font(kit.ty.small).color(Color::WHITE)),
-                )
+                })
                 .child(
                     col()
                         .grow(1.0)

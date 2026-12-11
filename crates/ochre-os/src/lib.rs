@@ -176,6 +176,19 @@ pub fn capture_window(id: isize) -> Option<Image> {
     }
 }
 
+/// The icon of the program at `exe_path`, as Explorer shows it.
+pub fn file_icon(exe_path: &str) -> Option<Image> {
+    #[cfg(windows)]
+    {
+        win::icon::of_file(exe_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_path;
+        None
+    }
+}
+
 /// A window's accessibility tree, with bounds relative to the window's own top-left corner (the
 /// captured image's origin).
 pub fn accessibility_tree(id: isize, limits: TreeLimits) -> Option<Tree> {
@@ -303,6 +316,22 @@ mod windows_tests {
             "{}",
             info.app_name()
         );
+    }
+
+    #[test]
+    fn a_programs_icon_comes_out_as_pixels() {
+        let icon = file_icon(r"C:\Windows\explorer.exe").expect("explorer has an icon");
+        assert!(icon.width >= 16 && icon.width == icon.height);
+        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+        let painted = icon
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0)
+            .count();
+        assert!(painted > 50, "the icon is blank");
+        assert!(file_icon(r"C:\no\such\program.exe").is_none_or(|i| i.width > 0));
     }
 
     #[test]

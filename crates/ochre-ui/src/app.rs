@@ -55,6 +55,13 @@ pub(crate) enum Incoming {
     },
     /// An "Open in" launch finished: the editor used, or why not.
     EditorOpened(Result<&'static str, String>),
+    /// Open VSX answered a theme search (`seq` names the search).
+    ThemeSearched {
+        seq: u64,
+        result: Result<Vec<ochre_engine::themes::openvsx::Extension>, String>,
+    },
+    /// An Open VSX theme extension was installed, or why not.
+    ThemeInstalled(Box<Result<crate::theme_search::Installed, String>>),
     /// A system toast was clicked: show its thread.
     OpenThread(ThreadId),
     ImportFinished(String),
@@ -632,6 +639,8 @@ pub(crate) struct AppState {
     pub(crate) applied_families: Option<(String, String)>,
     /// The Typography family fields (interface, prompt, code, terminal) and the last edit.
     pub(crate) font_edits: [TextEdit; 4],
+    /// The installed-font pickers beside the font rows' family fields.
+    pub(crate) font_pickers: Box<[rune_kit::ComboboxState; 4]>,
     pub(crate) font_edit_at: Option<(usize, f64)>,
     /// A thread details block being dragged: its id and how far.
     pub(crate) details_drag: Option<(String, f32)>,
@@ -904,6 +913,7 @@ impl AppState {
             system_dark: Default::default(),
             applied_families: None,
             font_edits: Default::default(),
+            font_pickers: Default::default(),
             font_edit_at: None,
             details_drag: None,
             row_layout_open: false,
@@ -998,6 +1008,7 @@ impl AppState {
             changed = true;
         }
         changed |= self.welcome_terminal_tick(clock, tx);
+        changed |= self.theme_search_tick(tx);
         changed |= self.process_monitor_tick(clock, tx);
         changed |= self.machine_load_tick(tx);
         changed |= self.servers_tick(tx);
@@ -1498,6 +1509,14 @@ impl AppState {
                 Incoming::EditorOpened(result) => {
                     changed = true;
                     self.editor_opened(result);
+                }
+                Incoming::ThemeSearched { seq, result } => {
+                    changed = true;
+                    self.theme_searched(seq, result);
+                }
+                Incoming::ThemeInstalled(result) => {
+                    changed = true;
+                    self.theme_installed(*result);
                 }
                 Incoming::GitProgress(p) => {
                     changed = true;

@@ -476,6 +476,18 @@ impl AppState {
         }
     }
 
+    /// Where the shown player's left edge is in the chat column (window points from its left),
+    /// for the chat column to make room beside it.
+    pub(crate) fn float_player_x(&self) -> Option<f32> {
+        let float = self.browser.tools.float.as_ref()?;
+        self.browser.tab(&float.tab)?;
+        if self.browser.window_size()[0] <= 0.0 {
+            return None;
+        }
+        let room = self.float_room();
+        Some(self.float_frame(float, &room).x)
+    }
+
     /// The player's frame in the chat column now.
     fn float_frame(&self, float: &Float, room: &Room) -> Frame {
         resolve_frame(

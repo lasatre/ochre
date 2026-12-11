@@ -105,6 +105,28 @@ impl Thumbnails {
 }
 
 impl Thumbnails {
+    /// The icon of the app a SnapShot captured (64 pixels, kept in its sidecar), decoded once.
+    pub(crate) fn app_icon(
+        &self,
+        file: &str,
+        source: &ochre_engine::snapshot::Source,
+    ) -> Option<Pixels> {
+        let key = (PathBuf::from(format!("app-icon:{file}")), 64);
+        if let Some(p) = self.0.borrow().get(&key) {
+            return (p.size().0 > 0).then(|| p.clone());
+        }
+        let pixels = Pixels::new();
+        if let Some(rgba) = source
+            .app_icon_png()
+            .and_then(|png| image::load_from_memory(&png).ok())
+            .map(|img| img.to_rgba8())
+        {
+            pixels.set(rgba.width(), rgba.height(), rgba.into_raw());
+        }
+        self.0.borrow_mut().insert(key, pixels.clone());
+        (pixels.size().0 > 0).then_some(pixels)
+    }
+
     /// Decodes a changed image again into the pixels already on screen, so it updates in place.
     pub(crate) fn reload(&self, path: &Path) {
         let known: Vec<(u32, Pixels)> = self
@@ -185,7 +207,12 @@ pub(crate) fn strip_of(
                         .border(1.0, kit.c.border_base)
                         .fill(kit.c.bg_base)
                         .pixels_fit(&pixels, SurfaceFit::Fill)
-                        .child(crate::snap_shot_ui::details_strip(&p.file, &source, kit))
+                        .child(crate::snap_shot_ui::details_strip(
+                            &p.file,
+                            &source,
+                            state.thumbs.app_icon(&p.file, &source),
+                            kit,
+                        ))
                         .child(el().absolute(186.0, 4.0).child(tile_close(
                             t!("Remove {name}", name = p.name.as_str()),
                             remove,
@@ -291,7 +318,12 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
                     .border(1.0, kit.c.text_base.alpha(0.12))
                     .on_press_tx(open(0))
                     .children(state.snap_source(&gallery[0].0).map(|source| {
-                        crate::snap_shot_ui::details_strip(&gallery[0].0, &source, kit)
+                        crate::snap_shot_ui::details_strip(
+                            &gallery[0].0,
+                            &source,
+                            state.thumbs.app_icon(&gallery[0].0, &source),
+                            kit,
+                        )
                     })),
             );
         }
@@ -311,7 +343,12 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
                             .pixels_fit(&pixels, SurfaceFit::Fill)
                             .on_press_tx(open(i))
                             .children(state.snap_source(&gallery[i].0).map(|source| {
-                                crate::snap_shot_ui::details_strip(&gallery[i].0, &source, kit)
+                                crate::snap_shot_ui::details_strip(
+                                    &gallery[i].0,
+                                    &source,
+                                    state.thumbs.app_icon(&gallery[i].0, &source),
+                                    kit,
+                                )
                             })),
                     );
                 }

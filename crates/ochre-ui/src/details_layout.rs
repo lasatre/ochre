@@ -34,6 +34,36 @@ pub(crate) fn lane_inset_end(container_width: f32, max_width: f32) -> f32 {
     (container_width - left * 2.0 - width).max(0.0)
 }
 
+/// T3's `chatBeside` for a floating player whose left edge is at `player_x`: the extra inset on
+/// the right that narrows the chat column to the left of it, or `None` when the player is clear
+/// of the column, or the column would fall under its minimum width (the player then floats over
+/// it and keeps off the composer instead).
+pub(crate) fn lane_inset_beside_player(
+    container_width: f32,
+    max_width: f32,
+    card: bool,
+    player_x: f32,
+) -> Option<f32> {
+    let lane_right = if card {
+        container_width - CARD_WIDTH - CARD_GAP - CLEARANCE
+    } else {
+        container_width - LANE_PADDING
+    };
+    let centered = max_width.min(container_width - LANE_PADDING * 2.0).max(0.0);
+    let normal_width = centered.min(lane_right - LANE_PADDING).max(0.0);
+    let center_left = (container_width - normal_width) / 2.0;
+    let normal_left = LANE_PADDING.max(center_left.min(lane_right - normal_width));
+    if player_x >= normal_left + normal_width + CARD_GAP {
+        return None;
+    }
+    let width = max_width.min(player_x - CARD_GAP - LANE_PADDING);
+    if width < MIN_CHAT_WIDTH {
+        return None;
+    }
+    let left = normal_left.min(player_x - CARD_GAP - width);
+    Some((container_width - left * 2.0 - width).max(0.0))
+}
+
 /// The popover form of the card, over everything but the menus it opens; a press outside closes
 /// it.
 pub(crate) fn popover(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
@@ -107,13 +137,22 @@ impl AppState {
         }
     }
 
-    /// The right inset the timeline and composer lanes take so the chat clears an inline card.
+    /// The right inset the timeline and composer lanes take so the chat clears an inline card
+    /// and a floating player beside it.
     pub(crate) fn details_lane_inset(&self, max_width: f32) -> f32 {
         let Some(width) = self.canvas_width() else {
             return 0.0;
         };
-        if self.thread.is_some() && self.details_inline() && self.settings.appearance.thread_details
+        let card = self.thread.is_some()
+            && self.details_inline()
+            && self.settings.appearance.thread_details;
+        let max_width = max_width.min(width);
+        if let Some(x) = self.float_player_x()
+            && let Some(inset) = lane_inset_beside_player(width, max_width, card, x)
         {
+            return inset;
+        }
+        if card {
             lane_inset_end(width, max_width)
         } else {
             0.0
@@ -146,6 +185,21 @@ mod tests {
             assert!(left + width <= card_left - CLEARANCE + 0.01, "{container}");
             assert!(left >= LANE_PADDING - 0.01, "{container}");
         }
+    }
+
+    #[test]
+    fn a_player_beside_the_column_narrows_it_and_a_crowded_one_does_not() {
+        // A player far to the right leaves the column alone.
+        assert_eq!(lane_inset_beside_player(1600.0, 768.0, false, 1500.0), None);
+        // Close to the column's right edge, the column moves left to clear it.
+        let inset = lane_inset_beside_player(1600.0, 768.0, false, 1000.0).expect("narrows");
+        let width = 1600.0 - 2.0 * LANE_PADDING - inset;
+        assert!(LANE_PADDING + width <= 1000.0 - CARD_GAP + 0.01, "{width}");
+        assert!(width >= MIN_CHAT_WIDTH);
+        // No room for 640 beside it: the player floats over the column instead.
+        assert_eq!(lane_inset_beside_player(1600.0, 768.0, false, 600.0), None);
+        // An inline card counts as before when the player is clear of the column.
+        assert_eq!(lane_inset_beside_player(1600.0, 768.0, true, 1580.0), None);
     }
 
     #[test]

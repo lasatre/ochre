@@ -1013,23 +1013,7 @@ fn definitions_view(state: &AppState, kit: &Kit) -> El {
         {
             editor = editor.child(text(e).font(kit.ty.small).color(kit.c.danger.fg).wrap());
         }
-        editor = editor.child(
-            TextArea::new(&d.text)
-                .label(t!("Definitions"))
-                .width(None)
-                .auto_grow(12, 28)
-                .on_edit(|state: &mut AppState| {
-                    let d = state
-                        .workflows
-                        .defs
-                        .as_mut()
-                        .expect("the editor is open while its field shows");
-                    d.dirty = true;
-                    &mut d.text
-                })
-                .build(kit)
-                .key("workflow-source"),
-        );
+        editor = editor.child(source_field(d, kit));
         let mut buttons = row().gap(8.0).center_y().child(
             Button::new(if d.creating { t!("Create") } else { t!("Save") })
                 .control_size(ControlSize::Small)
@@ -1076,6 +1060,48 @@ fn definitions_view(state: &AppState, kit: &Kit) -> El {
         .min_h(0.0)
         .child(left)
         .child(editor)
+}
+
+/// The definitions text with TypeScript colours, as the file viewer colours it: the field
+/// grows with the text inside a bordered, scrolling box.
+fn source_field(d: &Definitions, kit: &Kit) -> El {
+    let mono = kit.ty.mono;
+    let highlights = rune_kit::syntax::highlight(Some("typescript"), &d.text.text);
+    let spans = rune_kit::syntax::SyntaxTheme::from_kit(kit).spans(&highlights, 0);
+    let field = rune::text_input(&d.text, mono)
+        .key("workflow-source")
+        .label(t!("Definitions"))
+        .focusable(true)
+        .color(kit.c.text_base)
+        .spans(spans)
+        .w_full()
+        .on_edit(|state: &mut AppState| {
+            let d = state
+                .workflows
+                .defs
+                .as_mut()
+                .expect("the editor is open while its field shows");
+            d.dirty = true;
+            &mut d.text
+        })
+        // A code editor breaks lines on Return.
+        .on_submit(|state: &mut AppState, _tx: &mut Tx| {
+            if let Some(d) = state.workflows.defs.as_mut() {
+                d.text.insert("\n");
+                d.dirty = true;
+            }
+        });
+    col()
+        .key("workflow-source-box")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(240.0)
+        .radius(kit.radius.md)
+        .border(1.0, kit.c.border_base)
+        .fill(kit.c.layer_01)
+        .scroll(rune::ScrollSpec::default())
+        .child(col().w_full().padding(10.0).child(field))
 }
 
 /// The header chip of a workflow agent's thread: back to its run.

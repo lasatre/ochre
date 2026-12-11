@@ -114,9 +114,44 @@ pub struct Source {
     pub accessible_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accessibility: Option<Accessibility>,
+    /// The captured app's icon as a `data:image/png;base64,` URL, 64 pixels square (T3's
+    /// `appIconDataUrl`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon_data_url: Option<String>,
+}
+
+/// The icon size T3 stores.
+const ICON_EDGE: u32 = 64;
+
+/// T3's `snapShotIconDataUrl`: the icon scaled to 64 pixels and written as a PNG data URL.
+fn icon_data_url(icon: &ochre_os::Image) -> Option<String> {
+    use base64::Engine as _;
+    let buffer = ::image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone())?;
+    let scaled = ::image::imageops::resize(
+        &buffer,
+        ICON_EDGE,
+        ICON_EDGE,
+        ::image::imageops::FilterType::Lanczos3,
+    );
+    let mut out = std::io::Cursor::new(Vec::new());
+    scaled.write_to(&mut out, ::image::ImageFormat::Png).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+    ))
 }
 
 impl Source {
+    /// The app icon's PNG bytes.
+    pub fn app_icon_png(&self) -> Option<Vec<u8>> {
+        use base64::Engine as _;
+        let data = self
+            .app_icon_data_url
+            .as_deref()?
+            .strip_prefix("data:image/png;base64,")?;
+        base64::engine::general_purpose::STANDARD.decode(data).ok()
+    }
+
     /// T3's `snapShotAccessibilityDetails`: what the contents button shows, as JSON for a tree and
     /// as text otherwise.
     pub fn details(&self) -> Option<(String, bool)> {
@@ -572,6 +607,9 @@ pub fn capture_window(
             window_title: window.title.trim().chars().take(1_000).collect(),
             accessible_text: accessible,
             accessibility,
+            app_icon_data_url: ochre_os::file_icon(&window.exe_path)
+                .as_ref()
+                .and_then(icon_data_url),
         },
         bounds: window.bounds,
     })
@@ -598,6 +636,7 @@ mod tests {
             app_name: "Notepad".into(),
             window_title: "notes.txt".into(),
             accessible_text: None,
+            app_icon_data_url: None,
             accessibility: Some(Accessibility::ElementTree {
                 coordinate_space: "captured-image".into(),
                 image_size: ImageSize {

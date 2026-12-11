@@ -1049,7 +1049,72 @@ fn chart(state: &AppState, v: &View, cost: bool, hourly: bool, kit: &Kit) -> El 
         );
         out = out.child(tip.w(220.0).key("usage-chart-tip"));
     }
-    out
+    // The plot is hover-only; this carries the same figures for screen readers.
+    out.child(screen_reader_table(
+        &series,
+        periods
+            .iter()
+            .map(|p| match p.period.hour_start {
+                Some(t) => date_time_short(t),
+                None => day_short(&p.period.day),
+            })
+            .collect(),
+        cost,
+        hourly,
+        &fmt,
+    ))
+}
+
+/// T3's screen-reader table under the chart: a period per row, a provider per column and a total
+/// when there are several. It takes no room and paints nothing.
+fn screen_reader_table(
+    series: &[(Provider, Vec<f64>)],
+    periods: Vec<String>,
+    cost: bool,
+    hourly: bool,
+    fmt: &dyn Fn(f64) -> String,
+) -> El {
+    let caption = match (hourly, cost) {
+        (true, false) => t!("Hourly processed tokens by provider"),
+        (true, true) => t!("Hourly cost by provider"),
+        (false, false) => t!("Daily processed tokens by provider"),
+        (false, true) => t!("Daily cost by provider"),
+    };
+    let several = series.len() > 1;
+    let columns = series.len() + 1 + usize::from(several);
+    let cell =
+        |role: &'static str, label: String| el().role(role).label(label.clone()).child(text(label));
+    let mut head = row().role("row").child(cell(
+        "columnheader",
+        if hourly { t!("Hour") } else { t!("Day") },
+    ));
+    for (p, _) in series {
+        head = head.child(cell("columnheader", p.label().to_owned()));
+    }
+    if several {
+        head = head.child(cell("columnheader", jsx!("Total")));
+    }
+    let mut table = col()
+        .key("usage-chart-table")
+        .role("table")
+        .label(caption)
+        .row_count(periods.len() + 1)
+        .column_count(columns)
+        .child(head);
+    for (i, period) in periods.into_iter().enumerate() {
+        let mut r = row().role("row").child(cell("rowheader", period));
+        let mut total = 0.0;
+        for (_, values) in series {
+            let v = values.get(i).copied().unwrap_or(0.0);
+            total += v;
+            r = r.child(cell("cell", fmt(v)));
+        }
+        if several {
+            r = r.child(cell("cell", fmt(total)));
+        }
+        table = table.child(r);
+    }
+    col().w(0.0).h(0.0).opacity(0.0).child(table)
 }
 
 fn cell(t: String, kit: &Kit, right: bool, w: Option<f32>) -> El {

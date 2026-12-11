@@ -273,6 +273,7 @@ mod tests {
             window_title: "notes.txt".into(),
             accessible_text: Some("flat words".into()),
             accessibility: None,
+            app_icon_data_url: None,
         };
         crate::snapshot::write_source(dir.path(), "w.png", &source).expect("sidecar");
         let e = expand(
