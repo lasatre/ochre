@@ -19,6 +19,9 @@ use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 
+/// The most of a running command's output the window keeps.
+const LIVE_OUTPUT_CAP: usize = 64 * 1024;
+
 pub(crate) struct StreamingText {
     pub(crate) thread_id: ThreadId,
     pub(crate) text: String,
@@ -460,6 +463,8 @@ pub(crate) struct AppState {
     pub(crate) selected: Option<ThreadId>,
     pub(crate) thread: Option<ThreadView>,
     pub(crate) streaming: BTreeMap<ItemId, StreamingText>,
+    /// The output so far of running commands, by their row; dropped once the row has its output.
+    pub(crate) live_output: BTreeMap<ItemId, StreamingText>,
     pub(crate) expanded: BTreeSet<String>,
     /// Answers being composed for agent questions, keyed by `answer_key`.
     pub(crate) question_answers: std::collections::BTreeMap<String, TextEdit>,
@@ -765,6 +770,7 @@ impl AppState {
             selected,
             thread,
             streaming: BTreeMap::new(),
+            live_output: BTreeMap::new(),
             expanded: BTreeSet::from(["sidebar-working".to_owned()]),
             question_answers: std::collections::BTreeMap::new(),
             secret_inputs: Default::default(),
@@ -1099,6 +1105,30 @@ impl AppState {
                             text: String::new(),
                         });
                     entry.text.push_str(&text);
+                }
+                Incoming::Update(Update::OutputDelta {
+                    thread_id,
+                    item_id,
+                    text,
+                    ..
+                }) => {
+                    changed = true;
+                    let entry = self
+                        .live_output
+                        .entry(item_id)
+                        .or_insert_with(|| StreamingText {
+                            thread_id,
+                            text: String::new(),
+                        });
+                    entry.text.push_str(&text);
+                    // A noisy command keeps its tail: the row shows no more than a screenful.
+                    if entry.text.len() > LIVE_OUTPUT_CAP {
+                        let mut cut = entry.text.len() - LIVE_OUTPUT_CAP;
+                        while !entry.text.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        entry.text.drain(..cut);
+                    }
                 }
                 Incoming::Update(Update::Workflows) => {
                     self.workflows_refresh();
@@ -1618,6 +1648,19 @@ impl AppState {
             self.streaming.retain(|item_id, stream| {
                 stream.thread_id != thread.summary.thread.id
                     || !thread.items.iter().any(|item| &item.id == item_id)
+            });
+            self.live_output.retain(|item_id, stream| {
+                stream.thread_id != thread.summary.thread.id
+                    || !thread.items.iter().any(|item| {
+                        &item.id == item_id
+                            && matches!(
+                                &item.kind,
+                                ochre_core::ItemKind::ToolCall {
+                                    output: Some(_),
+                                    ..
+                                }
+                            )
+                    })
             });
         }
         self.refresh_side_chats();

@@ -60,6 +60,8 @@ pub enum Action {
 #[derive(Debug)]
 enum Pending {
     Initialize,
+    /// `config/read`, asked once before the thread opens (the user's reasoning summary).
+    Config,
     /// `thread/start`, `thread/resume` or `thread/fork`.
     Open {
         resumed: bool,
@@ -168,6 +170,25 @@ pub struct Translator {
     goal_busy: bool,
     last_error: Option<(String, bool)>,
     mcp_failures: std::collections::BTreeMap<String, String>,
+    /// The user's `model_reasoning_summary`, passed through instead of `auto`.
+    reasoning_summary: Option<String>,
+    /// Codex 0.171 and later keep a turn's additional context through a compaction.
+    keeps_context: bool,
+    /// The latest additional context sent, resent after a compaction by older Codex.
+    last_context: Option<Value>,
+    compacted: bool,
+    /// Subagent threads Codex spawned, by their native thread id.
+    children: HashMap<String, Subagent>,
+}
+
+/// A subagent thread of a `collabAgentToolCall`.
+#[derive(Default)]
+struct Subagent {
+    /// The parent call's id (a second receiver of one call adds its thread id).
+    call: String,
+    /// Its last finished message, which the parent's call gets as the result.
+    last: Option<String>,
+    done: bool,
 }
 
 impl Translator {
@@ -215,6 +236,11 @@ impl Translator {
             goal_busy: false,
             last_error: None,
             mcp_failures: Default::default(),
+            reasoning_summary: None,
+            keeps_context: true,
+            last_context: None,
+            compacted: false,
+            children: HashMap::new(),
         }
     }
 
@@ -262,6 +288,8 @@ impl Translator {
         self.interrupt_early = false;
         self.steers.clear();
         self.goal_busy = false;
+        self.children.clear();
+        self.compacted = false;
     }
 
     fn register(&mut self, pending: Pending) -> i64 {
@@ -341,7 +369,21 @@ impl Translator {
                     self.fatal = Some(format!("Codex could not start: {e}"));
                     return out;
                 }
+                self.keeps_context = result["userAgent"]
+                    .as_str()
+                    .is_none_or(wire::compaction_keeps_context);
                 out.push(Action::Write(json!({ "method": "initialized" })));
+                out.push(self.call(
+                    "config/read",
+                    json!({ "includeLayers": false }),
+                    Pending::Config,
+                ));
+            }
+            Pending::Config => {
+                self.reasoning_summary = result["config"]["model_reasoning_summary"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
                 let open = self.open();
                 out.push(open);
             }
@@ -713,7 +755,7 @@ impl Translator {
 
     // ---- turns ----
 
-    fn turn_params(&self, input: Vec<Value>, context: Value) -> Value {
+    fn turn_params(&mut self, input: Vec<Value>, context: Value) -> Value {
         let thread = self.native_thread.clone().unwrap_or_default();
         let (approval, sandbox) = wire::mode_policy(self.mode, &self.extra_roots);
         let mut p = json!({
@@ -722,7 +764,7 @@ impl Translator {
             "cwd": self.cwd,
             // Catalogues can default summaries to "none", and turn/start overrides the user's
             // config, so ask for `auto`.
-            "summary": "auto",
+            "summary": self.reasoning_summary.as_deref().unwrap_or("auto"),
             "approvalsReviewer": "user",
             "approvalPolicy": approval,
             "sandboxPolicy": sandbox,
@@ -757,6 +799,7 @@ impl Translator {
             });
         }
         if context.as_object().is_some_and(|c| !c.is_empty()) {
+            self.last_context = Some(context.clone());
             p["additionalContext"] = context;
         }
         p
@@ -1014,9 +1057,35 @@ impl Translator {
 
     fn on_notification(&mut self, method: &str, p: &Value, now: Millis) -> Vec<Action> {
         let mut out = Vec::new();
+        if let Some(child) = p["threadId"]
+            .as_str()
+            .filter(|t| self.children.contains_key(*t))
+        {
+            let child = child.to_owned();
+            self.on_child(&child, method, p, now, &mut out);
+            return out;
+        }
         match method {
             "turn/started" => {
-                if p["threadId"].as_str() != self.native_thread.as_deref() || self.turn.is_none() {
+                if p["threadId"].as_str() != self.native_thread.as_deref() {
+                    return out;
+                }
+                // Codex starts a turn of its own (a subagent finished, a background command
+                // exited): it becomes a turn of the thread, without a message.
+                if self.turn.is_none() {
+                    if self.phase == Phase::Ready
+                        && let Some(id) = p["turn"]["id"].as_str()
+                    {
+                        let turn_id = TurnId::new();
+                        self.turn = Some(turn_id.clone());
+                        self.native_turn = Some(id.to_owned());
+                        self.finished.remove(id);
+                        self.items.clear();
+                        self.texts.clear();
+                        self.plan_call = None;
+                        self.last_error = None;
+                        out.push(Action::Out(SessionOutput::WakeTurn(turn_id)));
+                    }
                     return out;
                 }
                 let Some(id) = p["turn"]["id"].as_str() else {
@@ -1033,6 +1102,21 @@ impl Translator {
                 }
             }
             "turn/completed" => {
+                if p["threadId"].as_str() == self.native_thread.as_deref()
+                    && std::mem::take(&mut self.compacted)
+                    && !self.keeps_context
+                    && let Some(items) = self.last_context.as_ref().map(wire::context_items)
+                    && !items.is_empty()
+                {
+                    // Older Codex drops client context when it compacts; resent after the turn,
+                    // as items injected during it make the turn sample again.
+                    let thread = self.native_thread.clone().unwrap_or_default();
+                    out.push(self.call(
+                        "thread/inject_items",
+                        json!({ "threadId": thread, "items": items }),
+                        Pending::Ignore,
+                    ));
+                }
                 if p["threadId"].as_str() != self.native_thread.as_deref() || self.turn.is_none() {
                     return out;
                 }
@@ -1121,6 +1205,23 @@ impl Translator {
                     .push_str(delta);
                 if let Some(turn_id) = self.turn.clone() {
                     out.push(Action::Out(SessionOutput::TextDelta {
+                        turn_id,
+                        item_id: id,
+                        text: delta.to_owned(),
+                    }));
+                }
+            }
+            "item/commandExecution/outputDelta" => {
+                if !self.mine(p) {
+                    return out;
+                }
+                let (Some(native), Some(delta)) = (p["itemId"].as_str(), p["delta"].as_str())
+                else {
+                    return out;
+                };
+                let (id, _) = self.slot(native, now);
+                if let Some(turn_id) = self.turn.clone() {
+                    out.push(Action::Out(SessionOutput::OutputDelta {
                         turn_id,
                         item_id: id,
                         text: delta.to_owned(),
@@ -1419,6 +1520,7 @@ impl Translator {
                     done: false,
                 });
                 c.done = done;
+                self.compacted |= done;
                 let (before, after) = (c.before, c.after);
                 // The context size after it arrives with a token count: before the row is done
                 // or after it.
@@ -1581,17 +1683,207 @@ impl Translator {
             }
             "collabAgentToolCall" => {
                 let (id, at) = self.slot(native, now);
+                let tool = item["tool"].as_str().unwrap_or("call");
+                // The timeline knows `spawn_agent` as a subagent row, which opens the child thread.
+                let name = if tool == "spawnAgent" {
+                    "spawn_agent".to_owned()
+                } else {
+                    format!("agent.{tool}")
+                };
+                let description = item["prompt"]
+                    .as_str()
+                    .and_then(|p| p.lines().find(|l| !l.trim().is_empty()))
+                    .unwrap_or_default();
                 out.push(self.item(
                     ItemKind::ToolCall {
                         call_id: native.to_owned(),
-                        name: format!("agent.{}", item["tool"].as_str().unwrap_or("call")),
-                        input: json!({ "prompt": item["prompt"], "model": item["model"] }),
+                        name,
+                        input: json!({ "prompt": item["prompt"], "model": item["model"],
+                                       "description": description }),
                         output: (done || status == "completed").then(String::new),
                         is_error: status == "failed",
                     },
                     id,
                     at,
                 ));
+                self.on_collab(item, out);
+            }
+            "imageGeneration" => {
+                let failed = status == "failed" || !item["failure"].is_null();
+                let finished = done || status != "inProgress" && !status.is_empty();
+                let saved = item["savedPath"].as_str().filter(|p| !p.trim().is_empty());
+                let output = finished.then(|| {
+                    if failed {
+                        item["failure"]
+                            .as_str()
+                            .unwrap_or("Image generation failed.")
+                            .to_owned()
+                    } else if status == "cancelled" {
+                        "Cancelled.".to_owned()
+                    } else {
+                        saved.unwrap_or_default().to_owned()
+                    }
+                });
+                let (id, at) = self.slot(native, now);
+                out.push(self.item(
+                    ItemKind::ToolCall {
+                        call_id: native.to_owned(),
+                        name: "image_gen.imagegen".into(),
+                        input: json!({
+                            "prompt": item["revisedPrompt"],
+                            "transparent_background": item["transparentBackground"],
+                            "savedPath": saved,
+                        }),
+                        output,
+                        is_error: failed,
+                    },
+                    id,
+                    at,
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    /// A `collabAgentToolCall`: a spawned thread becomes a provider subagent of this one, and
+    /// the call's states close the ones that ended.
+    fn on_collab(&mut self, item: &Value, out: &mut Vec<Action>) {
+        if item["tool"] == "spawnAgent" {
+            let call = item["id"].as_str().unwrap_or_default();
+            for (n, thread) in item["receiverThreadIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let Some(thread) = thread.as_str() else {
+                    continue;
+                };
+                if self.children.contains_key(thread) {
+                    continue;
+                }
+                let call = if n == 0 {
+                    call.to_owned()
+                } else {
+                    format!("{call}:{thread}")
+                };
+                self.children.insert(
+                    thread.to_owned(),
+                    Subagent {
+                        call: call.clone(),
+                        ..Default::default()
+                    },
+                );
+                let prompt = item["prompt"].as_str().unwrap_or_default().to_owned();
+                out.push(Action::Out(SessionOutput::Subagent {
+                    tool_use_id: call,
+                    event: super::SubagentEvent::Started {
+                        title: prompt.lines().next().unwrap_or_default().to_owned(),
+                        prompt,
+                        prompt_item: ItemId::new(),
+                    },
+                }));
+            }
+        }
+        for (thread, state) in item["agentsStates"].as_object().into_iter().flatten() {
+            let status = match state["status"].as_str() {
+                Some("completed") => TurnStatus::Completed,
+                Some("interrupted") => TurnStatus::Interrupted,
+                Some("errored" | "notFound") => TurnStatus::Failed {
+                    message: state["message"]
+                        .as_str()
+                        .unwrap_or("The subagent failed.")
+                        .to_owned(),
+                },
+                Some("shutdown") => TurnStatus::Interrupted,
+                _ => continue,
+            };
+            let message = state["message"].as_str().map(str::to_owned);
+            self.finish_child(thread, status, message, out);
+        }
+    }
+
+    fn finish_child(
+        &mut self,
+        thread: &str,
+        status: TurnStatus,
+        result: Option<String>,
+        out: &mut Vec<Action>,
+    ) {
+        let Some(child) = self.children.get_mut(thread) else {
+            return;
+        };
+        if std::mem::replace(&mut child.done, true) {
+            return;
+        }
+        let result = result.or_else(|| child.last.clone());
+        out.push(Action::Out(SessionOutput::Subagent {
+            tool_use_id: child.call.clone(),
+            event: super::SubagentEvent::Finished { status, result },
+        }));
+    }
+
+    /// A notification of a subagent's thread: its items go to the subagent, and its turn ends it.
+    fn on_child(
+        &mut self,
+        thread: &str,
+        method: &str,
+        p: &Value,
+        now: Millis,
+        out: &mut Vec<Action>,
+    ) {
+        if self.children.get(thread).is_none_or(|c| c.done) {
+            return;
+        }
+        match method {
+            "item/started" | "item/completed" => {
+                let mut item = p["item"].clone();
+                let Some(native) = item["id"].as_str().map(|n| format!("{thread}:{n}")) else {
+                    return;
+                };
+                item["id"] = json!(native);
+                let mut inner = Vec::new();
+                self.on_item(&item, method == "item/completed", now, &mut inner);
+                for action in inner {
+                    let Action::Out(SessionOutput::Item(made)) = action else {
+                        continue;
+                    };
+                    if let (ItemKind::AssistantText { text }, Some(child)) =
+                        (&made.kind, self.children.get_mut(thread))
+                    {
+                        child.last = Some(text.clone());
+                    }
+                    let call = self.children.get(thread).map(|c| c.call.clone());
+                    out.push(Action::Out(SessionOutput::Subagent {
+                        tool_use_id: call.unwrap_or_default(),
+                        event: super::SubagentEvent::Item {
+                            id: made.id,
+                            kind: made.kind,
+                            created_at: made.created_at,
+                        },
+                    }));
+                }
+            }
+            "item/agentMessage/delta" => {
+                if let (Some(native), Some(delta)) = (p["itemId"].as_str(), p["delta"].as_str()) {
+                    self.texts
+                        .entry(format!("{thread}:{native}"))
+                        .or_default()
+                        .push_str(delta);
+                }
+            }
+            "turn/completed" => {
+                let status = match p["turn"]["status"].as_str() {
+                    Some("interrupted") => TurnStatus::Interrupted,
+                    Some("failed") => TurnStatus::Failed {
+                        message: p["turn"]["error"]["message"]
+                            .as_str()
+                            .unwrap_or("The subagent failed.")
+                            .to_owned(),
+                    },
+                    _ => TurnStatus::Completed,
+                };
+                self.finish_child(thread, status, None, out);
             }
             _ => {}
         }
@@ -1931,7 +2223,8 @@ fn start(config: &SessionConfig) -> std::io::Result<Proc> {
 /// The extra context entries of the turn (what MCP apps told the agent, Ochre's own tools, the
 /// thread's other folders) go in `additionalContext`.
 fn user_input(config: &SessionConfig, text: &str) -> (Vec<Value>, Value) {
-    let expanded = super::attachments::expand(text, &config.attachments, true);
+    let text = wire::skill_mentions(text);
+    let expanded = super::attachments::expand(&text, &config.attachments, true);
     let mut input = Vec::new();
     if !expanded.text.is_empty() {
         input.push(json!({ "type": "text", "text": expanded.text }));
@@ -2087,6 +2380,21 @@ impl Session {
                             },
                         )
                         .await;
+                }
+                Action::Out(SessionOutput::WakeTurn(turn_id)) => {
+                    self.send(SessionOutput::WakeTurn(turn_id.clone()));
+                    let thread_id = self.config.thread_id.clone();
+                    if let Some(checkpoint) = self
+                        .config
+                        .checkpoint(&thread_id, &turn_id, CheckpointPhase::Before)
+                        .await
+                    {
+                        self.send(SessionOutput::Checkpoint {
+                            turn_id,
+                            phase: CheckpointPhase::Before,
+                            checkpoint,
+                        });
+                    }
                 }
                 Action::Out(o) => self.send(o),
             }
@@ -2342,13 +2650,25 @@ mod tests {
             .collect()
     }
 
+    /// The writes of the handshake: `initialized` and the open request, with the `config/read`
+    /// between them answered (as the summary `concise`).
+    fn handshake(tr: &mut Translator, init: &Value) -> Vec<Value> {
+        let first = writes(&tr.on_line(&line(json!({ "id": init["id"], "result": {} })), 1));
+        assert_eq!(first[0]["method"], "initialized");
+        assert_eq!(first[1]["method"], "config/read");
+        let open = writes(&tr.on_line(
+            &line(json!({ "id": first[1]["id"], "result": { "config": { "model_reasoning_summary": "concise" } } })),
+            1,
+        ));
+        vec![first[0].clone(), open[0].clone()]
+    }
+
     /// A translator that has opened a fresh thread `thr`, and the id of its next request.
     fn ready(config: &SessionConfig) -> Translator {
         let mut tr = Translator::new(config);
         let init = tr.begin();
         assert_eq!(init["method"], "initialize");
-        let after_init = tr.on_line(&line(json!({ "id": init["id"], "result": {} })), 1);
-        let w = writes(&after_init);
+        let w = handshake(&mut tr, &init);
         assert_eq!(w[0]["method"], "initialized");
         assert_eq!(w[1]["method"], "thread/start");
         let opened = tr.on_line(
@@ -2379,11 +2699,79 @@ mod tests {
     }
 
     #[test]
+    fn an_older_codex_gets_its_context_back_after_a_compaction() {
+        let mut tr = ready(&config(None, None, false));
+        tr.keeps_context = false;
+        let turn = TurnId::new();
+        let actions = tr.prompt(
+            turn,
+            "go",
+            vec![json!({ "type": "text", "text": "go" })],
+            json!({ "ochre": { "kind": "application", "value": "be brief" } }),
+        );
+        let id = writes(&actions).last().unwrap()["id"].clone();
+        tr.on_line(
+            &line(json!({ "id": id, "result": { "turn": { "id": "t1" } } })),
+            3,
+        );
+        let compacted = |tr: &mut Translator| {
+            tr.on_line(
+                &line(json!({ "method": "item/completed", "params": { "threadId": "thr", "turnId": "t1",
+                    "item": { "type": "contextCompaction", "id": "c1" } } })),
+                4,
+            )
+        };
+        compacted(&mut tr);
+        let done = tr.on_line(
+            &line(
+                json!({ "method": "turn/completed", "params": { "threadId": "thr",
+                "turn": { "id": "t1", "status": "completed" } } }),
+            ),
+            5,
+        );
+        let inject = writes(&done)
+            .into_iter()
+            .find(|w| w["method"] == "thread/inject_items")
+            .expect("the context is resent");
+        assert_eq!(
+            inject["params"]["items"][0]["content"][0]["text"],
+            "<ochre>be brief</ochre>"
+        );
+        // Codex 0.171 keeps it itself.
+        let mut tr = ready(&config(None, None, false));
+        let turn = TurnId::new();
+        let actions = tr.prompt(
+            turn,
+            "go",
+            vec![],
+            json!({ "ochre": { "kind": "application", "value": "x" } }),
+        );
+        let id = writes(&actions).last().unwrap()["id"].clone();
+        tr.on_line(
+            &line(json!({ "id": id, "result": { "turn": { "id": "t1" } } })),
+            3,
+        );
+        compacted(&mut tr);
+        let done = tr.on_line(
+            &line(
+                json!({ "method": "turn/completed", "params": { "threadId": "thr",
+                "turn": { "id": "t1", "status": "completed" } } }),
+            ),
+            5,
+        );
+        assert!(
+            writes(&done)
+                .iter()
+                .all(|w| w["method"] != "thread/inject_items")
+        );
+    }
+
+    #[test]
     fn a_resumed_thread_is_rewound_page_by_page_to_the_kept_turn() {
         let cfg = config(Some("old"), Some("t2"), false);
         let mut tr = Translator::new(&cfg);
         let init = tr.begin();
-        let w = writes(&tr.on_line(&line(json!({ "id": init["id"], "result": {} })), 1));
+        let w = handshake(&mut tr, &init);
         assert_eq!(w[1]["method"], "thread/resume");
         assert_eq!(w[1]["params"]["threadId"], "old");
         let a = tr.on_line(
@@ -2415,7 +2803,7 @@ mod tests {
         // A kept turn that is not in the thread is an error, not a guess.
         let mut tr = Translator::new(&cfg);
         let init = tr.begin();
-        let w = writes(&tr.on_line(&line(json!({ "id": init["id"], "result": {} })), 1));
+        let w = handshake(&mut tr, &init);
         let a = tr.on_line(
             &line(json!({ "id": w[1]["id"], "result": { "thread": { "id": "old" } } })),
             2,
@@ -2432,7 +2820,7 @@ mod tests {
     fn a_fork_names_the_turn_it_ends_at() {
         let mut tr = Translator::new(&config(Some("src"), Some("t2"), true));
         let init = tr.begin();
-        let w = writes(&tr.on_line(&line(json!({ "id": init["id"], "result": {} })), 1));
+        let w = handshake(&mut tr, &init);
         assert_eq!(w[1]["method"], "thread/fork");
         assert_eq!(w[1]["params"]["lastTurnId"], "t2");
         assert_eq!(w[1]["params"]["excludeTurns"], true);

@@ -967,3 +967,103 @@ async fn an_mcp_tool_with_an_app_gets_its_document_and_the_app_can_call_its_serv
         .unwrap();
     assert_eq!(read["contents"][0]["text"], "<p>card</p>");
 }
+
+#[tokio::test]
+async fn the_users_reasoning_summary_setting_replaces_auto() {
+    let e = env_with(&[("OCHRE_FAKE_CODEX_SUMMARY", "concise")]).await;
+    let (thread, _) = e.launch("hi").await;
+    assert!(
+        e.last_text(&thread).contains("summary=concise"),
+        "{:?}",
+        e.texts(&thread)
+    );
+    let e = env().await;
+    let (thread, _) = e.launch("hi").await;
+    assert!(!e.last_text(&thread).contains("summary="));
+}
+
+#[tokio::test]
+async fn an_image_generation_item_is_a_tool_row_with_the_saved_path() {
+    let e = env().await;
+    let (thread, _) = e.launch("imagegen").await;
+    let row = e
+        .tools(&thread)
+        .into_iter()
+        .find(|t| t.0 == "image_gen.imagegen")
+        .unwrap();
+    assert_eq!(row.1["prompt"], "a red fox");
+    assert!(
+        row.2.as_deref().unwrap().ends_with("generated.png"),
+        "{row:?}"
+    );
+    assert!(!row.3);
+    assert!(e.repo.join("generated.png").exists());
+}
+
+#[tokio::test]
+async fn a_spawned_subagent_thread_becomes_a_provider_subagent_with_its_work() {
+    let e = env().await;
+    let (thread, _) = e.launch("spawn").await;
+    assert_eq!(e.last_text(&thread), "spawned");
+    let row = e
+        .tools(&thread)
+        .into_iter()
+        .find(|t| t.0 == "spawn_agent")
+        .unwrap();
+    assert_eq!(row.1["description"], "Check the docs");
+    let child = e
+        .ochre
+        .read(|s| {
+            s.threads
+                .values()
+                .find(|t| {
+                    t.provider_subagent
+                        .as_ref()
+                        .is_some_and(|p| p.parent_thread_id == thread)
+                })
+                .map(|t| t.id.clone())
+        })
+        .expect("a child thread");
+    e.until("the subagent to finish", |e| {
+        e.ochre.read(|s| s.open_turn(&child).is_none())
+            && e.last_turn(&child).status == TurnStatus::Completed
+    })
+    .await;
+    assert_eq!(e.last_text(&child), "the docs are fine");
+    let work = e.tools(&child);
+    assert_eq!(work[0].0, "Bash");
+    assert_eq!(work[0].2.as_deref(), Some("docs\n"));
+}
+
+#[tokio::test]
+async fn a_turn_codex_starts_on_its_own_becomes_a_turn_of_the_thread() {
+    let e = env().await;
+    let (thread, _) = e.launch("wake").await;
+    e.until("the wake turn", |e| {
+        e.ochre.read(|s| s.turns_of(&thread).count() == 2)
+            && e.last_turn(&thread).status == TurnStatus::Completed
+    })
+    .await;
+    assert_eq!(e.last_text(&thread), "the subagent finished");
+    // The message the user sends next still goes through.
+    assert_eq!(e.send(&thread, "after").await, ThreadActivity::Idle);
+    assert!(e.last_text(&thread).starts_with("echo: after"));
+}
+
+#[tokio::test]
+async fn a_running_commands_output_streams_before_the_row_has_it() {
+    let e = env().await;
+    let mut rx = e.ochre.subscribe();
+    let (thread, _) = e.launch("slow").await;
+    let mut seen = String::new();
+    while let Ok(update) = rx.try_recv() {
+        if let ochre_engine::Update::OutputDelta { text, .. } = update {
+            seen.push_str(&text);
+        }
+    }
+    assert_eq!(seen, "compiling\nlinking\n");
+    assert_eq!(
+        e.tools(&thread)[0].2.as_deref(),
+        Some("compiling\nlinking\n")
+    );
+}

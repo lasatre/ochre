@@ -1268,6 +1268,41 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::TurnUpserted { turn });
             }
         }
+        Command::BeginProviderTurn { thread_id, turn_id } => {
+            let t = thread(state, thread_id)?;
+            if state.turns.contains_key(turn_id) {
+                return Err(CommandError::Conflict(format!("turn {turn_id} exists")));
+            }
+            if busy(state, thread_id, None) {
+                return Err(CommandError::Conflict(
+                    "the thread is already running a turn".into(),
+                ));
+            }
+            d.events.push(Event::TurnUpserted {
+                turn: Turn {
+                    id: turn_id.clone(),
+                    thread_id: thread_id.clone(),
+                    status: TurnStatus::Running,
+                    created_at: now,
+                    started_at: Some(now),
+                    ended_at: None,
+                    checkpoint_before: None,
+                    checkpoint_after: None,
+                    provider_cursor: None,
+                    continuation: true,
+                    waiting: false,
+                    held: false,
+                    idle_compaction: None,
+                    scheduled_task_id: None,
+                    notification: None,
+                    provider: Some(t.provider),
+                    provider_instance: t.provider_instance.clone(),
+                    selection: None,
+                    output: TurnOutput::default(),
+                    folder_checkpoints: Default::default(),
+                },
+            });
+        }
         Command::RecordItem { item } => {
             thread(state, &item.thread_id)?;
             turn(state, &item.turn_id)?;

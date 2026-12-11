@@ -16,6 +16,11 @@
 //!   (a JSON file like fake-claude's: `servers: [{name, tools: [{name, _meta, result}],
 //!   resources: {uri: contents entry}, calls: {tool: result}}]`). It also answers
 //!   `mcpServerStatus/list`, `mcpServer/resource/read` and `mcpServer/tool/call` from it.
+//! - `spawn`: a `collabAgentToolCall` that spawns a subagent thread (`thr-child`), which runs one
+//!   turn of its own (a command and a message) on the same connection, then the call's states.
+//! - `wake`: the turn completes, then Codex starts a turn of its own with a message (as after a
+//!   subagent finished). `imagegen`: an `imageGeneration` item that saves `generated.png`.
+//! - `slow`: a command whose output arrives in two deltas before it ends.
 //! - `/compact` (through `thread/compact/start`): a context compaction turn.
 //! - anything else: replies `echo: <prompt> [model=.. effort=.. tier=.. mode=.. approval=..
 //!   sandbox=..]`.
@@ -135,6 +140,8 @@ struct Fake {
     interrupted: bool,
     /// A `turn/steer` that arrived while a turn waited.
     steered: Vec<String>,
+    /// A turn of Codex's own follows this one (`wake`).
+    wake: bool,
 }
 
 enum Waited {
@@ -278,7 +285,7 @@ impl Fake {
         match method {
             "initialize" => respond(
                 &id,
-                json!({ "userAgent": "ochre-fake-codex/0.0.0-fake", "codexHome": ".codex",
+                json!({ "userAgent": format!("ochre-fake-codex/{}", std::env::var("OCHRE_FAKE_CODEX_VERSION").unwrap_or_else(|_| "0.0.0-fake".into())), "codexHome": ".codex",
                         "platformFamily": "windows", "platformOs": "windows" }),
             ),
             "initialized" => {}
@@ -294,7 +301,14 @@ impl Fake {
                 }
             }
             "model/list" => respond(&id, Self::model_list()),
-            "config/read" => respond(&id, json!({ "config": {} })),
+            "config/read" => respond(
+                &id,
+                match std::env::var("OCHRE_FAKE_CODEX_SUMMARY") {
+                    Ok(summary) => json!({ "config": { "model_reasoning_summary": summary } }),
+                    Err(_) => json!({ "config": {} }),
+                },
+            ),
+            "thread/inject_items" => respond(&id, json!({})),
             "account/rateLimits/read" => respond(
                 &id,
                 json!({ "rateLimits": Self::rate_limits(12),
@@ -809,6 +823,88 @@ impl Fake {
                 json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
                 "item": { "type": "plan", "id": item, "text": "1. Read\n2. Write\n" } }),
             );
+        } else if prompt == "slow" {
+            let item = self.item_id();
+            let base = |status: &str, output: Option<&str>| {
+                json!({ "type": "commandExecution", "id": item, "command": "build", "cwd": cwd,
+                        "commandActions": [], "status": status, "source": "agent",
+                        "aggregatedOutput": output, "exitCode": output.map(|_| 0), "durationMs": 5 })
+            };
+            notify(
+                "item/started",
+                json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": base("inProgress", None) }),
+            );
+            for chunk in ["compiling\n", "linking\n"] {
+                notify(
+                    "item/commandExecution/outputDelta",
+                    json!({ "threadId": tid, "turnId": turn, "itemId": item, "delta": chunk }),
+                );
+            }
+            notify(
+                "item/completed",
+                json!({ "threadId": tid, "turnId": turn, "completedAtMs": at,
+                "item": base("completed", Some("compiling\nlinking\n")) }),
+            );
+            self.message(&tid, &turn, "built");
+        } else if prompt == "imagegen" {
+            let item = self.item_id();
+            let path = std::path::Path::new(&cwd).join("generated.png");
+            let _ = std::fs::write(&path, b"png");
+            let image = |status: &str| {
+                json!({ "type": "imageGeneration", "id": item, "status": status,
+                        "revisedPrompt": "a red fox", "result": "", "savedPath": path.display().to_string() })
+            };
+            notify(
+                "item/started",
+                json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": image("inProgress") }),
+            );
+            notify(
+                "item/completed",
+                json!({ "threadId": tid, "turnId": turn, "completedAtMs": at, "item": image("completed") }),
+            );
+            self.message(&tid, &turn, "drew it");
+        } else if prompt == "spawn" {
+            let item = self.item_id();
+            let call = |status: &str, states: Value| {
+                json!({ "type": "collabAgentToolCall", "id": item, "tool": "spawnAgent", "status": status,
+                        "senderThreadId": tid, "receiverThreadIds": ["thr-child"], "prompt": "Check the docs\nand report",
+                        "model": "gpt-fake-mini", "agentsStates": states })
+            };
+            notify(
+                "item/started",
+                json!({ "threadId": tid, "turnId": turn, "startedAtMs": at, "item": call("inProgress", json!({})) }),
+            );
+            // The child's own turn, on the parent's connection.
+            let child_item = self.item_id();
+            notify(
+                "item/started",
+                json!({ "threadId": "thr-child", "turnId": "child-turn", "startedAtMs": at,
+                "item": { "type": "commandExecution", "id": child_item, "command": "ls", "cwd": cwd,
+                          "commandActions": [], "status": "inProgress", "source": "agent",
+                          "aggregatedOutput": null, "exitCode": null, "durationMs": null } }),
+            );
+            notify(
+                "item/completed",
+                json!({ "threadId": "thr-child", "turnId": "child-turn", "completedAtMs": at,
+                "item": { "type": "commandExecution", "id": child_item, "command": "ls", "cwd": cwd,
+                          "commandActions": [], "status": "completed", "source": "agent",
+                          "aggregatedOutput": "docs\n", "exitCode": 0, "durationMs": 5 } }),
+            );
+            self.message("thr-child", "child-turn", "the docs are fine");
+            notify(
+                "turn/completed",
+                json!({ "threadId": "thr-child", "turn": { "id": "child-turn", "items": [], "status": "completed",
+                    "error": null, "startedAt": now_secs(), "completedAt": now_secs() } }),
+            );
+            notify(
+                "item/completed",
+                json!({ "threadId": tid, "turnId": turn, "completedAtMs": at, "item": call("completed",
+                    json!({ "thr-child": { "status": "completed", "message": "the docs are fine" } })) }),
+            );
+            self.message(&tid, &turn, "spawned");
+        } else if prompt == "wake" {
+            self.message(&tid, &turn, "waiting for the subagent");
+            self.wake = true;
         } else if prompt == "search" {
             let item = self.item_id();
             let search = |q: &str| json!({ "type": "webSearch", "id": item, "query": q, "action": { "type": "search", "query": q } });
@@ -904,6 +1000,9 @@ impl Fake {
             if images > 0 {
                 reply.push_str(&format!(" images={images}"));
             }
+            if let Some(summary) = p["summary"].as_str().filter(|s| *s != "auto") {
+                reply.push_str(&format!(" summary={summary}"));
+            }
             if let Some(ctx) = p["additionalContext"].as_object() {
                 reply.push_str(&format!(
                     " context={}",
@@ -925,6 +1024,11 @@ impl Fake {
         self.end_turn(&tid, &turn, status, error);
         // The client's next requests (a goal's activation) are answered before the turn goes on.
         self.serve_for(100);
+        if std::mem::take(&mut self.wake) {
+            let next = self.begin_turn(&tid);
+            self.message(&tid, &next, "the subagent finished");
+            self.end_turn(&tid, &next, "completed", None);
+        }
         // A goal that is still active starts one more turn of its own, which completes it.
         let active = self
             .threads
@@ -1011,6 +1115,7 @@ fn main() {
         mode: "default".into(),
         interrupted: false,
         steered: vec![],
+        wake: false,
     };
     let _ = &fake.steered;
     fake.load();

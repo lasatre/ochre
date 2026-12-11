@@ -40,6 +40,90 @@ pub fn app_server_args(extra: &[String]) -> Vec<String> {
 /// The `initialize` request's parameters (T3's `buildCodexInitializeParams` and client
 /// capabilities): experimental API on, and MCP apps through the `io.modelcontextprotocol/ui`
 /// extension.
+/// Whether this Codex keeps a turn's additional context through a compaction: 0.171 and later
+/// do, and an older one needs it resent. `user_agent` reads `name/version ...`.
+pub fn compaction_keeps_context(user_agent: &str) -> bool {
+    let Some(version) = user_agent.split('/').nth(1) else {
+        return true;
+    };
+    let mut parts = version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .map(|p| p.parse::<u64>().unwrap_or(0));
+    match (parts.next(), parts.next()) {
+        (Some(major), Some(minor)) => major > 0 || minor >= 171,
+        _ => true,
+    }
+}
+
+/// Additional context entries as the response items `thread/inject_items` takes (T3's
+/// `restoreAdditionalContext`): untrusted entries are quoted user input, the rest developer text.
+pub fn context_items(context: &Value) -> Vec<Value> {
+    context
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, entry)| {
+            let value = entry["value"].as_str().unwrap_or_default();
+            if entry["kind"] == "untrusted" {
+                json!({ "type": "message", "role": "user", "content": [{
+                    "type": "input_text", "text": format!("<external_{key}>{value}</external_{key}>") }] })
+            } else {
+                json!({ "type": "message", "role": "developer", "content": [{
+                    "type": "input_text", "text": format!("<{key}>{value}</{key}>") }] })
+            }
+        })
+        .collect()
+}
+
+fn is_currency(c: char) -> bool {
+    matches!(c,
+        '$' | '\u{a2}'..='\u{a5}' | '\u{58f}' | '\u{60b}' | '\u{9f2}' | '\u{9f3}' | '\u{af1}'
+        | '\u{bf9}' | '\u{e3f}' | '\u{17db}' | '\u{20a0}'..='\u{20c0}' | '\u{a838}'
+        | '\u{fdfc}' | '\u{fe69}' | '\u{ff04}' | '\u{ffe0}' | '\u{ffe1}' | '\u{ffe5}' | '\u{ffe6}')
+}
+
+/// T3's `codexSkillMentionText`: a skill typed with any currency sigil (`EURreview`) is a `$name`
+/// to Codex, which parses nothing else. A word starts a mention when it follows whitespace, has a
+/// letter and is not an amount such as `5k`.
+pub fn skill_mentions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut previous_space = true;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if previous_space && is_currency(c) {
+            let name: String = rest[c.len_utf8()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
+                .collect();
+            let tail = rest[c.len_utf8() + name.len()..].chars().next();
+            let named = name
+                .chars()
+                .next()
+                .is_some_and(|f| f.is_ascii_alphanumeric())
+                && name.chars().any(|c| c.is_ascii_alphabetic())
+                && tail.is_none_or(char::is_whitespace);
+            let amount = name.chars().next().is_some_and(|f| f.is_ascii_digit())
+                && name
+                    .trim_start_matches(|c: char| c.is_ascii_digit() || c == '_')
+                    .len()
+                    <= 1
+                && tail.is_none_or(char::is_whitespace);
+            if named && !amount {
+                out.push('$');
+                out.push_str(&name);
+                rest = &rest[c.len_utf8() + name.len()..];
+                previous_space = false;
+                continue;
+            }
+        }
+        previous_space = c.is_whitespace();
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 pub fn initialize_params() -> Value {
     json!({
         "clientInfo": { "name": "Ochre", "title": "Ochre", "version": env!("CARGO_PKG_VERSION") },
@@ -791,6 +875,41 @@ pub async fn sign_in_check(binary: &Path, env: &[(String, String)]) -> Option<St
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
+
+    #[test]
+    fn skills_typed_with_any_currency_sigil_become_dollar_mentions() {
+        assert_eq!(skill_mentions("use \u{20ac}review now"), "use $review now");
+        assert_eq!(skill_mentions("\u{a3}my-skill"), "$my-skill");
+        // Amounts, mid-word sigils and sigils without a name stay.
+        assert_eq!(
+            skill_mentions("costs \u{20ac}5 or \u{20ac}10k"),
+            "costs \u{20ac}5 or \u{20ac}10k"
+        );
+        assert_eq!(
+            skill_mentions("a\u{20ac}b \u{20ac} x"),
+            "a\u{20ac}b \u{20ac} x"
+        );
+        assert_eq!(skill_mentions("$review stays"), "$review stays");
+    }
+
+    #[test]
+    fn older_codex_loses_context_in_a_compaction() {
+        assert!(!compaction_keeps_context("codex/0.170.2 (Windows)"));
+        assert!(compaction_keeps_context("codex/0.171.0"));
+        assert!(compaction_keeps_context("codex/1.0.0"));
+        assert!(compaction_keeps_context("unknown"));
+        let items = context_items(&json!({
+            "ochre": { "kind": "application", "value": "be brief" },
+            "note": { "kind": "untrusted", "value": "from an app" } }));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["role"], "user");
+        assert_eq!(
+            items[0]["content"][0]["text"],
+            "<external_note>from an app</external_note>"
+        );
+        assert_eq!(items[1]["role"], "developer");
+        assert_eq!(items[1]["content"][0]["text"], "<ochre>be brief</ochre>");
+    }
 
     #[test]
     fn modes_map_to_t3s_policies() {

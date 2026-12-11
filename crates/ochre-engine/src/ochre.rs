@@ -176,6 +176,14 @@ pub enum Update {
         item_id: ItemId,
         text: String,
     },
+    /// Live output of a running command, not persisted. The item is recorded with the whole
+    /// output when the command ends, under the same `item_id`.
+    OutputDelta {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
     /// One of the thread's terminals has new output or exited; read it with [`Ochre::terminal`].
     Terminal {
         thread_id: ThreadId,
@@ -1665,6 +1673,22 @@ impl Ochre {
                         text,
                     });
                     continue;
+                }
+                SessionOutput::OutputDelta {
+                    turn_id,
+                    item_id,
+                    text,
+                } => {
+                    let _ = self.inner.updates.send(Update::OutputDelta {
+                        thread_id,
+                        turn_id,
+                        item_id,
+                        text,
+                    });
+                    continue;
+                }
+                SessionOutput::WakeTurn(turn_id) => {
+                    Command::BeginProviderTurn { thread_id, turn_id }
                 }
                 SessionOutput::SessionId(session_id) => {
                     self.note_session_opened(&thread_id);

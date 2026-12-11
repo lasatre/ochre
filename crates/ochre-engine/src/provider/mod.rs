@@ -230,6 +230,15 @@ pub enum SessionOutput {
         item_id: ItemId,
         text: String,
     },
+    /// Live output of a running command, for the row of `item_id`; transient, never persisted.
+    OutputDelta {
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
+    /// The provider started a turn of its own (a subagent finished, a background command
+    /// exited): a turn of the thread without a message.
+    WakeTurn(TurnId),
     Item(Item),
     Request(Request),
     TurnFinished {

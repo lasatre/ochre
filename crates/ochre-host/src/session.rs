@@ -282,6 +282,8 @@ impl Session {
                     self.send(ServerMessage::Push { push }).await;
                 }
             }
+            // Remote clients get a command's output when it ends.
+            Update::OutputDelta { .. } => {}
             Update::Terminal {
                 thread_id,
                 terminal_id,

@@ -276,6 +276,12 @@ pub enum Command {
     MarkTurnStarted {
         turn_id: TurnId,
     },
+    /// The provider started a turn on its own (a wake after a subagent or background command
+    /// finished): a running turn without a message.
+    BeginProviderTurn {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+    },
     RecordItem {
         item: Item,
     },

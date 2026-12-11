@@ -2116,7 +2116,14 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
                     detail.push_str("\n\n");
                     detail.push_str(&jsx!("No output."));
                 }
-                None => {}
+                None => {
+                    if let Some(live) = state.live_output.get(&item.id)
+                        && !live.text.trim().is_empty()
+                    {
+                        detail.push_str("\n\n");
+                        detail.push_str(&live.text);
+                    }
+                }
             }
             detail
         }
