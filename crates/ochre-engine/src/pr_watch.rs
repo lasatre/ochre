@@ -1048,16 +1048,26 @@ impl Ochre {
             return parse_pull_request_url(url)
                 .ok_or_else(|| invalid(format!("{url} is not a pull request URL.")));
         }
-        let (Some(repository), Some(number)) = (&input.repository, input.number) else {
+        let Some(number) = input.number else {
             return Err(invalid("Pass `url`, or `repository` with `number`."));
         };
         let cwd = self.read(|s| s.thread_cwd(thread_id));
+        // A bare number names a pull request of the thread's own repository.
+        let own = cwd
+            .as_deref()
+            .and_then(|cwd| self.forge_target(std::path::Path::new(cwd)));
+        let (repository, own_host) = match (&input.repository, own) {
+            (Some(repository), own) => (repository.clone(), own.map(|t| t.host)),
+            (None, Some(t)) => (t.repo, Some(t.host)),
+            (None, None) => {
+                return Err(invalid(
+                    "Pass `url`, or `repository` with `number`: this thread has no repository on a known host.",
+                ));
+            }
+        };
         let host = match &input.host {
             Some(h) => h.to_lowercase(),
-            None => cwd
-                .as_deref()
-                .and_then(|cwd| self.forge_target(std::path::Path::new(cwd)))
-                .map(|t| t.host)
+            None => own_host
                 .or_else(|| {
                     cwd.as_deref().and_then(|cwd| {
                         ochre_git::vcs::github_repo(std::path::Path::new(cwd), "origin")
@@ -1085,9 +1095,9 @@ impl Ochre {
             )));
         }
         Ok(Target {
-            url: change_request_url(kind, &host, repository, number),
+            url: change_request_url(kind, &host, &repository, number),
             host,
-            repository: repository.clone(),
+            repository,
             number,
         })
     }

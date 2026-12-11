@@ -55,6 +55,14 @@ pub(crate) enum PaletteAction {
     /// T3's "Copy prompt link" and "Copy prompt link with repo and model".
     CopyPromptLink,
     CopyPromptLinkWithContext,
+    /// T3's "Find in current thread".
+    FindInThread,
+    /// T3's "Link pull request to thread".
+    LinkPullRequest,
+    /// T3's "Restart agent session".
+    RestartSession,
+    /// A Settings page, found by searching its name.
+    OpenSettingsPage(usize),
 }
 
 /// What picking a row does.
@@ -363,6 +371,23 @@ fn actions(state: &AppState) -> Vec<Row> {
                 .keywords(title.clone()),
             );
         }
+        list.push(
+            row_of(
+                t!("Find in current thread"),
+                Glyph::Icon(&icons::SEARCH),
+                Target::Action(PaletteAction::FindInThread),
+            )
+            .keywords("find search messages plans")
+            .bound(state, "chat.find"),
+        );
+        list.push(
+            row_of(
+                t!("Link pull request to thread"),
+                Glyph::Icon(&icons::LINK),
+                Target::Action(PaletteAction::LinkPullRequest),
+            )
+            .keywords("link pull request pr attach stack"),
+        );
         if !thread.summary.thread.pull_requests.is_empty()
             || !thread.summary.thread.issues.is_empty()
         {
@@ -375,6 +400,14 @@ fn actions(state: &AppState) -> Vec<Row> {
                 .keywords("pull requests issues linked stack prs"),
             );
         }
+        list.push(
+            row_of(
+                t!("Restart agent session"),
+                Glyph::Icon(&icons::REFRESH),
+                Target::Action(PaletteAction::RestartSession),
+            )
+            .keywords("restart reset reload agent session skills plugins mcp"),
+        );
         list.push(
             row_of(
                 t!("Delete current thread"),
@@ -407,6 +440,24 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
                 .detail(project.name.clone())
                 .keywords(project.name.clone()),
             )
+        })
+        .collect()
+}
+
+/// A row for each Settings page, offered while searching (T3 lists every setting).
+fn settings_rows() -> Vec<Row> {
+    crate::settings_view::PAGES
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let label = crate::settings_view::page_label(page);
+            row_of(
+                label.clone(),
+                Glyph::Icon(&icons::SETTINGS),
+                Target::Action(PaletteAction::OpenSettingsPage(index)),
+            )
+            .detail(t!("Settings · {section}", section = label))
+            .keywords("settings preferences options")
         })
         .collect()
 }
@@ -667,7 +718,9 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
             push(&mut groups, msg!("Recent Threads"), recent);
         }
         None => {
-            push(&mut groups, msg!("Actions"), ranked(&query, actions(state)));
+            let mut found = actions(state);
+            found.extend(settings_rows());
+            push(&mut groups, msg!("Actions"), ranked(&query, found));
             push(
                 &mut groups,
                 msg!("Suggestions"),
@@ -811,6 +864,7 @@ fn empty_message(state: &AppState, view: Option<&View>) -> String {
         Some(View::Files) if query.is_empty() => t!("No files found."),
         Some(View::Files) => t!("No matching files."),
         Some(View::DraftProject) => t!("No matching projects."),
+        Some(View::Themes | View::Appearance | View::Sources) => jsx!("No matching actions."),
         Some(View::NewProject) => t!("Type a name for the new repository."),
         Some(View::GitUrl) => t!("Paste the URL of a Git repository."),
         None if state.message_search_pending(query, &[]) => {

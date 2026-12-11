@@ -260,7 +260,7 @@ pub(crate) fn page_index(name: &str) -> usize {
     PAGES.iter().position(|p| *p == name).unwrap_or(0)
 }
 
-fn page_label(page: &str) -> String {
+pub(crate) fn page_label(page: &str) -> String {
     match page {
         "General" => t!("General"),
         "Threads" => t!("Threads"),

@@ -193,15 +193,11 @@ pub(crate) fn running_subagents(state: &AppState, parent: &ThreadId) -> usize {
 pub(crate) fn thread_order(state: &AppState) -> Vec<ThreadId> {
     use crate::shelf::Place;
     let now = now_millis();
-    let scope = state.project_scope.as_ref().filter(|id| {
-        state
-            .projects
-            .iter()
-            .any(|p| &p.id == *id && p.archived_at.is_none())
-    });
+    let scope = state.scope();
+    let scope = scope.as_slice();
     let mut shelves: [Vec<&ThreadSummary>; 5] = Default::default();
     for summary in state.threads.iter().filter(|s| {
-        scope.is_none_or(|scope| &s.thread.project_id == scope)
+        (scope.is_empty() || scope.contains(&s.thread.project_id))
             && listed(s)
             && state.projects.iter().any(|p| p.id == s.thread.project_id)
     }) {
@@ -266,15 +262,20 @@ struct FolderView {
 fn folder_views(
     state: &AppState,
     mut active: Vec<ThreadSummary>,
-    scope: Option<&ProjectId>,
+    scope: &[ProjectId],
 ) -> Vec<FolderView> {
     boring_sidebar::sort_by_send(&mut active);
     let mut projects: Vec<&Project> = state.projects.iter().collect();
     state.sort_projects(&mut projects);
     projects.sort_by_key(|p| p.archived_at.is_some());
-    let order: Vec<ProjectId> = match scope {
-        Some(scope) => vec![scope.clone()],
-        None => projects.iter().map(|p| p.id.clone()).collect(),
+    let order: Vec<ProjectId> = if scope.is_empty() {
+        projects.iter().map(|p| p.id.clone()).collect()
+    } else {
+        projects
+            .iter()
+            .map(|p| p.id.clone())
+            .filter(|id| scope.contains(id))
+            .collect()
     };
     // An open subagent keeps the thread it belongs to listed.
     let open = state.selected.clone().map(|id| listed_ancestor(state, id));
@@ -283,7 +284,7 @@ fn folder_views(
         active,
         |s| &s.thread.project_id,
         |id| {
-            scope.is_some()
+            !scope.is_empty()
                 || state
                     .projects
                     .iter()
@@ -315,7 +316,7 @@ fn folder_views(
 fn folder_rows(
     state: &AppState,
     active: Vec<ThreadSummary>,
-    scope: Option<&ProjectId>,
+    scope: &[ProjectId],
 ) -> Vec<SidebarRow> {
     let multiline = state.settings.boring_sidebar_multiline;
     let mut rows = Vec::new();
@@ -369,14 +370,10 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     let now = now_millis();
     let query = state.search.text.trim().to_lowercase();
     // An archived project's saved scope reads as every project.
-    let scope = state.project_scope.as_ref().filter(|id| {
-        state
-            .projects
-            .iter()
-            .any(|p| &p.id == *id && p.archived_at.is_none())
-    });
+    let scope = state.scope();
+    let scope = scope.as_slice();
     let in_scope = |summary: &ThreadSummary| {
-        scope.is_none_or(|scope| &summary.thread.project_id == scope) && listed(summary)
+        (scope.is_empty() || scope.contains(&summary.thread.project_id)) && listed(summary)
     };
     let mut visible = Vec::new();
     let mut hints = std::collections::HashMap::new();
@@ -438,6 +435,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
             sorted(Place::Settled, settled),
         );
         let dragging = state.drag.is_some();
+        rows.extend(draft_rows(state, scope));
         if dragging {
             rows.push(SidebarRow::Marker(Marker::Pinned));
         }
@@ -490,7 +488,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
         }
     } else {
         let raw = state.search.text.trim();
-        let scope_ids: Vec<ProjectId> = scope.into_iter().cloned().collect();
+        let scope_ids: Vec<ProjectId> = scope.to_vec();
         let mut listed_ids = BTreeSet::new();
         for (summary, project) in visible {
             listed_ids.insert(summary.thread.id.clone());
@@ -632,7 +630,7 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
     if state.projects.is_empty() {
         content = content.child(empty_projects(side, look));
     } else if rows_empty {
-        let scope_ids: Vec<ProjectId> = scope.into_iter().cloned().collect();
+        let scope_ids: Vec<ProjectId> = scope.to_vec();
         let message = if query.is_empty() {
             jsx!("No threads yet")
         } else if state.message_search_pending(state.search.text.trim(), &scope_ids) {
@@ -648,10 +646,34 @@ pub(crate) fn sidebar(state: &AppState, look: &Look) -> El {
                 .py(10.0),
         );
     }
-    content
+    let mut content = content
         .child(viewport)
         .children(crate::pressure_notice::notice(state, look))
         .child(footer(state, look))
+        .on_drop_files(|state: &mut AppState, paths: &[std::path::PathBuf], _| {
+            state.sidebar_drop = false;
+            state.drop_on_sidebar(paths);
+        })
+        .on_drop_hover(|state: &mut AppState, over: bool, _| state.sidebar_drop = over);
+    if state.sidebar_drop {
+        content = content.child(
+            col()
+                .pin(Some(6.0), Some(6.0), Some(6.0), Some(6.0))
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .radius(kit.radius.lg)
+                .fill(side.bg.alpha(0.9))
+                .border(1.0, kit.c.text_accent.alpha(0.7))
+                .child(glyph(&icons::FOLDER_PLUS, 20.0, side.muted))
+                .child(
+                    text(t!("Drop folders to add projects"))
+                        .font(kit.ty.ui)
+                        .color(side.fg),
+                ),
+        );
+    }
+    content
 }
 
 fn header(state: &AppState, look: &Look) -> El {
@@ -697,34 +719,8 @@ fn header(state: &AppState, look: &Look) -> El {
 fn search_row(state: &AppState, look: &Look) -> El {
     let kit = &look.kit;
     let side = &look.side;
-    // An archived project's saved scope reads as every project, as T3's does.
-    let scoped = state
-        .project_scope
-        .as_ref()
-        .and_then(|id| state.projects.iter().find(|p| &p.id == id))
-        .filter(|p| p.archived_at.is_none());
-    let scope_label = match scoped {
-        Some(project) => t!(
-            "Showing {project} (change projects)",
-            project = &project.name
-        ),
-        None => t!("Projects"),
-    };
-    let mut items = vec![
-        ("add".to_owned(), t!("Add project")),
-        ("all".to_owned(), t!("All projects")),
-    ];
-    items.extend(
-        crate::projects::pickable(state)
-            .into_iter()
-            .map(|p| (format!("p:{}", p.id), p.name.clone())),
-    );
-    let selected = scoped.map_or("all".to_owned(), |p| format!("p:{}", p.id));
-    let scope_icon = if scoped.is_some() {
-        &icons::FOLDER
-    } else {
-        &icons::FOLDER_PLUS
-    };
+    let scope_label = crate::scope_picker::trigger_label(state);
+    let scope_icon = crate::scope_picker::trigger_icon(state, kit, side);
     row()
         .w_full()
         .px(INSET)
@@ -760,34 +756,20 @@ fn search_row(state: &AppState, look: &Look) -> El {
                 ),
         )
         .child(
-            side_button(
-                scope_icon,
-                &t!("Projects"),
-                28.0,
-                16.0,
-                side,
-                move |_, tx| {
-                    tx.popup_menu(
-                        rune::PopupMenu::picker(items.clone(), &selected),
-                        "project-scope",
-                        |state: &mut AppState, picked, tx| match picked {
-                            Some("add") => state.open_add_project(tx),
-                            Some("all") => state.project_scope = None,
-                            Some(id) => {
-                                state.project_scope = id
-                                    .strip_prefix("p:")
-                                    .and_then(|id| {
-                                        state.projects.iter().find(|p| p.id.as_str() == id)
-                                    })
-                                    .map(|p| p.id.clone())
-                            }
-                            None => {}
-                        },
-                    );
-                },
-            )
-            .key("project-scope")
-            .help(scope_label),
+            el().role("button")
+                .label(scope_label.clone())
+                .help(scope_label)
+                .key("project-scope")
+                .size(28.0, 28.0)
+                .center()
+                .radius(6.0)
+                .focusable(true)
+                .hover(side.row_hover)
+                .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+                    state.open_scope_picker();
+                    tx.focus_when_shown("scope-search", true);
+                })
+                .child(scope_icon),
         )
         .child(
             side_button(
@@ -796,8 +778,12 @@ fn search_row(state: &AppState, look: &Look) -> El {
                 28.0,
                 16.0,
                 side,
-                |state, tx| state.open_new_thread_picker(tx),
+                |state, tx| {
+                    let shift = tx.mods().shift;
+                    state.sidebar_new_thread(shift, tx)
+                },
             )
+            .help(state.new_thread_tooltip())
             .key("new-thread"),
         )
 }
@@ -985,12 +971,45 @@ enum SidebarRow {
     Thread(Box<SidebarThread>),
     /// A boring-sidebar project folder's header.
     Folder(Box<FolderHead>),
+    /// An unsent draft (T3's `SidebarDraftBlock`).
+    Draft(Box<DraftRow>),
     /// A folder's "Show N more" or "Show less".
     More {
         project: ProjectId,
         /// Threads "Show more" lists; zero on "Show less".
         hidden: usize,
     },
+}
+
+/// An unsent draft listed above the threads.
+struct DraftRow {
+    project: Project,
+    /// The first line of the prompt.
+    preview: String,
+    active: bool,
+}
+
+/// The drafts to list: a project's unsent text, in the projects' order, within the scope.
+fn draft_rows(state: &AppState, scope: &[ProjectId]) -> Vec<SidebarRow> {
+    state
+        .projects
+        .iter()
+        .filter(|p| p.archived_at.is_none() && (scope.is_empty() || scope.contains(&p.id)))
+        .filter_map(|project| {
+            let text = state.memory.draft(&format!("draft:{}", project.id));
+            let preview = text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())?
+                .to_owned();
+            Some(SidebarRow::Draft(Box::new(DraftRow {
+                active: state.selected.is_none()
+                    && state.draft_project.as_ref() == Some(&project.id),
+                project: project.clone(),
+                preview,
+            })))
+        })
+        .collect()
 }
 
 /// What a boring-sidebar folder header says.
@@ -1048,6 +1067,7 @@ impl SidebarRow {
             Self::Marker(Marker::Pinned) => "sidebar-marker-pinned".into(),
             Self::Marker(Marker::Active) => "sidebar-marker-active".into(),
             Self::Folder(head) => format!("folder-{}", head.project.id),
+            Self::Draft(draft) => format!("draft-{}", draft.project.id),
             Self::More { project, .. } => format!("folder-more-{project}"),
             Self::Thread(thread) => format!("thread-{}", thread.summary.thread.id),
         }
@@ -1061,6 +1081,7 @@ impl SidebarRow {
             Self::Spacer(height) => *height,
             Self::Folder(head) => FOLDER_HEIGHT + if head.first { 0.0 } else { FOLDER_GAP },
             Self::More { .. } => FOLDER_ROW_HEIGHT,
+            Self::Draft(_) => 62.0,
             Self::Thread(thread) if thread.folder == Some(false) => FOLDER_ROW_HEIGHT,
             Self::Thread(thread) if thread.folder == Some(true) => 54.0,
             Self::Thread(thread) if thread.slim => 38.0,
@@ -1076,9 +1097,11 @@ impl SidebarRow {
                 kind: SectionKind::Settled,
                 ..
             } => Hit::Settled,
-            Self::Section { .. } | Self::Spacer(_) | Self::Folder(_) | Self::More { .. } => {
-                Hit::Nothing
-            }
+            Self::Section { .. }
+            | Self::Spacer(_)
+            | Self::Folder(_)
+            | Self::More { .. }
+            | Self::Draft(_) => Hit::Nothing,
             Self::Marker(Marker::Pinned) => Hit::PinnedMarker,
             Self::Marker(Marker::Active) => Hit::Active,
             // Folders own their order, so nothing drops among their rows.
@@ -1118,6 +1141,7 @@ impl SidebarRow {
             Self::Spacer(height) => el().w_full().h(*height),
             Self::Thread(thread) => thread_row(state, thread, selected, now, look),
             Self::Folder(head) => folder_header(state, head, look),
+            Self::Draft(draft) => draft_row(state, draft, look),
             Self::More { project, hidden } => more_row(project, *hidden, look),
         }
     }
@@ -1553,6 +1577,26 @@ fn thread_row(
         } else {
             kit.ty.small_medium
         };
+        // T3's "Woke" is a button: it dismisses the notification.
+        if summary.activity == ThreadActivity::Idle && crate::shelf::woke(summary, now) {
+            let id = thread_id.clone();
+            let label = t!("Dismiss Woke notification");
+            return slot.child(
+                row()
+                    .key(format!("dismiss-woke-{id}"))
+                    .role("button")
+                    .label(label.clone())
+                    .help(label)
+                    .gap(4.0)
+                    .center_y()
+                    .focusable(true)
+                    .on_press(move |state: &mut AppState| {
+                        state.shelve(id.clone(), ochre_engine::ShelfAction::Wake)
+                    })
+                    .child(glyph(&icons::ALARM_OFF, 12.0, status_color))
+                    .child(text(status_text.clone()).font(weight).color(status_color)),
+            );
+        }
         slot.child(text(status_text.clone()).font(weight).color(status_color))
     };
 
@@ -1747,6 +1791,8 @@ fn thread_row(
         .radius(kit.radius.md)
         .fill(if is_selected {
             side.row_active
+        } else if state.is_selected(&thread_id) {
+            side.row_selected
         } else {
             Color::TRANSPARENT
         })
@@ -1758,7 +1804,17 @@ fn thread_row(
         .focusable(true)
         .on_press_tx({
             let thread_id = thread_id.clone();
-            move |state: &mut AppState, tx| state.select_thread(thread_id.clone(), tx)
+            move |state: &mut AppState, tx| {
+                let mods = tx.mods();
+                if mods.ctrl || mods.cmd {
+                    state.toggle_selection(thread_id.clone());
+                } else if mods.shift {
+                    state.range_select(thread_id.clone());
+                } else {
+                    state.clear_selection();
+                    state.select_thread(thread_id.clone(), tx);
+                }
+            }
         })
         // T3: F2 on a focused row, or a double-click, renames the thread in place.
         .on_key({
@@ -1784,9 +1840,16 @@ fn thread_row(
         })
         .on_secondary_press({
             let thread_id = thread_id.clone();
+            let bulk = state.is_selected(&thread_id).then(|| state.bulk_menu());
             let menu = thread_popup_menu(state, summary);
             move |_: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
                 let thread_id = thread_id.clone();
+                if let Some(bulk) = bulk.clone() {
+                    tx.popup_menu(bulk, press, move |state: &mut AppState, picked, tx| {
+                        state.bulk_pick(picked, tx)
+                    });
+                    return;
+                }
                 tx.popup_menu(
                     menu.clone(),
                     press,
@@ -1880,6 +1943,98 @@ fn found_line(state: &AppState, thread: &SidebarThread, look: &Look) -> Option<E
         look.side.muted,
         look.side.fg,
     ))
+}
+
+/// T3's draft row: the pen, the project, a Discard button on hover, and the prompt's first line.
+fn draft_row(state: &AppState, draft: &DraftRow, look: &Look) -> El {
+    let kit = &look.kit;
+    let side = &look.side;
+    let project = &draft.project;
+    let id = project.id.clone();
+    let hovered = state.hovered_draft.as_ref() == Some(&id);
+    let discard = t!("Discard draft");
+    let said = format!(
+        "{}, {}, {}",
+        draft.preview,
+        t!("Unsent draft"),
+        project.name
+    );
+    let surface = col()
+        .key(format!("draft-{id}"))
+        .role("button")
+        .label(said)
+        .focusable(true)
+        .w_full()
+        .px(ROW_INSET)
+        .py(INSET)
+        .gap(4.0)
+        .radius(kit.radius.md)
+        .fill(if draft.active {
+            side.row_active
+        } else {
+            side.row_hover.alpha(0.5 * side.row_hover.a)
+        })
+        .hover(if draft.active {
+            side.row_active
+        } else {
+            side.row_hover
+        })
+        .on_hover_change({
+            let id = id.clone();
+            move |state: &mut AppState, on: bool, _: &mut Tx| {
+                if on {
+                    state.hovered_draft = Some(id.clone());
+                } else if state.hovered_draft.as_ref() == Some(&id) {
+                    state.hovered_draft = None;
+                }
+            }
+        })
+        .on_press_tx({
+            let id = id.clone();
+            move |state: &mut AppState, _: &mut Tx| {
+                state.clear_selection();
+                state.new_thread(id.clone());
+            }
+        })
+        .child(
+            row()
+                .w_full()
+                .h(20.0)
+                .gap(6.0)
+                .center_y()
+                .child(glyph(&icons::COMPOSE, 12.0, side.muted))
+                .child(project_chip(state, kit, project, 16.0))
+                .child(
+                    text(project.name.clone())
+                        .font(kit.ty.small_medium)
+                        .color(look.secondary_label)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .children(hovered.then(|| {
+                    let id = id.clone();
+                    el().key(format!("draft-discard-{id}"))
+                        .role("button")
+                        .label(discard.clone())
+                        .help(discard.clone())
+                        .size(20.0, 20.0)
+                        .center()
+                        .radius(6.0)
+                        .focusable(true)
+                        .hover(side.row_hover)
+                        .on_press(move |state: &mut AppState| state.discard_draft(&id))
+                        .child(glyph(&icons::CLOSE, 12.0, side.muted))
+                })),
+        )
+        .child(
+            text(draft.preview.clone())
+                .font(kit.ty.ui_medium)
+                .color(side.fg.alpha(0.9 * side.fg.a))
+                .truncate(),
+        );
+    col().w_full().py(1.0).child(surface)
 }
 
 // ---- Boring-sidebar folders ----
@@ -2073,10 +2228,35 @@ fn more_row(project: &ProjectId, hidden: usize, look: &Look) -> El {
 }
 
 impl AppState {
+    /// T3's `SidebarFolderDrop`: dropped folders become projects, files are turned away.
+    pub(crate) fn drop_on_sidebar(&mut self, paths: &[std::path::PathBuf]) {
+        let (folders, files): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.is_dir());
+        for folder in folders {
+            self.add_project_at(folder.clone());
+        }
+        if !files.is_empty() {
+            self.toast(
+                t!("Only folders can be added as projects"),
+                Some(t!("Drop files on a thread to attach them.")),
+                false,
+                ochre_engine::source_control::Cta::None,
+            );
+        }
+    }
+
+    /// T3's "Discard draft": the project's unsent prompt is forgotten.
+    pub(crate) fn discard_draft(&mut self, project: &ProjectId) {
+        self.memory.set_draft(&format!("draft:{project}"), "");
+        self.hovered_draft = None;
+        if self.selected.is_none() && self.draft_project.as_ref() == Some(project) {
+            crate::commands::restore(&mut self.cs_mut().edit, "");
+        }
+    }
+
     /// Looks through messages for the words in the sidebar's search.
     pub(crate) fn search_sidebar_messages(&mut self) {
         let query = self.search.text.clone();
-        let scope: Vec<ProjectId> = self.project_scope.iter().cloned().collect();
+        let scope = self.scope();
         self.find_messages(&query, &scope);
     }
 

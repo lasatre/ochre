@@ -125,6 +125,20 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::link_pr_ui::dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "link_pr_dialog", true);
+    }
+    {
+        let from = overlays.len();
+        crate::thread_select::delete_dialog(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "bulk_delete_dialog", true);
+    }
+    {
+        let from = overlays.len();
         crate::thread_menu::archive_dialog(state, &kit, &mut overlays);
         state
             .browser
@@ -345,6 +359,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         state
             .browser
             .track(&mut overlays, from, "crate::details_layout::popover", false);
+    }
+    {
+        let from = overlays.len();
+        crate::scope_picker::overlay(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "crate::scope_picker::overlay", false);
     }
     {
         let from = overlays.len();
@@ -4265,13 +4286,14 @@ pub(crate) fn thread_popup_menu(state: &AppState, summary: &ThreadSummary) -> ru
         .projects
         .iter()
         .find(|p| p.id == summary.thread.project_id);
-    menu = match (&state.project_scope, project) {
-        (Some(_), _) => menu.item(PopupItem::new("filter-all", t!("Show all projects"))),
-        (None, Some(p)) => menu.item(PopupItem::new(
+    let only_this = project.is_some_and(|p| state.scope() == [p.id.clone()]);
+    menu = match project {
+        Some(_) if only_this => menu.item(PopupItem::new("filter-all", t!("Show all projects"))),
+        Some(p) => menu.item(PopupItem::new(
             "filter",
             t!("Filter by {project}", project = p.name.as_str()),
         )),
-        (None, None) => menu,
+        None => menu,
     };
     if state.can_turn_into_project(&summary.thread) {
         menu = menu.item(

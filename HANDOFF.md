@@ -1675,6 +1675,49 @@ Skipped, with reasons:
 - The copy button's clipboard flavour for context chips (`COMPOSER_CONTEXT_CLIPBOARD_MIME`) and the Favorites section inside a provider's list (the Favorites tab is there).
 
 
+## Chat audit fixes 2 (batches 5 to 7 of the chat audit, branch gaps/chat2, 2026-12-11)
+Done (new modules `thread_find.rs`, `thread_menu.rs`, `thread_select.rs`, `scope_picker.rs`, `link_pr_ui.rs`, `details_blocks.rs`):
+- Item 33 and 43, message search: the sidebar's and the palette's search also run the engine's `thread_search::search_in` off the UI thread
+  (`Incoming::MessageHits`, answers kept per scope and words). A hit shows "You:" / "Agent:" and the text around the words, found words in
+  bold; sidebar rows whose title does not hold the words say which field does ("Branch:", "Project:"); "Searching thread messages..." while
+  waiting. The sidebar also matches branches now.
+- Item 34, thread menu: Mark unread (only for an idle thread with a run that finished), New thread on {branch} (a draft that works in
+  that worktree), Copy > Thread (copies `t3-thread://<id>`), Project settings, and the "Archive confirmation" setting
+  (`confirm_thread_archive`, off by default, T3's) with its dialog.
+- Item 32, multi-select: Ctrl/Cmd+click toggles (the open thread joins the first pick), Shift+click selects a range from the anchor, Esc
+  clears; right-click on a selected row opens the bulk menu (Unpin (n), Settle (n), Snooze (n) with presets, Indefinitely and Custom,
+  Regenerate titles (n), Mark unread (n), Delete (n) with its confirmation).
+- Item 38, project scope: any number of projects (`AppState::project_scope` is a list). A custom picker with a search field, "All
+  projects", "Add project", a check on the chosen ones; click picks one, Shift+click or Shift+Enter toggles and stays open; right-click on
+  a project offers Pin and Project settings; the button shows the project's icon (two when several) and "Projects: A, B". Picking
+  "Filter by {project}" from a thread menu works as before.
+- Item 35, unsent drafts: a project's saved composer text is listed above the threads (pen, project, first line, Discard draft on hover);
+  a press opens that project's draft.
+- Item 36 (part): the "Woke" status is a button that dismisses it. Item 37: dropping folders on the sidebar adds projects ("Drop folders
+  to add projects"; files get T3's "Only folders can be added as projects" toast). Item 40: Shift+click on New thread starts a thread in
+  the current project, a single scoped project is used without Shift, and the tooltip says so.
+- Item 41/42/44, palette: Find in current thread, Link pull request to thread (T3's dialog; `resolve_pull_request` now takes a bare number
+  for the thread's own repository), Restart agent session (`Ochre::disconnect_session`, toast "Agent session will restart"), a row per
+  Settings page while searching, and "No matching actions." in the action-only sub-views.
+- Item 45/46, thread details: items "Agent tasks" (off by default; the latest `update_plan` or `TodoWrite` list, the current step or all
+  of them, n/m, expand/collapse), "Changes" (the card's Changes row, separate from Git actions) and "Automations" (the scheduled tasks
+  bound to the thread: Edit, Run now, Pause/Resume, Manage scheduled tasks).
+
+Skipped, with reasons:
+- Item 17, Stopping state and Force stop: unchanged from batches 1 to 4 (Ochre's Stop ends the turn in its record at once, so there is no
+  "provider has not confirmed" state). "Restart agent session" in the palette and the existing Disconnect agent session cover a hung agent.
+- Item 39, dragging a thread onto the composer as a context chip: not started (the `@` thread mention covers the use).
+- Item 36 rest: "Regenerating title" shimmer (Ochre does not keep a title-regeneration state) and "Waiting to sync" (no sync state).
+- Item 42 rest: every individual setting as a palette row needs a settings index; only the pages are listed.
+- Item 41 "Use T3 Code in another app (MCP)": Ochre's MCP page is Settings > Connections, reachable from the new page rows.
+- Item 44 "Searching workspace skills...": Ochre's `$` skill menu loads at once.
+- Item 47 (Signed-in accounts): needs T3 accounts, out of scope. Item 48 (Verify Google account, Retry on usage-limit rows), 49
+  (screen reader announcer) and 50 (right panel tab overflow arrows, Mute tab): not started.
+- Smaller gaps: the project scope is not kept across restarts; draft rows carry text only (Ochre keeps no draft attachments) and are
+  not ordered by recency; "New thread on {branch}" is offered for worktree threads only (a local thread's branch is not kept in the
+  thread); a drag of selected rows is not supported; palette message hits have no Branch/Project hint line.
+
+
 ## MCP audit fixes (branch gaps/mcp, 2026-12-11)
 
 The audit compared `apps/server/src/mcp/**` with `ochre-mcp`. Ochre keeps unprefixed names and snake_case fields; everything

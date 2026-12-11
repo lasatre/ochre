@@ -1357,8 +1357,15 @@ fn rows_scoped(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
     if quiet {
         return Some(rows);
     }
-    rows = rows.child(control(state, st, kit));
-    if let Some(changes) = &st.changes {
+    let appearance = &state.settings.appearance;
+    if crate::details_items::visible(appearance, "gitActions") {
+        rows = rows.child(control(state, st, kit));
+    }
+    if let Some(changes) = st
+        .changes
+        .as_ref()
+        .filter(|_| crate::details_items::visible(appearance, "changes"))
+    {
         let base = match &changes.base_ref {
             Some(b) => t!("vs {ref}", ref = b),
             None => t!("Uncommitted"),

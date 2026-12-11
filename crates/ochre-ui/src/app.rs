@@ -308,6 +308,8 @@ pub(crate) enum Incoming {
         query: String,
         entries: Vec<String>,
     },
+    /// The "Link pull request" dialog's link finished.
+    LinkPrDone(Result<(), String>),
     /// The engine's message search answered (`None` when it failed).
     MessageHits {
         key: String,
@@ -492,7 +494,11 @@ pub(crate) struct AppState {
     /// T3's project content search dialog, while open.
     pub(crate) project_search: Option<crate::search::ProjectSearch>,
     /// The sidebar's project filter (T3's project scope); `None` shows every project.
-    pub(crate) project_scope: Option<ProjectId>,
+    pub(crate) project_scope: Vec<ProjectId>,
+    /// The project scope picker, while open.
+    pub(crate) scope_picker: Option<Box<crate::scope_picker::ScopePicker>>,
+    /// Threads picked with Ctrl+click or Shift+click.
+    pub(crate) selection: Box<crate::thread_select::Selection>,
     /// Message search answers for the sidebar and the palette.
     pub(crate) finds: Box<crate::thread_find::Finds>,
     pub(crate) ochre: Ochre,
@@ -639,6 +645,12 @@ pub(crate) struct AppState {
 
     /// T3's `confirmThreadArchive`: the thread the archive dialog asks about.
     pub(crate) archive_confirm: Option<ThreadId>,
+    /// The sidebar draft row under the pointer.
+    pub(crate) hovered_draft: Option<ProjectId>,
+    /// The "Link pull request" dialog, while open.
+    pub(crate) link_pr: Option<Box<crate::link_pr_ui::LinkPr>>,
+    /// Files are being dragged over the sidebar (T3's "Drop folders to add projects").
+    pub(crate) sidebar_drop: bool,
     /// T3's second question on delete: the thread, its project, and the worktree only it uses.
     pub(crate) delete_worktree: Option<(ThreadId, ProjectId, String)>,
     /// Worktree cleanup settings: a "Delete now" sweep running, and the Advanced and Last run
@@ -836,7 +848,9 @@ impl AppState {
             folder_pr_pending: false,
             writer_select_open: false,
             guide_select_open: false,
-            project_scope: None,
+            project_scope: Vec::new(),
+            scope_picker: None,
+            selection: Box::default(),
             finds: Box::default(),
             ochre,
             rt,
@@ -970,6 +984,9 @@ impl AppState {
             extra: Default::default(),
 
             archive_confirm: None,
+            hovered_draft: None,
+            link_pr: None,
+            sidebar_drop: false,
             delete_worktree: None,
             cleanup_pending: false,
             database_notice: Box::default(),
@@ -1690,6 +1707,10 @@ impl AppState {
                     changed = true;
                     self.cs_mut_of(&pane).pr_search = Some((query, result));
                 }
+                Incoming::LinkPrDone(result) => {
+                    changed = true;
+                    self.link_pr_done(result);
+                }
                 Incoming::MessageHits { key, matches } => {
                     changed = true;
                     self.message_hits_arrived(key, matches);
@@ -2103,7 +2124,10 @@ impl AppState {
             return;
         };
         match crate::shelf::parse_custom(&edit.text, now_millis()) {
-            Some(until) => self.shelve(thread_id, ochre_engine::ShelfAction::Snooze(Some(until))),
+            Some(until) => {
+                self.shelve(thread_id, ochre_engine::ShelfAction::Snooze(Some(until)));
+                self.snooze_rest(until);
+            }
             None => self.snooze_custom = Some((thread_id, edit)),
         }
     }
@@ -4622,7 +4646,11 @@ impl AppState {
         self.delete_thread_now(thread_id, remove_worktree.then_some((project, path)));
     }
 
-    fn delete_thread_now(&mut self, thread_id: ThreadId, worktree: Option<(ProjectId, String)>) {
+    pub(crate) fn delete_thread_now(
+        &mut self,
+        thread_id: ThreadId,
+        worktree: Option<(ProjectId, String)>,
+    ) {
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             if let Err(error) = ochre.delete_thread(&thread_id).await {
@@ -4849,6 +4877,17 @@ impl AppState {
                 }
             }
             PaletteAction::ShowLinkedItems => self.show_tab(crate::files::Tab::Linked),
+            PaletteAction::FindInThread => {
+                if self.thread.is_some() {
+                    self.open_find(tx);
+                }
+            }
+            PaletteAction::LinkPullRequest => self.open_link_pr(tx),
+            PaletteAction::RestartSession => self.restart_agent_session(),
+            PaletteAction::OpenSettingsPage(index) => {
+                self.open_settings();
+                self.settings_page = index;
+            }
             PaletteAction::DeleteCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
                     self.request_delete(thread_id);
@@ -4873,6 +4912,10 @@ impl AppState {
             && !self.workspace_menu_open
         {
             self.details_popover = false;
+            return true;
+        }
+        if matches!(event.key, RuneKey::Escape) && self.has_selection() && !self.palette_open {
+            self.clear_selection();
             return true;
         }
         let typing = tx.focused().is_some_and(|key| {
@@ -5313,14 +5356,10 @@ impl AppState {
             Some("unsettle") => self.shelve(thread_id, ochre_engine::ShelfAction::Unsettle),
             Some("wake") => self.shelve(thread_id, ochre_engine::ShelfAction::Wake),
             Some("filter") => {
-                self.project_scope = self
-                    .threads
-                    .iter()
-                    .chain(self.archived.iter())
-                    .find(|s| s.thread.id == thread_id)
-                    .map(|s| s.thread.project_id.clone());
+                let project = self.project_of(&thread_id);
+                self.set_scope(project.into_iter().collect());
             }
-            Some("filter-all") => self.project_scope = None,
+            Some("filter-all") => self.set_scope(Vec::new()),
             Some(choice @ ("auto-settle-follow" | "auto-settle-never")) => {
                 if let Some(mut shelf) = self.shelf_of(&thread_id) {
                     shelf.never_auto_settle = choice == "auto-settle-never";

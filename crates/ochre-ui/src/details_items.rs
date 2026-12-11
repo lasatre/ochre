@@ -11,12 +11,20 @@ use crate::app::AppState;
 use crate::icons;
 
 /// (item id, label, shown by default), in T3's menu order: the items Ochre's card has.
-pub(crate) const ITEMS: [(&str, Msg, bool); 11] = [
+pub(crate) const ITEMS: [(&str, Msg, bool); 14] = [
     ("environment", msg!("Environment and worktree"), true),
     ("openIn", msg!("Open in editor"), true),
     ("scripts", msg!("Project scripts"), true),
     ("branch", msg!("Branch and pull request"), true),
     ("gitActions", msg!("Git actions"), true),
+    (
+        "changes",
+        msg!(
+            "Changes",
+            context = "thread details item: version control changes"
+        ),
+        true,
+    ),
     (
         "servers",
         msg!(
@@ -25,6 +33,7 @@ pub(crate) const ITEMS: [(&str, Msg, bool); 11] = [
         ),
         true,
     ),
+    ("automations", msg!("Automations"), true),
     (
         "lineage",
         msg!(
@@ -34,6 +43,7 @@ pub(crate) const ITEMS: [(&str, Msg, bool); 11] = [
         true,
     ),
     ("sideChats", msg!("Side chats"), true),
+    ("tasks", msg!("Agent tasks"), false),
     ("usage", msg!("Usage limits"), false),
     ("context", msg!("Context window"), false),
     (
@@ -47,15 +57,17 @@ pub(crate) const ITEMS: [(&str, Msg, bool); 11] = [
 ];
 
 /// The card's blocks in T3's default order, with their item and group.
-const BLOCKS: [(&str, &str, &str); 10] = [
+const BLOCKS: [(&str, &str, &str); 12] = [
     ("environment", "environment", "workspace"),
     ("openIn", "openIn", "workspace"),
     ("scripts", "scripts", "workspace"),
     ("branch", "branch", "versionControl"),
     ("git", "gitActions", "versionControl"),
     ("servers", "servers", ""),
+    ("automations", "automations", ""),
     // Lineage and Side chats are two items of one block.
     ("relationships", "lineage", ""),
+    ("tasks", "tasks", ""),
     ("usage", "usage", ""),
     ("context", "context", ""),
     ("machineLoad", "machineLoad", ""),
@@ -104,6 +116,8 @@ fn item_of(block: &str) -> &'static str {
 fn block_visible(a: &Appearance, block: &str) -> bool {
     if block == "relationships" {
         visible(a, "lineage") || visible(a, "sideChats")
+    } else if block == "git" {
+        visible(a, "gitActions") || visible(a, "changes")
     } else {
         visible(a, item_of(block))
     }
@@ -349,7 +363,9 @@ mod tests {
                 "branch",
                 "git",
                 "servers",
+                "automations",
                 "relationships",
+                "tasks",
                 "usage",
                 "context",
                 "machineLoad"
@@ -367,7 +383,9 @@ mod tests {
                 "branch",
                 "git",
                 "servers",
+                "automations",
                 "relationships",
+                "tasks",
                 "usage"
             ]
         );

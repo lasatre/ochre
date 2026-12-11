@@ -124,6 +124,8 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
             "relationships" => crate::relationships_ui::block(state, thread, kit),
             "context" => thread.context.as_ref().map(|c| context_row(c, kit)),
             "servers" => crate::servers_ui::block(state, kit),
+            "automations" => crate::details_blocks::automations(state, kit),
+            "tasks" => crate::details_blocks::tasks(state, kit),
             "machineLoad" => crate::machine_load::block(state, kit),
             _ => None,
         }

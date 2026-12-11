@@ -594,3 +594,11 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Terminal in the panel: add it from the + menu, check typing, split and the shortcuts work there and the bottom drawer stays hidden.
 - Narrow window: shrink the window below 980 points with the panel open and check it overlays the chat from the right edge.
 - Shift-click two tabs, drag one: both move; right-click one: "Close selected tabs".
+
+
+## Chat audit fixes 2 (gaps/chat2)
+- Dropping a real folder on the sidebar (needs a real drag from Explorer): "Drop folders to add projects" shows, the folder becomes a project; dropping a file shows "Only folders can be added as projects".
+- Ctrl+click and Shift+click on sidebar rows with a real mouse: rows shade, right-click on one opens the bulk menu; Snooze > Custom... applies to every selected thread; Delete (n) asks first.
+- Link pull request to thread with a real GitHub remote and `gh` signed in: `#123` and a pull request URL link it (the headless run only checked the dialog's validation).
+- Restart agent session on a thread with a live real Claude Code session: the session ends, and the next message starts a fresh one with the conversation kept.
+- Mark unread from the thread menu on a finished thread: the row shows "Done" again.

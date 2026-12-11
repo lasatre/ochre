@@ -151,6 +151,8 @@ pub(crate) struct Side {
     pub(crate) muted: Color,
     pub(crate) row_hover: Color,
     pub(crate) row_active: Color,
+    /// A row picked with Ctrl+click or Shift+click.
+    pub(crate) row_selected: Color,
     pub(crate) border: Color,
     pub(crate) icon: Color,
 }
@@ -381,6 +383,7 @@ pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {
         muted: side_muted,
         row_hover: r.get("sidebarRowHover"),
         row_active: r.get("sidebarRowActive"),
+        row_selected: r.get("sidebarRowSelected"),
         border: k.line(r.get("sidebarBorder"), side_fg),
         // `--sidebar-icon-color`: the muted foreground 85% over the sidebar.
         icon: side_bg.mix(side_muted, 0.85),

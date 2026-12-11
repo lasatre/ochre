@@ -66,6 +66,70 @@ impl AppState {
         self.toast(t!("Thread copied"), None, false, Cta::None);
     }
 
+    /// The sidebar's New thread button (T3's `handleNewThreadClick`): the one scoped project,
+    /// or with Shift (or a single open project) the current project, else the project picker.
+    pub(crate) fn sidebar_new_thread(&mut self, shift: bool, tx: &mut Tx) {
+        let scope = self.scope();
+        if !shift && !self.settings.boring_sidebar && scope.len() == 1 {
+            let project = self
+                .default_project()
+                .filter(|p| scope.contains(p))
+                .unwrap_or_else(|| scope[0].clone());
+            self.new_thread(project);
+            return;
+        }
+        let open = crate::projects::pickable(self).len();
+        if (shift || open == 1 || self.projects.is_empty())
+            && let Some(project) = self.default_project()
+        {
+            self.new_thread(project);
+        } else if self.projects.is_empty() {
+            self.open_add_project(tx);
+        } else {
+            self.open_new_thread_picker(tx);
+        }
+    }
+
+    /// T3's tooltip lines for the New thread button.
+    pub(crate) fn new_thread_tooltip(&self) -> String {
+        let label = format!("{} (Ctrl+N)", t!("New thread"));
+        let open = crate::projects::pickable(self).len();
+        if open == 1 || self.projects.is_empty() {
+            return label;
+        }
+        let hint = match self.shortcut_label("chat.newLocal") {
+            Some(shortcut) => t!(
+                "New thread in current project: Shift+click ({shortcut})",
+                shortcut = shortcut
+            ),
+            None => t!("New thread in current project: Shift+click"),
+        };
+        format!("{label}\n{hint}")
+    }
+
+    /// T3's "Restart agent session": the provider session is let go (a running turn stops) and
+    /// the next message starts a fresh one; the conversation stays.
+    pub(crate) fn restart_agent_session(&mut self) {
+        let Some(thread) = self.selected.clone() else {
+            return;
+        };
+        let ochre = self.ochre.clone();
+        self.spawn_unit(async move {
+            ochre
+                .disconnect_session(&thread)
+                .await
+                .map_err(|error| error.to_string())
+        });
+        self.toast(
+            t!("Agent session will restart"),
+            Some(t!(
+                "Your next message restarts the agent. This conversation is kept."
+            )),
+            false,
+            Cta::None,
+        );
+    }
+
     /// Archives a thread, asking first when "Archive confirmation" is on.
     pub(crate) fn request_archive(&mut self, thread: ThreadId) {
         if self.settings.confirm_thread_archive {
