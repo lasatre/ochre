@@ -13,7 +13,8 @@ use std::rc::Rc;
 use ochre_i18n::t;
 use ochre_webview::{Bounds, ParentWindow, View};
 use rune::{
-    AppSpec, CloseResponse, Color, Cx, El, Tx, WindowHandle, WindowOptions, WindowSpec, el,
+    AppSpec, CloseResponse, Color, Cx, El, Tx, WindowHandle, WindowOptions, WindowSpec,
+    WindowsWindowOptions, el,
 };
 
 use crate::app::AppState;
@@ -124,10 +125,14 @@ impl AppState {
         .state(PopoutWindow {
             popout: popout.clone(),
         })
-        .options(WindowOptions {
-            always_on_top: true,
-            ..WindowOptions::default()
-        })
+        // T3's window is `skipTaskbar`: a tool window has no taskbar button.
+        .configured_options(
+            WindowOptions {
+                always_on_top: true,
+                ..WindowOptions::default()
+            }
+            .windows(WindowsWindowOptions::default().tool_window(true)),
+        )
         .on_created({
             let popout = popout.clone();
             move |window| {

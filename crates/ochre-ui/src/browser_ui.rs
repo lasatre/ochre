@@ -1371,8 +1371,29 @@ impl AppState {
 
     /// Keeps the registry's view current, makes the shown tab's page when it has none, and polls
     /// the scanner while the empty state shows. Returns whether the window must redraw.
+    /// Hands the window's colours to the engine when the theme changes: the agent's cursor and the
+    /// click rings of a recording follow them (T3's annotation theme).
+    fn recording_theme_sync(&mut self) {
+        let key = (self.settings.appearance.clone(), self.system_dark.get());
+        if self.browser.tools.theme_for.as_deref() == Some(&key) {
+            return;
+        }
+        let look = crate::theme::look(&key.0, key.1);
+        let bytes = |color: rune::Color| {
+            let hex = color.hex();
+            let at =
+                |i: usize| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("00"), 16).unwrap_or(0);
+            [at(1), at(3), at(5)]
+        };
+        self.ochre
+            .set_recording_theme(bytes(look.kit.c.bg_accent), bytes(look.kit.c.bg_base));
+        self.browser.tools.theme_for = Some(Box::new(key));
+    }
+
     pub(crate) fn browser_tick(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.browser_refresh_tabs();
+        self.recording_theme_sync();
+        self.profile_orphans_sweep();
         if let Some(Tab::Browser(id)) = self.active_tab().cloned()
             && let Some(tab) = self.browser.tab(&id).cloned()
             && self.device_toolbar_shown(&tab)
@@ -1925,6 +1946,10 @@ pub(crate) mod tests {
         state.browser_toggle_aspect(&id);
         assert!(state.browser.tools.aspect.contains_key(&id));
         state.browser.tools.width.replace_text("250");
+        // The other field follows as the digits come, before anything is committed.
+        state.device_field_typed(&id, true);
+        assert_eq!(state.browser.tools.height.text, "400");
+        assert_eq!(size(&state), Some((500, 800)));
         state.commit_device_fields(&id);
         assert_eq!(size(&state), Some((250, 400)));
         // Rotating turns the ratio with the page.

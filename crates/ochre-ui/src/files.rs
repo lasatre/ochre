@@ -136,6 +136,8 @@ pub(crate) struct Files {
     pub(crate) add_menu: bool,
     /// The Browser entry's profile list is open.
     pub(crate) add_menu_profiles: bool,
+    /// The launcher's "Open browser in a profile" list is open.
+    pub(crate) launcher_profiles: bool,
     pub(crate) hover: Option<String>,
     pub(crate) copied: Option<String>,
     /// T3's "Show file explorer": the tree beside an open file.

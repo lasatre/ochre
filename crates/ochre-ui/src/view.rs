@@ -10,8 +10,8 @@ use ochre_engine::{ThreadSummary, ThreadView};
 use ochre_i18n::{jsx, t};
 use rune::{Color, Cx, El, GrowthSpec, Icon, Key, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, ScrollBar as _, Spinner, TextArea,
-    TextInput,
+    Button, ButtonVariant, ControlSize, Dialog, Kit, Markdown, Menu, MenuItem, ScrollBar as _,
+    Spinner, TextArea, TextInput,
 };
 
 use crate::app::AppState;
@@ -101,7 +101,7 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 rune::Edge::Trailing,
             ));
         } else if state.surfaces_open {
-            root = root.child(surface_launcher(state, &kit));
+            root = root.child(surface_launcher(state, &kit, &mut overlays));
         }
         root = root.children(crate::browser_float::player(state, &kit));
     }
@@ -464,9 +464,9 @@ fn thread_tool(
 }
 
 /// T3's empty right panel: "Open a surface", one row per surface Ochre has.
-fn surface_launcher(state: &AppState, kit: &Kit) -> El {
+fn surface_launcher(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let has_thread = state.thread.is_some();
-    let surface = |icon: &'static Icon, id: &str, label: String, key: char| {
+    let surface = |icon: &'static Icon, id: &str, label: String, key: char, extra: Option<El>| {
         let mut row_el = row()
             .key(format!("surface-{id}"))
             .role("button")
@@ -480,6 +480,7 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
             .child(glyph(icon, 15.0, kit.c.icon_muted))
             .child(text(label).font(kit.ty.ui_medium).color(kit.c.text_base))
             .child(el().grow(1.0))
+            .children(extra)
             .child(
                 text(key.to_string())
                     .font(kit.ty.small)
@@ -503,19 +504,60 @@ fn surface_launcher(state: &AppState, kit: &Kit) -> El {
             .color(kit.c.text_base)
             .pb(8.0),
     );
-    let browser = surface(&icons::GLOBE, "browser", t!("Browser"), 'B');
-    let terminal = surface(&icons::TERMINAL, "terminal", t!("Terminal"), 'T');
-    let files = surface(&icons::FOLDER, "files", t!("Files"), 'F');
-    let diff = surface(&icons::DIFF, "diff", t!("Diff"), 'D');
+    // T3 shows a chevron on the Browser row when there is more than one profile to open it in.
+    let profiles = state.browser_profiles();
+    let chevron = (has_thread && profiles.len() > 1).then(|| {
+        let mut menu = Menu::new("launcher-browser-profiles")
+            .label(t!("Open browser in a profile"))
+            .trigger(
+                el().key("launcher-browser-profiles-trigger")
+                    .role("button")
+                    .label(t!("Open browser in a profile"))
+                    .help(t!("Open browser in a profile"))
+                    .focusable(true)
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(kit.radius.sm)
+                    .hover(kit.c.hover)
+                    .on_press(|state: &mut AppState| {
+                        state.files.launcher_profiles = !state.files.launcher_profiles;
+                    })
+                    .child(glyph(&icons::CHEVRON_DOWN, 14.0, kit.c.icon_muted)),
+            )
+            .open(state.files.launcher_profiles)
+            .on_close(|state: &mut AppState| state.files.launcher_profiles = false);
+        for profile in profiles {
+            let id = profile.id.clone();
+            menu = menu.item(
+                MenuItem::new(profile.name)
+                    .key(format!("launcher-browser-{}", profile.id))
+                    .on_select_tx(move |state: &mut AppState, tx: &mut Tx| {
+                        state.files.launcher_profiles = false;
+                        state.open_browser_tab_in(None, Some(&id), tx);
+                    }),
+            );
+        }
+        menu.build(kit, overlays)
+    });
+    let browser = surface(&icons::GLOBE, "browser", t!("Browser"), 'B', chevron);
+    let terminal = surface(&icons::TERMINAL, "terminal", t!("Terminal"), 'T', None);
+    let files = surface(&icons::FOLDER, "files", t!("Files"), 'F', None);
+    let diff = surface(&icons::DIFF, "diff", t!("Diff"), 'D', None);
     // T3 offers a side chat from the launcher too, and says why when it is not available.
     let reason = state.side_chat_reason();
-    let side = surface(&icons::MESSAGES_SQUARE, "side-chat", t!("Side chat"), 'S')
-        .key("surface-side-chat")
-        .help(
-            reason
-                .unwrap_or(crate::side_chat_ui::LAUNCHER_DESCRIPTION)
-                .text(),
-        );
+    let side = surface(
+        &icons::MESSAGES_SQUARE,
+        "side-chat",
+        t!("Side chat"),
+        'S',
+        None,
+    )
+    .key("surface-side-chat")
+    .help(
+        reason
+            .unwrap_or(crate::side_chat_ui::LAUNCHER_DESCRIPTION)
+            .text(),
+    );
     let side = if reason.is_some() {
         side.focusable(false).opacity(0.4)
     } else {

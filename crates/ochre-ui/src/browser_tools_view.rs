@@ -376,7 +376,11 @@ pub(crate) fn device_toolbar(
                         &mut state.browser.tools.height
                     }
                 })
-                .on_submit(move |state: &mut AppState, _| state.commit_device_fields(&tab))
+                .on_submit({
+                    let tab = tab.clone();
+                    move |state: &mut AppState, _| state.commit_device_fields(&tab)
+                })
+                .on_change(move |state: &mut AppState, _| state.device_field_typed(&tab, width))
                 .build(kit)
                 .key(key)
         };

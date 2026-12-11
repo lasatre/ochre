@@ -44,6 +44,8 @@ pub(crate) struct BrowserTools {
     pub(crate) finds: HashMap<String, Find>,
     /// Tabs whose viewport keeps this width-to-height ratio (T3's "Lock aspect ratio").
     pub(crate) aspect: HashMap<String, f64>,
+    /// The appearance the recording colours were last taken from.
+    pub(crate) theme_for: Option<Box<(ochre_engine::settings::Appearance, bool)>>,
     /// The viewport rail being dragged.
     pub(crate) rail: Option<Box<RailDrag>>,
     /// Tabs whose page waits for an HTTP sign-in.
@@ -467,6 +469,39 @@ impl AppState {
             .height
             .replace_text(&if h == 0 { String::new() } else { h.to_string() });
         tools.fields_for = key;
+    }
+
+    /// A digit typed in a size field: with the ratio locked, the other field follows at once
+    /// (T3 updates its draft per keystroke; the page changes on Enter or blur).
+    pub(crate) fn device_field_typed(&mut self, tab: &str, width: bool) {
+        use ochre_engine::preview::{VIEWPORT_MAX_DIMENSION, VIEWPORT_MIN_DIMENSION};
+        let Some(ratio) = self.browser.tools.aspect.get(tab).copied() else {
+            return;
+        };
+        let Some((cw, ch)) = self.browser.tab(tab).and_then(|t| t.viewport.size()) else {
+            return;
+        };
+        let tools = &mut self.browser.tools;
+        let typed = if width { &tools.width } else { &tools.height };
+        let Ok(n) = typed.text.trim().parse::<u32>() else {
+            return;
+        };
+        if !(VIEWPORT_MIN_DIMENSION..=VIEWPORT_MAX_DIMENSION).contains(&n) {
+            return;
+        }
+        let (w, h) = if width {
+            let delta = (f64::from(n) - f64::from(cw), 0.0);
+            resize_freeform_viewport((cw, ch), delta, 1.0, ResizeDirection::East, Some(ratio))
+        } else {
+            let delta = (0.0, f64::from(n) - f64::from(ch));
+            resize_freeform_viewport((cw, ch), delta, 1.0, ResizeDirection::South, Some(ratio))
+        };
+        let (other, value) = if width {
+            (&mut tools.height, h)
+        } else {
+            (&mut tools.width, w)
+        };
+        other.replace_text(value.to_string());
     }
 
     /// Applies what the width and height fields hold.

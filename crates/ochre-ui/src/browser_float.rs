@@ -396,9 +396,17 @@ impl AppState {
 
     /// Moves a browser tab out of the panel into the player.
     pub(crate) fn browser_float(&mut self, tab: &str) {
+        // T3 keeps the player's place and width when another page takes it over.
+        let mut kept = None;
         if let Some(old) = self.browser.tools.float.as_ref().map(|f| f.tab.clone())
             && old != tab
         {
+            kept = self
+                .browser
+                .tools
+                .float
+                .as_ref()
+                .map(|f| (f.position, f.width));
             self.browser_unfloat(&old);
         }
         let source = self
@@ -430,7 +438,12 @@ impl AppState {
                 .active
                 .min(self.files.tabs.len().saturating_sub(1));
         }
-        self.browser.tools.float = Some(Float::new(tab, source));
+        let mut float = Float::new(tab, source);
+        if let Some((position, width)) = kept {
+            float.position = position;
+            float.width = width;
+        }
+        self.browser.tools.float = Some(float);
     }
 
     /// "Open in right panel".
@@ -842,5 +855,36 @@ mod tests {
             &Obstacles::default(),
         );
         assert_eq!(again.width, 500.0);
+    }
+
+    #[test]
+    fn another_page_takes_over_the_players_place_and_width() {
+        let mut state = crate::browser_ui::tests::state();
+        let thread = state.selected.clone().expect("thread");
+        let mut open = || {
+            let tab = state
+                .ochre
+                .preview_open(&thread, Some("https://example.com/"))
+                .expect("opens");
+            state.browser_refresh_tabs();
+            tab.tab_id
+        };
+        let (first, second) = (open(), open());
+        state.browser_float(&first);
+        let float = state.browser.tools.float.as_mut().expect("floats");
+        float.position = Some((40.0, 60.0));
+        float.width = Some(500.0);
+        state.browser_float(&second);
+        let float = state.browser.tools.float.as_ref().expect("floats");
+        assert_eq!(float.tab, second);
+        assert_eq!(
+            (float.position, float.width),
+            (Some((40.0, 60.0)), Some(500.0))
+        );
+        // Closing the player forgets them.
+        state.browser_unfloat(&second);
+        state.browser_float(&second);
+        let float = state.browser.tools.float.as_ref().expect("floats");
+        assert_eq!((float.position, float.width), (None, None));
     }
 }

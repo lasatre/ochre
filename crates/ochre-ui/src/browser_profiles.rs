@@ -25,6 +25,8 @@ pub(crate) struct ProfilesUi {
     pub(crate) names: HashMap<String, TextEdit>,
     /// The profile the "Remove" dialog asks about.
     pub(crate) pending_removal: Option<BrowserProfile>,
+    /// Removed profiles whose folder waits for their last open tab to close.
+    pub(crate) orphans: std::collections::HashSet<String>,
 }
 
 impl AppState {
@@ -212,16 +214,16 @@ impl AppState {
         if browser_profile::is_built_in(&profile.id) {
             return;
         }
-        for tab in self.ochre.preview_tabs_in_profile(&profile.id) {
-            self.browser.tools.float = self
-                .browser
+        // T3 leaves the profile's open tabs running (they fall back to "Default" in the list);
+        // their cookies are cleared now and the folder goes once the last of them closes.
+        let in_use = !self.ochre.preview_tabs_in_profile(&profile.id).is_empty();
+        if in_use {
+            self.profile_clear_data(&profile.id);
+            self.browser
                 .tools
-                .float
-                .take()
-                .filter(|f| f.tab != tab.tab_id);
-            self.browser.agent_links.remove(&tab.tab_id);
-            self.close_browser_tab(&tab.tab_id);
-            self.ochre.preview_close(&tab.thread_id, Some(&tab.tab_id));
+                .profiles
+                .orphans
+                .insert(profile.id.clone());
         }
         let (id, name) = (profile.id.clone(), profile.name);
         self.change_profiles(|b| {
@@ -230,6 +232,9 @@ impl AppState {
                 b.default_profile_id = browser_profile::DEFAULT_ID.to_owned();
             }
         });
+        if in_use {
+            return;
+        }
         let dir = self.profile_dir(&id);
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         browser_profile::delete_data(dir, move |ok| {
@@ -237,6 +242,26 @@ impl AppState {
                 wake();
             }
         });
+    }
+
+    /// Deletes the folder of a removed profile once no tab runs in it any more.
+    pub(crate) fn profile_orphans_sweep(&mut self) {
+        if self.browser.tools.profiles.orphans.is_empty() {
+            return;
+        }
+        let done: Vec<String> = self
+            .browser
+            .tools
+            .profiles
+            .orphans
+            .iter()
+            .filter(|id| self.ochre.preview_tabs_in_profile(id).is_empty())
+            .cloned()
+            .collect();
+        for id in done {
+            self.browser.tools.profiles.orphans.remove(&id);
+            browser_profile::delete_data(self.profile_dir(&id), |_| {});
+        }
     }
 
     /// The failed removal's toast: the profile is gone from the list, its folder is not.
@@ -449,7 +474,7 @@ pub(crate) fn remove_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         t!("Remove \u{201c}{name}\u{201d}?", name = profile.name),
     )
     .description(t!(
-        "Its cookies and logins are deleted, and its open tabs close."
+        "Its cookies and logins are deleted. Tabs already open in this profile stay open until you close them."
     ))
     .width(420.0)
     .fit()
@@ -591,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_profile_closes_its_tabs_and_deletes_its_folder() {
+    fn removing_a_profile_keeps_its_tabs_and_deletes_its_folder_after_them() {
         let mut state = crate::browser_ui::tests::state();
         let work = state.profile_add().expect("room");
         let thread = state.selected.clone().expect("thread");
@@ -609,8 +634,12 @@ mod tests {
             .into_iter()
             .find(|p| p.id == work.id);
         state.profile_remove_confirmed();
-        assert!(!state.browser.has_page(&tab.tab_id));
-        assert!(state.ochre.preview_tabs_in_profile(&work.id).is_empty());
+        // The open tab stays, and the folder waits for it.
+        assert!(state.browser.has_page(&tab.tab_id));
+        assert!(folder.exists());
+        state.close_browser_tab(&tab.tab_id);
+        state.ochre.preview_close(&thread, Some(&tab.tab_id));
+        state.profile_orphans_sweep();
         for _ in 0..40 {
             if !folder.exists() {
                 break;
