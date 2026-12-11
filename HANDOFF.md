@@ -1859,3 +1859,39 @@ GitLab checkout and review-guide checkout, which asked for GitHub's ref.
 
 **Snapshots** (headless, fake `gt` and `az`): see the report; scripts `dev/ui-scripts/forge-forgejo.json` and `forge-azure.json` (env `OCHRE_GT_BIN`, `OCHRE_FAKE_GT_STATE`, `OCHRE_AZ_BIN`, `OCHRE_FAKE_AZ_STATE`; two projects with codeberg.org and dev.azure.com remotes).
 
+## Workspace audit fixes (branch gaps/workspace, stacked on gaps/settings)
+
+Done (T3 strings throughout; Ochre-only ones are machine translated):
+- Diff panel (`diff_view.rs`, `diff_sources.rs`, `tool_diff.rs`): each file header is T3's (fold toggle, path that opens the file, Copy
+  path); the Changes list is a folder tree with status letters, a count and Collapse/Expand all folders, sits right of the diff like T3's,
+  and follows the scroll (`on_visible_file`); the comparison target is a searchable combobox (a branch's remote twin is its own row,
+  remote-only ones say so, in place of T3's per-row local/remote switch); a selected commit's sha links to the forge when origin is
+  GitHub (`ReviewCommits::commit_url_base`); an edit call's "Open diff" button shows its patch (`DiffSource::ToolCall`, built from the
+  call's Edit/MultiEdit/Write input).
+- Resizable, remembered columns (`resize.rs`, `Settings::panel_widths`): right panel (360 to 70 percent of the window), file explorer
+  and Changes list (160 to 560), with arrow keys, Home and End. One width for all threads (T3 keeps one per thread). The terminal
+  drawer height is remembered and capped at 75 percent of the window.
+- Files: tree right-click menu (Open preview, Download, Copy path, Copy mention, Add to chat), Collapse/Expand all folders, breadcrumb
+  chevrons open the folder's contents (native menu, Back to, drill-in; `file_menus.rs`), Save file, Mermaid files render with a
+  source toggle, Escape in the editor drops the selection, project search shows Enter/Esc hints and Enter opens the first match.
+- Right panel tabs (`files.rs`): Shift-click multi-select, group drag, Close selected tabs, scroll arrows, Duplicate and Mute for
+  browser tabs (`View::set_muted`, WebView2 `SetIsMuted`; the tab shows an unmute button while muted), add menu with Pull request and
+  Linked items and the reason a surface is unavailable, Terminal as a panel tab (`Tab::Terminal`: the drawer's content docked in the
+  panel; the bottom drawer stays hidden while it is open, Ctrl+` closes it), a sheet below 980 points.
+- Branch toolbar: typing a PR reference (`#12`, number, URL, `gh pr checkout 12`) offers Checkout pull request, which opens T3's dialog
+  (Local or Worktree; `pr_checkout_dialog.rs`); a running turn blocks only picks that change worktree, with "Stop the current turn to
+  switch worktrees." (T3's rule; the old code blocked every pick).
+- Git actions: commit dialog file rows open the file, start-truncated; "none" and "vs {ref}" are translated; the behind notice follows
+  T3's clean-and-behind rule. Terminal tooltips read the live keybindings; failed terminal writes are toasts.
+
+Not done, with reasons:
+- Drag a tree row into the composer as a mention (17): rune's Tree has no per-row drag and in-app drag-out is macOS only. "Add to chat"
+  and "Copy mention" in the row menu cover it.
+- HTML "Show rendered page" and "Open file in preview browser" (23, 25): the preview browser accepts http(s) only (T3 serves workspace
+  files through asset URLs), and Ochre has no workspace-file HTTP route. Needs a host route for files.
+- Diff scroll position restored per scope (8, second half), the per-row commit links in the Commits submenu (a menu row has one action),
+  the "This tool call changed N files" / "recorded file content without a diff" states (Ochre builds the patch from the edit input),
+  the tab strip's mute control while a page plays audio (WebView2 audio state is not read), vertical wheel scrolling the tab strip
+  sideways (the strip scrolls with Shift+wheel and the arrows), Device surface (no simulators), "Retry loading folder" and truncated
+  index notes in the breadcrumb menu (the tree is already in memory), terminal copy and clipboard toasts (those calls cannot fail in
+  rune), the status-error line in the git menu (Ochre's status never fails), password prompts for encrypted files (27: no viewers).

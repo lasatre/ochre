@@ -583,3 +583,14 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Real GitCafe (`CAFE_TOKEN` or a Settings token), Cursor Origin (`origin auth login`) and TanStack Source (`OCHRE_FEATURE_FLAGS=tanstack_source`, `SRC_TOKEN` or a Settings token): list, open, checks, comments, review, merge, close. The mock servers follow T3's JSON shapes; real servers may differ in fields T3 reads leniently. GitCafe's `cafe` CLI credential and Origin's sign-in expiry are not covered by tests.
 - Publishing a new repository to GitLab: the namespace picker lists your user and groups; create in a nested group; the remote and first push (SSH, then HTTPS fallback).
 
+- Workspace audit: drag the right panel's left edge, the explorer's and the Changes list's, restart, and check the widths return; drag
+  the terminal drawer taller than the window allows and check it stops at three quarters.
+- Browser tab menu: play a video with sound in a tab, choose Mute tab and check the sound stops, Unmute tab brings it back; Duplicate
+  opens the same page in a new tab of the same profile (WebView2 `SetIsMuted` cannot be driven headlessly).
+- Tree row menu: Download saves a copy through the native dialog; Add to chat inserts the file chip; breadcrumb chevrons list the folder
+  and drill into a subfolder (native menus are not visible in headless snapshots).
+- Checkout pull request: with a GitHub project and `gh`, type `#<number>` in the branch picker, pick the row, try Local (clean tree)
+  and Worktree and check the draft thread starts on the PR's branch.
+- Terminal in the panel: add it from the + menu, check typing, split and the shortcuts work there and the bottom drawer stays hidden.
+- Narrow window: shrink the window below 980 points with the panel open and check it overlays the chat from the right edge.
+- Shift-click two tabs, drag one: both move; right-click one: "Close selected tabs".
