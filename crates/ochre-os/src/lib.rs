@@ -30,6 +30,38 @@ pub fn hard_link_count(path: &std::path::Path) -> Option<u32> {
     }
 }
 
+/// A desktop notification with the tag and group Windows replaces by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    /// The AppUserModelID the toast comes from.
+    pub app_id: String,
+    pub title: String,
+    pub body: String,
+    /// A later toast with the same tag and group takes the place of this one in Notification
+    /// Center (Windows keeps at most 64 characters).
+    pub tag: String,
+    pub group: String,
+    /// Stays up for 25 seconds instead of 7.
+    pub long: bool,
+}
+
+/// Shows a silent toast; `on_activated` runs on a thread of WinRT's when it is clicked, so it
+/// must only send a message. Off Windows nothing is shown.
+pub fn show_toast(
+    toast: &Toast,
+    on_activated: impl Fn() + Send + Sync + 'static,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win::toast::show(toast, on_activated)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (toast, on_activated);
+        Ok(())
+    }
+}
+
 /// A rectangle in screen pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {

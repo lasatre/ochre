@@ -383,41 +383,35 @@ impl Out for SystemOut {
 #[cfg(windows)]
 fn toast_app_id() -> &'static str {
     const AUMID: &str = "lasatre.Ochre";
+    const POWERSHELL: &str =
+        "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
     let installed = std::env::var_os("APPDATA").is_some_and(|appdata| {
         std::path::Path::new(&appdata)
             .join(r"Microsoft\Windows\Start Menu\Programs\Ochre.lnk")
             .exists()
     });
-    if installed {
-        AUMID
-    } else {
-        tauri_winrt_notification::Toast::POWERSHELL_APP_ID
-    }
+    if installed { AUMID } else { POWERSHELL }
 }
 
 /// Shown from its own thread: WinRT does its work there and the click comes back on a thread of
-/// its own, which only sends a message to the UI loop.
+/// its own, which only sends a message to the UI loop. A thread's toasts share a tag, so a newer
+/// one replaces the older in Notification Center instead of piling up (T3's `tag`).
 #[cfg(windows)]
 fn windows_toast(toast: SystemToast, activate: Activation) {
-    use tauri_winrt_notification::{Duration, Sound, Toast};
     let _ = std::thread::Builder::new()
         .name("ochre-toast".into())
         .spawn(move || {
-            let shown = Toast::new(toast_app_id())
-                .title(&toast.title)
-                .text1(&toast.body)
-                .duration(if toast.long {
-                    Duration::Long
-                } else {
-                    Duration::Short
-                })
-                // The sound is Ochre's own choice, not the system's.
-                .sound(None::<Sound>)
-                .on_activated(move |_| {
-                    activate.fire();
-                    Ok(())
-                })
-                .show();
+            let shown = ochre_os::show_toast(
+                &ochre_os::Toast {
+                    app_id: toast_app_id().to_owned(),
+                    title: toast.title,
+                    body: toast.body,
+                    tag: toast.tag,
+                    group: "ochre-threads".to_owned(),
+                    long: toast.long,
+                },
+                move || activate.fire(),
+            );
             if let Err(error) = shown {
                 eprintln!("could not show a notification: {error}");
             }

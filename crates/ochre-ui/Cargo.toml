@@ -32,11 +32,6 @@ ochre-os = { path = "../ochre-os" }
 ochre-voice = { path = "../ochre-voice" }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 
-[target.'cfg(windows)'.dependencies]
-# Windows toast notifications for a thread that finishes or needs you while Ochre is in the
-# background.
-tauri-winrt-notification = "0.8"
-
 [lints]
 workspace = true
 
