@@ -48,12 +48,16 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
         ProviderKind::OpenCode => acp::CAPABILITIES,
         // A registry agent's permissions are its own: every tool call may ask.
         ProviderKind::Acp => Capabilities {
-            permission_modes: &[PermissionMode::Supervised],
+            permission_modes: &[PermissionMode::Supervised, PermissionMode::Plan],
             ..acp::CAPABILITIES
         },
         // T3's Kiro, Grok and fx drivers offer approval-required and full access only.
         ProviderKind::Kiro | ProviderKind::Grok | ProviderKind::Fx => Capabilities {
-            permission_modes: &[PermissionMode::Supervised, PermissionMode::FullAccess],
+            permission_modes: &[
+                PermissionMode::Supervised,
+                PermissionMode::FullAccess,
+                PermissionMode::Plan,
+            ],
             ..acp::CAPABILITIES
         },
         // Antigravity always asks; Ochre answers from the thread's mode (T3's policy). A
@@ -63,6 +67,7 @@ pub fn capabilities(kind: ProviderKind) -> Capabilities {
                 PermissionMode::Supervised,
                 PermissionMode::AcceptEdits,
                 PermissionMode::FullAccess,
+                PermissionMode::Plan,
             ],
             steer: true,
             ..acp::CAPABILITIES

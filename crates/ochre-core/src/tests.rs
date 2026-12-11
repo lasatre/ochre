@@ -116,6 +116,120 @@ fn interrupt_before_start_never_starts() {
     assert_eq!(s.turns[&turn].status, TurnStatus::Interrupted);
 }
 
+/// A thread with a running turn and three messages queued behind it.
+fn queued_three() -> (State, ThreadId, TurnId, [TurnId; 3]) {
+    let (mut s, t) = setup();
+    let (first, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: first.clone(),
+        },
+    );
+    let a = send(&mut s, &t).0;
+    let b = send(&mut s, &t).0;
+    let c = send(&mut s, &t).0;
+    assert!([&a, &b, &c].iter().all(|id| s.turns[*id].waiting));
+    (s, t, first, [a, b, c])
+}
+
+#[test]
+fn a_queued_message_is_edited_and_moved() {
+    let (mut s, t, _, [a, b, c]) = queued_three();
+    run(
+        &mut s,
+        Command::EditQueuedTurn {
+            turn_id: b.clone(),
+            text: "better".into(),
+        },
+    );
+    let text = s.items.values().find_map(|i| match &i.kind {
+        ItemKind::UserMessage { text } if i.turn_id == b => Some(text.clone()),
+        _ => None,
+    });
+    assert_eq!(text.as_deref(), Some("better"));
+    assert!(
+        decide(
+            &s,
+            &Command::EditQueuedTurn {
+                turn_id: b.clone(),
+                text: " ".into()
+            },
+            1
+        )
+        .is_err()
+    );
+    // c goes before a; b to the end.
+    run(
+        &mut s,
+        Command::ReorderQueuedTurn {
+            turn_id: c.clone(),
+            before: Some(a.clone()),
+        },
+    );
+    run(
+        &mut s,
+        Command::ReorderQueuedTurn {
+            turn_id: b.clone(),
+            before: None,
+        },
+    );
+    let mut order: Vec<_> = s
+        .turns_of(&t)
+        .filter(|t| t.waiting)
+        .map(|t| (t.queue_order, t.id.clone()))
+        .collect();
+    order.sort();
+    assert_eq!(
+        order.into_iter().map(|(_, id)| id).collect::<Vec<_>>(),
+        vec![c, a, b]
+    );
+}
+
+#[test]
+fn interrupting_a_run_lets_the_queue_go_on_but_stop_holds_it() {
+    let (mut s, t, first, [a, _, _]) = queued_three();
+    let d = run(
+        &mut s,
+        Command::InterruptRun {
+            thread_id: t.clone(),
+            turn_id: Some(first.clone()),
+            reason: Some("wrong plan".into()),
+        },
+    );
+    assert_eq!(s.turns[&first].status, TurnStatus::Interrupted);
+    assert!(
+        d.effects
+            .iter()
+            .any(|e| matches!(e, Effect::InterruptTurn { .. }))
+    );
+    assert!(s.items.values().any(|i| matches!(&i.kind, ItemKind::Interrupt { message } if message == "Stopped by an agent: wrong plan")));
+    // The first queued message started.
+    assert!(!s.turns[&a].waiting);
+    // Stop with a reason holds what is left.
+    run(
+        &mut s,
+        Command::Stop {
+            thread_id: t.clone(),
+            reason: None,
+        },
+    );
+    assert_eq!(s.turns[&a].status, TurnStatus::Interrupted);
+    assert!(s.turns_of(&t).filter(|t| t.waiting).all(|t| t.held));
+    // Nothing runs: the call changes nothing.
+    let d = decide(
+        &s,
+        &Command::InterruptRun {
+            thread_id: t,
+            turn_id: None,
+            reason: None,
+        },
+        1,
+    )
+    .unwrap();
+    assert!(d.events.is_empty() && d.effects.is_empty());
+}
+
 #[test]
 fn finishing_settles_requests_and_tool_calls() {
     let (mut s, t) = setup();
@@ -492,6 +606,7 @@ fn import_merges_known_roots_keeps_timestamps_and_is_idempotent() {
             continuation: false,
             waiting: false,
             held: false,
+            queue_order: None,
             idle_compaction: None,
             scheduled_task_id: None,
             notification: None,

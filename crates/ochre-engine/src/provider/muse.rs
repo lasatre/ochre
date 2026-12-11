@@ -1844,8 +1844,8 @@ fn user_input(config: &SessionConfig, text: &str) -> (String, Vec<(String, Strin
 /// there, the thread's other folders and the notes MCP apps left.
 fn context_of(config: &SessionConfig) -> String {
     let mut parts = Vec::new();
-    if config.tools.ochre.is_some() {
-        parts.push(crate::thread_mcp::instructions(false));
+    if let Some(ochre) = &config.tools.ochre {
+        parts.push(ochre.instructions(false));
     }
     let folders: Vec<String> = config
         .folders

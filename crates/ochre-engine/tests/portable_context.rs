@@ -438,6 +438,7 @@ async fn an_imported_thread_without_a_session_gets_its_history_as_imported_conte
         continuation: false,
         waiting: false,
         held: false,
+        queue_order: None,
         idle_compaction: None,
         scheduled_task_id: None,
         notification: None,

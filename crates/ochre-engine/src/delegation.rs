@@ -47,6 +47,8 @@ pub struct DelegateTask {
     /// implementation, research, review, design, test or general.
     pub role: Option<String>,
     pub provider: Option<ProviderKind>,
+    /// With the `acp` provider: the added agent to run, from `orchestrator_capabilities`.
+    pub provider_instance: Option<String>,
     pub model: Option<String>,
     pub model_options: Option<BTreeMap<String, String>>,
     /// A new worktree from the parent's commit instead of the parent's checkout.
@@ -67,8 +69,11 @@ pub struct TaskView {
     pub title: String,
     /// starting, queued, running, waiting, completed, failed or interrupted.
     pub status: &'static str,
-    /// working or result_available.
+    /// working, waiting_for_children or result_available. A finished turn with live child work
+    /// is not done.
     pub work_state: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_pending_child_runs: bool,
     pub provider: ProviderKind,
     pub model: Option<String>,
     /// The final result once there is one.
@@ -239,9 +244,11 @@ impl Ochre {
                     title,
                     provider,
                     // A child on the parent's own added agent runs on it too.
-                    provider_instance: (provider == parent.provider)
-                        .then(|| parent.provider_instance.clone())
-                        .flatten(),
+                    provider_instance: args.provider_instance.clone().or_else(|| {
+                        (provider == parent.provider)
+                            .then(|| parent.provider_instance.clone())
+                            .flatten()
+                    }),
                     model,
                     model_options,
                     permission_mode,
@@ -286,7 +293,13 @@ impl Ochre {
         Ok(view)
     }
 
-    async fn set_delivery(&self, child: &ThreadId, wake: bool, delivered: bool) {
+    /// A task stopped on purpose hands nothing back.
+    pub(crate) async fn mark_task_cancelled(&self, child: &ThreadId) {
+        let _held = delivery().lock().await;
+        self.set_delivery(child, false, true).await;
+    }
+
+    pub(crate) async fn set_delivery(&self, child: &ThreadId, wake: bool, delivered: bool) {
         let Some(mut d) = self.read(|s| s.threads.get(child)?.delegated_from.clone()) else {
             return;
         };
@@ -325,6 +338,7 @@ impl Ochre {
                     .filter(|r| matches!(r.kind, RequestKind::ToolApproval { .. }))
                     .min_by_key(|r| r.created_at)
                     .map(|r| json!({ "request_id": r.id, "kind": "tool-approval", "turn_id": r.turn_id }));
+                let children_open = crate::thread_run::delegated_work_open(s, task);
                 let (status, work_state) = match (open, turns.last()) {
                     (Some(t), _) => (
                         match t.status {
@@ -340,7 +354,11 @@ impl Ochre {
                             TurnStatus::Failed { .. } => "failed",
                             _ => "interrupted",
                         },
-                        "result_available",
+                        if children_open {
+                            "waiting_for_children"
+                        } else {
+                            "result_available"
+                        },
                     ),
                     (None, None) => ("starting", "working"),
                 };
@@ -367,13 +385,14 @@ impl Ochre {
                     title: t.title.clone(),
                     status,
                     work_state,
+                    has_pending_child_runs: children_open,
                     provider: t.provider,
                     model: t.model.clone(),
                     summary,
                     has_pending_question,
                     pending_approval,
                     wait_timed_out: false,
-                    next: (work_state == "working").then_some(RUNNING_TASK_NEXT),
+                    next: (work_state != "result_available").then_some(RUNNING_TASK_NEXT),
                     output: turns
                         .iter()
                         .rev()
@@ -407,6 +426,16 @@ impl Ochre {
         caller: &ThreadId,
         task: &ThreadId,
     ) -> Result<Value, OchreError> {
+        self.task_cancel_because(caller, task, None).await
+    }
+
+    /// [`Ochre::task_cancel`] with the reason an agent gave.
+    pub async fn task_cancel_because(
+        &self,
+        caller: &ThreadId,
+        task: &ThreadId,
+        reason: Option<&str>,
+    ) -> Result<Value, OchreError> {
         let view = self.task_view(caller, task, false)?;
         if view.work_state == "result_available" {
             return Ok(json!({ "task_id": task, "status": view.status }));
@@ -421,7 +450,8 @@ impl Ochre {
             let _held = delivery().lock().await;
             self.set_delivery(task, false, true).await;
         }
-        self.interrupt(task).await?;
+        // As T3: its running and queued turns, its delegates and its pull request watches.
+        self.stop_thread(task, reason).await?;
         Ok(json!({ "task_id": task, "status": "cancel_requested" }))
     }
 
@@ -430,7 +460,9 @@ impl Ochre {
         let _held = delivery().lock().await;
         let Some((d, title, settled)) = self.read(|s| {
             let t = s.threads.get(child)?;
-            let settled = s.open_turn(child).is_none() && s.turns_of(child).next().is_some();
+            let settled = s.open_turn(child).is_none()
+                && s.turns_of(child).next().is_some()
+                && !crate::thread_run::delegated_work_open(s, child);
             Some((t.delegated_from.clone()?, t.title.clone(), settled))
         }) else {
             return;

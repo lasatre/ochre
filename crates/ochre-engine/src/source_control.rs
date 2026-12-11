@@ -569,7 +569,19 @@ impl Ochre {
     /// The git actions control's status for a checkout.
     pub async fn vcs_status(&self, cwd: PathBuf, remote: bool) -> VcsStatus {
         let gh = self.gh_bin();
-        blocking(move || status(&gh, &cwd, remote)).await
+        let path = cwd.clone();
+        let read = blocking(move || status(&gh, &cwd, remote)).await;
+        if remote {
+            self.auto_pull(&path, read).await
+        } else {
+            read
+        }
+    }
+
+    /// A local (no remote) status read, for what follows a pull.
+    pub(crate) async fn local_status(&self, cwd: PathBuf) -> VcsStatus {
+        let gh = self.gh_bin();
+        blocking(move || status(&gh, &cwd, false)).await
     }
 
     /// `git init` in a folder (T3's "Initialize Git").

@@ -1,0 +1,446 @@
+//! What T3's `t3_thread_wait`, `t3_thread_send`, `t3_thread_interrupt` and `task_cancel` do to a
+//! thread's turns (a T3 "run" is an Ochre turn): waiting for one or for the work it delegated,
+//! sending in a mode, interrupting one turn or stopping the whole thread.
+
+use std::time::Duration;
+
+use ochre_core::{
+    Command, CommandError, ItemKind, State, ThreadActivity, ThreadId, Turn, TurnId, TurnStatus,
+};
+use serde_json::Value;
+
+use crate::{Ochre, OchreError};
+
+/// T3's `DEFAULT_WAIT_TIMEOUT_MS` and `MAX_WAIT_TIMEOUT_MS` for `thread_wait`.
+pub const DEFAULT_WAIT_MS: u64 = 30_000;
+pub const MAX_THREAD_WAIT_MS: u64 = 45_000;
+
+/// How a turn stands, as T3 words a run's outcome.
+pub fn turn_status(s: &State, turn: &Turn) -> &'static str {
+    match &turn.status {
+        TurnStatus::Queued => "queued",
+        TurnStatus::Running if s.pending_requests(Some(&turn.thread_id)).next().is_some() => {
+            "waiting"
+        }
+        TurnStatus::Running => "running",
+        TurnStatus::Completed => "completed",
+        TurnStatus::Failed { .. } => "failed",
+        TurnStatus::Interrupted => "interrupted",
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WaitRun {
+    pub run_id: Option<TurnId>,
+    pub timeout: Duration,
+    pub until_delegated_work_settled: bool,
+    pub until_output: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct WaitOutcome {
+    pub run_id: Option<TurnId>,
+    pub status: &'static str,
+    pub activity: ThreadActivity,
+    pub timed_out: bool,
+    pub result_run: Option<(TurnId, &'static str)>,
+    pub output: Option<Value>,
+}
+
+/// The threads this one delegated tasks to whose work or hand-over is not finished.
+pub(crate) fn delegated_work_open(s: &State, thread: &ThreadId) -> bool {
+    s.threads.values().any(|c| {
+        let Some(d) = c.delegated_from.as_ref() else {
+            return false;
+        };
+        if &d.parent_thread_id != thread {
+            return false;
+        }
+        // Running, or settled with a result the parent has not been handed yet.
+        s.open_turn(&c.id).is_some()
+            || (d.wake && !d.delivered && s.turns_of(&c.id).next().is_some())
+    })
+}
+
+fn output_of(s: &State, thread: &ThreadId) -> Option<Option<Value>> {
+    s.turns_of(thread)
+        .filter(|t| t.output.schema.is_some())
+        .max_by(|a, b| a.id.cmp(&b.id))
+        .map(|t| t.output.value.clone())
+}
+
+impl Ochre {
+    /// T3's `waitForThread`: until the run (the latest when none is named) finishes or the
+    /// thread waits on a request, and with the options until its delegated work settled or its
+    /// result as data arrived. Gives up at the timeout.
+    pub async fn wait_run(
+        &self,
+        thread_id: &ThreadId,
+        options: WaitRun,
+    ) -> Result<WaitOutcome, OchreError> {
+        let mut rx = self.subscribe();
+        let deadline = tokio::time::Instant::now() + options.timeout;
+        let target = match &options.run_id {
+            Some(id) => {
+                let found =
+                    self.read(|s| s.turns.get(id).is_some_and(|t| &t.thread_id == thread_id));
+                if !found {
+                    return Err(
+                        CommandError::NotFound(format!("run {id} of thread {thread_id}")).into(),
+                    );
+                }
+                Some(id.clone())
+            }
+            None => None,
+        };
+        loop {
+            let (activity, finished, outcome_turn) = self
+                .read(|s| {
+                    if !s.threads.contains_key(thread_id) {
+                        return None;
+                    }
+                    let activity = s.activity(thread_id);
+                    let latest = s.turns_of(thread_id).max_by(|a, b| a.id.cmp(&b.id));
+                    let watched = match &target {
+                        Some(id) => s.turns.get(id),
+                        None => latest,
+                    };
+                    let run_done = match &target {
+                        Some(id) => s.turns.get(id).is_none_or(|t| !t.status.is_open()),
+                        None => activity != ThreadActivity::Running,
+                    } || activity == ThreadActivity::WaitingOnRequest;
+                    let mut finished = run_done;
+                    if finished && options.until_output {
+                        finished = output_of(s, thread_id) != Some(None);
+                    }
+                    if finished && options.until_delegated_work_settled {
+                        finished =
+                            activity == ThreadActivity::Idle && !delegated_work_open(s, thread_id);
+                    }
+                    Some((
+                        activity,
+                        finished,
+                        watched.map(|t| (t.id.clone(), turn_status(s, t))),
+                    ))
+                })
+                .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+            let timed_out = !finished && tokio::time::Instant::now() >= deadline;
+            if finished || timed_out {
+                return Ok(self.read(|s| {
+                    let result_run = (finished && options.until_delegated_work_settled)
+                        .then(|| {
+                            s.turns_of(thread_id)
+                                .filter(|t| !t.status.is_open() && t.idle_compaction.is_none())
+                                .max_by(|a, b| a.id.cmp(&b.id))
+                                .map(|t| (t.id.clone(), turn_status(s, t)))
+                        })
+                        .flatten();
+                    WaitOutcome {
+                        run_id: outcome_turn.as_ref().map(|(id, _)| id.clone()),
+                        status: outcome_turn.map_or("idle", |(_, status)| status),
+                        activity,
+                        timed_out,
+                        result_run,
+                        output: target
+                            .as_ref()
+                            .and_then(|id| s.turns.get(id))
+                            .map(|t| t.output.value.clone())
+                            .unwrap_or_else(|| output_of(s, thread_id).flatten()),
+                    }
+                }));
+            }
+            if let Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) =
+                tokio::time::timeout_at(deadline, rx.recv()).await
+            {
+                tokio::time::sleep_until(deadline).await;
+            }
+        }
+    }
+
+    /// Replaces a queued message's text (T3's queue `edit`).
+    pub async fn edit_queued(&self, turn_id: &TurnId, text: &str) -> Result<(), OchreError> {
+        self.dispatch(Command::EditQueuedTurn {
+            turn_id: turn_id.clone(),
+            text: text.to_owned(),
+        })
+        .await
+    }
+
+    /// Moves a queued message before another, or to the end (T3's queue `reorder`).
+    pub async fn reorder_queued(
+        &self,
+        turn_id: &TurnId,
+        before: Option<&TurnId>,
+    ) -> Result<(), OchreError> {
+        self.dispatch(Command::ReorderQueuedTurn {
+            turn_id: turn_id.clone(),
+            before: before.cloned(),
+        })
+        .await
+    }
+
+    /// T3's `t3_thread_interrupt` without `stop`: the running turn (or `turn_id`) is interrupted
+    /// and the queue goes on. Returns the turn it interrupted, if any.
+    pub async fn interrupt_run(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&TurnId>,
+        reason: Option<&str>,
+    ) -> Result<Option<TurnId>, OchreError> {
+        let running = self
+            .read(|s| {
+                s.threads.contains_key(thread_id).then(|| {
+                    s.turns_of(thread_id)
+                        .filter(|t| t.status.is_open() && !t.waiting)
+                        .find(|t| turn_id.is_none_or(|id| &t.id == id))
+                        .map(|t| t.id.clone())
+                })
+            })
+            .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        if running.is_some() {
+            self.dispatch(Command::InterruptRun {
+                thread_id: thread_id.clone(),
+                turn_id: running.clone(),
+                reason: reason.map(str::to_owned),
+            })
+            .await?;
+        }
+        Ok(running)
+    }
+
+    /// The Stop button, as T3's `thread.stop` plus `stopDelegatedTasks`: interrupts the running
+    /// turn, holds the queue, ends the thread's pull request watches and stops every task it
+    /// delegated, and theirs in turn. Returns the turn it interrupted, if any.
+    pub async fn stop_thread(
+        &self,
+        thread_id: &ThreadId,
+        reason: Option<&str>,
+    ) -> Result<Option<TurnId>, OchreError> {
+        let mut stopped = None;
+        let mut pending = vec![thread_id.clone()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(thread) = pending.pop() {
+            if !seen.insert(thread.clone()) {
+                continue;
+            }
+            let running = self.read(|s| {
+                s.turns_of(&thread)
+                    .find(|t| t.status.is_open() && !t.waiting)
+                    .map(|t| t.id.clone())
+            });
+            self.dispatch(Command::Stop {
+                thread_id: thread.clone(),
+                reason: reason.map(str::to_owned),
+            })
+            .await?;
+            if thread == *thread_id {
+                stopped = running;
+            }
+            // Its watches end; the links stay.
+            let watched: Vec<_> = self
+                .thread_pull_requests(&thread)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|l| l.watch.is_some())
+                .collect();
+            for link in watched {
+                let target = crate::pr_watch::Target {
+                    host: link.host,
+                    repository: link.repository,
+                    number: link.number,
+                    url: link.url,
+                };
+                if let Err(e) = self.watch_pull_request(&thread, &target, false, None).await {
+                    tracing::warn!(error = %e, "could not end a pull request watch on stop");
+                }
+            }
+            // Its delegates stop as `task_cancel` stops them.
+            let children: Vec<ThreadId> = self.read(|s| {
+                s.threads
+                    .values()
+                    .filter(|c| {
+                        c.delegated_from
+                            .as_ref()
+                            .is_some_and(|d| d.parent_thread_id == thread)
+                    })
+                    .map(|c| c.id.clone())
+                    .collect()
+            });
+            for child in children {
+                if self.read(|s| s.open_turn(&child).is_some()) {
+                    self.mark_task_cancelled(&child).await;
+                }
+                pending.push(child);
+            }
+        }
+        Ok(stopped)
+    }
+
+    /// Whether the thread has a turn still to run or running.
+    pub fn has_open_turn(&self, thread_id: &ThreadId) -> bool {
+        self.read(|s| s.open_turn(thread_id).is_some())
+    }
+
+    /// The text of a turn's first user message.
+    pub fn turn_message(&self, turn_id: &TurnId) -> Option<String> {
+        self.read(|s| {
+            s.items.values().find_map(|i| match &i.kind {
+                ItemKind::UserMessage { text } if &i.turn_id == turn_id => Some(text.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    /// T3's `t3_thread_send`: a message in a mode. `auto` starts an idle thread, steers a
+    /// running turn that can take it, or queues. `queue` is a new turn, behind a running one.
+    /// `steer` joins the running turn. `restart` interrupts the running turn first.
+    pub async fn send_in_mode(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        mode: SendMode,
+        fresh: bool,
+        output_schema: Option<Value>,
+    ) -> Result<SendOutcome, OchreError> {
+        let (provider, running, child) = self
+            .read(|s| {
+                let t = s.threads.get(thread_id)?;
+                Some((
+                    t.provider,
+                    s.open_turn(thread_id).map(|t| t.id.clone()),
+                    t.delegated_from.is_some(),
+                ))
+            })
+            .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        let plain = !fresh && output_schema.is_none();
+        if mode == SendMode::Steer && !plain {
+            return Err(CommandError::Invalid(
+                "A fresh session or a result as data is sent on its own: it never steers.".into(),
+            )
+            .into());
+        }
+        // A send to a delegated task's thread starts that task again, and its result is handed
+        // back once more.
+        if child {
+            self.set_delivery(thread_id, true, false).await;
+        }
+        let steerable = crate::provider::capabilities(provider).steer;
+        let mut delivery = "started";
+        if mode == SendMode::Restart && running.is_some() {
+            self.interrupt_run(
+                thread_id,
+                running.as_ref(),
+                Some("restarted by a new message"),
+            )
+            .await?;
+            delivery = "restarted";
+        }
+        let steer_now = plain
+            && running.is_some()
+            && steerable
+            && matches!(mode, SendMode::Auto | SendMode::Steer);
+        let turn_id = if steer_now {
+            self.steer(thread_id, text).await?;
+            delivery = "steered";
+            running.clone().expect("a running turn")
+        } else {
+            let id = match (fresh, output_schema) {
+                (_, Some(schema)) => self.send_for_output(thread_id, text, schema).await?,
+                (true, None) => self.send_fresh(thread_id, text).await?,
+                (false, None) => self.send(thread_id, text).await?,
+            };
+            if delivery != "restarted" {
+                let waiting = self.read(|s| s.turns.get(&id).is_some_and(|t| t.waiting));
+                delivery = if waiting { "queued" } else { "started" };
+            }
+            id
+        };
+        Ok(self.read(|s| SendOutcome {
+            message_id: s.items.values().find_map(|i| match &i.kind {
+                ItemKind::UserMessage { .. } if i.turn_id == turn_id => Some(i.id.to_string()),
+                _ => None,
+            }),
+            status: s
+                .turns
+                .get(&turn_id)
+                .map_or("queued", |t| turn_status(s, t)),
+            task_id: child.then(|| thread_id.clone()),
+            delivery,
+            turn_id,
+        }))
+    }
+    /// T3's `t3_background_wait`: the thread waits on the background tasks it started (the turn
+    /// stays open until they report finished), or stops waiting on them. Claude Code only: it
+    /// is the session that reports its tasks. Returns the task ids it knows and those it does
+    /// not.
+    pub async fn await_background(
+        &self,
+        thread_id: &ThreadId,
+        task_ids: &[String],
+        waiting: bool,
+    ) -> Result<(Vec<String>, Vec<String>), OchreError> {
+        let provider = self
+            .read(|s| s.threads.get(thread_id).map(|t| t.provider))
+            .ok_or_else(|| CommandError::NotFound(format!("thread {thread_id}")))?;
+        if provider != ochre_core::ProviderKind::ClaudeCode {
+            return Err(CommandError::Invalid(
+                "This thread's agent does not report background tasks.".into(),
+            )
+            .into());
+        }
+        let tx = self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .cloned()
+            .ok_or_else(|| {
+                OchreError::from(CommandError::Invalid(
+                    "The thread has no live session.".into(),
+                ))
+            })?;
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        tx.send(crate::provider::SessionInput::Control {
+            request: serde_json::json!({
+                "subtype": "ochre_await_background",
+                "task_ids": task_ids,
+                "waiting": waiting,
+            }),
+            reply,
+        })
+        .map_err(|_| CommandError::Invalid("The session has stopped.".into()))?;
+        let value = tokio::time::timeout(Duration::from_secs(10), answer)
+            .await
+            .map_err(|_| CommandError::Invalid("The session did not answer in time.".into()))?
+            .map_err(|_| CommandError::Invalid("The session has stopped.".into()))?
+            .map_err(CommandError::Invalid)?;
+        let list = |key: &str| -> Vec<String> {
+            value[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        };
+        Ok((list("matched"), list("unmatched")))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendMode {
+    Auto,
+    Queue,
+    Steer,
+    Restart,
+}
+
+#[derive(Clone, Debug)]
+pub struct SendOutcome {
+    pub turn_id: TurnId,
+    pub message_id: Option<String>,
+    pub status: &'static str,
+    pub delivery: &'static str,
+    /// The task a send to a delegated child's thread starts.
+    pub task_id: Option<ThreadId>,
+}

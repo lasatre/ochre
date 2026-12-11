@@ -1472,7 +1472,11 @@ impl Session {
             .parent()
             .unwrap_or(&self.config.cwd)
             .join("pi");
-        let extension = wire::materialize_extension(&dir, &crate::thread_mcp::instructions(false));
+        let instructions = self.config.tools.ochre.as_ref().map_or_else(
+            || crate::thread_mcp::instructions(false),
+            |o| o.instructions(false),
+        );
+        let extension = wire::materialize_extension(&dir, &instructions);
         // Without the extension nothing enforces the permission mode.
         let extension = match extension {
             Ok(path) => Some(path),

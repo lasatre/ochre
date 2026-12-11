@@ -57,6 +57,24 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 }
                 p.name = name.to_owned();
             }
+            if let Some(root) = &patch.root {
+                let root = root.trim();
+                if root.is_empty() {
+                    return Err(CommandError::Invalid(
+                        "The project folder is required.".into(),
+                    ));
+                }
+                if state
+                    .projects
+                    .values()
+                    .any(|other| other.id != p.id && same_path(&other.root, root))
+                {
+                    return Err(CommandError::Conflict(format!(
+                        "a project already uses {root}"
+                    )));
+                }
+                p.root = root.to_owned();
+            }
             if let Some(pinned) = patch.pinned {
                 p.pinned_at = if pinned {
                     p.pinned_at.or(Some(now))
@@ -462,6 +480,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     continuation: false,
                     waiting: false,
                     held: false,
+                    queue_order: None,
                     idle_compaction: None,
                     scheduled_task_id: None,
                     notification: None,
@@ -703,6 +722,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     continuation: false,
                     waiting,
                     held: waiting && held,
+                    queue_order: None,
                     idle_compaction: None,
                     scheduled_task_id: scheduled_task_id.clone(),
                     notification: notification.clone(),
@@ -1015,6 +1035,73 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 turn_ids: vec![turn_id.clone()],
             });
         }
+        Command::EditQueuedTurn { turn_id, text } => {
+            let queued = waiting_turn(state, turn_id)?;
+            if text.trim().is_empty() {
+                return Err(CommandError::Invalid("the message is empty".into()));
+            }
+            let (mut item, _) = turn_message(state, &queued.id)?;
+            item.kind = ItemKind::UserMessage { text: text.clone() };
+            d.events.push(Event::ItemUpserted { item });
+        }
+        Command::ReorderQueuedTurn { turn_id, before } => {
+            let moved = waiting_turn(state, turn_id)?;
+            let mut order: Vec<&Turn> = state
+                .turns_of(&moved.thread_id)
+                .filter(|t| t.status == TurnStatus::Queued && t.waiting)
+                .collect();
+            order.sort_by_key(|t| (t.queue_order.unwrap_or(i64::MAX), t.id.clone()));
+            order.retain(|t| t.id != moved.id);
+            let at = match before {
+                None => order.len(),
+                Some(before) => order.iter().position(|t| &t.id == before).ok_or_else(|| {
+                    CommandError::Conflict(format!(
+                        "turn {before} is not a queued message of this thread"
+                    ))
+                })?,
+            };
+            order.insert(at, moved);
+            for (i, t) in order.into_iter().enumerate() {
+                let rank = i as i64;
+                if t.queue_order != Some(rank) {
+                    let mut t = t.clone();
+                    t.queue_order = Some(rank);
+                    d.events.push(Event::TurnUpserted { turn: t });
+                }
+            }
+        }
+        Command::InterruptRun {
+            thread_id,
+            turn_id,
+            reason,
+        } => {
+            thread(state, thread_id)?;
+            let message = match reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(r) => format!("Stopped by an agent: {r}"),
+                None => "Stopped by an agent".to_owned(),
+            };
+            let running = state
+                .turns_of(thread_id)
+                .filter(|t| t.status.is_open() && !t.waiting)
+                .find(|t| turn_id.as_ref().is_none_or(|id| &t.id == id));
+            if let Some(turn) = running {
+                d.effects.push(Effect::InterruptTurn {
+                    thread_id: thread_id.clone(),
+                    turn_id: turn.id.clone(),
+                });
+                finish(state, turn, TurnStatus::Interrupted, now, &mut d);
+                interrupt_result(turn, &message, now, &mut d);
+                if let Some(next) = next_waiting(state, thread_id) {
+                    dispatch(
+                        state,
+                        next,
+                        now,
+                        Some((&turn.id, &TurnStatus::Interrupted)),
+                        &mut d,
+                    )?;
+                }
+            }
+        }
         Command::ResumeQueue { thread_id } => {
             thread(state, thread_id)?;
             let mut first = None;
@@ -1099,24 +1186,15 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
         }
         Command::Interrupt { thread_id } => {
             thread(state, thread_id)?;
-            // The running turn stops; queued messages stay, held until the user resumes them
-            // (T3's Stop holds the queue).
-            for turn in state.turns_of(thread_id).filter(|t| t.status.is_open()) {
-                if !turn.waiting {
-                    // The active turn, running or handed to the provider: stop it there too.
-                    d.effects.push(Effect::InterruptTurn {
-                        thread_id: thread_id.clone(),
-                        turn_id: turn.id.clone(),
-                    });
-                    finish(state, turn, TurnStatus::Interrupted, now, &mut d);
-                    interrupt_result(turn, "Stopped by user", now, &mut d);
-                    continue;
-                }
-                let mut turn = turn.clone();
-                turn.waiting = true;
-                turn.held = true;
-                d.events.push(Event::TurnUpserted { turn });
-            }
+            stop_turns(state, thread_id, "Stopped by user", now, &mut d);
+        }
+        Command::Stop { thread_id, reason } => {
+            thread(state, thread_id)?;
+            let message = match reason.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(r) => format!("Stopped by an agent: {r}"),
+                None => "Stopped by an agent".to_owned(),
+            };
+            stop_turns(state, thread_id, &message, now, &mut d);
         }
         Command::RespondRequest {
             request_id,
@@ -1292,6 +1370,7 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                     continuation: true,
                     waiting: false,
                     held: false,
+                    queue_order: None,
                     idle_compaction: None,
                     scheduled_task_id: None,
                     notification: None,
@@ -2088,7 +2167,8 @@ fn busy(state: &State, thread_id: &ThreadId, except: Option<&TurnId>) -> bool {
 fn next_waiting<'s>(state: &'s State, thread_id: &ThreadId) -> Option<&'s Turn> {
     state
         .turns_of(thread_id)
-        .find(|t| t.status == TurnStatus::Queued && t.waiting && !t.held)
+        .filter(|t| t.status == TurnStatus::Queued && t.waiting && !t.held)
+        .min_by_key(|t| (t.queue_order.unwrap_or(i64::MAX), t.id.clone()))
 }
 
 fn waiting_turn<'s>(state: &'s State, turn_id: &TurnId) -> Result<&'s Turn, CommandError> {
@@ -2163,6 +2243,27 @@ fn dispatch(
 
 /// T3's `run_interrupt_result`: the turn's record of how it was stopped, which a handoff
 /// carries. A turn the provider never started has its own reason.
+/// The running turn stops; queued messages stay, held until the user resumes them (T3's Stop
+/// holds the queue).
+fn stop_turns(state: &State, thread_id: &ThreadId, message: &str, now: Millis, d: &mut Decision) {
+    for turn in state.turns_of(thread_id).filter(|t| t.status.is_open()) {
+        if !turn.waiting {
+            // The active turn, running or handed to the provider: stop it there too.
+            d.effects.push(Effect::InterruptTurn {
+                thread_id: thread_id.clone(),
+                turn_id: turn.id.clone(),
+            });
+            finish(state, turn, TurnStatus::Interrupted, now, d);
+            interrupt_result(turn, message, now, d);
+            continue;
+        }
+        let mut turn = turn.clone();
+        turn.waiting = true;
+        turn.held = true;
+        d.events.push(Event::TurnUpserted { turn });
+    }
+}
+
 fn interrupt_result(turn: &Turn, reason: &str, now: Millis, d: &mut Decision) {
     let message = if turn.started_at.is_none() {
         "Run interrupted before provider start"

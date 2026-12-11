@@ -28,6 +28,7 @@ pub const CAPABILITIES: Capabilities = Capabilities {
         PermissionMode::Supervised,
         PermissionMode::AcceptEdits,
         PermissionMode::FullAccess,
+        PermissionMode::Plan,
     ],
     interrupt: true,
     resume: true,
@@ -180,6 +181,8 @@ pub struct Translator {
     ochre: Option<crate::thread_mcp::OchreServer>,
     /// The instructions went with this session's first prompt.
     instructed: bool,
+    /// Whether the interaction-mode text last sent said plan mode, so a change is told again.
+    instructed_plan: Option<bool>,
     /// The provider conversation id to `session/load`, when the agent advertises it.
     resume: Option<String>,
     /// Set by the agent's `initialize` response.
@@ -238,6 +241,7 @@ impl Translator {
             servers: config.tools.servers.clone(),
             ochre: config.tools.ochre.clone(),
             instructed: false,
+            instructed_plan: None,
             resume: config.resume.clone(),
             load_session: false,
             session_id: None,
@@ -343,6 +347,7 @@ impl Translator {
         self.permissions.clear();
         self.fatal = None;
         self.instructed = false;
+        self.instructed_plan = None;
         self.mcp.clear();
         self.opening = None;
         self.configuring = 0;
@@ -389,14 +394,34 @@ impl Translator {
         self.prompt_id = Some(id);
         // ACP has no system prompt, so the instructions go with the session's first prompt, as
         // T3's `t3AcpPromptWithInstructions` does; a slash command goes as typed.
+        // The interaction mode goes first and again whenever it changes: ACP has no plan mode.
         let wrapped;
-        let text = if self.ochre.is_some() && !self.instructed && !text.starts_with('/') {
-            self.instructed = true;
-            wrapped = format!(
-                "<ochre_instructions>\n{}\n</ochre_instructions>\n\n<user_request>\n{text}\n</user_request>",
-                crate::thread_mcp::instructions(false)
-            );
-            wrapped.as_str()
+        let text = if !text.starts_with('/') {
+            let plan = self.permission_mode == PermissionMode::Plan;
+            let mut sections = Vec::new();
+            // A first prompt in default mode goes as typed unless Ochre's instructions go with
+            // it: nothing then needs the agent told, and a session that never meets Ochre keeps
+            // its prompts unchanged.
+            let told = self
+                .instructed_plan
+                .map_or(!plan && self.ochre.is_none(), |p| p == plan);
+            if !told {
+                sections.push(crate::thread_mcp::acp_mode_instructions(plan).to_owned());
+            }
+            self.instructed_plan = Some(plan);
+            if let Some(ochre) = self.ochre.as_ref().filter(|_| !self.instructed) {
+                sections.push(ochre.instructions(false));
+                self.instructed = true;
+            }
+            if sections.is_empty() {
+                text
+            } else {
+                wrapped = format!(
+                    "<ochre_instructions>\n{}\n</ochre_instructions>\n\n<user_request>\n{text}\n</user_request>",
+                    sections.join("\n\n")
+                );
+                wrapped.as_str()
+            }
         } else {
             text
         };
@@ -1288,9 +1313,11 @@ impl Translator {
             params["_meta"] = meta.clone();
         }
         // Antigravity takes Ochre's instructions as part of its system prompt.
-        if self.append_prompt && self.ochre.is_some() {
+        if self.append_prompt
+            && let Some(ochre) = &self.ochre
+        {
             params["_meta"]["antigravity"]["systemPrompt"]["append"] =
-                json!(crate::thread_mcp::instructions(false));
+                json!(ochre.instructions(false));
             self.instructed = true;
         }
         json!({
@@ -2955,6 +2982,7 @@ mod tests {
                 "ochre.exe".into(),
                 vec![("OCHRE_MCP_TOKEN".into(), "t".into())],
             )),
+            browser: false,
         });
         for (http, want) in [(false, "command"), (true, "url")] {
             let mut tr = Translator::new(&c);
@@ -2977,8 +3005,45 @@ mod tests {
             .as_str()
             .unwrap_or_default();
         assert!(text.starts_with("<ochre_instructions>") && text.ends_with("hi\n</user_request>"));
+        assert!(text.contains("## Ochre interaction mode: Default"));
         let second = tr.prompt(TurnId::new(), "again").unwrap_or_default();
         assert_eq!(second["params"]["prompt"][0]["text"], "again");
+    }
+
+    #[test]
+    fn plan_mode_is_told_to_an_acp_agent_and_again_when_it_changes() {
+        let mut plain = config(None);
+        plain.permission_mode = PermissionMode::Plan;
+        let mut tr = Translator::new(&plain);
+        tr.session_id = Some("s".into());
+        let text = |tr: &mut Translator, said: &str| {
+            let sent = tr.prompt(TurnId::new(), said).unwrap_or_default();
+            sent["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let first = text(&mut tr, "design it");
+        assert!(
+            first.starts_with("<ochre_instructions>\n## Ochre interaction mode: Plan"),
+            "{first}"
+        );
+        assert!(first.ends_with("<user_request>\ndesign it\n</user_request>"));
+        assert!(!first.contains("## Ochre\n"), "no Ochre tools here");
+        assert_eq!(text(&mut tr, "more"), "more");
+        // Out of plan mode, the agent is told once; a slash command goes as typed.
+        tr.permission_mode = PermissionMode::Supervised;
+        assert_eq!(text(&mut tr, "/compact"), "/compact");
+        let back = text(&mut tr, "now build it");
+        assert!(
+            back.contains("## Ochre interaction mode: Default"),
+            "{back}"
+        );
+        assert_eq!(text(&mut tr, "ok"), "ok");
+        // A session in default mode that meets no Ochre tools sees its prompts unchanged.
+        let mut quiet = Translator::new(&config(None));
+        quiet.session_id = Some("s".into());
+        assert_eq!(text(&mut quiet, "hello"), "hello");
     }
 
     #[test]

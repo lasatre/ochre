@@ -92,6 +92,32 @@ pub enum Command {
     CancelQueuedTurn {
         turn_id: TurnId,
     },
+    /// Replaces the text of a queued message that has not started (T3's queue edit).
+    EditQueuedTurn {
+        turn_id: TurnId,
+        text: String,
+    },
+    /// Moves a queued message before another one, or to the end (T3's queue reorder).
+    ReorderQueuedTurn {
+        turn_id: TurnId,
+        #[serde(default)]
+        before: Option<TurnId>,
+    },
+    /// The Stop button with a reason an agent gave: as [`Command::Interrupt`].
+    Stop {
+        thread_id: ThreadId,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// Interrupts the thread's running turn (or `turn_id`, when that is the one running) and
+    /// lets the queue go on, unlike [`Command::Interrupt`], which is the Stop button.
+    InterruptRun {
+        thread_id: ThreadId,
+        #[serde(default)]
+        turn_id: Option<TurnId>,
+        #[serde(default)]
+        reason: Option<String>,
+    },
     /// Lets a held queue run again (T3's "Resume thread").
     ResumeQueue {
         thread_id: ThreadId,

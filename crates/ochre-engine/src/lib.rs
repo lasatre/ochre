@@ -2,6 +2,7 @@
 //! that the UI, MCP server and CLI all call (ADR-007).
 
 pub mod access;
+mod auto_pull;
 pub mod automation;
 pub mod background;
 pub mod browser_profile;
@@ -81,6 +82,7 @@ pub use ochre::scratch;
 pub use ochre::secret_requests;
 pub use ochre::source_control;
 pub use ochre::thread_mcp;
+pub use ochre::thread_run;
 pub use ochre::workflows;
 pub use ochre::worktree_handoff;
 pub use ochre::worktree_setup;

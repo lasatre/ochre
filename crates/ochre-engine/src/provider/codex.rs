@@ -2234,10 +2234,10 @@ fn user_input(config: &SessionConfig, text: &str) -> (Vec<Value>, Value) {
         input.push(json!({ "type": "image", "url": format!("data:{media};base64,{data}") }));
     }
     let mut context = serde_json::Map::new();
-    if config.tools.ochre.is_some() {
+    if let Some(ochre) = &config.tools.ochre {
         context.insert(
             "ochre".into(),
-            json!({ "kind": "application", "value": crate::thread_mcp::instructions(true) }),
+            json!({ "kind": "application", "value": ochre.instructions(true) }),
         );
     }
     let folders: Vec<String> = config

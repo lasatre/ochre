@@ -7,6 +7,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// T3's `ThreadEnvMode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThreadEnvMode {
+    #[default]
+    Local,
+    Worktree,
+}
+
+impl ThreadEnvMode {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "local" => Some(Self::Local),
+            "worktree" => Some(Self::Worktree),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -19,6 +38,12 @@ pub struct Settings {
     /// T3's `newWorktreesStartFromOrigin` (on by default): new worktrees start from the base
     /// branch's remote.
     pub new_worktrees_start_from_origin: bool,
+    /// T3's `defaultThreadEnvMode`: where a new thread's draft starts, in the project folder or
+    /// in a new worktree. A project can set its own.
+    pub default_thread_env_mode: ThreadEnvMode,
+    /// T3's project `autoPull` (off by default; per project): a branch that is only behind its
+    /// upstream is fast-forwarded after the background fetch finds it so.
+    pub auto_pull: bool,
     /// Posts a short notice when a thread finishes or needs a response (ADR-012).
     pub webhook: Option<Webhook>,
     /// How each provider's CLI is launched (T3's provider instance settings).
@@ -303,6 +328,12 @@ pub struct ProjectOverrides {
     /// T3's `newWorktreesStartFromOrigin`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_from_origin: Option<bool>,
+    /// T3's project `defaultThreadEnvMode`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_thread_env_mode: Option<ThreadEnvMode>,
+    /// T3's project `autoPull`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_pull: Option<bool>,
     /// T3's `enableAgentBrowserAccess` for this project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_browser_access: Option<bool>,
@@ -888,6 +919,12 @@ impl Settings {
         if let Some(v) = o.start_from_origin {
             s.new_worktrees_start_from_origin = v;
         }
+        if let Some(v) = o.default_thread_env_mode {
+            s.default_thread_env_mode = v;
+        }
+        if let Some(v) = o.auto_pull {
+            s.auto_pull = v;
+        }
         if let Some(v) = o.agent_browser_access {
             s.browser.agent_access = v;
         }
@@ -931,6 +968,8 @@ impl Default for Settings {
             default_permission_mode: PermissionMode::Supervised,
             worktrees_dir: None,
             new_worktrees_start_from_origin: true,
+            default_thread_env_mode: ThreadEnvMode::Local,
+            auto_pull: false,
             webhook: None,
             providers: BTreeMap::new(),
             acp_agents: Vec::new(),

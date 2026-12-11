@@ -197,6 +197,10 @@ pub enum ProjectIcon {
 pub struct ProjectPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The folder the project lives in (T3's `workspaceRoot` update); a folder another project
+    /// uses is refused. Threads keep the folders they work in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -919,6 +923,10 @@ pub struct Turn {
     /// A waiting turn that stays put until the user resumes the queue (after Stop or a failure).
     #[serde(default)]
     pub held: bool,
+    /// Where a waiting message stands in the queue after a reorder (T3's queue reorder); the
+    /// messages never reordered follow, in send order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_order: Option<i64>,
     /// The turn is an idle compaction (its message is `/compact`).
     #[serde(default)]
     pub idle_compaction: Option<IdleCompaction>,

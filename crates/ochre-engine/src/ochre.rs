@@ -68,6 +68,8 @@ pub mod source_control;
 mod theme_service;
 #[path = "thread_mcp.rs"]
 pub mod thread_mcp;
+#[path = "thread_run.rs"]
+pub mod thread_run;
 #[path = "usage_service.rs"]
 mod usage_service;
 #[path = "workflows.rs"]

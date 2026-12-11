@@ -127,8 +127,6 @@ pub fn tool_args(config: &SessionConfig) -> Vec<String> {
         out.extend([
             "--allowedTools".into(),
             format!("mcp__{}", crate::thread_mcp::SERVER_NAME),
-            "--append-system-prompt".into(),
-            crate::thread_mcp::instructions(true),
         ]);
     }
     if !servers.is_empty() {
@@ -137,7 +135,27 @@ pub fn tool_args(config: &SessionConfig) -> Vec<String> {
             crate::tools::claude_mcp_config(&servers).to_string(),
         ]);
     }
+    out.extend([
+        "--append-system-prompt".into(),
+        system_prompt_addition(config),
+    ]);
     out
+}
+
+/// What Ochre adds to Claude's system prompt: where it runs (T3's `<runtime_info>`), and with
+/// Ochre's tools their instructions and when to reach for `send_to_user`.
+fn system_prompt_addition(config: &SessionConfig) -> String {
+    let mut parts = vec![crate::thread_mcp::runtime_info(
+        "Claude Code",
+        config.model.as_deref(),
+        config.model_options.get("effort").map(String::as_str),
+    )];
+    if let Some(ochre) = &config.tools.ochre {
+        parts.push(ochre.instructions(true));
+        parts.push(crate::thread_mcp::CLAUDE_SEND_TO_USER.to_owned());
+        parts.push(crate::thread_mcp::CLAUDE_BACKGROUND_WAIT.to_owned());
+    }
+    parts.join("\n\n")
 }
 
 /// Pure translation of Claude's stdout lines. Separate from the process so fixtures can drive it.
@@ -167,6 +185,14 @@ pub struct Translator {
     /// Subagents seen started, by their parent tool use id; `task_id` to that id.
     subagents: std::collections::HashSet<String>,
     task_calls: HashMap<String, String>,
+    /// Background tasks (commands, monitors, subagents) the session reported started and has
+    /// not reported finished, by task id.
+    background: std::collections::HashSet<String>,
+    /// The ones the agent asked to wait on with `background_wait`: the turn stays open until they
+    /// finish, as T3 keeps the thread Working.
+    awaited: std::collections::HashSet<String>,
+    /// The `result` line Claude Code ended a turn with while tasks were awaited.
+    held_result: Option<String>,
     /// Subagents' own open tool calls: call id to (item, parent tool use id, name, input, time).
     subagent_tools: HashMap<String, (ItemId, String, String, Value, Millis)>,
     /// What the session's `init` said Claude Code can do (`capabilities`).
@@ -383,6 +409,9 @@ impl Translator {
             agent_calls: HashMap::new(),
             subagents: Default::default(),
             task_calls: HashMap::new(),
+            background: Default::default(),
+            awaited: Default::default(),
+            held_result: None,
             subagent_tools: HashMap::new(),
             capabilities: Default::default(),
             continuation: false,
@@ -509,11 +538,41 @@ impl Translator {
     }
 
     pub fn begin_turn(&mut self, turn_id: TurnId) {
+        self.awaited.clear();
+        self.held_result = None;
         self.settled = None;
         self.continuation = false;
         self.turn = Some(turn_id);
         self.text_item = None;
         self.cursor = None;
+    }
+
+    /// T3's `awaitBackgroundTasks`: waits on (or stops waiting on) tasks the session reported
+    /// started. Returns the ids it knows and those it does not, and what ends a turn that Claude
+    /// Code had already finished while it waited.
+    pub fn await_background(
+        &mut self,
+        ids: &[String],
+        waiting: bool,
+        now: Millis,
+    ) -> (Vec<String>, Vec<String>, Vec<Action>) {
+        let (known, unknown): (Vec<String>, Vec<String>) = ids.iter().cloned().partition(|id| {
+            self.background.contains(id) || (!waiting && self.awaited.contains(id))
+        });
+        for id in &known {
+            if waiting {
+                self.awaited.insert(id.clone());
+            } else {
+                self.awaited.remove(id);
+            }
+        }
+        let released = if self.awaited.is_empty() {
+            self.held_result.take()
+        } else {
+            None
+        };
+        let actions = released.map_or_else(Vec::new, |line| self.on_line(&line, now));
+        (known, unknown, actions)
     }
 
     pub fn current_turn(&self) -> Option<&TurnId> {
@@ -617,6 +676,9 @@ impl Translator {
             // T3: a subagent's thread starts with `task_started`; its outcome comes with
             // `task_notification` or its `Agent` call's result.
             "system" if v["subtype"] == "task_started" => {
+                if let Some(task) = v["task_id"].as_str() {
+                    self.background.insert(task.to_owned());
+                }
                 if let Some(call) = v["tool_use_id"].as_str() {
                     if let Some(task) = v["task_id"].as_str() {
                         self.task_calls.insert(task.to_owned(), call.to_owned());
@@ -630,6 +692,10 @@ impl Translator {
                 }
             }
             "system" if v["subtype"] == "task_notification" => {
+                if let Some(task) = v["task_id"].as_str() {
+                    self.background.remove(task);
+                    self.awaited.remove(task);
+                }
                 if let Some(call) = v["task_id"]
                     .as_str()
                     .and_then(|t| self.task_calls.get(t))
@@ -979,6 +1045,12 @@ impl Translator {
             // next turn, which stays part of this one.
             "result" if !self.steers.is_empty() => {
                 self.text_item = None;
+            }
+            // Tasks the agent waits on keep the turn open: Claude Code answers each one that
+            // finishes with more of the same turn, and ends it with the next `result`.
+            "result" if !self.awaited.is_empty() => {
+                self.text_item = None;
+                self.held_result = Some(v.to_string());
             }
             "result" => {
                 // The model's window, from Claude Code's per-model ledger.
@@ -1624,6 +1696,37 @@ async fn run(
                         offered = now_offered;
                     }
                 }
+                // Ochre's own: the agent waits on background tasks, which the session tracks.
+                Some(SessionInput::Control { request, reply })
+                    if request["subtype"] == "ochre_await_background" =>
+                {
+                    let ids: Vec<String> = request["task_ids"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect();
+                    let waiting = request["waiting"].as_bool().unwrap_or(true);
+                    let (matched, unmatched, actions) = tr.await_background(&ids, waiting, now_ms());
+                    let _ = reply.send(Ok(json!({ "matched": matched, "unmatched": unmatched })));
+                    for action in actions {
+                        match action {
+                            Action::Out(SessionOutput::TurnFinished { turn_id, status }) => {
+                                send(SessionOutput::TurnFinished { turn_id: turn_id.clone(), status });
+                                if let Some(checkpoint) =
+                                    config.checkpoint(&thread_id, &turn_id, CheckpointPhase::After).await
+                                {
+                                    send(SessionOutput::Checkpoint { turn_id: turn_id.clone(), phase: CheckpointPhase::After, checkpoint });
+                                }
+                                config
+                                    .folder_checkpoints(&thread_id, &turn_id, CheckpointPhase::After, &send)
+                                    .await;
+                            }
+                            Action::Out(o) => send(o),
+                            _ => {}
+                        }
+                    }
+                }
                 Some(SessionInput::Control { request, reply }) => match proc.as_mut() {
                     Some(p) => {
                         let id = uuid::Uuid::now_v7().to_string();
@@ -1795,6 +1898,58 @@ mod tests {
         tr.begin_turn(TurnId::new());
         tr.on_line(result, 8);
         assert!(offered(tr.on_line(suggestion, 9)).is_some());
+    }
+
+    #[test]
+    fn a_turn_waits_for_the_background_tasks_the_agent_waits_on() {
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#;
+        let finished = |acts: &[Action]| {
+            acts.iter()
+                .filter(|a| matches!(a, Action::Out(SessionOutput::TurnFinished { .. })))
+                .count()
+        };
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        let started = r#"{"type":"system","subtype":"task_started","task_id":"bg1","description":"cargo test"}"#;
+        assert!(
+            tr.on_line(started, 1)
+                .iter()
+                .all(|a| !matches!(a, Action::Out(SessionOutput::TurnFinished { .. })))
+        );
+        // Only a task the session reported is known.
+        let (known, unknown, acts) = tr.await_background(&["bg1".into(), "nope".into()], true, 1);
+        assert_eq!(
+            (known, unknown),
+            (vec!["bg1".to_owned()], vec!["nope".to_owned()])
+        );
+        assert!(acts.is_empty());
+        // Claude Code ends its turn, but the turn stays open.
+        assert_eq!(finished(&tr.on_line(result, 2)), 0);
+        assert!(tr.current_turn().is_some());
+        // The task finishes and Claude Code goes on with the same turn; its next result ends it.
+        let done = r#"{"type":"system","subtype":"task_notification","task_id":"bg1","status":"completed","summary":"ok"}"#;
+        assert_eq!(finished(&tr.on_line(done, 3)), 0);
+        let end = tr.on_line(result, 4);
+        assert_eq!(finished(&end), 1);
+        assert!(tr.current_turn().is_none());
+
+        // Stopping the wait ends a turn Claude Code already finished.
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        tr.on_line(started, 1);
+        tr.await_background(&["bg1".into()], true, 1);
+        assert_eq!(finished(&tr.on_line(result, 2)), 0);
+        let (known, _, acts) = tr.await_background(&["bg1".into()], false, 3);
+        assert_eq!(known, vec!["bg1".to_owned()]);
+        assert_eq!(finished(&acts), 1);
+
+        // A new turn starts clear of what the last one waited on.
+        let mut tr = Translator::new(ThreadId::new());
+        tr.begin_turn(TurnId::new());
+        tr.on_line(started, 1);
+        tr.await_background(&["bg1".into()], true, 1);
+        tr.begin_turn(TurnId::new());
+        assert_eq!(finished(&tr.on_line(result, 2)), 1);
     }
 
     #[test]
@@ -2374,6 +2529,77 @@ mod tests {
         assert_eq!(a[3], "--mcp-config");
         let mcp: Value = serde_json::from_str(&a[4]).unwrap();
         assert_eq!(mcp["mcpServers"]["docs"]["type"], "http");
+    }
+
+    #[test]
+    fn claude_gets_runtime_info_and_with_ochre_its_instructions() {
+        use crate::tools::{AgentTools, McpTransport};
+        let mut c = SessionConfig {
+            thread_id: ThreadId::new(),
+            cwd: ".".into(),
+            model: None,
+            model_options: Default::default(),
+            permission_mode: PermissionMode::Supervised,
+            resume: None,
+            resume_at: None,
+            fork: false,
+            env: vec![],
+            extra_args: vec![
+                "--settings".into(),
+                r#"{"theme":"dark"}"#.into(),
+                "--verbose".into(),
+            ],
+            binary: "claude".into(),
+            attachments: std::env::temp_dir(),
+            skills: Vec::new(),
+            tools: AgentTools {
+                servers: vec![(
+                    "docs".into(),
+                    McpTransport::Http {
+                        url: "https://example.com/mcp".into(),
+                        headers: vec![],
+                    },
+                )],
+                disabled_skills: vec!["deploy".into()],
+                ochre: None,
+            },
+            checkpoints: true,
+            app_context: Default::default(),
+            prompt_suggestions: false,
+            goal: None,
+            extra_roots: Default::default(),
+            folders: Default::default(),
+        };
+        c.model = Some("claude-sonnet-5-5".into());
+        c.model_options.insert("effort".into(), "high".into());
+        let prompt_of = |c: &SessionConfig| {
+            let a = tool_args(c);
+            let at = a
+                .iter()
+                .position(|x| x == "--append-system-prompt")
+                .unwrap();
+            assert_eq!(at, a.len() - 2, "the prompt closes the arguments");
+            a[at + 1].clone()
+        };
+        let plain = prompt_of(&c);
+        assert!(plain.starts_with("<runtime_info>In case you're asked: you are running in Ochre through the Claude Code harness, as claude-sonnet-5-5 with high reasoning effort."));
+        assert!(
+            !plain.contains("## Ochre"),
+            "no Ochre tools in this session"
+        );
+        c.tools.ochre = Some(crate::thread_mcp::OchreServer {
+            url: "http://127.0.0.1:9/mcp".into(),
+            authorization: "Bearer t".into(),
+            bridge: None,
+            browser: true,
+        });
+        let full = prompt_of(&c);
+        assert!(full.starts_with(&plain));
+        assert!(full.contains("## Ochre browser"));
+        assert!(full.contains("In your reply, mention a thread by its `link`"));
+        assert!(full.contains(crate::thread_mcp::CLAUDE_SEND_TO_USER));
+        assert!(full.ends_with(crate::thread_mcp::CLAUDE_BACKGROUND_WAIT));
+        assert!(tool_args(&c).iter().any(|a| a == "mcp__ochre"));
     }
 
     #[test]
