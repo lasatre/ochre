@@ -277,7 +277,13 @@ pub(crate) fn html_theme(
     for (role, color) in adjusted {
         colors.insert(role.to_owned(), css(color));
     }
-    ochre_engine::html_render::theme::theme(&colors, dark)
+    let fonts = &appearance.typography;
+    ochre_engine::html_render::theme::theme_with_fonts(
+        &colors,
+        dark,
+        &fonts.interface_font,
+        &fonts.code_font,
+    )
 }
 
 pub(crate) fn look(appearance: &Appearance, system_dark: bool) -> Look {

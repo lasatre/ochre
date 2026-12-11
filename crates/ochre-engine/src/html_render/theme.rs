@@ -142,6 +142,37 @@ pub fn graphic_color_on(color: &str, background: &str) -> String {
 /// palette): app tokens, except `--accent` is the brand color rather than a neutral hover
 /// surface. T3's `htmlRenderTheme`.
 pub fn theme(colors: &Colors, dark: bool) -> Theme {
+    theme_with_fonts(colors, dark, "", "")
+}
+
+/// A font setting as CSS families, then the default stack (T3's `appearanceFontStack`).
+fn font_stack(custom: &str, default: &str) -> String {
+    let families: Vec<String> = custom
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let quoted = name.len() > 1
+                && ((name.starts_with('"') && name.ends_with('"'))
+                    || (name.starts_with('\'') && name.ends_with('\'')));
+            let bare = name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if quoted || bare {
+                name.to_owned()
+            } else {
+                format!("\"{}\"", name.replace('"', ""))
+            }
+        })
+        .collect();
+    if families.is_empty() {
+        default.to_owned()
+    } else {
+        format!("{}, {default}", families.join(", "))
+    }
+}
+
+/// [`theme`] with the person's interface and code fonts in front of the defaults.
+pub fn theme_with_fonts(colors: &Colors, dark: bool, sans: &str, mono: &str) -> Theme {
     let defaults = themes::default_colors(if dark { Mode::Dark } else { Mode::Light });
     let role = |name: &str| -> String {
         colors
@@ -193,8 +224,8 @@ pub fn theme(colors: &Colors, dark: bool) -> Theme {
         set(&format!("--chart-{}", index + 2), (*color).into());
     }
     set("--radius", "0.625rem".into());
-    set("--font-sans", DEFAULT_SANS.into());
-    set("--font-mono", DEFAULT_MONO.into());
+    set("--font-sans", font_stack(sans, DEFAULT_SANS));
+    set("--font-mono", font_stack(mono, DEFAULT_MONO));
     Theme { dark, variables }
 }
 
@@ -288,5 +319,27 @@ mod tests {
         let fragment = default_theme(true).fragment();
         assert!(fragment.starts_with("#ochre-theme=%7B%22appearance%22%3A%22dark%22"));
         assert!(!fragment[1..].contains(['{', '"', ' ', '&']));
+    }
+
+    #[test]
+    fn the_persons_fonts_come_before_the_defaults() {
+        let colors = Colors::new();
+        let var = |t: &Theme, name: &str| {
+            t.variables
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let t = theme_with_fonts(&colors, true, "Fira Sans, 'Open Sans'", "JetBrains Mono");
+        assert_eq!(
+            var(&t, "--font-sans"),
+            format!("\"Fira Sans\", 'Open Sans', {DEFAULT_SANS}")
+        );
+        assert_eq!(
+            var(&t, "--font-mono"),
+            format!("\"JetBrains Mono\", {DEFAULT_MONO}")
+        );
+        assert_eq!(var(&theme(&colors, true), "--font-sans"), DEFAULT_SANS);
     }
 }

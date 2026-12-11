@@ -5,6 +5,7 @@ pub(crate) mod flash;
 pub(crate) mod hook;
 pub(crate) mod icon;
 pub(crate) mod keys;
+pub(crate) mod links;
 pub(crate) mod uia;
 pub(crate) mod window;
 

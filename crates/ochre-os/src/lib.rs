@@ -16,6 +16,20 @@ mod win;
 #[cfg(all(windows, any(test, feature = "scratch")))]
 pub use win::scratch;
 
+/// How many hard links the file has (1 for an ordinary file); none when it cannot be read or
+/// off Windows, where the caller reads it from the file's metadata.
+pub fn hard_link_count(path: &std::path::Path) -> Option<u32> {
+    #[cfg(windows)]
+    {
+        win::links::hard_link_count(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// A rectangle in screen pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
@@ -356,5 +370,21 @@ mod windows_tests {
             height: 40,
         });
         std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod link_tests {
+    #[test]
+    fn a_second_name_raises_the_link_count() {
+        let dir = std::env::temp_dir().join(format!("ochre-os-links-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "x").expect("write");
+        assert_eq!(super::hard_link_count(&a), Some(1));
+        std::fs::hard_link(&a, &b).expect("link");
+        assert_eq!(super::hard_link_count(&a), Some(2));
+        assert_eq!(super::hard_link_count(&dir.join("none")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

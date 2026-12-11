@@ -4046,6 +4046,7 @@ dependencies = [
  "hmac",
  "image",
  "jsonschema",
+ "markup5ever",
  "ochre-core",
  "ochre-git",
  "ochre-import",

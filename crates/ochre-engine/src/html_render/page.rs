@@ -470,33 +470,9 @@ fn percent_decode(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// What an HTML attribute value says once its character references are decoded: numeric ones,
-/// and the named ones that matter in a path.
+/// What an HTML attribute value says once its character references are decoded: numeric ones
+/// and every named one of the HTML table (T3 reads the page with a real parser).
 fn decode_attribute(value: &str) -> String {
-    const NAMED: [(&str, char, bool); 22] = [
-        ("amp", '&', true),
-        ("lt", '<', true),
-        ("gt", '>', true),
-        ("quot", '"', true),
-        ("apos", '\'', false),
-        ("sol", '/', false),
-        ("bsol", '\\', false),
-        ("colon", ':', false),
-        ("period", '.', false),
-        ("comma", ',', false),
-        ("lowbar", '_', false),
-        ("num", '#', false),
-        ("percnt", '%', false),
-        ("lpar", '(', false),
-        ("rpar", ')', false),
-        ("plus", '+', false),
-        ("equals", '=', false),
-        ("quest", '?', false),
-        ("excl", '!', false),
-        ("commat", '@', false),
-        ("lsqb", '[', false),
-        ("rsqb", ']', false),
-    ];
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some(at) = rest.find('&') {
@@ -523,13 +499,21 @@ fn decode_attribute(value: &str) -> String {
             let name = &tail[..len];
             let terminated = tail[len..].starts_with(';');
             let next = tail[len..].chars().next();
-            if let Some((_, decoded, legacy)) = NAMED.iter().find(|(n, ..)| *n == name) {
-                let bare_ok = *legacy && !terminated && next.is_none_or(|c| c != '=');
-                if terminated || bare_ok {
-                    out.push(*decoded);
-                    rest = &tail[len + usize::from(terminated)..];
-                    continue;
-                }
+            // The HTML table has both `amp;` and the legacy bare `amp`; in an attribute a bare
+            // one counts only when no letter, digit or `=` follows it.
+            let key = if terminated {
+                Some(format!("{name};"))
+            } else {
+                next.is_none_or(|c| c != '=').then(|| name.to_owned())
+            };
+            if let Some((first, second)) = key
+                .filter(|_| len > 0)
+                .and_then(|key| markup5ever::data::NAMED_ENTITIES.get(key.as_str()))
+            {
+                out.extend(char::from_u32(*first));
+                out.extend(char::from_u32(*second).filter(|_| *second != 0));
+                rest = &tail[len + usize::from(terminated)..];
+                continue;
             }
         }
         out.push('&');
@@ -1097,6 +1081,10 @@ pub fn read_page_file(file: &str, home: &Path) -> Result<String, PageError> {
     if !info.is_file() {
         return Err(unreadable());
     }
+    // A caller may be sandboxed: a second hard link could give any file an .html name.
+    if ochre_os::hard_link_count(&real).is_some_and(|links| links != 1) {
+        return Err(unreadable());
+    }
     if info.len() > MAX_PAGE_BYTES {
         return Err(PageError::FileTooLarge {
             path: file.to_owned(),
@@ -1343,6 +1331,28 @@ mod tests {
             read_page_file(&dir.path().join("none.html").to_string_lossy(), home.path()).is_err()
         );
         assert!(read_page_file(&dir.path().to_string_lossy(), home.path()).is_err());
+    }
+
+    #[test]
+    fn named_character_references_decode_from_the_whole_html_table() {
+        assert_eq!(decode_attribute("a&sol;b&bsol;c&NewLine;d"), "a/b\\c\nd");
+        assert_eq!(decode_attribute("&Aacute;&amp&lt"), "\u{c1}&<");
+        // A bare name followed by a letter or `=` is text, as in a URL's query.
+        assert_eq!(decode_attribute("?a=1&ampfoo&amp=2"), "?a=1&ampfoo&amp=2");
+        assert_eq!(decode_attribute("&bogus; &#x41;"), "&bogus; A");
+    }
+
+    #[test]
+    fn a_page_with_a_second_hard_link_is_refused() {
+        let home = tempfile::tempdir().expect("home");
+        let dir = tempfile::tempdir().expect("dir");
+        let page = write(dir.path(), "p.html", b"<!doctype html>");
+        let other = dir.path().join("q.html");
+        if std::fs::hard_link(&page, &other).is_err() {
+            return;
+        }
+        assert!(read_page_file(&page, home.path()).is_err());
+        assert!(read_page_file(&other.to_string_lossy(), home.path()).is_err());
     }
 
     #[test]

@@ -92,6 +92,25 @@ pub fn is_local(address: IpAddr) -> bool {
     }
 }
 
+/// This machine's own addresses, so a name that resolves to one is refused as the machine itself
+/// (T3's `ownAddresses`).
+fn own_addresses() -> Vec<IpAddr> {
+    sysinfo::Networks::new_with_refreshed_list()
+        .values()
+        .flat_map(|data| data.ip_networks().iter().map(|n| n.addr))
+        .collect()
+}
+
+fn is_local_or_own(address: IpAddr, own: &[IpAddr]) -> bool {
+    if is_local(address) || own.contains(&address) {
+        return true;
+    }
+    match address {
+        IpAddr::V6(v6) => embedded_v4(v6).is_some_and(|v4| own.contains(&IpAddr::V4(v4))),
+        IpAddr::V4(_) => false,
+    }
+}
+
 /// The addresses of `host` when every one of them is public (T3's `publicAddresses`); a name
 /// that only fake-IP DNS (Clash, Mihomo) answers is noted for the page's console.
 async fn public_addresses(
@@ -107,7 +126,8 @@ async fn public_addresses(
     if addresses.is_empty() {
         return None;
     }
-    let local = addresses.iter().any(|a| is_local(a.ip()));
+    let own = own_addresses();
+    let local = addresses.iter().any(|a| is_local_or_own(a.ip(), &own));
     if !local {
         return Some(addresses);
     }
@@ -267,6 +287,15 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().expect("address")
+    }
+
+    #[test]
+    fn the_machines_own_public_address_is_local_too() {
+        let own = [ip("203.0.113.9")];
+        assert!(!is_local(ip("203.0.113.9")));
+        assert!(is_local_or_own(ip("203.0.113.9"), &own));
+        assert!(is_local_or_own(ip("::ffff:203.0.113.9"), &own));
+        assert!(!is_local_or_own(ip("203.0.113.10"), &own));
     }
 
     #[test]
