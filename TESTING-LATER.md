@@ -435,3 +435,13 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - `worktree_handoff`: in a real Claude Code thread ask the agent to call it with a branch and a continuation prompt; expect the worktree, the move when the turn ends, the setup action, then the continuation turn in the worktree with the conversation resumed.
 - Submodules: create a worktree of a repository with real (https/ssh) submodules; expect them checked out, and empty with `"worktreeSubmodules": "none"` in t3.json.
 
+
+## Parity batch B (gaps/b)
+- Diff panel: with test files among the changes (`*.test.ts`, `tests/`, `__snapshots__`), the flask toggle hides them ("N test files hidden" with "Show test files" when only tests remain) and the folder-tree toggle hides the file list; both survive a restart.
+- Comments on a file under review: while a comment is open on line N, let a real agent insert lines above it; expect the comment to follow its code, not stay at N.
+- Pull request page on a real repository: toggle a `- [ ]` item of your own description (the box saves and the PR changes on GitHub); react to a review and to a review-thread comment (GraphQL needs a token with `repo` scope); hover a reaction for "You, ana and 2 others reacted with thumbs up emoji".
+- Revert: on a merged pull request, "Revert changes" asks twice, then GitHub opens a pull request that reverts it (needs write access).
+- "Add to agent" on selected diff lines and guide-excerpt lines, and "Add to chat" on a comment: each opens a thread with the prompt in the composer; check the quoted lines and the pull request context.
+- Hold Shift on the pull request list: every row shows its quick actions; release it and only the hovered row does. Check with the window focused by real input (the headless run cannot press Shift).
+- Review guide: open a guide at stop 3, close the pull request tab, open it again: expect stop 3. Settings with a project picked: the review guide model and instructions can be overridden for that project and used by "Write guide".
+- Worktree setup card: start a new thread with "Start from remote" on a real remote (Fetch base branch running, then Check out files) and on a multi-repository project (Check out files shows "name (n of m)").

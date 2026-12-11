@@ -124,7 +124,7 @@ Still open (differences left, each a candidate for a decision):
   dynamic tools.
 - Snooze wakes only on a new request; T3 also wakes on a fresh run failure.
 - Auto-settle days fixed at 7 and view-derived (T3: 1-90 days or never, server-side, PR merge).
-- Diff panel: no "Hide test files" / "Hide file tree" toggles and no incomplete-diff status lines.
+- Diff panel: "Hide test files" and "Hide file tree" toggles are ported (saved in `settings.diffs`). No incomplete-diff status lines: Ochre reads whole patches (no size limit, no deferred untracked read), so nothing is ever incomplete.
 - `t3.json` `runOnSettle`, `stopOnSettle`, `async`, `previewUrl` and the length limits are dropped.
 - Usage-limit banner lacks "Snooze until reset" / "Wake now"; failure text is the fixed fallback.
 - Rollback always restores files (no "Revert and keep changes", no shared-workspace refusal).
@@ -509,7 +509,7 @@ failures the engine's text, or "Workspace query failed." for a task failure.
 - The file explorer beside an open file has no refresh button of its own.
 - A tool call that changes files outside the thread folder still counts as a mutation; a
   read-only Bash command also counts (T3 does too: commands may mutate).
-- Comment gaps are not remapped when the agent changes a file under open comments.
+- Comment gaps follow a file the agent changes on disk: `file_reloaded` remaps comments and the open draft with the same line mapping as typed edits (`remap_file_comments`).
 - The refresh icon does not spin (no continuously repainting animations).
 
 ## 4.9 i18n and packaging (done 2026-12-03)
@@ -1036,7 +1036,7 @@ Not ported:
   returned instead. The `removeAgentCreditsOnMerge` merge-message rewrite (a T3 setting Ochre lacks).
 - Reviewer candidate matching: `request_reviewers` sends logins and `org/team` slugs straight to GitHub and maps its refusal
   to "No reviewer named X can be requested on this PR."
-- Revert (a page action T3 has; not ported). Stack rebase, `update-branch`, delete-branch and approve-workflows are page actions, not tools.
+- Revert (the page action, GitHub `revertPullRequest`) is in the actions menu of a merged pull request with an inline confirm. Stack rebase, `update-branch`, delete-branch and approve-workflows are page actions, not tools.
 - `conversation.truncated` for comments (T3 caps the activity read; Ochre reads up to 500 per list and does not say when it
   stopped), response caching and ETag revalidation, request batching and GitHub quota tracking.
 - Check de-duplication across workflows (the check-runs API already answers the latest run per name), `description` on checks,
@@ -1076,11 +1076,14 @@ git actions, linked rows); Ctrl-click always goes external.
 
 Not ported, with reasons.
 - The stats batching and optimistic overrides, response caching, the `Replay`/multi-environment/server and Host (non-GitHub)
-  pickers: single environment, GitHub only (ADR-001). The quick actions show on row hover only (T3 also shows them while Shift
-  is held); "close by dragging across rows" (T3's sweep) is not ported (far more machinery than a click per row).
-- Revert, the checks popover and the file tree filters (hide tests, cut-line notes), "Add to chat"/"Add to agent" on a comment
-  or a diff selection (the `pr_handoff::add_selection` prompt exists; the UI entry does not), task-list toggling in a
-  description, reaction names/tooltips, reactions on reviews and on timeline rows (only the description and conversation comments).
+  pickers: single environment, GitHub only (ADR-001). The quick actions show on row hover and on every row while Shift is held
+  alone (`on_modifiers`, `pr.speed_mode`); "close by dragging across rows" (T3's sweep) is not ported (far more machinery than a click per row).
+- Not ported: the checks popover and the cut-line notes of the file tree filters.
+- Ported (gaps/b): "Add to agent" on the lines of a diff or guide-excerpt draft (a new thread in the project with `add_selection`'s
+  prompt) and "Add to chat" on a comment, review or thread (a new thread with `pr_handoff::add_comment`: T3 attaches a context
+  chip to the composer beside the page; Ochre's page has no composer beside it); task-list checkboxes of the description toggle
+  and save it (`toggle_description_task`); reactions have T3's names, the "You, A and 2 others reacted with ..." tooltip (the
+  host's actor logins are read) and bars on reviews (GraphQL, REST has none) and on each review thread comment.
 - The Author and Label filter pickers list values from the rows read; the Author menu's "Search people..." asks the host. The
   reviewer picker lists collaborators (no search box inside a menu: rune's Menu has none) and does not offer teams.
 - The Views and Filters menus are Ochre's menus (checkmarks, not radios). State and Involvement are in Filters as in T3 and also
@@ -1102,7 +1105,7 @@ checkout; T3's refusal is kept: "Review guides need a coding agent that can read
 pull requests > Review guides (a Claude model, else the writer model when it is Claude, else Sonnet). Tools `write_pull_request_guides`
 (1-20 PRs) and `read_pull_request_guide`, CLI `ochre pr guide-write|guide`. UI `pr_guide.rs`: rail, stops, attention, excerpts,
 lettered notes, files (open in Code), questions that open a thread with the stop in the prompt, Finish review opens the composer.
-Not ported: commenting on excerpt lines, the persisted tour position (in memory), per-project guide settings (global only).
+Ported in gaps/b: comments on excerpt lines (click a line number: Add to review joins the Code tab's pending comments, Add to agent starts a thread), the tour position kept in the session when the tab closes (`pr.guide_progress`, keyed by pull request and guide head, as T3's `guideRunStore`; T3 does not keep it across restarts either) and per-project guide model and instructions (`ProjectOverrides`, Settings > project scope).
 
 Stacks: the header's stack button, menu (layers, Merge stack, Auto-merge stack, Cancel stack auto-merge, Rebase stack) and a
 confirmation dialog listing the layers (`pr_stack.rs`). T3's rebase is a git cascade, not GraphQL: `ochre-git` `cascade_rebase`
@@ -1202,7 +1205,7 @@ Ported from T3's `docs/user/multi-repo-projects.md`, `WorkspaceFolders.ts`, `Tas
 - The last repository choice and base branch of each project are kept in `<home>/repository-choices.json`, as T3 persists them; thread pins stay in memory for the run, as T3 keeps them for the session only.
 - Windows without symlink rights: plain-folder files fall back to junctions for folders and hard links (or copies) for files, recorded in `.ochre-linked.json` so removal tells them from files the thread wrote; an editor that saves by rename breaks a hard link.
 - `worktree_handoff` (agent tool, `worktree_handoff.rs`): the worktree is made at once and the move waits for the turn to end; T3 moves during the turn. The result's `continuation.delivery` is always `queued`.
-- "Creating worktree N of M" is not shown: T3 shows it in its worktree setup stage list, which Ochre has no UI for (far more work than value).
+- Worktree setup card (gaps/b): while a new thread launches with a worktree, the draft shows T3's "Setting up worktree…" card with the Fetch base branch and Check out files stages and the repository a task folder is on ("api (2 of 3)"), read from `Ochre::worktree_setup` (`worktree_setup.rs`). Not ported: the Init submodules, Run setup script and Start agent stages, per-stage elapsed times, a spinner (nothing repaints continuously), Cancel and "work locally" buttons, and the card for a launch made by MCP or the CLI (the UI shows it only for its own launch).
 - Branch picker and branch rename UI act on the project folder only; a plain project folder has no branch controls (as T3).
 
 ## Codex (branch `feat/codex`, stacked on `feat/multi-repo`, 2026-12-10)
