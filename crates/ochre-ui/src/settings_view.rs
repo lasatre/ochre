@@ -2215,6 +2215,51 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             ),
         );
     }
+    // A self-hosted host whose name gives it away to nobody is told to Ochre per project.
+    if let Some(project) = state.settings_project.clone() {
+        use ochre_engine::forge::ForgeKind;
+        let current = match state
+            .settings
+            .project_overrides
+            .get(project.as_str())
+            .and_then(|o| o.forge)
+        {
+            Some(ForgeKind::GitHub) => "github",
+            Some(ForgeKind::GitLab) => "gitlab",
+            None => "detect",
+        };
+        rows.push(settings_row(
+            kit,
+            &t!("Source control host"),
+            Some(&t!(
+                "Which kind of host this project's remote is on. By default it is recognized from the host's name, or from a signed-in GitHub or GitLab command line."
+            )),
+            menu_select(
+                kit,
+                "settings-forge-host",
+                &t!("Source control host"),
+                &[
+                    ("detect", &t!("Detect automatically")),
+                    ("github", &t!("GitHub")),
+                    ("gitlab", &t!("GitLab")),
+                ],
+                current,
+                move |state, id| {
+                    let kind = ForgeKind::from_key(id);
+                    let o = state
+                        .settings
+                        .project_overrides
+                        .entry(project.as_str().to_owned())
+                        .or_default();
+                    o.forge = kind;
+                    if o.is_empty() {
+                        state.settings.project_overrides.remove(project.as_str());
+                    }
+                    state.save_settings();
+                },
+            ),
+        ));
+    }
     rows.push(managed_row(
         &["source_control.follow_templates"],
         settings_row(
