@@ -380,6 +380,12 @@ fn rest(call: &Call) -> Value {
     if path.contains("/rules/branches/") {
         return json!([]);
     }
+    if let Some((_, id)) = path.split_once("/reviews/")
+        && method == "GET"
+        && id.bytes().all(|b| b.is_ascii_digit())
+    {
+        return json!({ "id": id.parse::<u64>().unwrap_or(0), "node_id": format!("REV_{id}") });
+    }
     if path.contains("/reactions") {
         // Reactions are kept by the endpoint they were made on, with the id GitHub would give.
         let (base, tail) = path.split_once("/reactions").unwrap_or((path, ""));
@@ -1022,6 +1028,37 @@ fn graphql(call: &Call) -> Value {
             }
             save(&state);
             json!({ "disablePullRequestAutoMerge": { "pullRequest": { "id": vars["pullRequestId"] } } })
+        }
+        "RevertPullRequest" => {
+            let n: u64 = vars["pullRequestId"]
+                .as_str()
+                .and_then(|i| i.strip_prefix("PR_"))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            let mut reverts = state["reverts"].as_array().cloned().unwrap_or_default();
+            reverts.push(json!(n));
+            state["reverts"] = Value::Array(reverts);
+            save(&state);
+            json!({ "revertPullRequest": { "revertPullRequest": { "id": "PR_revert" } } })
+        }
+        "ReviewReactions" => {
+            let id = vars["id"].as_str().unwrap_or_default();
+            json!({ "node": { "reactions": { "nodes": state["review_reactions"][id].clone() } } })
+        }
+        "AddReaction" | "RemoveReaction" => {
+            let id = vars["id"].as_str().unwrap_or_default().to_owned();
+            let content = vars["content"].clone();
+            let mut list = state["review_reactions"][&id]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            list.retain(|r| r["content"] != content);
+            if op == "AddReaction" {
+                list.push(json!({ "content": content, "user": { "login": "tester" } }));
+            }
+            state["review_reactions"][&id] = Value::Array(list);
+            save(&state);
+            json!({ "reaction": { "content": content } })
         }
         op if op.starts_with("Issue") || op == "SetIssueStatus" => {
             let answer = issue_graphql(op, vars, &mut state);

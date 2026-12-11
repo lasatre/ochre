@@ -627,6 +627,17 @@ impl Gh {
         .map(drop)
     }
 
+    /// T3's `revert`: GitHub opens a pull request that reverts a merged one.
+    pub fn revert_pull_request(&self, host: &str, repo: &str, number: u64) -> Result<(), String> {
+        let id = self.node_id(host, repo, number)?;
+        self.graphql(
+            host,
+            "mutation RevertPullRequest($pullRequestId: ID!) { revertPullRequest(input: { pullRequestId: $pullRequestId }) { revertPullRequest { id } } }",
+            json!({ "pullRequestId": id }),
+        )
+        .map(drop)
+    }
+
     /// T3's `delete-branch`: removes the source branch of a closed or merged pull request while
     /// it still points at its head.
     pub fn delete_branch(&self, host: &str, repo: &str, number: u64) -> Result<(), String> {

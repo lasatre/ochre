@@ -793,6 +793,10 @@ pub(crate) fn success_label(action: &str) -> String {
         "enable-auto-merge" => t!("Auto-merge enabled"),
         "disable-auto-merge" => t!("Auto-merge disabled"),
         "delete-branch" => t!("Branch deleted"),
+        "revert" => t!(
+            "Revert {term, select, mr {merge request} cr {change request} other {pull request}} opened",
+            term = "other"
+        ),
         "approve-workflows" => t!("Workflows approved"),
         "stack-merge" => t!("Stack merge request completed"),
         "stack-auto-merge" => t!("Stack auto-merge enabled"),
@@ -821,6 +825,10 @@ pub(crate) fn failure_label(action: &str) -> String {
         "enable-auto-merge" => t!("Could not enable auto-merge"),
         "disable-auto-merge" => t!("Could not disable auto-merge"),
         "delete-branch" => t!("Could not delete this branch"),
+        "revert" => t!(
+            "Could not open a revert {term, select, mr {merge request} cr {change request} other {pull request}}",
+            term = "other"
+        ),
         "approve-workflows" => t!("Could not approve workflows"),
         "stack-merge" => t!("Could not merge the stack"),
         "stack-auto-merge" => t!("Could not enable stack auto-merge"),
@@ -1958,6 +1966,24 @@ fn actions_menu(
                 .on_select(move |state: &mut AppState| {
                     state.pr.menu = Dropdown::None;
                     state.pr_act(&k, "reopen", PrRun::Page(PageAction::Reopen))
+                }),
+            );
+        }
+        if detail.state == PrState::Merged && write {
+            let k = key.to_owned();
+            menu = menu.item(
+                item(
+                    if armed("revert") {
+                        t!("Confirm revert?")
+                    } else {
+                        t!("Revert changes")
+                    },
+                    "pr-act-revert",
+                )
+                .icon(&icons::UNDO)
+                .danger(armed("revert"))
+                .on_select(move |state: &mut AppState| {
+                    state.pr_confirm(&k, "revert", PrRun::Page(PageAction::Revert))
                 }),
             );
         }

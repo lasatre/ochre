@@ -259,6 +259,8 @@ async fn actions_approve_workflows_update_the_branch_and_delete_it() {
         .await
         .unwrap();
     assert_eq!(e.state()["deleted_branches"][0], "feature");
+    e.ochre.pr_page_act(&r, PageAction::Revert).await.unwrap();
+    assert_eq!(e.state()["reverts"][0], 1);
 }
 
 #[tokio::test]
@@ -526,8 +528,31 @@ async fn reactions_are_read_added_and_withdrawn() {
     assert!(after[0].1.is_empty());
     assert!(
         e.ochre
-            .pr_page_react(&r, Some("review:3".into()), "eyes", true)
+            .pr_page_react(&r, Some("thread:3".into()), "eyes", true)
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_review_takes_reactions_through_graphql() {
+    let e = env(json!([pull(1, "A")])).await;
+    let r = e.page_ref(1);
+    let review = || Some("review:3".to_owned());
+    e.ochre
+        .pr_page_react(&r, review(), "eyes", true)
+        .await
+        .unwrap();
+    let read = e.ochre.pr_page_reactions(&r, vec![review()]).await.unwrap();
+    assert_eq!(
+        (read[0].1[0].content.as_str(), read[0].1[0].count),
+        ("eyes", 1)
+    );
+    assert!(read[0].1[0].mine.is_some());
+    e.ochre
+        .pr_page_react(&r, review(), "eyes", false)
+        .await
+        .unwrap();
+    let after = e.ochre.pr_page_reactions(&r, vec![review()]).await.unwrap();
+    assert!(after[0].1.is_empty());
 }

@@ -110,6 +110,8 @@ pub struct PrPage {
 
 #[derive(Clone, Debug)]
 pub struct ThreadComment {
+    /// The REST id, for reacting (`review-comment:<id>`).
+    pub id: Option<u64>,
     pub author: Option<String>,
     pub body: String,
     pub created_at: String,
@@ -323,7 +325,7 @@ const THREADS_QUERY: &str =
           id isResolved isOutdated path line
           comments(first: 10) {
             pageInfo { hasNextPage endCursor }
-            nodes { author { login } body createdAt }
+            nodes { databaseId author { login } body createdAt }
           }
         }
       }
@@ -336,7 +338,7 @@ const THREAD_COMMENTS_QUERY: &str = "query ReviewThreadComments($threadId: ID!, 
     ... on PullRequestReviewThread {
       comments(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { author { login } body createdAt }
+        nodes { databaseId author { login } body createdAt }
       }
     }
   }
@@ -362,6 +364,7 @@ const ACTION_STATE_QUERY: &str =
 
 fn thread_comment(v: &Value) -> ThreadComment {
     ThreadComment {
+        id: v["databaseId"].as_u64(),
         author: v["author"]["login"].as_str().map(str::to_owned),
         body: v["body"].as_str().unwrap_or_default().to_owned(),
         created_at: v["createdAt"].as_str().unwrap_or_default().to_owned(),
@@ -820,6 +823,9 @@ impl Gh {
         subject: Option<&str>,
         viewer: &str,
     ) -> Result<Vec<Reaction>, String> {
+        if let Some(id) = review_subject(subject) {
+            return self.review_reactions(host, repo, number, id, viewer);
+        }
         let path = reaction_path(repo, number, subject)?;
         let list = self.api(host, &[&format!("{path}?per_page=100")])?;
         let mut out: Vec<Reaction> = REACTION_ORDER
@@ -827,6 +833,7 @@ impl Gh {
             .map(|c| Reaction {
                 content: (*c).to_owned(),
                 count: 0,
+                actors: vec![],
                 mine: None,
             })
             .collect();
@@ -836,11 +843,11 @@ impl Gh {
             };
             if let Some(slot) = out.iter_mut().find(|x| x.content == content) {
                 slot.count += 1;
-                if r["user"]["login"]
-                    .as_str()
-                    .is_some_and(|u| u.eq_ignore_ascii_case(viewer))
-                {
+                let login = r["user"]["login"].as_str();
+                if login.is_some_and(|u| u.eq_ignore_ascii_case(viewer)) {
                     slot.mine = r["id"].as_u64();
+                } else if let Some(login) = login {
+                    slot.actors.push(login.to_owned());
                 }
             }
         }
@@ -860,6 +867,9 @@ impl Gh {
         on: bool,
         viewer: &str,
     ) -> Result<(), String> {
+        if let Some(id) = review_subject(subject) {
+            return self.set_review_reaction(host, repo, number, id, content, on);
+        }
         let path = reaction_path(repo, number, subject)?;
         if on {
             return self
@@ -873,6 +883,81 @@ impl Gh {
             .and_then(|r| r.mine)
             .ok_or("You have not reacted with that.")?;
         self.api_json(host, "DELETE", &format!("{path}/{mine}"), &Value::Null)
+            .map(drop)
+    }
+
+    /// A review is reacted to through GraphQL: REST has no reactions for reviews.
+    fn review_node(&self, host: &str, repo: &str, number: u64, id: &str) -> Result<String, String> {
+        let review = self.api(
+            host,
+            &[&format!("repos/{repo}/pulls/{number}/reviews/{id}")],
+        )?;
+        review["node_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "This cannot be reacted to.".to_owned())
+    }
+
+    fn review_reactions(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        id: &str,
+        viewer: &str,
+    ) -> Result<Vec<Reaction>, String> {
+        let node = self.review_node(host, repo, number, id)?;
+        let data = self.graphql(host, REVIEW_REACTIONS_QUERY, json!({ "id": node }))?;
+        let mut out: Vec<Reaction> = REACTION_ORDER
+            .iter()
+            .map(|c| Reaction {
+                content: (*c).to_owned(),
+                count: 0,
+                actors: vec![],
+                mine: None,
+            })
+            .collect();
+        for r in data["node"]["reactions"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(content) = r["content"].as_str().and_then(rest_content) else {
+                continue;
+            };
+            let Some(slot) = out.iter_mut().find(|x| x.content == content) else {
+                continue;
+            };
+            slot.count += 1;
+            let login = r["user"]["login"].as_str();
+            if login.is_some_and(|u| u.eq_ignore_ascii_case(viewer)) {
+                // GraphQL withdraws by content, so the id only marks "mine".
+                slot.mine = Some(0);
+            } else if let Some(login) = login {
+                slot.actors.push(login.to_owned());
+            }
+        }
+        out.retain(|r| r.count > 0);
+        Ok(out)
+    }
+
+    fn set_review_reaction(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        id: &str,
+        content: &str,
+        on: bool,
+    ) -> Result<(), String> {
+        let node = self.review_node(host, repo, number, id)?;
+        let content = graphql_content(content).ok_or("This cannot be reacted to.")?;
+        let query = if on {
+            "mutation AddReaction($id: ID!, $content: ReactionContent!) { addReaction(input: { subjectId: $id, content: $content }) { reaction { content } } }"
+        } else {
+            "mutation RemoveReaction($id: ID!, $content: ReactionContent!) { removeReaction(input: { subjectId: $id, content: $content }) { reaction { content } } }"
+        };
+        self.graphql(host, query, json!({ "id": node, "content": content }))
             .map(drop)
     }
 
@@ -1587,8 +1672,48 @@ pub const REACTION_ORDER: [&str; 8] = [
 pub struct Reaction {
     pub content: String,
     pub count: u64,
+    /// Logins of who reacted, in the order the host listed them (the tooltip's names).
+    pub actors: Vec<String>,
     /// The id of the viewer's own, when they reacted.
     pub mine: Option<u64>,
+}
+
+const REVIEW_REACTIONS_QUERY: &str = "query ReviewReactions($id: ID!) {
+  node(id: $id) {
+    ... on PullRequestReview { reactions(first: 100) { nodes { content user { login } } } }
+  }
+}";
+
+/// The review id of a `review:<id>` subject.
+fn review_subject(subject: Option<&str>) -> Option<&str> {
+    subject?
+        .strip_prefix("review:")
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+const GRAPHQL_CONTENT: [(&str, &str); 8] = [
+    ("+1", "THUMBS_UP"),
+    ("-1", "THUMBS_DOWN"),
+    ("laugh", "LAUGH"),
+    ("hooray", "HOORAY"),
+    ("confused", "CONFUSED"),
+    ("heart", "HEART"),
+    ("rocket", "ROCKET"),
+    ("eyes", "EYES"),
+];
+
+fn rest_content(graphql: &str) -> Option<&'static str> {
+    GRAPHQL_CONTENT
+        .iter()
+        .find(|(_, g)| *g == graphql)
+        .map(|(r, _)| *r)
+}
+
+fn graphql_content(rest: &str) -> Option<&'static str> {
+    GRAPHQL_CONTENT
+        .iter()
+        .find(|(r, _)| *r == rest)
+        .map(|(_, g)| *g)
 }
 
 fn reaction_path(repo: &str, number: u64, subject: Option<&str>) -> Result<String, String> {

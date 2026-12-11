@@ -118,9 +118,16 @@ pub enum PageAction {
     Close,
     Reopen,
     DisableAutoMerge,
-    UpdateBranch { rebase: bool, expected_head: String },
+    UpdateBranch {
+        rebase: bool,
+        expected_head: String,
+    },
     DeleteBranch,
-    ApproveWorkflows { expected_head: String },
+    /// Opens a pull request that undoes a merged one (T3's `revert`).
+    Revert,
+    ApproveWorkflows {
+        expected_head: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,6 +494,13 @@ impl Ochre {
                 let r = r.clone();
                 self.page_job(&r.clone(), move |gh| {
                     gh.delete_branch(&r.host, &r.repository, r.number)
+                })
+                .await
+            }
+            PageAction::Revert => {
+                let r = r.clone();
+                self.page_job(&r.clone(), move |gh| {
+                    gh.revert_pull_request(&r.host, &r.repository, r.number)
                 })
                 .await
             }
