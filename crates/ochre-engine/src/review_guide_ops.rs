@@ -94,9 +94,9 @@ impl Ochre {
             );
         }
         let root = self.page_root(r)?;
-        let own = crate::pull_requests::default_repo(&root).is_some_and(|(h, repo)| {
-            h.eq_ignore_ascii_case(&r.host) && repo.eq_ignore_ascii_case(&r.repository)
-        });
+        let own = crate::pull_requests::default_repo(&self.forge_env(&root), &root).is_some_and(
+            |(h, repo)| h.eq_ignore_ascii_case(&r.host) && repo.eq_ignore_ascii_case(&r.repository),
+        );
         if !own {
             return Err("Guides are written from this project's checkout, and this pull request is in another repository. Write it from a project that is a checkout of that repository.".into());
         }

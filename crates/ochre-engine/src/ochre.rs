@@ -28,6 +28,8 @@ pub mod antigravity;
 pub mod cleanup;
 #[path = "delegation.rs"]
 pub mod delegation;
+#[path = "forge_ops.rs"]
+pub mod forge_ops;
 #[path = "html_render/facade.rs"]
 mod html_facade;
 #[path = "issues_ops.rs"]
@@ -105,6 +107,8 @@ pub struct Config {
     pub opencode_binary: Option<PathBuf>,
     /// The GitHub CLI; `gh` on PATH when `None` (`OCHRE_GH_BIN`).
     pub gh_binary: Option<PathBuf>,
+    /// The GitLab CLI; `glab` on PATH when `None` (`OCHRE_GLAB_BIN`).
+    pub glab_binary: Option<PathBuf>,
     /// Where Ochre's MCP server listens, known before any session starts (a turn resumed at
     /// open gets the server too); 0 when none runs.
     pub mcp_port: u16,
@@ -151,6 +155,7 @@ impl Config {
             claude_binary: bin_override("OCHRE_CLAUDE_BIN"),
             opencode_binary: bin_override("OCHRE_OPENCODE_BIN"),
             gh_binary: bin_override("OCHRE_GH_BIN"),
+            glab_binary: bin_override("OCHRE_GLAB_BIN"),
             mcp_port: 0,
         }
     }

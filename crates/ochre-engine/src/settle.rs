@@ -74,13 +74,13 @@ impl Ochre {
             let pr = match (&thread.worktree, cwd) {
                 // A thread's pull request is its own worktree branch's.
                 (Some(w), Some(cwd)) if !w.branch.is_empty() => {
-                    let (gh, cwd, branch) = (
-                        self.inner.config.gh_binary.clone(),
+                    let (env, cwd, branch) = (
+                        self.forge_env(Path::new(&cwd)),
                         cwd.clone(),
                         w.branch.clone(),
                     );
                     tokio::task::spawn_blocking(move || {
-                        super::source_control::lookup_pr(&gh, Path::new(&cwd), &branch, false)
+                        super::source_control::lookup_pr(&env, Path::new(&cwd), &branch, false)
                             .ok()
                             .flatten()
                     })

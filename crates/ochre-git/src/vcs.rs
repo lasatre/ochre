@@ -987,20 +987,29 @@ pub fn remote_for_repo(cwd: &Path, host: &str, repository: &str) -> Result<Optio
     Ok(None)
 }
 
-/// `(host, owner/name)` of a GitHub-style remote URL.
+/// `(host, path)` of a remote URL: `https://github.com/o/r.git`, `git@gitlab.com:g/s/p.git`,
+/// `ssh://git@host:2222/g/p`. GitLab nests projects in groups, so the path has two or more
+/// segments. GitLab.com's SSH-over-443 host (`altssh.gitlab.com`) names every project on
+/// `gitlab.com`.
 pub fn parse_github_url(url: &str) -> Option<(String, String)> {
     let url = url.trim().trim_end_matches('/');
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .or_else(|| url.strip_prefix("ssh://"))
-        .map(|r| r.trim_start_matches("git@").to_owned())
+        .map(|r| r.rsplit_once('@').map_or(r, |(_, h)| h).to_owned())
         .or_else(|| url.strip_prefix("git@").map(|r| r.replacen(':', "/", 1)))?;
     let rest = rest.trim_end_matches(".git");
     let mut parts = rest.splitn(2, '/');
-    let host = parts.next()?.split(':').next()?.to_owned();
+    let host = parts.next()?.split(':').next()?.to_ascii_lowercase();
+    let host = if host == "altssh.gitlab.com" {
+        "gitlab.com".to_owned()
+    } else {
+        host
+    };
     let repo = parts.next()?.to_owned();
-    (repo.split('/').count() == 2 && !host.is_empty()).then_some((host, repo))
+    (repo.split('/').count() >= 2 && repo.split('/').all(|s| !s.is_empty()) && !host.is_empty())
+        .then_some((host, repo))
 }
 
 /// The remote the current branch's pull request lives on, with its GitHub repository.
@@ -1542,6 +1551,19 @@ echo checking things
             parse_github_url("https://github.com/o/r"),
             Some(("github.com".into(), "o/r".into()))
         );
+        assert_eq!(
+            parse_github_url("git@gitlab.example.com:group/sub/proj.git"),
+            Some(("gitlab.example.com".into(), "group/sub/proj".into()))
+        );
+        assert_eq!(
+            parse_github_url("ssh://git@altssh.gitlab.com:443/g/p.git"),
+            Some(("gitlab.com".into(), "g/p".into()))
+        );
+        assert_eq!(
+            parse_github_url("https://user:token@git.example.com:8443/g/p.git"),
+            Some(("git.example.com".into(), "g/p".into()))
+        );
+        assert_eq!(parse_github_url("https://github.com/o"), None);
     }
 
     fn commit_file(p: &Path, name: &str, body: &str, msg: &str) -> String {

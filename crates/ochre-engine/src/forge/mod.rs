@@ -14,9 +14,13 @@ use crate::github_pr::{
     ReviewThread, Stack, ThreadComment,
 };
 
+pub mod detect;
 pub mod github;
+pub mod gitlab;
 
+pub use detect::{ForgeEnv, ForgeTarget, kind_of_host};
 pub use github::GitHubForge;
+pub use gitlab::GitLabForge;
 
 /// T3's `UNAVAILABLE_REQUIREMENT` for GitLab.
 pub const GITLAB_MISSING_TOOL: &str = "GitLab CLI (`glab`) is required to browse change requests on this host. Install it from https://gitlab.com/gitlab-org/cli and reload.";
@@ -24,7 +28,8 @@ pub const GITLAB_NOT_AUTHENTICATED: &str =
     "GitLab CLI is not authenticated. Run `glab auth login` and retry.";
 
 /// A source-control host Ochre can read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ForgeKind {
     GitHub,
     GitLab,
@@ -40,6 +45,18 @@ pub struct Wording {
     pub plural: &'static str,
     /// The text of a bare reference to one: `#12` / `!12`.
     pub sigil: &'static str,
+}
+
+impl Wording {
+    /// `a PR` / `an MR` (T3's `shortLabelWithArticle`).
+    pub fn with_article(&self) -> String {
+        let article = if self.short.starts_with(['M', 'A', 'E', 'I', 'O', 'U']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("{article} {}", self.short)
+    }
 }
 
 impl ForgeKind {
@@ -173,6 +190,8 @@ pub struct Capabilities {
     pub reply: bool,
     pub resolve: bool,
     pub review_verdicts: bool,
+    /// A review can ask for changes (GitLab has approve and comment only).
+    pub request_changes: bool,
     pub reviewers: bool,
     pub labels: bool,
     pub maintainer_edits: bool,
@@ -210,6 +229,7 @@ impl Capabilities {
             reply: true,
             resolve: true,
             review_verdicts: true,
+            request_changes: true,
             reviewers: true,
             labels: true,
             maintainer_edits: true,
@@ -229,6 +249,7 @@ impl Capabilities {
         Self {
             update_branch_merge: false,
             approve_workflows: false,
+            request_changes: false,
             stacks: false,
             viewed_files: ViewedFiles::Environment,
             publish: false,
@@ -338,30 +359,54 @@ pub trait Forge: Send + Sync {
         format!("{} does not support this ({what}).", self.kind().label())
     }
 
-    fn check_auth(&self, host: &str) -> Result<(), String>;
-    fn login(&self, host: &str) -> Result<String, String>;
-    fn default_branch(&self, host: &str, repo: &str) -> Result<Option<String>, String>;
+    fn check_auth(&self, host: &str) -> Result<(), String> {
+        Err(self.unsupported("check_auth"))
+    }
+    fn login(&self, host: &str) -> Result<String, String> {
+        Err(self.unsupported("login"))
+    }
+    fn default_branch(&self, host: &str, repo: &str) -> Result<Option<String>, String> {
+        Err(self.unsupported("default_branch"))
+    }
     fn pull_requests(
         &self,
         host: &str,
         repo: &str,
         head: &str,
         open_only: bool,
-    ) -> Result<Vec<PullRequest>, String>;
-    fn pull_request(&self, host: &str, repo: &str, number: u64) -> Result<PullRequest, String>;
-    fn pr_detail(&self, host: &str, repo: &str, number: u64) -> Result<PrDetail, String>;
-    fn watch_read(&self, host: &str, repo: &str, number: u64) -> Result<WatchRead, String>;
+    ) -> Result<Vec<PullRequest>, String> {
+        Err(self.unsupported("pull_requests"))
+    }
+    fn pull_request(&self, host: &str, repo: &str, number: u64) -> Result<PullRequest, String> {
+        Err(self.unsupported("pull_request"))
+    }
+    fn pr_detail(&self, host: &str, repo: &str, number: u64) -> Result<PrDetail, String> {
+        Err(self.unsupported("pr_detail"))
+    }
+    fn watch_read(&self, host: &str, repo: &str, number: u64) -> Result<WatchRead, String> {
+        Err(self.unsupported("watch_read"))
+    }
     fn remarks(
         &self,
         host: &str,
         repo: &str,
         number: u64,
         since: i64,
-    ) -> Result<Vec<Remark>, String>;
-    fn page_search(&self, host: &str, input: &SearchInput<'_>) -> Result<SearchOut, String>;
-    fn page_detail(&self, host: &str, repo: &str, number: u64) -> Result<Detail, String>;
-    fn page_activity(&self, host: &str, repo: &str, number: u64) -> Result<Activity, String>;
-    fn pr_view(&self, host: &str, repo: &str, number: u64) -> Result<PrView, String>;
+    ) -> Result<Vec<Remark>, String> {
+        Err(self.unsupported("remarks"))
+    }
+    fn page_search(&self, host: &str, input: &SearchInput<'_>) -> Result<SearchOut, String> {
+        Err(self.unsupported("page_search"))
+    }
+    fn page_detail(&self, host: &str, repo: &str, number: u64) -> Result<Detail, String> {
+        Err(self.unsupported("page_detail"))
+    }
+    fn page_activity(&self, host: &str, repo: &str, number: u64) -> Result<Activity, String> {
+        Err(self.unsupported("page_activity"))
+    }
+    fn pr_view(&self, host: &str, repo: &str, number: u64) -> Result<PrView, String> {
+        Err(self.unsupported("pr_view"))
+    }
     fn search_pull_requests(
         &self,
         host: &str,
@@ -371,26 +416,34 @@ pub trait Forge: Send + Sync {
         query: Option<&str>,
         limit: u64,
         after: Option<&str>,
-    ) -> Result<PrPage, String>;
+    ) -> Result<PrPage, String> {
+        Err(self.unsupported("search_pull_requests"))
+    }
     fn review_threads(
         &self,
         host: &str,
         repo: &str,
         number: u64,
-    ) -> Result<(Vec<ReviewThread>, bool), String>;
+    ) -> Result<(Vec<ReviewThread>, bool), String> {
+        Err(self.unsupported("review_threads"))
+    }
     fn thread_comments(
         &self,
         host: &str,
         thread_id: &str,
         after: &str,
-    ) -> Result<(Vec<ThreadComment>, Option<String>), String>;
+    ) -> Result<(Vec<ThreadComment>, Option<String>), String> {
+        Err(self.unsupported("thread_comments"))
+    }
     fn pr_diff(
         &self,
         host: &str,
         repo: &str,
         number: u64,
         cursor: Option<&str>,
-    ) -> Result<DiffPage, String>;
+    ) -> Result<DiffPage, String> {
+        Err(self.unsupported("pr_diff"))
+    }
     fn edit_pull_request(
         &self,
         host: &str,
@@ -398,7 +451,9 @@ pub trait Forge: Send + Sync {
         number: u64,
         title: Option<&str>,
         body: Option<&str>,
-    ) -> Result<(), String>;
+    ) -> Result<(), String> {
+        Err(self.unsupported("edit_pull_request"))
+    }
     fn set_labels(
         &self,
         host: &str,
@@ -406,25 +461,41 @@ pub trait Forge: Send + Sync {
         number: u64,
         labels: &[String],
         applied: bool,
-    ) -> Result<(), String>;
+    ) -> Result<(), String> {
+        Err(self.unsupported("set_labels"))
+    }
     fn request_reviewers(
         &self,
         host: &str,
         repo: &str,
         number: u64,
         names: &[String],
-    ) -> Result<(), String>;
+    ) -> Result<(), String> {
+        Err(self.unsupported("request_reviewers"))
+    }
     fn remove_reviewers(
         &self,
         host: &str,
         repo: &str,
         number: u64,
         logins: &[String],
-    ) -> Result<(), String>;
-    fn repo_labels(&self, host: &str, repo: &str) -> Result<Vec<(String, Option<String>)>, String>;
-    fn reviewer_candidates(&self, host: &str, repo: &str) -> Result<Vec<String>, String>;
-    fn author_candidates(&self, host: &str, repo: &str, query: &str)
-    -> Result<Vec<String>, String>;
+    ) -> Result<(), String> {
+        Err(self.unsupported("remove_reviewers"))
+    }
+    fn repo_labels(&self, host: &str, repo: &str) -> Result<Vec<(String, Option<String>)>, String> {
+        Err(self.unsupported("repo_labels"))
+    }
+    fn reviewer_candidates(&self, host: &str, repo: &str) -> Result<Vec<String>, String> {
+        Err(self.unsupported("reviewer_candidates"))
+    }
+    fn author_candidates(
+        &self,
+        host: &str,
+        repo: &str,
+        query: &str,
+    ) -> Result<Vec<String>, String> {
+        Err(self.unsupported("author_candidates"))
+    }
     fn reactions(
         &self,
         host: &str,
@@ -456,9 +527,15 @@ pub trait Forge: Send + Sync {
     ) -> Result<(), String> {
         Err(self.unsupported("set_maintainer_edits"))
     }
-    fn set_ready(&self, host: &str, repo: &str, number: u64, ready: bool) -> Result<(), String>;
-    fn set_open(&self, host: &str, repo: &str, number: u64, open: bool) -> Result<(), String>;
-    fn comment(&self, host: &str, repo: &str, number: u64, body: &str) -> Result<(), String>;
+    fn set_ready(&self, host: &str, repo: &str, number: u64, ready: bool) -> Result<(), String> {
+        Err(self.unsupported("set_ready"))
+    }
+    fn set_open(&self, host: &str, repo: &str, number: u64, open: bool) -> Result<(), String> {
+        Err(self.unsupported("set_open"))
+    }
+    fn comment(&self, host: &str, repo: &str, number: u64, body: &str) -> Result<(), String> {
+        Err(self.unsupported("comment"))
+    }
     fn reply_to_thread(
         &self,
         host: &str,
@@ -466,7 +543,9 @@ pub trait Forge: Send + Sync {
         number: u64,
         thread_id: &str,
         body: &str,
-    ) -> Result<(), String>;
+    ) -> Result<(), String> {
+        Err(self.unsupported("reply_to_thread"))
+    }
     fn set_thread_resolved(
         &self,
         host: &str,
@@ -474,7 +553,9 @@ pub trait Forge: Send + Sync {
         number: u64,
         thread_id: &str,
         resolved: bool,
-    ) -> Result<(), String>;
+    ) -> Result<(), String> {
+        Err(self.unsupported("set_thread_resolved"))
+    }
     fn submit_review(
         &self,
         host: &str,
@@ -484,15 +565,21 @@ pub trait Forge: Send + Sync {
         body: &str,
         comments: &[LineComment],
         expected_head_sha: Option<&str>,
-    ) -> Result<(), String>;
-    fn stack_of(&self, host: &str, repo: &str, number: u64) -> Result<Option<Stack>, String>;
+    ) -> Result<(), String> {
+        Err(self.unsupported("submit_review"))
+    }
+    fn stack_of(&self, host: &str, repo: &str, number: u64) -> Result<Option<Stack>, String> {
+        Err(self.unsupported("stack_of"))
+    }
     fn merge_pull_request(
         &self,
         host: &str,
         repo: &str,
         number: u64,
         req: &MergeRequest,
-    ) -> Result<(), String>;
+    ) -> Result<(), String> {
+        Err(self.unsupported("merge_pull_request"))
+    }
     fn check_logs(
         &self,
         host: &str,
@@ -502,13 +589,25 @@ pub trait Forge: Send + Sync {
     ) -> Result<Vec<CheckLog>, String> {
         Err(self.unsupported("check_logs"))
     }
-    fn rerun_checks(&self, host: &str, repo: &str, checks: &[CheckRef]) -> Vec<CheckRerun>;
+    fn rerun_checks(&self, host: &str, repo: &str, checks: &[CheckRef]) -> Vec<CheckRerun> {
+        let detail = self.unsupported("rerun_checks");
+        checks
+            .iter()
+            .map(|c| CheckRerun {
+                name: c.name.clone(),
+                rerun: false,
+                detail: Some(detail.clone()),
+            })
+            .collect()
+    }
     fn conversation_capped(
         &self,
         host: &str,
         repo: &str,
         number: u64,
-    ) -> Result<(Vec<Remark>, bool), String>;
+    ) -> Result<(Vec<Remark>, bool), String> {
+        Err(self.unsupported("conversation_capped"))
+    }
     fn open_pull_request(
         &self,
         host: &str,
@@ -518,7 +617,9 @@ pub trait Forge: Send + Sync {
         title: &str,
         body: &str,
         draft: bool,
-    ) -> Result<PullRequest, String>;
+    ) -> Result<PullRequest, String> {
+        Err(self.unsupported("open_pull_request"))
+    }
     fn approve_workflows(
         &self,
         host: &str,
@@ -585,7 +686,9 @@ pub trait Forge: Send + Sync {
         head: &str,
         title: &str,
         body: &str,
-    ) -> Result<PullRequest, String>;
+    ) -> Result<PullRequest, String> {
+        Err(self.unsupported("create_pull_request"))
+    }
     fn create_repository(
         &self,
         host: &str,

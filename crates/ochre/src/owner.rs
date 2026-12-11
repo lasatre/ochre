@@ -315,6 +315,7 @@ mod tests {
             claude_binary,
             opencode_binary: None,
             gh_binary: None,
+            glab_binary: None,
             mcp_port: 0,
         };
         assert!(refuse_other_binaries(&endpoint(None), &mine(None)).is_ok());

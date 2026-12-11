@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{Ochre, OchreError};
+use crate::forge::{ForgeEnv, ForgeKind};
 use crate::github::{Gh, PrState, PullRequest};
 use crate::scm_text::{self, Policy, PrInput, Producer, WritingStyle};
 
@@ -28,8 +29,9 @@ pub struct VcsStatus {
     /// The "Changes" row: the branch against its base, or uncommitted work.
     pub changes: Option<BranchChanges>,
     pub pr: Option<PullRequest>,
-    /// Whether the primary remote is on GitHub (the only host Ochre opens pull requests on).
-    pub github: bool,
+    /// The source-control host the primary remote is on (where Ochre opens change requests),
+    /// `None` when it is on none Ochre knows.
+    pub forge: Option<ForgeKind>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,32 +170,49 @@ pub(crate) fn forget_pr_cache(cwd: &Path, branch: &str) {
         .remove(&(cwd.to_owned(), branch.to_owned()));
 }
 
+/// Why a checkout has no host to open change requests on.
+pub(crate) fn no_forge_reason(cwd: &Path) -> String {
+    match vcs::primary_remote(cwd).ok().flatten() {
+        None => "Cannot push because no git remote is configured for this repository.".to_owned(),
+        Some(remote) => {
+            let host = vcs::github_repo(cwd, &remote)
+                .ok()
+                .flatten()
+                .map_or(remote, |(host, _)| host);
+            format!(
+                "Ochre does not know {host} as a GitHub or GitLab host. Sign in with `gh auth login --hostname {host}` or `glab auth login --hostname {host}`, or set the project's source-control host in its settings."
+            )
+        }
+    }
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(f).await.expect("blocking task")
 }
 
 /// The open pull request from the checkout's branch, or the newest one in any state.
 pub(crate) fn lookup_pr(
-    gh: &Option<PathBuf>,
+    env: &ForgeEnv,
     cwd: &Path,
     branch: &str,
     open_only: bool,
 ) -> Result<Option<PullRequest>, String> {
-    let Some((_, host, repo)) = vcs::pr_remote(cwd).map_err(|e| e.0)? else {
+    let Some(target) = env.target(cwd) else {
         return Ok(None);
     };
-    let owner = repo.split('/').next().unwrap_or_default();
-    let gh = Gh {
-        binary: gh.clone(),
-        cwd: cwd.to_owned(),
-    };
-    let prs = gh.pull_requests(&host, &repo, &format!("{owner}:{branch}"), open_only)?;
+    let owner = target.repo.split('/').next().unwrap_or_default();
+    let prs = env.forge_of(target.kind, cwd).pull_requests(
+        &target.host,
+        &target.repo,
+        &format!("{owner}:{branch}"),
+        open_only,
+    )?;
     Ok(prs.into_iter().find(|p| p.head_ref == branch))
 }
 
 /// The checkout's status (T3's `vcs.refreshStatus`): `remote` also fetches the upstream (at
 /// most every 15 s) and looks up the branch's pull request (cached).
-pub fn status(gh: &Option<PathBuf>, cwd: &Path, remote: bool) -> VcsStatus {
+pub fn status(env: &ForgeEnv, cwd: &Path, remote: bool) -> VcsStatus {
     if !ochre_git::is_repo(cwd) {
         return VcsStatus::default();
     }
@@ -246,7 +265,7 @@ pub fn status(gh: &Option<PathBuf>, cwd: &Path, remote: bool) -> VcsStatus {
         if !remote {
             return None;
         }
-        match lookup_pr(gh, cwd, branch, false) {
+        match lookup_pr(env, cwd, branch, false) {
             Ok(pr) => {
                 pr_cache()
                     .lock()
@@ -259,11 +278,7 @@ pub fn status(gh: &Option<PathBuf>, cwd: &Path, remote: bool) -> VcsStatus {
     });
     // T3 hides a settled pull request on the default branch.
     let pr = pr.filter(|p| !(local.is_default_ref && p.state != PrState::Open));
-    let github = vcs::primary_remote(cwd)
-        .ok()
-        .flatten()
-        .and_then(|r| vcs::github_repo(cwd, &r).ok().flatten())
-        .is_some();
+    let forge = env.primary_target(cwd).map(|t| t.kind);
     VcsStatus {
         is_repo: true,
         has_upstream: local.upstream.is_some(),
@@ -272,7 +287,7 @@ pub fn status(gh: &Option<PathBuf>, cwd: &Path, remote: bool) -> VcsStatus {
         ahead_of_default,
         changes,
         pr,
-        github,
+        forge,
         local,
     }
 }
@@ -327,7 +342,7 @@ fn truncate(text: &str, max: usize) -> String {
 }
 
 /// T3's `summarizeGitActionResult`.
-fn summarize(r: &ActionResult) -> (String, Option<String>) {
+fn summarize(r: &ActionResult, kind: ForgeKind) -> (String, Option<String>) {
     if let Some(pr) = &r.pr
         && r.pr_status.is_some()
     {
@@ -337,7 +352,7 @@ fn summarize(r: &ActionResult) -> (String, Option<String>) {
             "Opened"
         };
         return (
-            format!("{verb} PR #{}", pr.number),
+            format!("{verb} {} #{}", kind.change_request().short, pr.number),
             Some(truncate(&pr.title, 120)),
         );
     }
@@ -635,20 +650,11 @@ impl Ochre {
         })
     }
 
-    /// The GitHub CLI pull requests go through.
-    fn gh_bin(&self) -> Option<PathBuf> {
-        self.inner
-            .config
-            .gh_binary
-            .clone()
-            .or_else(|| which::which("gh").ok())
-    }
-
     /// The git actions control's status for a checkout.
     pub async fn vcs_status(&self, cwd: PathBuf, remote: bool) -> VcsStatus {
-        let gh = self.gh_bin();
+        let env = self.forge_env(&cwd);
         let path = cwd.clone();
-        let read = blocking(move || status(&gh, &cwd, remote)).await;
+        let read = blocking(move || status(&env, &cwd, remote)).await;
         if remote {
             self.auto_pull(&path, read).await
         } else {
@@ -658,8 +664,8 @@ impl Ochre {
 
     /// A local (no remote) status read, for what follows a pull.
     pub(crate) async fn local_status(&self, cwd: PathBuf) -> VcsStatus {
-        let gh = self.gh_bin();
-        blocking(move || status(&gh, &cwd, false)).await
+        let env = self.forge_env(&cwd);
+        blocking(move || status(&env, &cwd, false)).await
     }
 
     /// `git init` in a folder (T3's "Initialize Git").
@@ -702,11 +708,13 @@ impl Ochre {
                 "Feature-branch checkout is only supported for commit actions.",
             ));
         }
-        let gh = self.gh_bin();
+        let env = self.forge_env(&cwd);
         let status = {
-            let (c, g) = (cwd.clone(), gh.clone());
-            blocking(move || status(&g, &c, true)).await
+            let (c, e) = (cwd.clone(), env.clone());
+            blocking(move || status(&e, &c, true)).await
         };
+        let kind = status.forge.unwrap_or(ForgeKind::GitHub);
+        let terms = kind.change_request();
         let branch = status.local.ref_name.clone();
         if branch.is_none() && action != StackedAction::Commit {
             return Err(fail(
@@ -736,7 +744,8 @@ impl Ochre {
                 return Err(fail(
                     None,
                     format!(
-                        "{base} is the base branch. Check out a feature branch to create a PR."
+                        "{base} is the base branch. Check out a feature branch to create {}.",
+                        terms.with_article()
                     ),
                 ));
             }
@@ -917,9 +926,10 @@ impl Ochre {
         }
 
         if wants_pr {
-            phase(Phase::Pr, "Preparing PR...");
+            phase(Phase::Pr, &format!("Preparing {}...", terms.short));
             let pr = self
                 .open_pr_step(
+                    &env,
                     &cwd,
                     thread_id.as_ref(),
                     &policy,
@@ -937,32 +947,34 @@ impl Ochre {
             pr_cache().lock().expect("pr cache").remove(&key);
         }
 
-        let (title, description) = summarize(&result);
+        let (title, description) = summarize(&result, kind);
         result.title = title;
         result.description = description;
-        result.cta = self.completion_cta(&cwd, action, &result, &status).await;
+        result.cta = self
+            .completion_cta(&cwd, &env, action, &result, &status)
+            .await;
         Ok(result)
     }
 
     /// T3's PR step: an open pull request from the branch, or a new one with generated text.
     async fn open_pr_step(
         &self,
+        env: &ForgeEnv,
         cwd: &Path,
         thread_id: Option<&ThreadId>,
         policy: &Policy,
         follow_templates: bool,
         phase: &(dyn Fn(&str) + Send + Sync),
     ) -> Result<(PullRequest, &'static str), String> {
-        let c = cwd.to_owned();
-        let (remote, host, repo) = blocking(move || vcs::pr_remote(&c))
-            .await
-            .map_err(|e| e.0)?
-            .ok_or("Cannot push because no git remote is configured for this repository.")?;
-        let gh = Gh {
-            binary: self.gh_bin(),
-            cwd: cwd.to_owned(),
+        let (e, c) = (env.clone(), cwd.to_owned());
+        let target = match blocking(move || e.target(&c)).await {
+            Some(t) => t,
+            None => return Err(no_forge_reason(cwd)),
         };
-        let (g, h) = (gh.clone(), host.clone());
+        let (host, repo, kind) = (target.host.clone(), target.repo.clone(), target.kind);
+        let terms = kind.change_request();
+        let forge = env.forge_of(kind, cwd);
+        let (g, h) = (forge.clone(), host.clone());
         blocking(move || g.check_auth(&h)).await?;
         let c = cwd.to_owned();
         let local = blocking(move || vcs::local_status(&c))
@@ -972,8 +984,8 @@ impl Ochre {
             .ref_name
             .clone()
             .ok_or("Cannot create a pull request from detached HEAD.")?;
-        let (c, b, g) = (cwd.to_owned(), branch.clone(), gh.binary.clone());
-        if let Some(existing) = blocking(move || lookup_pr(&g, &c, &b, true)).await? {
+        let (c, b, e) = (cwd.to_owned(), branch.clone(), env.clone());
+        if let Some(existing) = blocking(move || lookup_pr(&e, &c, &b, true)).await? {
             return Ok((existing, "opened_existing"));
         }
         if local.upstream.is_none() {
@@ -986,7 +998,7 @@ impl Ochre {
                 if local.ahead == 1 { "" } else { "s" }
             ));
         }
-        let (g, h, r) = (gh.clone(), host.clone(), repo.clone());
+        let (g, h, r) = (forge.clone(), host.clone(), repo.clone());
         let provider_default = blocking(move || g.default_branch(&h, &r))
             .await
             .ok()
@@ -997,10 +1009,11 @@ impl Ochre {
             .map_err(|e| e.0)?;
         if base == branch {
             return Err(format!(
-                "{base} is the base branch. Check out a feature branch to create a PR."
+                "{base} is the base branch. Check out a feature branch to create {}.",
+                terms.with_article()
             ));
         }
-        phase("Generating PR content...");
+        phase(&format!("Generating {} content...", terms.short));
         let (c, bs) = (cwd.to_owned(), base.clone());
         let (commits, stat, patch, template) = blocking(move || {
             let (commits, stat, patch) = vcs::pr_context(&c, &bs)?;
@@ -1034,10 +1047,10 @@ impl Ochre {
             .await?;
         let title = scm_text::clean_title(v["title"].as_str().unwrap_or_default());
         let body = v["body"].as_str().unwrap_or_default().trim().to_owned();
-        phase("Creating pull request...");
-        let _ = remote;
+        phase(&format!("Creating {}...", terms.singular));
         let (h, r, bs, hd) = (host, repo, base, branch);
-        let pr = blocking(move || gh.create_pull_request(&h, &r, &bs, &hd, &title, &body)).await?;
+        let pr =
+            blocking(move || forge.create_pull_request(&h, &r, &bs, &hd, &title, &body)).await?;
         Ok((pr, "created"))
     }
 
@@ -1045,6 +1058,7 @@ impl Ochre {
     async fn completion_cta(
         &self,
         cwd: &Path,
+        env: &ForgeEnv,
         action: StackedAction,
         r: &ActionResult,
         before: &VcsStatus,
@@ -1060,12 +1074,12 @@ impl Ochre {
         let url = match &r.pr {
             Some(pr) => Some(pr.url.clone()),
             None if pushes && !before.local.is_default_ref && !new_branch => {
-                let (c, b, g) = (
+                let (c, b, e) = (
                     cwd.to_owned(),
                     before.local.ref_name.clone().unwrap_or_default(),
-                    self.gh_bin(),
+                    env.clone(),
                 );
-                blocking(move || lookup_pr(&g, &c, &b, true))
+                blocking(move || lookup_pr(&e, &c, &b, true))
                     .await
                     .ok()
                     .flatten()
@@ -1078,17 +1092,24 @@ impl Ochre {
             && (!before.local.is_default_ref || r.pr.is_some())
         {
             return Cta::OpenPr {
-                label: "View PR".into(),
+                label: format!(
+                    "View {}",
+                    before
+                        .forge
+                        .unwrap_or(ForgeKind::GitHub)
+                        .change_request()
+                        .short
+                ),
                 url,
             };
         }
         if matches!(action, StackedAction::Push | StackedAction::CommitPush)
             && r.pushed_branch.is_some()
             && !before.local.is_default_ref
-            && before.github
+            && let Some(kind) = before.forge
         {
             return Cta::RunAction {
-                label: "Create PR".into(),
+                label: format!("Create {}", kind.change_request().short),
                 action: StackedAction::CreatePr,
             };
         }
@@ -1115,7 +1136,7 @@ impl Ochre {
     ) -> Result<(crate::github::NewRepository, Option<String>), OchreError> {
         let invalid = |e: String| -> OchreError { ochre_core::CommandError::Invalid(e).into() };
         let gh = Gh {
-            binary: self.gh_bin(),
+            binary: self.forge_env(&cwd).gh,
             cwd: cwd.clone(),
         };
         let created = blocking(move || gh.create_repository("github.com", &owner, &name, private))
@@ -1170,15 +1191,11 @@ impl Ochre {
         cwd: PathBuf,
         number: u64,
     ) -> Result<crate::github::PrDetail, String> {
-        let gh = Gh {
-            binary: self.gh_bin(),
-            cwd: cwd.clone(),
-        };
+        let env = self.forge_env(&cwd);
         blocking(move || {
-            let (_, host, repo) = vcs::pr_remote(&cwd)
-                .map_err(|e| e.0)?
-                .ok_or("No GitHub remote.")?;
-            gh.pr_detail(&host, &repo, number)
+            let target = env.target(&cwd).ok_or_else(|| no_forge_reason(&cwd))?;
+            env.forge_of(target.kind, &cwd)
+                .pr_detail(&target.host, &target.repo, number)
         })
         .await
     }
@@ -1186,7 +1203,7 @@ impl Ochre {
     /// The signed-in GitHub account, for the publish dialog's owner.
     pub async fn github_login(&self, cwd: PathBuf) -> Option<String> {
         let gh = Gh {
-            binary: self.gh_bin(),
+            binary: self.forge_env(&cwd).gh,
             cwd,
         };
         blocking(move || gh.login("github.com").ok()).await

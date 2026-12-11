@@ -78,20 +78,15 @@ impl App {
         let id = self
             .project_of(project)
             .ok_or_else(|| format!("No project \"{project}\". Use a project id or its folder."))?;
-        let repo = self
-            .ochre
-            .project_repository(&id)
-            .ok_or("That project has no GitHub remote.")?;
         let root = self
             .ochre
             .read(|s| s.projects.get(&id).map(|p| p.root.clone()))
             .unwrap_or_default();
-        Ok((
-            id,
-            "github.com".into(),
-            format!("{}/{}", repo.owner, repo.name),
-            root,
-        ))
+        let target = self
+            .ochre
+            .forge_target(std::path::Path::new(&root))
+            .ok_or("That project has no GitHub or GitLab remote.")?;
+        Ok((id, target.host, target.repo, root))
     }
 
     /// `{ project, url }` or a listed row, as host, repository, number.
@@ -130,8 +125,15 @@ impl App {
     }
 
     fn gh(&self, root: &str) -> crate::github::Gh {
-        self.ochre
-            .gh_in(Some(root.to_owned()).filter(|r| !r.is_empty()))
+        let cwd = if root.is_empty() {
+            self.ochre.config_home()
+        } else {
+            std::path::PathBuf::from(root)
+        };
+        crate::github::Gh {
+            binary: self.ochre.forge_env(&cwd).gh,
+            cwd,
+        }
     }
 
     /// An issue as the tracker layer addresses it: a listed row or a read, or `{ project, url }`.

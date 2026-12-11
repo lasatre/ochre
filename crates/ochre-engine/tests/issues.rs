@@ -85,6 +85,7 @@ fn ctx(home: &Path, projects: &[(&str, &str, &Path)]) -> Ctx {
             .collect(),
         store: Store::new(home),
         gh_binary: fake_gh(),
+        glab_binary: None,
     }
 }
 
@@ -1514,6 +1515,7 @@ async fn issues_are_linked_to_threads_and_found_from_the_issue() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: fake_gh(),
+        glab_binary: None,
         mcp_port: 0,
     })
     .await

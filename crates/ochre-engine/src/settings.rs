@@ -440,6 +440,10 @@ pub struct ProjectOverrides {
     /// T3's `reviewGuideInstructions` for this project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_guide_instructions: Option<String>,
+    /// Which source-control host the project's remote is on, for a self-hosted one whose name
+    /// gives it away to nobody (`None`: recognized by name or by a signed-in `gh` / `glab`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forge: Option<crate::forge::ForgeKind>,
 }
 
 impl ProjectOverrides {

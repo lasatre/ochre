@@ -365,6 +365,7 @@ mod tests {
                 claude_binary: None,
                 opencode_binary: None,
                 gh_binary: None,
+                glab_binary: None,
                 mcp_port: 0,
             }))
             .expect("ochre");

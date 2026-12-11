@@ -319,6 +319,7 @@ pub struct Ctx {
     pub projects: Vec<ProjectInfo>,
     pub store: Store,
     pub gh_binary: Option<PathBuf>,
+    pub glab_binary: Option<PathBuf>,
 }
 
 impl Ctx {

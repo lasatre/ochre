@@ -68,6 +68,7 @@ async fn env() -> Env {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        glab_binary: None,
         mcp_port: 0,
     })
     .await

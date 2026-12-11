@@ -8,12 +8,13 @@ use ochre_core::ThreadId;
 use ochre_git::vcs;
 use serde_json::{Value, json};
 
-use crate::github::{CheckStatus, Gh, PrState, WatchCheck};
+use crate::forge::{Forge, ForgeEnv, ForgeKind};
+use crate::github::{CheckStatus, PrState, WatchCheck};
 use crate::github_pr::{
     self as api, CheckRef, LineComment, MergeRequest, ReviewThread, check_status_name, iso,
     state_name,
 };
-use crate::pr_watch::{Target, TargetInput, parse_pull_request_url};
+use crate::pr_watch::{Target, TargetInput, change_request_url, parse_change_request_url};
 use crate::source_control::{forget_pr_cache, lookup_pr};
 
 use super::Ochre;
@@ -56,27 +57,58 @@ fn identity(t: &Target) -> Value {
     json!({ "host": t.host, "repository": t.repository, "number": t.number, "url": t.url })
 }
 
-/// The GitHub host and repository the checkout points at.
-pub(crate) fn default_repo(cwd: &Path) -> Option<(String, String)> {
-    if let Ok(Some((_, host, repo))) = vcs::pr_remote(cwd) {
-        return Some((host, repo));
+/// What a pull request tool runs against: the host the checkout's remote is on, and how to
+/// find that host again for a target on another.
+pub(crate) struct PrCtx {
+    pub env: ForgeEnv,
+    pub forge: std::sync::Arc<dyn Forge>,
+}
+
+impl std::ops::Deref for PrCtx {
+    type Target = dyn Forge;
+    fn deref(&self) -> &Self::Target {
+        &*self.forge
     }
-    let remote = vcs::primary_remote(cwd).ok().flatten()?;
-    vcs::github_repo(cwd, &remote).ok().flatten()
+}
+
+impl PrCtx {
+    /// The forge a target on `host` is read through: the checkout's own, unless the host is
+    /// another's.
+    fn forge_for(&self, host: &str) -> std::sync::Arc<dyn Forge> {
+        match self.env.kind_for_host(host) {
+            Some(kind) if kind != self.forge.kind() => self.env.forge_of(kind, self.forge.cwd()),
+            _ => self.forge.clone(),
+        }
+    }
+}
+
+/// The host and repository the checkout points at.
+pub(crate) fn default_repo(env: &ForgeEnv, cwd: &Path) -> Option<(String, String)> {
+    env.target(cwd).map(|t| (t.host, t.repo))
 }
 
 /// The PR a tool acts on: a URL, a repository and number, or the checkout's branch (T3's
-/// `locate`).
-fn locate(gh: &Gh, input: &TargetInput) -> Result<Target, String> {
+/// `locate`), with the forge that reads it.
+fn locate(gh: &PrCtx, input: &TargetInput) -> Result<(Target, std::sync::Arc<dyn Forge>), String> {
     if let Some(url) = &input.url {
-        return parse_pull_request_url(url)
-            .ok_or_else(|| format!("{url} is not a pull request URL."));
+        let (_, target) = parse_change_request_url(url).ok_or_else(|| {
+            format!(
+                "{url} is not a {} URL.",
+                gh.forge.kind().change_request().singular
+            )
+        })?;
+        let forge = gh.forge_for(&target.host);
+        return Ok((target, forge));
     }
-    let default = default_repo(&gh.cwd);
+    let default = default_repo(&gh.env, gh.cwd());
     if let Some(number) = input.number {
         let (host, repository) = match (&input.repository, &default) {
             (Some(r), d) => {
-                if r.split('/').count() != 2 || r.split('/').any(str::is_empty) {
+                let depth = r.split('/').count();
+                if depth < 2
+                    || r.split('/').any(str::is_empty)
+                    || (gh.forge.kind() == ForgeKind::GitHub && depth != 2)
+                {
                     return Err(format!("{r} is not an owner/name repository."));
                 }
                 let host = input
@@ -89,38 +121,45 @@ fn locate(gh: &Gh, input: &TargetInput) -> Result<Target, String> {
             (None, Some((h, r))) => (input.host.clone().unwrap_or_else(|| h.clone()), r.clone()),
             (None, None) => {
                 return Err(
-                    "Pass `url`, or `repository` with `number`: this folder is not a checkout of a GitHub repository."
+                    "Pass `url`, or `repository` with `number`: this folder is not a checkout of a GitHub or GitLab repository."
                         .into(),
                 );
             }
         };
         let host = host.to_lowercase();
-        return Ok(Target {
-            url: format!("https://{host}/{repository}/pull/{number}"),
-            host,
-            repository,
-            number,
-        });
+        let forge = gh.forge_for(&host);
+        return Ok((
+            Target {
+                url: change_request_url(forge.kind(), &host, &repository, number),
+                host,
+                repository,
+                number,
+            },
+            forge,
+        ));
     }
     if input.repository.is_some() {
         return Err("Pass `number` with `repository`.".into());
     }
-    let branch = vcs::current_branch(&gh.cwd)
+    let branch = vcs::current_branch(gh.cwd())
         .ok()
         .flatten()
         .ok_or_else(|| BRANCH_HAS_NONE.to_owned())?;
-    let pr = match lookup_pr(&gh.binary, &gh.cwd, &branch, true)? {
+    let pr = match lookup_pr(&gh.env, gh.cwd(), &branch, true)? {
         Some(pr) => pr,
-        None => lookup_pr(&gh.binary, &gh.cwd, &branch, false)?
+        None => lookup_pr(&gh.env, gh.cwd(), &branch, false)?
             .ok_or_else(|| BRANCH_HAS_NONE.to_owned())?,
     };
     let (host, repository) = default.ok_or_else(|| BRANCH_HAS_NONE.to_owned())?;
-    Ok(Target {
-        url: pr.url.clone(),
-        host,
-        repository,
-        number: pr.number,
-    })
+    Ok((
+        Target {
+            url: pr.url.clone(),
+            host,
+            repository,
+            number: pr.number,
+        },
+        gh.forge.clone(),
+    ))
 }
 
 fn check_json(c: &WatchCheck) -> Value {
@@ -360,16 +399,10 @@ fn blocking_error(e: tokio::task::JoinError) -> String {
 }
 
 impl Ochre {
-    fn pr_gh(&self, scope: &PrScope) -> Gh {
-        Gh {
-            binary: self
-                .inner
-                .config
-                .gh_binary
-                .clone()
-                .or_else(|| which::which("gh").ok()),
-            cwd: scope.cwd.clone(),
-        }
+    fn pr_ctx(&self, scope: &PrScope) -> PrCtx {
+        let env = self.forge_env(&scope.cwd);
+        let forge = env.forge(&scope.cwd);
+        PrCtx { env, forge }
     }
 
     /// The folder a thread's pull request tools work in, or the project's.
@@ -394,15 +427,15 @@ impl Ochre {
     /// request tools from a thread whose project is not.
     pub fn thread_has_forge(&self, thread: &ThreadId) -> bool {
         self.workspace_root(Some(thread), None)
-            .is_some_and(|cwd| default_repo(&cwd).is_some())
+            .is_some_and(|cwd| default_repo(&self.forge_env(&cwd), &cwd).is_some())
     }
 
     async fn pr_job<T: Send + 'static>(
         &self,
         scope: &PrScope,
-        job: impl FnOnce(&Gh) -> Result<T, String> + Send + 'static,
+        job: impl FnOnce(&PrCtx) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
-        let gh = self.pr_gh(scope);
+        let gh = self.pr_ctx(scope);
         let cwd = scope.cwd.clone();
         let out = tokio::task::spawn_blocking(move || job(&gh))
             .await
@@ -430,8 +463,8 @@ impl Ochre {
     pub async fn pr_list(&self, scope: &PrScope, args: &ListArgs) -> Result<Value, String> {
         let args = args.clone();
         self.pr_job(scope, move |gh| {
-            let (host, repo) = default_repo(&gh.cwd).ok_or_else(|| {
-                "No project in this environment is a checkout of a GitHub repository, so its pull requests cannot be read here."
+            let (host, repo) = default_repo(&gh.env, gh.cwd()).ok_or_else(|| {
+                "No project in this environment is a checkout of a GitHub or GitLab repository, so its pull requests cannot be read here."
                     .to_owned()
             })?;
             let after = match &args.cursor {
@@ -523,7 +556,7 @@ impl Ochre {
         }
         let (input, args) = (input.clone(), args.clone());
         self.pr_job(scope, move |gh| {
-            let t = locate(gh, &input)?;
+            let (t, gh) = locate(gh, &input)?;
             let (h, r, n) = (t.host.as_str(), t.repository.as_str(), t.number);
             if args.title.is_some() || args.body.is_some() {
                 gh.edit_pull_request(h, r, n, args.title.as_deref(), args.body.as_deref())?;
@@ -563,7 +596,7 @@ impl Ochre {
         }
         let (input, args) = (input.clone(), args.clone());
         self.pr_job(scope, move |gh| {
-            let t = locate(gh, &input)?;
+            let (t, gh) = locate(gh, &input)?;
             let (h, r, n) = (t.host.as_str(), t.repository.as_str(), t.number);
             if let Some(body) = &args.body {
                 match &args.review_thread_id {
@@ -604,8 +637,8 @@ impl Ochre {
         }
         let (input, args) = (input.clone(), args.clone());
         self.pr_job(scope, move |gh| {
-            let t = locate(gh, &input)?;
-            let comments = place_review_comments(gh, &t, &args.comments)?;
+            let (t, gh) = locate(gh, &input)?;
+            let comments = place_review_comments(&*gh, &t, &args.comments)?;
             gh.submit_review(
                 &t.host,
                 &t.repository,
@@ -632,9 +665,9 @@ impl Ochre {
             .folder_settings(&scope.cwd)
             .remove_agent_credits_on_merge;
         self.pr_job(scope, move |gh| {
-            let t = locate(gh, &input)?;
+            let (t, gh) = locate(gh, &input)?;
             let stack = if args.stack {
-                Some(stack_merge_scope(gh, &t, &args.expected_head_sha)?)
+                Some(stack_merge_scope(&*gh, &t, &args.expected_head_sha)?)
             } else {
                 None
             };
@@ -669,7 +702,7 @@ impl Ochre {
         let (input, check) = (input.clone(), check.map(str::to_owned));
         let tail = tail_lines.unwrap_or(200) as usize;
         self.pr_job(scope, move |gh| {
-            let t = locate(gh, &input)?;
+            let (t, gh) = locate(gh, &input)?;
             let view = gh.pr_view(&t.host, &t.repository, t.number)?;
             let checks = select_checks(&view.checks, check.as_deref())?;
             // Many failing checks would flood the agent's context; the rest stay a name away.
@@ -716,7 +749,7 @@ impl Ochre {
         let (input, check) = (input.clone(), check.map(str::to_owned));
         let result = self
             .pr_job(scope, move |gh| {
-                let t = locate(gh, &input)?;
+                let (t, gh) = locate(gh, &input)?;
                 let view = gh.pr_view(&t.host, &t.repository, t.number)?;
                 let checks = select_checks(&view.checks, check.as_deref())?;
                 let reruns = if checks.is_empty() {
@@ -754,7 +787,7 @@ impl Ochre {
         input: &TargetInput,
     ) -> Result<crate::pr_page_ops::PageRef, String> {
         let input = input.clone();
-        let t = self.pr_job(scope, move |gh| locate(gh, &input)).await?;
+        let (t, _) = self.pr_job(scope, move |gh| locate(gh, &input)).await?;
         let project_id = self
             .project_of_folder(&scope.cwd)
             .or_else(|| {
@@ -851,9 +884,10 @@ impl Ochre {
     }
 }
 
-fn read_pull_request(gh: &Gh, input: &TargetInput, args: &ReadArgs) -> Result<Value, String> {
+fn read_pull_request(gh: &PrCtx, input: &TargetInput, args: &ReadArgs) -> Result<Value, String> {
     let cursor = args.cursor.as_deref().map(decode_cursor).transpose()?;
-    let t = locate(gh, input)?;
+    let (t, gh) = locate(gh, input)?;
+    let gh = &*gh;
     let (h, r, n) = (t.host.as_str(), t.repository.as_str(), t.number);
     // A cursor continues the one section it came from, with that read's options.
     let (sections, include_resolved, start): (Vec<String>, bool, _) = match &cursor {
@@ -1006,7 +1040,7 @@ fn thread_summary(t: &ReviewThread) -> Value {
 }
 
 /// A thread with its comments past the first page read too (T3's `restOfThread`).
-fn thread_json(gh: &Gh, host: &str, t: &ReviewThread) -> Value {
+fn thread_json(gh: &dyn Forge, host: &str, t: &ReviewThread) -> Value {
     let mut comments = t.comments.clone();
     let mut cursor = t.next_comments_cursor.clone();
     for _ in 0..THREAD_COMMENT_PAGES {
@@ -1031,16 +1065,23 @@ fn thread_json(gh: &Gh, host: &str, t: &ReviewThread) -> Value {
 
 /// Pushes the branch and opens its PR, or finds the open one (T3's `createPullRequest`).
 fn create_pull_request(
-    gh: &Gh,
+    gh: &PrCtx,
     args: &CreateArgs,
 ) -> Result<(Target, bool, Option<String>), String> {
+    let terms = gh.forge.kind().change_request();
     if args.private {
-        return Err("GitHub has no private pull requests. Nothing was pushed. Leave out private to open a public one.".into());
+        return Err(format!(
+            "{} has no private {}. Nothing was pushed. Leave out private to open a public one.",
+            gh.forge.kind().label(),
+            terms.plural
+        ));
     }
-    let cwd = gh.cwd.clone();
-    let (_, host, repo) = vcs::pr_remote(&cwd)
-        .map_err(|e| e.0)?
-        .ok_or("Cannot push because no git remote is configured for this repository.")?;
+    let cwd = gh.cwd().to_owned();
+    let target = gh
+        .env
+        .target(&cwd)
+        .ok_or_else(|| crate::source_control::no_forge_reason(&cwd))?;
+    let (host, repo) = (target.host, target.repo);
     gh.check_auth(&host)?;
     let local = vcs::local_status(&cwd).map_err(|e| e.0)?;
     let branch = local
@@ -1061,12 +1102,12 @@ fn create_pull_request(
         vcs::push(&cwd).map_err(|e| e.0)?;
     }
     let target_of = |number: u64| Target {
-        url: format!("https://{host}/{repo}/pull/{number}"),
+        url: change_request_url(gh.forge.kind(), &host, &repo, number),
         host: host.clone(),
         repository: repo.clone(),
         number,
     };
-    let (pr, created) = match lookup_pr(&gh.binary, &cwd, &branch, true)? {
+    let (pr, created) = match lookup_pr(&gh.env, &cwd, &branch, true)? {
         Some(existing) => (existing, false),
         None => (
             gh.open_pull_request(
@@ -1096,7 +1137,7 @@ fn create_pull_request(
 }
 
 fn place_review_comments(
-    gh: &Gh,
+    gh: &dyn Forge,
     t: &Target,
     comments: &[ReviewLine],
 ) -> Result<Vec<LineComment>, String> {
@@ -1152,7 +1193,7 @@ fn place_review_comments(
 /// The layers a stack merge is pinned to: every open layer from the bottom to this PR, at the
 /// heads read now (T3's `stackMergeScope`).
 fn stack_merge_scope(
-    gh: &Gh,
+    gh: &dyn Forge,
     t: &Target,
     expected_head_sha: &str,
 ) -> Result<(u64, Vec<(u64, String)>), String> {

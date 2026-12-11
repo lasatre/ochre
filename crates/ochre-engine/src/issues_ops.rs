@@ -65,6 +65,7 @@ impl Ochre {
             projects,
             store: self.issue_store(),
             gh_binary: self.inner.config.gh_binary.clone(),
+            glab_binary: self.inner.config.glab_binary.clone(),
         }
     }
 

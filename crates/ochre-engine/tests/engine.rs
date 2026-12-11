@@ -49,6 +49,7 @@ async fn env() -> Env {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -1719,6 +1720,7 @@ async fn a_restart_resumes_the_cut_short_turn() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        glab_binary: None,
         mcp_port: 0,
     };
     let repo = tempfile::tempdir().unwrap();
@@ -2142,7 +2144,11 @@ async fn commit_push_and_pr_run_as_t3s_stacked_action() {
     std::fs::write(e.repo.join("readme.txt"), "hi\nthere\n").unwrap();
 
     let status = e.ochre.vcs_status(e.repo.clone(), true).await;
-    assert!(status.is_repo && status.github && status.local.has_working_tree_changes);
+    assert!(
+        status.is_repo
+            && status.forge == Some(ochre_engine::forge::ForgeKind::GitHub)
+            && status.local.has_working_tree_changes
+    );
     assert!(!status.local.is_default_ref && !status.has_upstream);
 
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2244,6 +2250,7 @@ async fn an_opencode_writer_model_writes_over_acp_without_tools() {
         claude_binary: Some(fake.clone()),
         opencode_binary: Some(fake),
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -2853,6 +2860,7 @@ async fn acp_sessions_get_the_threads_model_reasoning_and_mode() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-acp"))),
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -2932,6 +2940,7 @@ async fn kiro_grok_and_fx_launch_with_t3s_flags() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -3083,6 +3092,7 @@ async fn registry_agents_install_checked_and_run_as_instances() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -3171,6 +3181,7 @@ async fn agents_sign_in_through_a_browser_link_or_a_login_terminal() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -3257,6 +3268,7 @@ async fn agent_sessions_list_import_with_history_and_delete() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -3409,6 +3421,7 @@ async fn antigravitys_runtime_installs_checked_and_comes_off() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -3488,6 +3501,7 @@ async fn live_antigravity_install() {
         claude_binary: None,
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -3533,6 +3547,7 @@ impl Agy {
             claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
             opencode_binary: None,
             gh_binary: None,
+            glab_binary: None,
             mcp_port: 0,
         })
         .await
@@ -3926,6 +3941,7 @@ async fn live_usage_summary() {
         claude_binary: None,
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -4006,6 +4022,7 @@ async fn claude_status_reports_a_signed_out_cli() {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -4038,6 +4055,7 @@ async fn a_requested_reclaim_runs_when_the_next_ochre_opens() {
         claude_binary: None,
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     };
     // Ochre stopped with a request left behind: the database exists and nothing has it open.
@@ -4056,6 +4074,7 @@ async fn bare_ochre(home: &Path) -> Ochre {
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        glab_binary: None,
         mcp_port: 0,
     })
     .await

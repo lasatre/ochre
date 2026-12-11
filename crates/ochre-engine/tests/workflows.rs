@@ -38,6 +38,7 @@ workflow("hello", { version: 1, payload: Schema.Struct({ who: Schema.String }) }
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -116,6 +117,7 @@ workflow("audit", { version: 1, payload: Schema.Struct({}) },
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
@@ -243,6 +245,7 @@ workflow("triage", { version: 1, payload: Schema.Struct({}) },
         claude_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-claude"))),
         opencode_binary: None,
         gh_binary: Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-gh"))),
+        glab_binary: None,
         mcp_port: 0,
     })
     .await

@@ -497,14 +497,10 @@ impl Ochre {
                 };
             }
             if !eligible && remote.is_some() && rules.on_merge {
-                let pr = super::source_control::lookup_pr(
-                    &self.inner.config.gh_binary,
-                    path,
-                    &c.branch,
-                    false,
-                )
-                .ok()
-                .flatten();
+                let pr =
+                    super::source_control::lookup_pr(&self.forge_env(path), path, &c.branch, false)
+                        .ok()
+                        .flatten();
                 eligible = pr.is_some_and(|pr| {
                     pr.state == crate::github::PrState::Merged
                         && (integrated

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use ochre_core::ProjectId;
 use ochre_git::vcs;
 
-use crate::github::Gh;
+use crate::forge::Forge;
 use crate::github_page::{Activity, Detail, SearchInput, group_checks};
 use crate::pr_page::{
     Involvement, ListEntry, ListFilters, ListState, RepositoryProject, matches_filters,
@@ -192,7 +192,9 @@ impl Ochre {
                 continue;
             }
             let root = PathBuf::from(root);
-            if let Some((host, repository)) = crate::pull_requests::default_repo(&root) {
+            if let Some((host, repository)) =
+                crate::pull_requests::default_repo(&self.forge_env(&root), &root)
+            {
                 out.push(PageProject {
                     project_id: id,
                     title: name,
@@ -205,16 +207,9 @@ impl Ochre {
         out
     }
 
-    fn page_gh(&self, root: PathBuf) -> Gh {
-        Gh {
-            binary: self
-                .inner
-                .config
-                .gh_binary
-                .clone()
-                .or_else(|| which::which("gh").ok()),
-            cwd: root,
-        }
+    /// The forge a page read for a pull request on `host` goes through, run from `root`.
+    fn page_forge(&self, root: PathBuf, host: &str) -> std::sync::Arc<dyn Forge> {
+        self.forge_in(Some(root.to_string_lossy().into_owned()), host)
     }
 
     /// The folder `gh` runs in for a pull request: its project's, else any project on its host.
@@ -322,7 +317,7 @@ impl Ochre {
         Result<(String, Vec<ListEntry>, Option<String>, bool), String>,
     ) {
         let run = || -> Result<(String, Vec<ListEntry>, Option<String>, bool), String> {
-            let gh = self.page_gh(projects[0].root.clone());
+            let gh = self.page_forge(projects[0].root.clone(), host);
             let viewer = gh.login(host)?;
             let repos: Vec<String> = projects.iter().map(|p| p.repository.clone()).collect();
             let out = gh.page_search(
@@ -359,10 +354,10 @@ impl Ochre {
     async fn page_job<T: Send + 'static>(
         &self,
         r: &PageRef,
-        job: impl FnOnce(&Gh) -> Result<T, String> + Send + 'static,
+        job: impl FnOnce(&dyn Forge) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
-        let gh = self.page_gh(self.page_root(r)?);
-        tokio::task::spawn_blocking(move || job(&gh))
+        let gh = self.page_forge(self.page_root(r)?, &r.host);
+        tokio::task::spawn_blocking(move || job(&*gh))
             .await
             .map_err(blocking_error)?
     }
@@ -583,7 +578,7 @@ impl Ochre {
             .home
             .join("stack-rebase")
             .join(uuid::Uuid::now_v7().to_string());
-        let gh = self.page_gh(root.clone());
+        let gh = self.page_forge(root.clone(), &r.host);
         let r = r.clone();
         let dir = scratch.clone();
         let out = tokio::task::spawn_blocking(move || {
@@ -735,7 +730,7 @@ impl Ochre {
             })
             .ok_or("No project on this host can search it.")?;
         let (gh, host, repo, text) = (
-            self.page_gh(project.root.clone()),
+            self.page_forge(project.root.clone(), &project.host),
             project.host.clone(),
             project.repository.clone(),
             text.to_owned(),

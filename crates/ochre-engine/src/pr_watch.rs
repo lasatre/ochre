@@ -4,7 +4,6 @@
 //! comments, conflicts, a required rebase, and once when it merges or closes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use ochre_core::{
@@ -13,7 +12,7 @@ use ochre_core::{
 };
 use serde::Serialize;
 
-use crate::github::{CheckStatus, Gh, Mergeability, PrState, Remark, WatchCheck, WatchRead};
+use crate::github::{CheckStatus, Mergeability, PrState, Remark, WatchCheck, WatchRead};
 use crate::{Ochre, OchreError};
 
 /// Consecutive comment-only wakes before the watch stops, against bot reply loops.
@@ -921,25 +920,69 @@ pub struct Target {
 
 /// `https://host/owner/name/pull/N` (anything after the number is ignored).
 pub fn parse_pull_request_url(url: &str) -> Option<Target> {
+    parse_change_request_url(url).map(|(_, t)| t)
+}
+
+/// The canonical address of change request `number` in `repository` on `host`.
+pub fn change_request_url(
+    kind: crate::forge::ForgeKind,
+    host: &str,
+    repository: &str,
+    number: u64,
+) -> String {
+    format!(
+        "https://{host}/{repository}/{}",
+        kind.change_request_path(number)
+    )
+}
+
+/// `https://host/owner/name/pull/N` or GitLab's `https://host/group/sub/name/-/merge_requests/N`
+/// (anything after the number is ignored), with the host kind the path shape says.
+pub fn parse_change_request_url(url: &str) -> Option<(crate::forge::ForgeKind, Target)> {
+    use crate::forge::ForgeKind;
     let rest = url
         .trim()
         .strip_prefix("https://")
         .or_else(|| url.trim().strip_prefix("http://"))?;
-    let mut parts = rest.split(['/', '?', '#']);
+    let mut parts = rest.split(['?', '#']).next()?.split('/');
     let host = parts.next().filter(|h| !h.is_empty())?.to_lowercase();
-    let owner = parts.next().filter(|s| !s.is_empty())?;
-    let name = parts.next().filter(|s| !s.is_empty())?;
-    if !matches!(parts.next()?, "pull" | "pulls") {
+    let segments: Vec<&str> = parts.collect();
+    let number = |s: Option<&&str>| s?.parse::<u64>().ok().filter(|n| *n > 0);
+    // GitLab nests projects in groups: everything before `/-/merge_requests/N` is the project.
+    if let Some(i) = segments.iter().position(|s| *s == "-")
+        && i >= 2
+        && segments[..i].iter().all(|s| !s.is_empty())
+        && matches!(segments.get(i + 1), Some(&"merge_requests"))
+        && let Some(n) = number(segments.get(i + 2))
+    {
+        let repository = segments[..i].join("/");
+        return Some((
+            ForgeKind::GitLab,
+            Target {
+                url: change_request_url(ForgeKind::GitLab, &host, &repository, n),
+                host,
+                repository,
+                number: n,
+            },
+        ));
+    }
+    let [owner, name, kind, n, ..] = segments.as_slice() else {
+        return None;
+    };
+    if owner.is_empty() || name.is_empty() || !matches!(*kind, "pull" | "pulls") {
         return None;
     }
-    let number: u64 = parts.next()?.parse().ok().filter(|n| *n > 0)?;
+    let n = number(Some(n))?;
     let repository = format!("{owner}/{name}");
-    Some(Target {
-        url: format!("https://{host}/{repository}/pull/{number}"),
-        host,
-        repository,
-        number,
-    })
+    Some((
+        ForgeKind::GitHub,
+        Target {
+            url: change_request_url(ForgeKind::GitHub, &host, &repository, n),
+            host,
+            repository,
+            number: n,
+        },
+    ))
 }
 
 /// What `watch_pull_request` and `unwatch_pull_request` answer (T3's `WatchPullRequestResult`).
@@ -988,15 +1031,6 @@ fn checks_state(checks: &[WatchCheck]) -> Option<&'static str> {
 }
 
 impl Ochre {
-    pub(crate) fn gh_in(&self, cwd: Option<String>) -> Gh {
-        Gh {
-            binary: self.inner.config.gh_binary.clone(),
-            cwd: cwd
-                .map(PathBuf::from)
-                .unwrap_or_else(|| self.inner.config.home.clone()),
-        }
-    }
-
     /// A target from a URL, or from a repository and number on the project's host.
     pub fn resolve_pull_request(
         &self,
@@ -1010,24 +1044,41 @@ impl Ochre {
         let (Some(repository), Some(number)) = (&input.repository, input.number) else {
             return Err(invalid("Pass `url`, or `repository` with `number`."));
         };
-        if repository.split('/').count() != 2 {
+        let cwd = self.read(|s| s.thread_cwd(thread_id));
+        let host = match &input.host {
+            Some(h) => h.to_lowercase(),
+            None => cwd
+                .as_deref()
+                .and_then(|cwd| self.forge_target(std::path::Path::new(cwd)))
+                .map(|t| t.host)
+                .or_else(|| {
+                    cwd.as_deref().and_then(|cwd| {
+                        ochre_git::vcs::github_repo(std::path::Path::new(cwd), "origin")
+                            .ok()
+                            .flatten()
+                            .map(|(h, _)| h)
+                    })
+                })
+                .unwrap_or_else(|| "github.com".to_owned()),
+        };
+        let kind = self
+            .forge_env(
+                &cwd.as_deref()
+                    .map_or_else(|| self.inner.config.home.clone(), std::path::PathBuf::from),
+            )
+            .kind_for_host(&host)
+            .unwrap_or(crate::forge::ForgeKind::GitHub);
+        let depth = repository.split('/').count();
+        if repository.split('/').any(str::is_empty)
+            || (kind == crate::forge::ForgeKind::GitHub && depth != 2)
+            || depth < 2
+        {
             return Err(invalid(format!(
                 "{repository} is not an owner/name repository."
             )));
         }
-        let host = match &input.host {
-            Some(h) => h.to_lowercase(),
-            None => self
-                .read(|s| s.thread_cwd(thread_id))
-                .and_then(|cwd| {
-                    ochre_git::vcs::github_repo(std::path::Path::new(&cwd), "origin")
-                        .ok()
-                        .flatten()
-                })
-                .map_or_else(|| "github.com".to_owned(), |(h, _)| h),
-        };
         Ok(Target {
-            url: format!("https://{host}/{repository}/pull/{number}"),
+            url: change_request_url(kind, &host, repository, number),
             host,
             repository: repository.clone(),
             number,
@@ -1065,13 +1116,18 @@ impl Ochre {
             .collect();
         // Their title and state for the list, when GitHub answers; the sweep keeps watched ones
         // current.
-        let gh = self.gh_in(self.read(|s| s.thread_cwd(thread_id)));
+        let cwd = self.read(|s| s.thread_cwd(thread_id));
+        let forges: Vec<_> = fresh
+            .iter()
+            .map(|t| self.forge_in(cwd.clone(), &t.host))
+            .collect();
         let reads = {
             let fresh = fresh.clone();
             tokio::task::spawn_blocking(move || {
                 fresh
                     .iter()
-                    .map(|t| gh.pull_request(&t.host, &t.repository, t.number).ok())
+                    .zip(forges)
+                    .map(|(t, f)| f.pull_request(&t.host, &t.repository, t.number).ok())
                     .collect::<Vec<_>>()
             })
             .await
@@ -1184,7 +1240,7 @@ impl Ochre {
         };
         let mut start_read = None;
         if watching && !was_watching {
-            let gh = self.gh_in(cwd);
+            let gh = self.forge_in(cwd, &target.host);
             let t = target.clone();
             let read = tokio::task::spawn_blocking(move || {
                 gh.watch_read(&t.host, &t.repository, t.number)
@@ -1368,7 +1424,7 @@ impl Ochre {
                 number: first.1.number,
                 url: first.1.url.clone(),
             };
-            let gh = self.gh_in(first.2.clone());
+            let gh = self.forge_in(first.2.clone(), &target.host);
             let since = members
                 .iter()
                 .filter_map(|m| m.1.watch.as_ref().map(|w| w.remarks_through))

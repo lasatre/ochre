@@ -20,6 +20,7 @@ async fn served() -> Served {
         claude_binary: Some(home.path().join("no-such-claude")),
         opencode_binary: Some(home.path().join("no-such-opencode")),
         gh_binary: Some(home.path().join("no-such-gh")),
+        glab_binary: None,
         mcp_port: 0,
     })
     .await
