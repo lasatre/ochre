@@ -1360,7 +1360,7 @@ fn rows_scoped(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
     rows = rows.child(control(state, st, kit));
     if let Some(changes) = &st.changes {
         let base = match &changes.base_ref {
-            Some(b) => format!("vs {b}"),
+            Some(b) => t!("vs {ref}", ref = b),
             None => t!("Uncommitted"),
         };
         let colored = |n: u64, c: Color| if n > 0 { c } else { kit.c.text_muted };
@@ -1657,7 +1657,7 @@ fn menu_scoped(state: &AppState, kit: &Kit) -> El {
                 &t!("Detached HEAD: create and check out a branch to enable push and pull request actions."),
                 kit.c.warning.fg,
             ));
-        } else if st.behind > 0 {
+        } else if st.behind > 0 && !st.local.has_working_tree_changes && st.ahead == 0 {
             list = list.child(notice(
                 &jsx!("Behind upstream. Pull/rebase first."),
                 kit.c.warning.fg,
@@ -2050,12 +2050,17 @@ fn commit_dialog_scoped(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         .max_h(200.0)
         .scroll(rune::ScrollSpec::default());
     if files.is_empty() {
-        file_list = file_list.child(text("none").font(kit.ty.small).color(kit.c.text_muted));
+        file_list = file_list.child(
+            text(jsx!("none", context = "no files"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
     }
     for f in &files {
         let excluded = dialog.excluded.contains(&f.path);
         let path = f.path.clone();
         let toggle_path = f.path.clone();
+        let open_path = f.path.clone();
         let mut r = row()
             .key(format!("git-commit-file-{}", f.path))
             .w_full()
@@ -2096,7 +2101,13 @@ fn commit_dialog_scoped(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                     } else {
                         kit.c.text_base
                     })
-                    .truncate()
+                    .truncate_head()
+                    .role("button")
+                    .label(t!("Open {path} in editor", path = path))
+                    .help(t!("Open {path} in editor", path = path))
+                    .focusable(true)
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(move |state: &mut AppState| state.open_file(&open_path, None))
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0),

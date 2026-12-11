@@ -348,6 +348,16 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::pr_checkout_dialog::dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::pr_checkout_dialog::dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
         crate::repositories_ui::overlay(state, &kit, &mut overlays);
         state
             .browser

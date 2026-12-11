@@ -322,7 +322,6 @@
   "8a258459effb7986": "{label}; {shortcut}, um stattdessen zu steuern",
   "8a3584a9f071729e": "Erst planen; nichts wird geändert, bis du den Plan freigibst.",
   "8a7c7ca83475af5a": "Die App {server} wurde geschlossen",
-  "8abfd9fbb9529dd1": "Beende den aktuellen Turn, um den Branch zu wechseln.",
   "8ac9fcedec3c3479": "Im PATH",
   "8b1dca504277e799": "Registry",
   "8bc8f8c41b659df8": "{b} ist jetzt auf GitHub live.",
@@ -609,5 +608,7 @@
   "7744e49504f7d7e4": "Datei aufklappen",
   "93794f5b5ead7b8f": "Datei zuklappen",
   "fd7cdf845509497d": "Bereich skalieren",
-  "09b4fbb84b35462c": "Zurück zu {parent}"
+  "09b4fbb84b35462c": "Zurück zu {parent}",
+  "eb76aa9a98a0462e": "Dieses Projekt hat kein Remote, von dem der Pull Request geholt werden kann.",
+  "184d224e64f4c63e": "{term, select, mr {Merge Request} cr {Change Request} other {Pull Request}}"
 }

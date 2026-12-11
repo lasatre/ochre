@@ -66,6 +66,8 @@ pub(crate) struct BranchPicker {
 pub(crate) enum Item {
     Ref(GitRef),
     Create(String),
+    /// T3's "Checkout pull request" row for a typed reference.
+    PullRequest(String),
 }
 
 /// T3's badge priority: current, worktree, remote, default.
@@ -341,7 +343,12 @@ impl AppState {
             .as_ref()
             .map_or("", |p| p.query.text.as_str());
         let refs = self.listed_refs().unwrap_or(&[]);
-        items(refs, query, !self.selecting_worktree_base())
+        let (mut found, total) = items(refs, query, !self.selecting_worktree_base());
+        let reference = query.trim();
+        if crate::pr_checkout_dialog::parse_reference(reference).is_some() {
+            found.insert(0, Item::PullRequest(reference.to_owned()));
+        }
+        (found, total)
     }
 
     pub(crate) fn branch_query_changed(&mut self, tx: &mut Tx) {
@@ -398,18 +405,23 @@ impl AppState {
                     refs += 1;
                     refs <= limit
                 }
-                Item::Create(_) => true,
+                Item::Create(_) | Item::PullRequest(_) => true,
             })
             .collect()
     }
 
     pub(crate) fn pick_branch_item(&mut self, item: Item, tx: &mut Tx) {
-        if self.switch_blocked() {
+        if self.item_blocked(&item) {
             return;
         }
         let (name, create) = match item {
             Item::Ref(r) => (r.name, false),
             Item::Create(name) => (name, true),
+            Item::PullRequest(reference) => {
+                self.branch_picker = None;
+                self.open_pr_checkout(&reference);
+                return;
+            }
         };
         self.branch_picker = None;
         tx.focus("composer", false);
@@ -482,6 +494,35 @@ impl AppState {
     /// not only those that change the worktree).
     pub(crate) fn switch_blocked(&self) -> bool {
         self.thread.is_some() && self.is_running()
+    }
+
+    /// T3's `isWorktreeChangeBlocked` for a row: a running turn keeps the thread where it is,
+    /// so only a pick that stays in the same worktree goes through.
+    pub(crate) fn item_blocked(&self, item: &Item) -> bool {
+        if !self.switch_blocked() {
+            return false;
+        }
+        let Item::Ref(r) = item else {
+            return matches!(item, Item::PullRequest(_));
+        };
+        let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+        let current = self
+            .thread
+            .as_ref()
+            .and_then(|t| t.summary.thread.worktree.as_ref())
+            .map(|w| norm(&w.path));
+        let root = self.ref_scope().and_then(|s| {
+            self.projects
+                .iter()
+                .find(|p| p.id == s.project_id)
+                .map(|p| norm(&p.root))
+        });
+        let next = match &r.worktree_path {
+            Some(path) => Some(norm(path)).filter(|p| Some(p) != root.as_ref()),
+            None if current.is_some() && r.default => None,
+            None => current.clone(),
+        };
+        next != current
     }
 
     /// T3's `resolvePreviousWorktreeSeed`: the worktree of the project's most recently updated
@@ -954,13 +995,15 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
             ),
         );
     }
-    let blocked = state.switch_blocked();
+    let mut blocked = false;
     for (index, item) in shown.into_iter().enumerate() {
+        let row_blocked = state.item_blocked(&item);
+        blocked |= row_blocked;
         list = list.child(picker_row(
             kit,
             index,
             index == picker.active,
-            blocked,
+            row_blocked,
             item,
         ));
     }
@@ -1015,7 +1058,7 @@ fn picker_body(state: &AppState, picker: &BranchPicker, width: f32, kit: &Kit) -
     }
     // T3's notice above the status line when a pick is blocked.
     let notice = blocked.then(|| {
-        text(t!("Stop the current turn to switch branches."))
+        text(t!("Stop the current turn to switch worktrees."))
             .key("branch-notice")
             .font(kit.ty.small)
             .color(kit.c.text_muted)
@@ -1048,6 +1091,16 @@ fn picker_row(kit: &Kit, index: usize, active: bool, blocked: bool, item: Item) 
     let (label, trailing) = match &item {
         Item::Ref(r) => (r.name.clone(), badge(r)),
         Item::Create(name) => (t!("Create new ref \"{name}\"", name = name), None),
+        Item::PullRequest(reference) => (
+            format!(
+                "{} \u{b7} {reference}",
+                t!(
+                    "Checkout {term, select, mr {merge request} cr {change request} other {pull request}}",
+                    term = "other"
+                )
+            ),
+            None,
+        ),
     };
     let name = text(label.clone())
         .font(kit.ty.ui)
@@ -1055,14 +1108,14 @@ fn picker_row(kit: &Kit, index: usize, active: bool, blocked: bool, item: Item) 
         .grow(1.0)
         .shrink()
         .min_w(0.0);
-    let name = if matches!(item, Item::Create(_)) {
+    let name = if matches!(item, Item::Create(_) | Item::PullRequest(_)) {
         name.truncate()
     } else {
         name.truncate_middle()
     };
     let copy = match &item {
         Item::Ref(r) => Some(r.name.clone()),
-        Item::Create(_) => None,
+        Item::Create(_) | Item::PullRequest(_) => None,
     };
     let row = row()
         .key(format!("branch-row-{index}"))

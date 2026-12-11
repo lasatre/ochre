@@ -322,7 +322,6 @@
   "8a258459effb7986": "{label}; {shortcut} para direcionar em vez disso",
   "8a3584a9f071729e": "Planeje primeiro; nada muda até você aprovar o plano.",
   "8a7c7ca83475af5a": "O app {server} foi fechado",
-  "8abfd9fbb9529dd1": "Pare o turno atual para trocar de branch.",
   "8ac9fcedec3c3479": "No PATH",
   "8b1dca504277e799": "Registro",
   "8bc8f8c41b659df8": "{b} agora está no ar no GitHub.",
@@ -609,5 +608,7 @@
   "7744e49504f7d7e4": "Expandir arquivo",
   "93794f5b5ead7b8f": "Recolher arquivo",
   "fd7cdf845509497d": "Redimensionar painel",
-  "09b4fbb84b35462c": "Voltar para {parent}"
+  "09b4fbb84b35462c": "Voltar para {parent}",
+  "eb76aa9a98a0462e": "Este projeto não tem remoto de onde buscar o pull request.",
+  "184d224e64f4c63e": "{term, select, mr {merge request} cr {change request} other {pull request}}"
 }

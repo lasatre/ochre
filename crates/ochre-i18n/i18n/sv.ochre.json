@@ -322,7 +322,6 @@
   "8a258459effb7986": "{label}; {shortcut} för att styra om i stället",
   "8a3584a9f071729e": "Planera först; inget ändras förrän du godkänner planen.",
   "8a7c7ca83475af5a": "Appen {server} stängdes",
-  "8abfd9fbb9529dd1": "Stoppa den pågående omgången för att byta gren.",
   "8ac9fcedec3c3479": "I PATH",
   "8b1dca504277e799": "Register",
   "8bc8f8c41b659df8": "{b} är nu live på GitHub.",
@@ -609,5 +608,7 @@
   "7744e49504f7d7e4": "Expandera fil",
   "93794f5b5ead7b8f": "Fäll ihop fil",
   "fd7cdf845509497d": "Ändra panelens storlek",
-  "09b4fbb84b35462c": "Tillbaka till {parent}"
+  "09b4fbb84b35462c": "Tillbaka till {parent}",
+  "eb76aa9a98a0462e": "Projektet har ingen fjärr att hämta pull requesten från.",
+  "184d224e64f4c63e": "{term, select, mr {merge request} cr {change request} other {pull request}}"
 }

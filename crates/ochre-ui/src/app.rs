@@ -332,6 +332,11 @@ pub(crate) enum Incoming {
         result: Result<ochre_engine::RefSelection, String>,
         create: bool,
     },
+    PrThreadCheckout {
+        mode: ochre_engine::pr_page_ops::CheckoutMode,
+        project: ProjectId,
+        result: Result<ochre_engine::pr_page_ops::Checkout, String>,
+    },
 }
 
 /// `<home>/endpoint.json`: where a connected agent finds this Ochre (ADR-012).
@@ -694,6 +699,8 @@ pub(crate) struct AppState {
     pub(crate) font_pickers: Box<[rune_kit::ComboboxState; 4]>,
     /// The Changes diff's comparison target search.
     pub(crate) diff_base_combo: Box<rune_kit::ComboboxState>,
+    /// T3's "Checkout pull request" dialog, opened from the branch picker.
+    pub(crate) pr_checkout: Option<Box<crate::pr_checkout_dialog::PrCheckout>>,
     pub(crate) font_edit_at: Option<(usize, f64)>,
     /// A thread details block being dragged: its id and how far.
     pub(crate) details_drag: Option<(String, f32)>,
@@ -886,7 +893,10 @@ impl AppState {
             diff_whitespace_override: None,
             diff_wrap: settings.appearance.typography.word_wrap,
             terminal_open: false,
-            terminal_height: 280.0,
+            terminal_height: match settings.panel_widths.terminal_height {
+                0 => 280.0,
+                saved => f32::from(saved),
+            },
             terminal_layouts,
             terminal_panes: crate::terminals::Panes::default(),
             terminal_close_confirm: None,
@@ -996,6 +1006,7 @@ impl AppState {
             font_edits: Default::default(),
             font_pickers: Default::default(),
             diff_base_combo: Default::default(),
+            pr_checkout: None,
             font_edit_at: None,
             details_drag: None,
             row_layout_open: false,
@@ -1771,6 +1782,14 @@ impl AppState {
                 Incoming::BranchSwitched { result, create } => {
                     changed = true;
                     self.branch_switched(result, create);
+                }
+                Incoming::PrThreadCheckout {
+                    mode,
+                    project,
+                    result,
+                } => {
+                    changed = true;
+                    self.pr_thread_checkout_done(mode, project, result);
                 }
             }
         }
@@ -3623,8 +3642,18 @@ impl AppState {
             .and_then(|id| self.pane_terminal(&id))
             && let Err(error) = terminal.write(text.as_bytes())
         {
-            self.error = Some(error.to_string());
+            self.terminal_write_failed(&error);
         }
+    }
+
+    /// T3's "Terminal write failed" toast.
+    fn terminal_write_failed(&mut self, error: &dyn std::fmt::Display) {
+        self.toast(
+            t!("Terminal write failed"),
+            Some(error.to_string()),
+            true,
+            ochre_engine::source_control::Cta::None,
+        );
     }
 
     pub(crate) fn terminal_key(
@@ -3695,7 +3724,7 @@ impl AppState {
         match terminal.write(&bytes) {
             Ok(()) => true,
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.terminal_write_failed(&error);
                 true
             }
         }

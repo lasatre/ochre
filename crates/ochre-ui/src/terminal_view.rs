@@ -27,7 +27,7 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
         return col()
             .key("terminal-drawer")
             .w_full()
-            .h(state.terminal_height)
+            .h(state.drawer_height())
             .center()
             .gap(8.0)
             .fill(kit.c.bg_deep)
@@ -105,7 +105,7 @@ pub(crate) fn terminal_drawer(state: &AppState, kit: &Kit) -> El {
     let mut drawer = col()
         .key("terminal-drawer")
         .w_full()
-        .h(state.terminal_height)
+        .h(state.drawer_height())
         .shrink()
         .min_h(0.0)
         .fill(kit.c.bg_deep)
@@ -139,10 +139,13 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
             max = MAX_PER_GROUP
         )
     } else {
-        t!(
-            "Split Terminal Horizontally ({shortcut})",
-            shortcut = "Ctrl+D"
-        )
+        match state.shortcut_label("terminal.split") {
+            Some(shortcut) => t!(
+                "Split Terminal Horizontally ({shortcut})",
+                shortcut = shortcut
+            ),
+            None => t!("Split Terminal Horizontally"),
+        }
     };
     let vertical = if full {
         t!(
@@ -150,10 +153,13 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
             max = MAX_PER_GROUP
         )
     } else {
-        t!(
-            "Split Terminal Vertically ({shortcut})",
-            shortcut = "Ctrl+Shift+D"
-        )
+        match state.shortcut_label("terminal.splitVertical") {
+            Some(shortcut) => t!(
+                "Split Terminal Vertically ({shortcut})",
+                shortcut = shortcut
+            ),
+            None => t!("Split Terminal Vertically"),
+        }
     };
     let button = |key: &'static str,
                   icon: &'static rune::Icon,
@@ -211,7 +217,10 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
         .child(button(
             "terminal-new",
             &icons::PLUS,
-            t!("New Terminal ({shortcut})", shortcut = "Ctrl+N"),
+            match state.shortcut_label("terminal.new") {
+                Some(shortcut) => t!("New Terminal ({shortcut})", shortcut = shortcut),
+                None => t!("New Terminal"),
+            },
             true,
             false,
             |state, tx| state.new_terminal(tx),
@@ -220,7 +229,10 @@ fn action_bar(state: &AppState, kit: &Kit, floating: bool) -> El {
         .child(button(
             "terminal-close",
             &icons::TRASH,
-            t!("Close Terminal ({shortcut})", shortcut = "Ctrl+W"),
+            match state.shortcut_label("terminal.close") {
+                Some(shortcut) => t!("Close Terminal ({shortcut})", shortcut = shortcut),
+                None => t!("Close Terminal"),
+            },
             true,
             false,
             |state, tx| {
@@ -319,11 +331,13 @@ fn terminal_list(state: &AppState, kit: &Kit) -> El {
         for terminal_id in &group.terminal_ids {
             let is_active = *terminal_id == layout.active;
             let name = label(terminal_id);
-            let close_label = if is_active {
+            let close_label = if let (true, Some(shortcut)) =
+                (is_active, state.shortcut_label("terminal.close"))
+            {
                 t!(
                     "Close {terminal} ({shortcut})",
                     terminal = name,
-                    shortcut = "Ctrl+W"
+                    shortcut = shortcut
                 )
             } else {
                 t!("Close {terminal}", terminal = name)
@@ -463,9 +477,23 @@ fn resize_terminal_drawer(state: &mut AppState, drag: &mut Drag) {
     match drag.phase {
         Phase::Down => drag.data = state.terminal_height,
         // T3's 180 px floor; the cap keeps the composer on screen.
-        Phase::Move => state.terminal_height = (drag.data - drag.dy).clamp(180.0, 560.0),
+        Phase::Move => state.terminal_height = (drag.data - drag.dy).max(180.0),
         Phase::Up if drag.cancelled() => state.terminal_height = drag.data,
-        Phase::Up => {}
+        Phase::Up => {
+            state.terminal_height = state.drawer_height();
+            state.settings.panel_widths.terminal_height = state.terminal_height.round() as u16;
+            state.save_settings();
+        }
+    }
+}
+
+impl AppState {
+    /// The drawer's height: what was dragged or remembered, between T3's 180 floor and three
+    /// quarters of the window.
+    pub(crate) fn drawer_height(&self) -> f32 {
+        let window = self.browser.window_size()[1];
+        let cap = if window > 0.0 { window * 0.75 } else { 560.0 };
+        self.terminal_height.clamp(180.0, cap.max(180.0))
     }
 }
 

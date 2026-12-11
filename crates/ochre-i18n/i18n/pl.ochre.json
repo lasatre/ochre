@@ -322,7 +322,6 @@
   "8a258459effb7986": "{label}; {shortcut}, aby zamiast tego sterować",
   "8a3584a9f071729e": "Najpierw plan; nic się nie zmieni, dopóki go nie zatwierdzisz.",
   "8a7c7ca83475af5a": "Aplikacja {server} została zamknięta",
-  "8abfd9fbb9529dd1": "Zatrzymaj bieżącą turę, aby zmienić gałąź.",
   "8ac9fcedec3c3479": "W PATH",
   "8b1dca504277e799": "Rejestr",
   "8bc8f8c41b659df8": "{b} jest już dostępne na GitHubie.",
@@ -609,5 +608,7 @@
   "7744e49504f7d7e4": "Rozwiń plik",
   "93794f5b5ead7b8f": "Zwiń plik",
   "fd7cdf845509497d": "Zmień rozmiar panelu",
-  "09b4fbb84b35462c": "Wróć do {parent}"
+  "09b4fbb84b35462c": "Wróć do {parent}",
+  "eb76aa9a98a0462e": "Ten projekt nie ma zdalnego repozytorium, z którego można pobrać pull request.",
+  "184d224e64f4c63e": "{term, select, mr {merge request} cr {change request} other {pull request}}"
 }

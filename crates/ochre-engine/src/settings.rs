@@ -559,6 +559,8 @@ pub struct PanelWidths {
     pub explorer: u16,
     /// The Changes file list (`t3code:diff-file-tree-width`).
     pub diff_list: u16,
+    /// The terminal drawer's height (`terminalHeight`).
+    pub terminal_height: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

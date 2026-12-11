@@ -322,7 +322,6 @@
   "8a258459effb7986": "{label}; {shortcut} para redirigir en su lugar",
   "8a3584a9f071729e": "Planifica primero; no cambia nada hasta que apruebes el plan.",
   "8a7c7ca83475af5a": "Se cerró la app {server}",
-  "8abfd9fbb9529dd1": "Detén el turno actual para cambiar de rama.",
   "8ac9fcedec3c3479": "En el PATH",
   "8b1dca504277e799": "Registro",
   "8bc8f8c41b659df8": "{b} ya está disponible en GitHub.",
@@ -609,5 +608,7 @@
   "7744e49504f7d7e4": "Expandir archivo",
   "93794f5b5ead7b8f": "Contraer archivo",
   "fd7cdf845509497d": "Cambiar tamaño del panel",
-  "09b4fbb84b35462c": "Volver a {parent}"
+  "09b4fbb84b35462c": "Volver a {parent}",
+  "eb76aa9a98a0462e": "Este proyecto no tiene remoto desde el que obtener la solicitud de cambios.",
+  "184d224e64f4c63e": "{term, select, mr {solicitud de fusión} cr {solicitud de cambios} other {solicitud de cambios}}"
 }
