@@ -185,30 +185,51 @@ pub(crate) fn live_label(item: &Item) -> String {
     }
 }
 
+/// One clause of a group summary: a kind of work, or one of T3's own pull request, CI and
+/// issue tools, which T3 words per tool ("Opened 1 pull request").
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clause {
+    Kind(Kind),
+    Tool(&'static str),
+}
+
+impl Clause {
+    fn of(item: &Item) -> Option<Self> {
+        crate::tool_sentences::summary_action(item)
+            .map(Clause::Tool)
+            .or_else(|| kind(item).map(Clause::Kind))
+    }
+
+    /// T3's clause priority: commands and edits first, other tools last.
+    fn priority(self) -> u8 {
+        match self {
+            Clause::Kind(k) => k.priority(),
+            Clause::Tool(_) => 1,
+        }
+    }
+}
+
 /// T3's group summary: at most two clauses (commands and edits first), the rest as "other
 /// actions", joined into "Ran 2 commands and read 1 file".
 pub(crate) fn summary(items: &[Item]) -> String {
-    let mut clauses: Vec<(Kind, usize, String)> = Vec::new();
-    let mut seen: Vec<Kind> = Vec::new();
+    let mut clauses: Vec<(Clause, usize, String)> = Vec::new();
+    let mut seen: Vec<Clause> = Vec::new();
     for item in items {
-        if let Some(k) = kind(item)
-            && !seen.contains(&k)
+        if let Some(c) = Clause::of(item)
+            && !seen.contains(&c)
         {
-            seen.push(k);
+            seen.push(c);
         }
     }
-    if seen == [Kind::Reasoning] {
+    if seen == [Clause::Kind(Kind::Reasoning)] {
         return if items.len() == 1 {
             t!("Thought", context = "noun, a reasoning step")
         } else {
             t!("Thought (×{count})", count = items.len())
         };
     }
-    for (order, k) in seen.iter().copied().enumerate() {
-        if k == Kind::Reasoning {
-            continue;
-        }
-        let of_kind: Vec<&Item> = items.iter().filter(|i| kind(i) == Some(k)).collect();
+    for (order, c) in seen.iter().copied().enumerate() {
+        let of_kind: Vec<&Item> = items.iter().filter(|i| Clause::of(i) == Some(c)).collect();
         let distinct_files = |list: &[&Item]| {
             let mut files: Vec<String> = list.iter().filter_map(|i| file_of(i)).collect();
             files.sort();
@@ -217,41 +238,42 @@ pub(crate) fn summary(items: &[Item]) -> String {
                 .len()
                 .max(usize::from(files.is_empty() && !list.is_empty()))
         };
-        let text = match k {
-            Kind::Command => t!(
+        let text = match c {
+            Clause::Tool(action) => crate::tool_sentences::summarize(action, &of_kind),
+            Clause::Kind(Kind::Reasoning) => continue,
+            Clause::Kind(Kind::Command) => t!(
                 "{count, plural, one {Ran {count} command} other {Ran {count} commands}}",
                 count = of_kind.len()
             ),
-            Kind::Read => t!(
+            Clause::Kind(Kind::Read) => t!(
                 "{count, plural, one {Read {count} file} other {Read {count} files}}",
                 count = distinct_files(&of_kind)
             ),
-            Kind::Edit => t!(
+            Clause::Kind(Kind::Edit) => t!(
                 "{count, plural, one {Changed {count} file} other {Changed {count} files}}",
                 count = distinct_files(&of_kind)
             ),
-            Kind::CodeSearch => t!(
+            Clause::Kind(Kind::CodeSearch) => t!(
                 "{count, plural, one {Searched code {count} time} other {Searched code {count} times}}",
                 count = of_kind.len()
             ),
-            Kind::WebSearch => t!(
+            Clause::Kind(Kind::WebSearch) => t!(
                 "{count, plural, one {Searched the web {count} time} other {Searched the web {count} times}}",
                 count = of_kind.len()
             ),
-            Kind::Other => t!(
+            Clause::Kind(Kind::Other) => t!(
                 "{count, plural, one {Used {count} tool} other {Used {count} tools}}",
                 count = of_kind.len()
             ),
-            Kind::Reasoning => unreachable!(),
         };
-        clauses.push((k, order, text));
+        clauses.push((c, order, text));
     }
     let mut kept = clauses.clone();
-    kept.sort_by_key(|(k, order, _)| (k.priority(), *order));
+    kept.sort_by_key(|(c, order, _)| (c.priority(), *order));
     let rest: usize = kept
         .iter()
         .skip(2)
-        .map(|(k, _, _)| items.iter().filter(|i| kind(i) == Some(*k)).count())
+        .map(|(c, _, _)| items.iter().filter(|i| Clause::of(i) == Some(*c)).count())
         .sum();
     kept.truncate(2);
     kept.sort_by_key(|(_, order, _)| *order);
@@ -294,6 +316,13 @@ pub(crate) fn group_icon(items: &[Item]) -> &'static rune::Icon {
         .collect();
     if tools.is_empty() {
         return Kind::Reasoning.icon();
+    }
+    if items
+        .iter()
+        .filter(|i| kind(i) != Some(Kind::Reasoning))
+        .all(crate::tool_sentences::pull_request_icon)
+    {
+        return &icons::GIT_PR;
     }
     let mut kinds = tools.into_iter();
     match kinds.next() {
@@ -439,6 +468,64 @@ mod tests {
             summary(&many),
             "Changed 1 file, ran 1 command, and performed 2 other actions"
         );
+    }
+
+    #[test]
+    fn pull_request_tools_group_like_t3() {
+        let call = |name: &str, input: Value, out: Option<&str>| {
+            tool(&format!("mcp__ochre__{name}"), input, out, false)
+        };
+        assert_eq!(
+            summary(&[
+                call("pull_request_create", json!({}), Some("{}")),
+                call("pull_request_create", json!({}), Some("{}")),
+                call("ci_logs", json!({}), Some("{}")),
+            ]),
+            "Opened 2 pull requests and read CI logs 1 time"
+        );
+        assert_eq!(
+            summary(&[
+                call("pull_request_merge", json!({}), None),
+                call("pull_request_merge", json!({}), None),
+            ]),
+            "Tried to merge 2 pull requests"
+        );
+        assert_eq!(
+            summary(&[
+                call(
+                    "pull_request_create",
+                    json!({}),
+                    Some(r#"{"created":false}"#)
+                ),
+                call("pull_request_create", json!({}), Some("{}")),
+            ]),
+            "Opened 1 pull request, found 1 open"
+        );
+        assert_eq!(
+            summary(&[
+                call("pull_request_list", json!({ "query": "x" }), Some("{}")),
+                call("pull_request_list", json!({ "query": "y" }), Some("{}")),
+            ]),
+            "Searched pull requests 2 times"
+        );
+        // Codex's `server.tool` and a bare name take the same clauses; other servers do not.
+        let codex = tool("t3-code.read_issue", json!({}), Some("{}"), false);
+        let bare = tool("read_issue", json!({}), Some("{}"), false);
+        assert_eq!(summary(&[codex, bare]), "Read 2 issues");
+        let other = tool("docs.read_issue", json!({}), Some("{}"), false);
+        assert_eq!(summary(&[other.clone(), other]), "Used 2 tools");
+        let bash = tool("Bash", json!({"command": "ls"}), Some(""), false);
+        assert_eq!(
+            summary(&[bash, call("pull_request_read", json!({}), Some("{}"))]),
+            "Ran 1 command and read 1 pull request"
+        );
+        assert!(std::ptr::eq(
+            group_icon(&[
+                call("pull_request_read", json!({}), None),
+                call("ci_rerun", json!({}), None)
+            ]),
+            &icons::GIT_PR
+        ));
     }
 
     #[test]

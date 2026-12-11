@@ -1628,3 +1628,13 @@ Not ported, with reasons:
 - Linked items tab: no checks/review/diff-stat signals, stack depth, speed actions, link source tooltips or "Link pull request" dialog (Ochre's link keeps only state and title).
 - Setup card: no spinner/shimmer (nothing repaints continuously); Cancel and Work locally only before the thread exists (a script that waits is stopped by closing its terminal); the finished summary row is not kept in the timeline; a task folder's worktrees cannot be cancelled once made; `worktreeSubmodules` is read from `t3.json` only (no Settings switch).
 - Reactions on Linear and Jira (T3 has them on GitHub only).
+
+## Group summaries for the pull request, CI and issue tools
+The timeline's grouped tool summary words T3's pull request, CI and issue tools per tool, as
+`summarizeT3ToolCalls` does ("Opened 1 pull request, found 1 open", "Tried to merge 2 pull
+requests"), in `tool_sentences.rs` (`summary_action`, `summarize`) used by `work_log::summary`. The
+pull request icon (rows and groups) follows T3's. The tools are recognised as Claude's
+`mcp__server__tool`, Codex's `server.tool` and a bare name (Muse, Pi), so every provider shares the
+machinery. Not ported: T3's summary clauses for its other MCP tools (threads, queues, projects,
+schedules, themes...) because Ochre does not expose those as tools of that shape; they read as
+"Used N tools".

@@ -15,6 +15,8 @@
 //!   `{sleep_ms}`; an argument `"@tab"` is the last tabId an answer carried, `"@auth"` the last `authChallengeId`) on the `ochre` MCP server and writes every answer to `<file>.out.json`. An
 //!   argument written `aria-ref=@text` becomes the ref of the line of the last
 //!   `preview_snapshot` tree that contains `text`. An `html_render` call is also shown on the thread as a tool call.
+//! - `replay-tools:<file>`: shows the calls of a JSON list (`{name, input, output, is_error}`) on the
+//!   thread as tool calls, without running anything, for checking how the timeline words them.
 //! - `mcp-app:<server>/<tool>`: calls that tool of the scenario in `OCHRE_FAKE_CLAUDE_MCP_APPS`
 //!   (a JSON file, below), then answers the host's control requests for a moment so it can read the
 //!   tool's app, and ends the turn.
@@ -418,6 +420,21 @@ impl Fake {
                 self.tool_round(name, input, output, is_error)
             });
             self.text(&format!("ran {ran} calls"));
+            self.result(None);
+        } else if let Some(file) = prompt.trim().strip_prefix("replay-tools:") {
+            let calls: Vec<Value> = std::fs::read_to_string(file.trim())
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+            for call in &calls {
+                self.tool_round(
+                    call["name"].as_str().unwrap_or("tool"),
+                    call["input"].clone(),
+                    call["output"].as_str().unwrap_or_default(),
+                    call["is_error"] == true,
+                );
+            }
+            self.text(&format!("replayed {} calls", calls.len()));
             self.result(None);
         } else if let Some(which) = prompt.trim().strip_prefix("mcp-app:") {
             let (server, tool) = which.split_once('/').unwrap_or((which, ""));

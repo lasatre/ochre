@@ -2148,7 +2148,17 @@ fn render_work_entry(item: &Item, live: bool, expanded: bool, state: &AppState, 
     };
     let lead = crate::work_log::page_url(item)
         .and_then(|url| state.favicon_for(&url, 16.0))
-        .unwrap_or_else(|| glyph(kind.icon(), 16.0, kit.c.icon_muted));
+        .unwrap_or_else(|| {
+            glyph(
+                if crate::tool_sentences::pull_request_icon(item) {
+                    &icons::GIT_PR
+                } else {
+                    kind.icon()
+                },
+                16.0,
+                kit.c.icon_muted,
+            )
+        });
     col()
         .key(key)
         .w_full()
