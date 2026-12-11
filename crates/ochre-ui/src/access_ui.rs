@@ -7,7 +7,7 @@ use ochre_i18n::format::{Civil, Formats};
 use ochre_i18n::{jsx, t};
 use ochre_wire::{CreatedGrant, GrantInfo, Scope, Scopes, SessionInfo};
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, TextInput};
 
 use crate::app::AppState;
 
@@ -19,6 +19,7 @@ pub(crate) struct AccessPage {
     pub(crate) dialog: Option<GrantDialog>,
     pub(crate) created: Option<Box<Created>>,
     pub(crate) error: Option<String>,
+    pub(crate) network: Box<crate::network_ui::NetworkUi>,
 }
 
 pub(crate) struct GrantDialog {
@@ -42,6 +43,36 @@ pub(crate) struct Created {
     url: String,
     qr: Vec<bool>,
     width: usize,
+    /// The routes the link can point at (T3's "Reach this machine via"); empty when none is
+    /// shareable.
+    options: Vec<Choice>,
+    selected: usize,
+}
+
+struct Choice {
+    label: String,
+    detail: String,
+    base: String,
+}
+
+impl Created {
+    /// Points the link and its QR code at option `index`.
+    fn choose(&mut self, index: usize) {
+        let Some(choice) = self.options.get(index) else {
+            return;
+        };
+        let url = pairing_url(&choice.base, &self.grant.secret);
+        if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
+            self.width = code.width();
+            self.qr = code
+                .to_colors()
+                .into_iter()
+                .map(|c| c == qrcode::Color::Dark)
+                .collect();
+            self.url = url;
+            self.selected = index;
+        }
+    }
 }
 
 fn now_ms() -> i64 {
@@ -99,19 +130,7 @@ fn base_url(state: &AppState) -> Option<String> {
 
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     let list = state.ochre.access().list(now_ms());
-    let network = vec![crate::settings_view::plain_row(
-        kit,
-        &t!("Network access"),
-        Some(&t!("Limited to this machine.")),
-        // Reaching other machines is 7.5: LAN, Tailscale or a tunnel.
-        Switch::new(false)
-            .web()
-            .label(t!("Enable network access"))
-            .hide_label()
-            .build(kit)
-            .inert()
-            .opacity(0.5),
-    )];
+    let network = crate::network_ui::rows(state, kit);
 
     let mut rows = vec![
         row()
@@ -285,6 +304,7 @@ fn session_row(session: &SessionInfo, kit: &Kit) -> El {
 }
 
 pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    crate::network_ui::dialogs(state, kit, overlays);
     if let Some(created) = &state.access.created {
         link_dialog(created, kit, overlays);
     } else if let Some(dialog) = &state.access.dialog {
@@ -461,11 +481,67 @@ fn link_dialog(created: &Created, kit: &Kit, overlays: &mut Vec<El>) {
         .help(t!("Pairing link. Scan to open on another device"))
         .child(grid);
     let url = created.url.clone();
+    let mut picker = col().w_full().gap(6.0);
+    if created.options.len() > 1 {
+        picker = picker.child(
+            text(jsx!("Reach this machine via"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+        for (index, choice) in created.options.iter().enumerate() {
+            let selected = index == created.selected;
+            picker =
+                picker.child(
+                    row()
+                        .key(format!("access-route-{index}"))
+                        .role("radio")
+                        .label(choice.label.clone())
+                        .focusable(true)
+                        .w_full()
+                        .min_h(36.0)
+                        .px(8.0)
+                        .gap(10.0)
+                        .center_y()
+                        .radius(kit.radius.sm)
+                        .hover(kit.c.hover)
+                        .on_press(move |state: &mut AppState| {
+                            if let Some(c) = &mut state.access.created {
+                                c.choose(index);
+                            }
+                        })
+                        .child(
+                            el().size(14.0, 14.0)
+                                .radius(7.0)
+                                .border(1.0, kit.c.text_muted)
+                                .fill(if selected {
+                                    kit.c.text_base
+                                } else {
+                                    rune::Color::TRANSPARENT
+                                }),
+                        )
+                        .child(text(choice.label.clone()).font(kit.ty.ui_medium).color(
+                            if selected {
+                                kit.c.text_base
+                            } else {
+                                kit.c.text_muted
+                            },
+                        ))
+                        .child(
+                            text(choice.detail.clone())
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted)
+                                .truncate(),
+                        ),
+                );
+        }
+    }
+    let local_only = created.options.is_empty();
     let body = col()
         .w_full()
         .padding(16.0)
         .gap(12.0)
         .items_center()
+        .child(picker)
         .child(qr)
         .child(
             text(created.url.clone())
@@ -474,6 +550,14 @@ fn link_dialog(created: &Created, kit: &Kit, overlays: &mut Vec<El>) {
                 .wrap_anywhere()
                 .selectable(true),
         )
+        .children(local_only.then(|| {
+            text(t!(
+                "This machine only. Turn on Network access, Tailscale HTTPS or a Cloudflare tunnel to share a link."
+            ))
+            .font(kit.ty.small)
+            .color(kit.c.danger.fg)
+            .wrap()
+        }))
         .child(
             text(t!(
                 "Works once and expires at {time}. Treat it like a password.",
@@ -537,24 +621,58 @@ impl AppState {
             .create_grant(now_ms(), &Scopes::owner(), label, &scopes);
         match made {
             Ok(grant) => {
-                let url = pairing_url(
-                    &base_url(self).unwrap_or_else(|| "http://127.0.0.1".into()),
-                    &grant.secret,
-                );
-                match qrcode::QrCode::new(url.as_bytes()) {
+                let reach = self.ochre.reach();
+                let view = reach.view();
+                let default = view.default_route().map(|r| r.id.clone());
+                let options: Vec<Choice> = view
+                    .routes
+                    .iter()
+                    .filter(|r| r.shareable)
+                    .map(|r| Choice {
+                        label: crate::network_ui::route_label(r.kind),
+                        detail: format!(
+                            "{} · {}",
+                            r.url
+                                .trim_start_matches("http://")
+                                .trim_start_matches("https://")
+                                .trim_end_matches('/'),
+                            crate::network_ui::route_hint(r)
+                        ),
+                        base: r.url.clone(),
+                    })
+                    .collect();
+                let selected = view
+                    .routes
+                    .iter()
+                    .filter(|r| r.shareable)
+                    .position(|r| Some(&r.id) == default.as_ref())
+                    .unwrap_or(0);
+                // With nothing shareable the link still works on this machine (the browser pane
+                // of another app, a test); the dialog says so rather than hiding it.
+                let (base, options) = match options.get(selected) {
+                    Some(c) => (c.base.clone(), options),
+                    None => (
+                        base_url(self).unwrap_or_else(|| "http://127.0.0.1".into()),
+                        Vec::new(),
+                    ),
+                };
+                let mut created = Created {
+                    url: pairing_url(&base, &grant.secret),
+                    grant,
+                    qr: Vec::new(),
+                    width: 0,
+                    options,
+                    selected,
+                };
+                match qrcode::QrCode::new(created.url.as_bytes()) {
                     Ok(code) => {
-                        let width = code.width();
-                        let qr = code
+                        created.width = code.width();
+                        created.qr = code
                             .to_colors()
                             .into_iter()
                             .map(|c| c == qrcode::Color::Dark)
                             .collect();
-                        self.access.created = Some(Box::new(Created {
-                            grant,
-                            url,
-                            qr,
-                            width,
-                        }));
+                        self.access.created = Some(Box::new(created));
                     }
                     Err(e) => self.access.error = Some(e.to_string()),
                 }

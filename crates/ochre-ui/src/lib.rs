@@ -63,6 +63,7 @@ mod mcp_app_ui;
 mod md;
 mod message_actions;
 mod model_picker;
+mod network_ui;
 mod notify_ui;
 mod open_in;
 mod palette;
