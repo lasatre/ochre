@@ -195,6 +195,65 @@ async fn an_import_creates_resumable_threads_once() {
 }
 
 #[tokio::test]
+async fn a_changed_transcript_updates_a_thread_nobody_continued() {
+    let e = env().await;
+    transcript(&e.claude, A, &e.repo, 3.0, 2);
+    e.ochre
+        .agent_sessions_import(&e.project, None)
+        .await
+        .unwrap();
+    let id = threads_of(&e)[0].id.clone();
+    let texts = |e: &Env, id: &ThreadId| -> Vec<String> {
+        e.ochre
+            .read_thread(id)
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ItemKind::UserMessage { text } | ItemKind::AssistantText { text } => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(texts(&e, &id).len(), 4);
+
+    // The session went on in Claude: the next import takes the new messages in.
+    transcript(&e.claude, A, &e.repo, 2.0, 3);
+    let again = e
+        .ochre
+        .agent_sessions_import(&e.project, None)
+        .await
+        .unwrap();
+    assert_eq!((again.imported_count, again.skipped_count), (0, 0));
+    assert_eq!(threads_of(&e).len(), 1);
+    assert_eq!(
+        texts(&e, &id),
+        [
+            "question 0",
+            "answer 0",
+            "question 1",
+            "answer 1",
+            "question 2",
+            "answer 2"
+        ]
+    );
+    assert_eq!(e.ochre.read_thread(&id).unwrap().turns.len(), 3);
+
+    // Once the thread has a turn of its own, the transcript no longer replaces anything.
+    e.ochre.send(&id, "mine").await.unwrap();
+    e.ochre.wait(&id, WAIT).await.unwrap();
+    let before = texts(&e, &id);
+    transcript(&e.claude, A, &e.repo, 1.0, 4);
+    e.ochre
+        .agent_sessions_import(&e.project, None)
+        .await
+        .unwrap();
+    assert_eq!(texts(&e, &id), before);
+}
+
+#[tokio::test]
 async fn an_imported_thread_goes_on_in_the_same_claude_session() {
     let e = env().await;
     transcript(&e.claude, A, &e.repo, 1.0, 1);

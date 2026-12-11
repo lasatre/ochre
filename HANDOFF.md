@@ -228,7 +228,7 @@ terminal refreshes the agent after 2 s of quiet output instead of on process exi
 observe the command's child process), and has no MCP / CLI. The Claude check relies on `claude auth
 status --json` `loggedIn`; the signed-out output shape was not observed against a real CLI, so
 verify it. Session import: T3's "N earlier messages were not imported" notice now follows the first user message (an
-`ItemKind::Notice`); a changed transcript is not re-imported into its existing thread; the 100,000-record cap
+`ItemKind::Notice`); a changed transcript takes its new messages into a thread nobody continued (batch H: `Command::ReplaceImportedHistory`, the thread's history is replaced; one that has a turn of its own is left alone, as T3); the 100,000-record cap
 is not enforced (a 32 MiB budget instead); the model is kept only if it is in the catalog;
 directory identity is by real path, not inode; no managed-policy runtime ceiling. Projects band:
 the warning toast uses the error toast style; the band is hidden when Claude Code is disabled even
@@ -336,14 +336,17 @@ Not ported, with reasons.
   pin buttons; T3's workspace lease around removal (Ochre has no lease); docs/user pages.
 - Side chats: T3's "worktree still being set up" refusal has nothing to refuse (a thread's worktree exists before the
   thread does). The delete confirmation follows the new Settings > General "Delete confirmation" switch
-  (`confirm_thread_delete`, on by default; it also governs deleting a thread). Not ported: subagents as panel tabs; the subagent roll-up, the "Subagent waiting"
-  banner and the snooze interactions; Lineage workflow groups, merge-back, stop and disconnect;
-  general thread @-mentions and the thread chip hover card; the
-  details card's densities (no measured height, so the layout does not adapt to content).
+  (`confirm_thread_delete`, on by default; it also governs deleting a thread). Batch H (after 4.7) ported the subagent roll-up (banner "Subagent waiting", child approval cards, sidebar need dot and the snoozed
+  thread's early wake count every side chat, delegated task and subagent under a thread at any depth: `ochre_core::side_chat::descendants`),
+  Lineage merge-back (the fork's parent row), Stop on a working delegated task, "Disconnect agent session" (`Ochre::disconnect_session`),
+  general thread @-mentions (the `@` menu lists other listed threads and the open thread's own side chats) and the thread chip hover card in
+  sent messages (`relationships_ui::chip_card`; the composer's own pills have no hover hook in rune). Not ported: Lineage workflow
+  groups (T3's provider-native workflow phases; Ochre has no such subagent grouping); Stop on a provider-native subagent (T3 allows it only for
+  Claude's strong task refs, Ochre has no handle to interrupt one); details card's densities (no measured height, so the layout does not adapt to content).
 - Multi-model: the server-outdated gate and the worktree-layout approval gate (Ochre has
-  neither); "Draft changed while preparing" (no async preparation); per-model traits for the extra models (the Reasoning column and speed/Ultracode
-  hide while several are selected; the first model keeps the options chosen before, the others
-  use defaults); Shift+Enter toggles the first listed model, since Ochre's list has no
+  neither); "Draft changed while preparing" (no async preparation); per-model traits for the extra models (T3 has none either: only the composer's own
+  model keeps its options, which the picker's Reasoning column and speed toggles now edit in a multiple-model send; the others use defaults);
+  Shift+Enter toggles the first listed model, since Ochre's list has no
   highlighted row.
 - Triage: the Codex agent; OpenCode `--model`; T3-only paths. The repo `lasatre/ochre` does not
   exist yet: `ls-remote` falls back to `main` and the clone fails until it does;
@@ -549,8 +552,9 @@ English besides names, ids and provider-reported text.
 - USD formatting is a per-language table, not CLDR currency data.
 - The schedule "Once" time uses a text input, not T3's date-time picker.
 - Message times: a hover row under each user and assistant message shows T3's day-aware time with its tooltip ("3:05 PM,
-  10th December 2026" in English, "{time}, {date}" with the locale's long date elsewhere). The subagent "elapsed" labels
-  (`AgentElapsed`) are not ported: Ochre's subagent rows carry no elapsed time yet (with the lineage rows, batch H).
+  10th December 2026" in English, "{time}, {date}" with the locale's long date elsewhere). The subagent elapsed labels
+  (`AgentElapsed`) are ported (batch H): the timeline row's full form, the Lineage row's compact form, ticking once a second
+  (`relationships_ui::subagent_elapsed_tick`); a Claude `Agent` call without a child thread shows its time only while it works (its end is not recorded).
 - Wording that inserts a translated name as a variable is left where T3 does the same
   ("Move {label}", "Decrease {label}", "{field} price for {model}", "Reasoning: {word}",
   "Pull request #{n}, {state}: {title}", "{days} at {time}"); in languages with cases the

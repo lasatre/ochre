@@ -270,3 +270,30 @@ pub fn mark_unread(state: &State, thread: &Thread) -> Result<Thread, CommandErro
     t.track.visited_at = Some(completed - 1);
     Ok(t)
 }
+
+/// Whether `thread` still holds only history imported from another app: every turn is a finished
+/// message exchange nobody ran through a provider here, and its items are plain messages.
+pub fn is_untouched_import(state: &State, thread: &ThreadId) -> bool {
+    let turns_ok = state.turns_of(thread).all(|t| {
+        t.status == TurnStatus::Completed
+            && !t.waiting
+            && t.provider_cursor.is_none()
+            && t.checkpoint_before.is_none()
+            && t.checkpoint_after.is_none()
+            && t.provider.is_none()
+            && t.selection.is_none()
+            && t.scheduled_task_id.is_none()
+            && t.notification.is_none()
+            && t.idle_compaction.is_none()
+    });
+    turns_ok
+        && state.items_of(thread).all(|i| {
+            matches!(
+                i.kind,
+                ItemKind::UserMessage { .. }
+                    | ItemKind::AssistantText { .. }
+                    | ItemKind::Notice { .. }
+            )
+        })
+        && state.pending_requests(Some(thread)).next().is_none()
+}

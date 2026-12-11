@@ -1376,6 +1376,40 @@ pub fn decide(state: &State, command: &Command, now: Millis) -> Result<Decision,
                 d.events.push(Event::ItemUpserted { item: i.clone() });
             }
         }
+        Command::ReplaceImportedHistory {
+            thread_id,
+            turns,
+            items,
+            updated_at,
+        } => {
+            let t = thread(state, thread_id)?;
+            if !crate::merge::is_untouched_import(state, thread_id) {
+                return Err(CommandError::Conflict(format!(
+                    "Imported thread {thread_id} already contains non-imported activity."
+                )));
+            }
+            if turns
+                .iter()
+                .any(|t| t.status.is_open() || &t.thread_id != thread_id)
+            {
+                return Err(CommandError::Invalid(
+                    "imported turns must be finished and belong to the thread".into(),
+                ));
+            }
+            d.events.push(Event::TurnsRemoved {
+                thread_id: thread_id.clone(),
+                turn_ids: state.turns_of(thread_id).map(|t| t.id.clone()).collect(),
+            });
+            for turn in turns {
+                d.events.push(Event::TurnUpserted { turn: turn.clone() });
+            }
+            for item in items {
+                d.events.push(Event::ItemUpserted { item: item.clone() });
+            }
+            let mut t = t.clone();
+            t.updated_at = *updated_at;
+            d.events.push(Event::ThreadUpserted { thread: t });
+        }
         Command::MergeBack {
             source,
             target,

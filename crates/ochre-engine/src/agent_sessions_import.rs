@@ -30,6 +30,9 @@ const MAX_IMPORT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Claude Code's name for the model of its own local errors, such as "Invalid API key".
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
+/// How far a transcript's file time may run past its last message before it counts as changed.
+const CHANGE_SLACK_MS: Millis = 5_000;
+
 /// What an import did (T3's `AgentSessionImportResult`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSessionImport {
@@ -582,6 +585,15 @@ fn parse_session(snapshot: &Snapshot, fallback_session: &str, mtime_ms: Millis) 
 
 // -- which transcripts belong to a project -----------------------------------------------------
 
+/// What the caller knows of a session: not imported, imported, or imported with a transcript
+/// that may have grown since (the thread still holds only imported history).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Known {
+    No,
+    Yes,
+    Stale,
+}
+
 #[derive(Debug)]
 pub(crate) enum Outcome {
     Importable {
@@ -590,6 +602,10 @@ pub(crate) enum Outcome {
         worktree: Option<(String, Option<String>)>,
     },
     AlreadyImported,
+    /// A session imported before whose transcript has changed since.
+    Changed {
+        thread: SessionThread,
+    },
     /// A second transcript of a session already met in this run.
     Duplicate,
     Skipped,
@@ -645,11 +661,12 @@ impl Projects<'_> {
 }
 
 /// T3's `recentThreads`: the root's sessions from the last 30 days, newest first, read within
-/// T3's limits. `known` says whether a session was imported before.
+/// T3's limits. `known` says whether a session was imported before, given the transcript's
+/// modification time.
 pub(crate) fn recent_threads(
     env: &ScanEnv,
     root: &str,
-    known: &dyn Fn(&str) -> bool,
+    known: &dyn Fn(&str, Millis) -> Known,
 ) -> Vec<Outcome> {
     let Some(root) = resolve_path(Path::new(root.trim())) else {
         return vec![];
@@ -695,7 +712,7 @@ pub(crate) fn recent_threads(
     for transcript in eligible {
         // The file name is the session id, so a session already imported costs no read.
         let by_name = file_stem(&transcript.path);
-        if known(&by_name) {
+        if known(&by_name, transcript.mtime_ms) == Known::Yes {
             if met.insert(by_name) {
                 out.push(Outcome::AlreadyImported);
             }
@@ -736,10 +753,12 @@ pub(crate) fn recent_threads(
                 transcripts_left -= 1;
                 if !met.insert(thread.session_id.clone()) {
                     out.push(Outcome::Duplicate);
-                } else if known(&thread.session_id) {
-                    out.push(Outcome::AlreadyImported);
                 } else {
-                    out.push(Outcome::Importable { thread, worktree });
+                    match known(&thread.session_id, transcript.mtime_ms) {
+                        Known::Yes => out.push(Outcome::AlreadyImported),
+                        Known::Stale => out.push(Outcome::Changed { thread }),
+                        Known::No => out.push(Outcome::Importable { thread, worktree }),
+                    }
                 }
             }
         }
@@ -931,11 +950,30 @@ impl Ochre {
             .into());
         }
         let env = self.scan_env();
-        let existing: HashSet<ThreadId> = self.read(|s| s.threads.keys().cloned().collect());
+        // Threads that hold only imported history, with when their history ended: a transcript
+        // that grew past that has new messages to take in.
+        let existing: std::collections::HashMap<ThreadId, Option<Millis>> = self.read(|s| {
+            s.threads
+                .values()
+                .map(|t| {
+                    let untouched = t.provider == ProviderKind::ClaudeCode
+                        && t.provider_session_id
+                            .as_deref()
+                            .is_some_and(|session| imported_thread_id(session) == t.id)
+                        && ochre_core::merge::is_untouched_import(s, &t.id);
+                    (t.id.clone(), untouched.then_some(t.updated_at))
+                })
+                .collect()
+        });
         let root = project.root.clone();
         let outcomes = tokio::task::spawn_blocking(move || {
-            recent_threads(&env, &root, &|session| {
-                existing.contains(&imported_thread_id(session))
+            recent_threads(&env, &root, &|session, mtime| {
+                match existing.get(&imported_thread_id(session)) {
+                    None => Known::No,
+                    // The file's time runs a little past its last message's.
+                    Some(Some(ended)) if mtime > ended + CHANGE_SLACK_MS => Known::Stale,
+                    Some(_) => Known::Yes,
+                }
             })
         })
         .await
@@ -953,6 +991,38 @@ impl Ochre {
             match outcome {
                 Outcome::Skipped => skipped_count += 1,
                 Outcome::AlreadyImported | Outcome::Duplicate => {}
+                Outcome::Changed { thread } => {
+                    // Only a thread nobody continued takes the new messages in; a changed
+                    // transcript that says the same leaves it alone.
+                    let id = imported_thread_id(&thread.session_id);
+                    let (_, turns, items) = history_of(&thread, project_id, None, None);
+                    let messages = |items: &[Item]| -> Vec<(bool, String)> {
+                        items
+                            .iter()
+                            .filter_map(|i| match &i.kind {
+                                ItemKind::UserMessage { text } => Some((false, text.clone())),
+                                ItemKind::AssistantText { text } => Some((true, text.clone())),
+                                _ => None,
+                            })
+                            .collect()
+                    };
+                    let current = self.read(|s| {
+                        let mut kept: Vec<&Item> = s.items_of(&id).collect();
+                        kept.sort_by_key(|i| i.created_at);
+                        messages(&kept.into_iter().cloned().collect::<Vec<_>>())
+                    });
+                    if current == messages(&items) {
+                        continue;
+                    }
+                    let _ = self
+                        .dispatch(Command::ReplaceImportedHistory {
+                            thread_id: id,
+                            turns,
+                            items,
+                            updated_at: thread.updated_ms,
+                        })
+                        .await;
+                }
                 Outcome::Importable { thread, worktree } => {
                     if !is_resumable_session_id(&thread.session_id) {
                         skipped_count += 1;
@@ -1018,8 +1088,8 @@ mod tests {
         } })
     }
 
-    fn never(_: &str) -> bool {
-        false
+    fn never(_: &str, _: Millis) -> Known {
+        Known::No
     }
 
     fn importable(outcomes: &[Outcome]) -> Vec<&SessionThread> {
@@ -1160,7 +1230,9 @@ mod tests {
             1.0,
             &lines,
         );
-        let outcomes = recent_threads(&f.env, &path_string(&app), &|s| s == SESSION);
+        let outcomes = recent_threads(&f.env, &path_string(&app), &|s, _| {
+            if s == SESSION { Known::Yes } else { Known::No }
+        });
         assert!(matches!(outcomes.as_slice(), [Outcome::AlreadyImported]));
         assert!(recent_threads(&f.env, &path_string(&f.env.home), &never).is_empty());
     }

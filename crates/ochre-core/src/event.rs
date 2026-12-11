@@ -319,6 +319,15 @@ pub enum Command {
         turns: Vec<Turn>,
         items: Vec<Item>,
     },
+    /// Replaces the history of an imported thread nobody has continued with the transcript's
+    /// current messages (T3 takes a changed transcript into a thread that holds only imported
+    /// history). Refused once the thread has a turn of its own.
+    ReplaceImportedHistory {
+        thread_id: ThreadId,
+        turns: Vec<Turn>,
+        items: Vec<Item>,
+        updated_at: Millis,
+    },
     /// T3's `thread.merge_back`: what the fork or side chat `source` did since it branched from
     /// `target` goes with `target`'s next prompt. `point` is the source's turn to merge up to
     /// (default: its latest completed one).
