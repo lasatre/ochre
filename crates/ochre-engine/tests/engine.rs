@@ -5121,3 +5121,52 @@ async fn a_theme_collection_is_replaced_as_a_set_and_cannot_take_another_themes_
     assert!(err.contains("already installed"), "{err}");
     assert_eq!(e.ochre.custom_themes().len(), 2);
 }
+
+#[tokio::test]
+async fn an_agent_hands_its_thread_off_to_a_new_worktree() {
+    let e = env().await;
+    let (thread, _) = e.launch("hello").await;
+    let input = |branch: &str| ochre_engine::worktree_handoff::HandoffInput {
+        branch: branch.into(),
+        continuation_prompt: Some("carry on".into()),
+        ..Default::default()
+    };
+    let done = e
+        .ochre
+        .worktree_handoff(&thread, input("feature/handoff"))
+        .await
+        .unwrap();
+    assert_eq!(done["branch"], "feature/handoff");
+    assert_eq!(done["continuation"]["status"], "scheduled");
+    let path = done["worktree_path"].as_str().unwrap().to_owned();
+    // The move waits for the turn to end; here none is running, so it follows at once, and the
+    // continuation starts the next turn inside the worktree.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut rx = e.ochre.subscribe();
+    let moved = loop {
+        let w = e
+            .ochre
+            .read_thread(&thread)
+            .unwrap()
+            .summary
+            .thread
+            .worktree;
+        if w.is_some() || tokio::time::Instant::now() > deadline {
+            break w;
+        }
+        let _ = tokio::time::timeout_at(deadline, rx.recv()).await;
+    };
+    assert_eq!(moved.map(|w| w.path), Some(path));
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    let again = e
+        .ochre
+        .worktree_handoff(&thread, input("feature/other"))
+        .await;
+    assert!(again.unwrap_err().starts_with("already_in_worktree"));
+    let (other, _) = e.launch("hello").await;
+    let taken = e
+        .ochre
+        .worktree_handoff(&other, input("feature/handoff"))
+        .await;
+    assert!(taken.unwrap_err().starts_with("invalid_request"));
+}

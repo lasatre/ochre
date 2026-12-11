@@ -72,6 +72,8 @@ pub mod thread_mcp;
 mod usage_service;
 #[path = "workflows.rs"]
 pub mod workflows;
+#[path = "worktree_handoff.rs"]
+pub mod worktree_handoff;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OchreError {

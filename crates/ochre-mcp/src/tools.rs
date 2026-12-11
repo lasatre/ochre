@@ -607,6 +607,19 @@ fn core_definitions() -> Vec<Value> {
             &["thread_id"],
         ),
         tool(
+            "worktree_handoff",
+            "Move THIS thread into a new git worktree on a new branch. Runs the setup action by default (from full access). A separate agent in a worktree: `thread_launch` with a worktree. Call last in your turn: the worktree is made now, and the move happens as soon as this turn ends, which stops the live session. `continuation_prompt` resumes work there next turn; without it the thread waits for its next message. The worktree stays after the thread is deleted. Fails if this thread has a worktree.",
+            false,
+            json!({
+                "branch": { "type": "string", "description": "The new branch." },
+                "base_ref": { "type": "string", "description": "Default: the project's checked-out branch." },
+                "start_from_origin": { "type": "boolean", "description": "True: fetch and start from the remote ref; check `started_from_origin`. Default: the project's setting." },
+                "run_setup_script": { "type": "boolean", "description": "Default true." },
+                "continuation_prompt": { "type": "string", "maxLength": 120000, "description": "Work to resume in the worktree next turn. Omitted: the thread waits." }
+            }),
+            &["branch"],
+        ),
+        tool(
             "queue",
             "Manage a thread's queued messages. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. cancel: drop it. promote_to_steer: send it now (into the running turn when the agent can take it, else as the next turn). Writes fail once the message is no longer queued.",
             false,
@@ -872,8 +885,9 @@ fn mode_name(mode: PermissionMode) -> String {
 pub const HIDDEN_FROM_SUBAGENTS: [&str; 2] = ["watch_pull_request", "unwatch_pull_request"];
 
 /// Tools only an agent inside a thread sees (T3's `hiddenFromOutsideClients`).
-pub const THREAD_ONLY: [&str; 8] = [
+pub const THREAD_ONLY: [&str; 9] = [
     "submit_output",
+    "worktree_handoff",
     "tool_search",
     "delegate_task",
     "task_status",
@@ -1030,6 +1044,21 @@ pub async fn call_as(
             Ok(turn_id) => Ok(json!({ "turn_id": turn_id })),
             Err(message) => Err(ToolError(message)),
         };
+    }
+    if name == "worktree_handoff" {
+        if !live {
+            return Err(ToolError(
+                "The calling provider no longer owns an active thread run.".into(),
+            ));
+        }
+        let input = ochre_engine::worktree_handoff::HandoffInput {
+            branch: str_arg(&args, "branch")?.to_owned(),
+            base_ref: args["base_ref"].as_str().map(str::to_owned),
+            start_from_origin: args["start_from_origin"].as_bool(),
+            run_setup_script: args["run_setup_script"].as_bool(),
+            continuation_prompt: args["continuation_prompt"].as_str().map(str::to_owned),
+        };
+        return ochre.worktree_handoff(me, input).await.map_err(ToolError);
     }
     if name == "tool_search" {
         let subagent = ochre.read(|s| {
@@ -2887,7 +2916,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "providers": providers })
         }
         "delegate_task" | "task_status" | "task_cancel" | "request_secret" | "submit_output"
-        | "tool_search" => {
+        | "tool_search" | "worktree_handoff" => {
             return Err(ToolError(format!(
                 "`{name}` acts as the calling thread, so it needs an agent running inside Ochre. This MCP client is not running inside a thread."
             )));
