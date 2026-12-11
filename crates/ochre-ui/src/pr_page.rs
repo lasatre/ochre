@@ -440,11 +440,6 @@ impl AppState {
                 }
                 match result {
                     Ok(list) => {
-                        ochre_i18n::wording::set(ochre_i18n::wording::Term::of_hosts(
-                            list.kinds
-                                .values()
-                                .map(|k| *k == ochre_engine::forge::ForgeKind::GitLab),
-                        ));
                         self.pr.list = Some(list);
                         self.pr.load = Some(ListLoad::Loaded);
                     }
@@ -569,6 +564,22 @@ fn state_is(state: PrState, want: ListState) -> bool {
 // ---- The page ----
 
 pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    // The list words the hosts it shows: one kind keeps its term, a mix is "change request".
+    let term = state
+        .pr
+        .list
+        .as_ref()
+        .map_or(ochre_i18n::wording::Term::Pull, |l| {
+            ochre_i18n::wording::Term::of_hosts(
+                l.kinds
+                    .values()
+                    .map(|k| *k == ochre_engine::forge::ForgeKind::GitLab),
+            )
+        });
+    ochre_i18n::wording::scoped(term, || page_scoped(state, kit, overlays))
+}
+
+fn page_scoped(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let has_detail = state.active_pr().is_some();
     let list = list_column(state, kit, overlays);
     let mut body = row()

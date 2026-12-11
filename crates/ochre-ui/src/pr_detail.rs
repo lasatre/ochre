@@ -453,13 +453,10 @@ impl AppState {
                 if seq != view.seq {
                     return;
                 }
-                if let Ok(detail) = &result {
-                    ochre_i18n::wording::set(ochre_i18n::wording::Term::of_hosts([
-                        detail.forge == ochre_engine::forge::ForgeKind::GitLab
-                    ]));
-                    if view.seen_head.is_none() {
-                        view.seen_head = detail.head_sha.clone();
-                    }
+                if let Ok(detail) = &result
+                    && view.seen_head.is_none()
+                {
+                    view.seen_head = detail.head_sha.clone();
                 }
                 view.detail.answer(result);
             }
@@ -1023,6 +1020,19 @@ fn tab_strip(state: &AppState, kit: &Kit) -> El {
 
 /// The detail of one pull request: header, tab bar and the open tab.
 pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut Vec<El>) -> El {
+    // Each pull request is worded by its own host.
+    let term = state
+        .pr
+        .details
+        .get(key)
+        .and_then(|v| v.detail.data.as_deref())
+        .map_or(ochre_i18n::wording::term(), |d| {
+            ochre_i18n::wording::Term::of_hosts([d.forge == ochre_engine::forge::ForgeKind::GitLab])
+        });
+    ochre_i18n::wording::scoped(term, || detail_body_scoped(state, key, kit, overlays))
+}
+
+fn detail_body_scoped(state: &AppState, key: &str, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let Some(view) = state.pr.details.get(key) else {
         return el();
     };

@@ -23,6 +23,16 @@ pub fn set(term: Term) {
     TERM.store(term as u8, Ordering::Relaxed);
 }
 
+/// Runs `build` with `term` on screen, then puts back what was there: a surface words its own
+/// project's host, whatever else the window shows.
+pub fn scoped<T>(term: Term, build: impl FnOnce() -> T) -> T {
+    let before = self::term();
+    set(term);
+    let out = build();
+    set(before);
+    out
+}
+
 pub fn term() -> Term {
     match TERM.load(Ordering::Relaxed) {
         1 => Term::Merge,
@@ -141,6 +151,14 @@ mod tests {
         assert_eq!(w("Open PRs"), "Open MRs");
         assert_eq!(w("PRIVATE and OPRA"), "PRIVATE and OPRA");
         assert_eq!(w("Reprint pull requests."), "Reprint merge requests.");
+    }
+
+    #[test]
+    fn a_surface_words_its_own_host_and_leaves_the_rest_alone() {
+        set(Term::Pull);
+        let inside = scoped(Term::Merge, || apply("Create PR".to_owned()));
+        assert_eq!(inside, "Create MR");
+        assert_eq!(apply("Create PR".to_owned()), "Create PR");
     }
 
     #[test]

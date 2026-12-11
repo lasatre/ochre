@@ -668,10 +668,6 @@ impl AppState {
             .insert(cwd.clone(), (self.clock, status.pr.clone()));
         if self.git_folder().as_ref() == Some(&cwd) {
             self.git.loading = false;
-            // The details panel words its pull request the way the checkout's host does.
-            ochre_i18n::wording::set(ochre_i18n::wording::Term::of_hosts([
-                status.forge == Some(ochre_engine::forge::ForgeKind::GitLab)
-            ]));
             self.git.status = Some(status);
         }
     }
@@ -1177,6 +1173,15 @@ impl AppState {
 
 // ---- View ----------------------------------------------------------------------------------
 
+/// How the checkout's host words a change request.
+fn git_term(state: &AppState) -> ochre_i18n::wording::Term {
+    ochre_i18n::wording::Term::of_hosts([state
+        .git
+        .status
+        .as_ref()
+        .is_some_and(|s| s.forge == Some(ochre_engine::forge::ForgeKind::GitLab))])
+}
+
 fn quick_icon(q: &QuickAction) -> &'static Icon {
     match &q.kind {
         QuickKind::Run(StackedAction::Commit) => &icons::GIT_COMMIT,
@@ -1266,6 +1271,10 @@ pub(crate) fn section_rows(state: &AppState, kit: &Kit) -> Option<El> {
 }
 
 fn rows(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
+    ochre_i18n::wording::scoped(git_term(state), || rows_scoped(state, kit, offer_init))
+}
+
+fn rows_scoped(state: &AppState, kit: &Kit, offer_init: bool) -> Option<El> {
     state.thread.as_ref()?;
     if state.in_scratch() {
         return None;
@@ -1548,6 +1557,10 @@ fn control(state: &AppState, st: &VcsStatus, kit: &Kit) -> El {
 }
 
 fn menu(state: &AppState, kit: &Kit) -> El {
+    ochre_i18n::wording::scoped(git_term(state), || menu_scoped(state, kit))
+}
+
+fn menu_scoped(state: &AppState, kit: &Kit) -> El {
     let st = state.git.status.as_ref();
     let busy = state.git.running.is_some();
     let mut list = col().key("git-menu").w(268.0).padding(4.0).gap(1.0);
@@ -1758,6 +1771,10 @@ fn breakdown_grid<'a>(
 
 /// The PR row's card (T3's pull request tooltip) and the Changes row's breakdown, while hovered.
 fn hover_cards(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    ochre_i18n::wording::scoped(git_term(state), || hover_cards_scoped(state, kit, overlays))
+}
+
+fn hover_cards_scoped(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let Some(on) = state.git.hover else {
         return;
     };
@@ -1991,6 +2008,12 @@ pub(crate) fn describe_checks(checks: &[CheckStatus]) -> String {
 }
 
 fn commit_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    ochre_i18n::wording::scoped(git_term(state), || {
+        commit_dialog_scoped(state, kit, overlays)
+    })
+}
+
+fn commit_dialog_scoped(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     let Some(dialog) = &state.git.commit else {
         return;
     };
