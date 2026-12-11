@@ -36,6 +36,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     events: true,
     search: true,
     internal_comments: true,
+    reactions: false,
 };
 
 pub struct JiraTracker {
@@ -474,6 +475,7 @@ fn to_comment(c: &Value, issue_url: &str) -> Comment {
         created_at: iso(c["created"].as_str().unwrap_or_default()),
         url: Some(format!("{issue_url}?focusedCommentId={id}")),
         internal: c["jsdPublic"] == false,
+        reactions: None,
     }
 }
 

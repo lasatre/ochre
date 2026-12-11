@@ -813,6 +813,23 @@ impl Ctx {
             .map_err(|e| to_issue_error("update", e))
     }
 
+    /// Reacts to the issue (no `subject`) or one of its comments, or takes the reaction back.
+    pub fn set_reaction(
+        &self,
+        r: &Ref,
+        subject: Option<&str>,
+        content: &str,
+        reacted: bool,
+    ) -> Result<(), IssueError> {
+        let b = self.require_writable(&Self::scope_ref(r), "react")?;
+        let t = self.tracker_or_unsupported(&b)?;
+        if !t.capabilities().reactions {
+            return Err(unsupported("react", "reactions"));
+        }
+        t.set_reaction(&Self::target_of(&b, &r.key), subject, content, reacted)
+            .map_err(|e| to_issue_error("react", e))
+    }
+
     pub fn set_state(&self, r: &Ref, state: &str) -> Result<(), IssueError> {
         let b = self.require_writable(&Self::scope_ref(r), "setState")?;
         self.tracker_or_unsupported(&b)?

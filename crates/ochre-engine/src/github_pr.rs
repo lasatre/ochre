@@ -1805,7 +1805,7 @@ pub const REACTION_ORDER: [&str; 8] = [
 ];
 
 /// One kind of reaction on a subject.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Reaction {
     pub content: String,
     pub count: u64,
@@ -1839,14 +1839,14 @@ const GRAPHQL_CONTENT: [(&str, &str); 8] = [
     ("eyes", "EYES"),
 ];
 
-fn rest_content(graphql: &str) -> Option<&'static str> {
+pub(crate) fn rest_content(graphql: &str) -> Option<&'static str> {
     GRAPHQL_CONTENT
         .iter()
         .find(|(_, g)| *g == graphql)
         .map(|(r, _)| *r)
 }
 
-fn graphql_content(rest: &str) -> Option<&'static str> {
+pub(crate) fn graphql_content(rest: &str) -> Option<&'static str> {
     GRAPHQL_CONTENT
         .iter()
         .find(|(r, _)| *r == rest)

@@ -414,6 +414,64 @@ fn github_writes_pass_through_the_capability_and_scope_checks() {
 }
 
 #[test]
+fn github_reactions_are_read_and_written_on_the_issue_and_its_comments() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = checkout("https://github.com/o/r.git");
+    let mut one = issue(1, "One", "OPEN", "2026-12-02T10:00:00Z");
+    one["reactions"] = json!({ "heart": ["ada"] });
+    one["comments"] = json!([{ "id": "IC_1", "author": "ada", "body": "Hi", "created_at": "2026-12-02T10:00:00Z", "reactions": { "+1": ["ada", "grace"] } }]);
+    seed(
+        repo.path(),
+        json!({ "pulls": [], "issues": [one, issue(2, "Two", "OPEN", "2026-12-02T09:00:00Z")] }),
+    );
+    let c = ctx(home.path(), &[("p1", "Proj", repo.path())]);
+    let detail = c.detail(&gh_ref("1")).unwrap();
+    assert!(detail.capabilities.reactions);
+    let issue_reactions = detail.reactions.clone().unwrap();
+    assert_eq!(
+        (
+            issue_reactions[0].content.as_str(),
+            issue_reactions[0].count
+        ),
+        ("heart", 1)
+    );
+    assert!(issue_reactions[0].mine.is_none());
+    let on_comment = detail.comments[0].reactions.clone().unwrap();
+    assert_eq!(
+        (on_comment[0].content.as_str(), on_comment[0].actors.clone()),
+        ("+1", vec!["ada".to_owned(), "grace".to_owned()])
+    );
+
+    c.set_reaction(&gh_ref("1"), None, "heart", true).unwrap();
+    c.set_reaction(&gh_ref("1"), Some("IC_1"), "+1", true)
+        .unwrap();
+    let detail = c.detail(&gh_ref("1")).unwrap();
+    let mine = detail.reactions.unwrap();
+    assert_eq!((mine[0].count, mine[0].mine.is_some()), (2, true));
+    let mine = detail.comments[0].reactions.clone().unwrap();
+    assert_eq!((mine[0].count, mine[0].mine.is_some()), (3, true));
+    c.set_reaction(&gh_ref("1"), Some("IC_1"), "+1", false)
+        .unwrap();
+    assert_eq!(
+        read_state(repo.path())["issues"][0]["comments"][0]["reactions"]["+1"],
+        json!(["ada", "grace"])
+    );
+    // A comment of another issue is refused, since node ids are global.
+    let mut other = read_state(repo.path());
+    other["issues"][1]["comments"] = json!([{ "id": "IC_9", "author": "ada", "body": "x", "created_at": "2026-12-02T10:00:00Z" }]);
+    seed(repo.path(), other);
+    let refused = c
+        .set_reaction(&gh_ref("1"), Some("IC_9"), "heart", true)
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .ends_with("The comment does not belong to the selected issue."),
+        "{refused}"
+    );
+}
+
+#[test]
 fn github_uses_issue_statuses_where_the_host_has_them() {
     let home = tempfile::tempdir().unwrap();
     let repo = checkout("https://github.com/o/r.git");

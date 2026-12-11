@@ -39,6 +39,7 @@ const CAPABILITIES: Capabilities = Capabilities {
     events: true,
     search: true,
     internal_comments: false,
+    reactions: false,
 };
 
 static API_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -398,6 +399,7 @@ fn comment(c: &Value) -> Comment {
         created_at: c["createdAt"].as_str().unwrap_or_default().to_owned(),
         url: trimmed(&c["url"]),
         internal: false,
+        reactions: None,
     }
 }
 

@@ -391,6 +391,9 @@ struct Builder {
     marks: Vec<Value>,
     /// How deep inside a list item or quote: Jira takes only text, lists and code there.
     nested: usize,
+    /// The table being read is written as a table: it is at the top, where Jira takes one.
+    real_table: bool,
+    in_table_head: bool,
 }
 
 impl Builder {
@@ -485,6 +488,8 @@ pub fn markdown_to_adf(markdown: &str) -> Value {
         }],
         marks: vec![],
         nested: 0,
+        real_table: false,
+        in_table_head: false,
     };
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
@@ -559,7 +564,31 @@ pub fn markdown_to_adf(markdown: &str) -> Value {
                 }
                 Tag::Table(_) => {
                     b.close_implicit();
-                    b.push("paragraph", None);
+                    // Jira takes a table only at the top; nested, its rows stay text lines.
+                    b.real_table = b.nested == 0;
+                    if b.real_table {
+                        b.push(
+                            "table",
+                            Some(json!({ "isNumberColumnEnabled": false, "layout": "default" })),
+                        );
+                    } else {
+                        b.push("paragraph", None);
+                    }
+                }
+                Tag::TableHead if b.real_table => {
+                    b.in_table_head = true;
+                    b.push("tableRow", None);
+                }
+                Tag::TableRow if b.real_table => b.push("tableRow", None),
+                Tag::TableCell if b.real_table => {
+                    b.push(
+                        if b.in_table_head {
+                            "tableHeader"
+                        } else {
+                            "tableCell"
+                        },
+                        Some(json!({})),
+                    );
                 }
                 _ => {}
             },
@@ -587,6 +616,21 @@ pub fn markdown_to_adf(markdown: &str) -> Value {
                 | TagEnd::Link
                 | TagEnd::Image => {
                     b.marks.pop();
+                }
+                TagEnd::TableCell if b.real_table => {
+                    // A cell holds a paragraph, even an empty one.
+                    b.ensure_paragraph();
+                    b.close_implicit();
+                    b.pop();
+                }
+                TagEnd::TableHead if b.real_table => {
+                    b.in_table_head = false;
+                    b.pop();
+                }
+                TagEnd::TableRow if b.real_table => b.pop(),
+                TagEnd::Table if b.real_table => {
+                    b.real_table = false;
+                    b.pop();
                 }
                 TagEnd::TableCell => b.text(" | ", None),
                 TagEnd::TableRow | TagEnd::TableHead => {
@@ -661,6 +705,31 @@ mod tests {
         assert!(back.contains("[a link](https://example.com)"));
         assert!(back.contains("- one"));
         assert!(back.contains("```rust"));
+    }
+
+    #[test]
+    fn a_markdown_table_is_written_as_a_table() {
+        let md = "| a | b |\n| --- | --- |\n| **1** |  |\n| x | y |";
+        let adf = markdown_to_adf(md);
+        let table = &adf["content"][0];
+        assert_eq!(table["type"], "table");
+        let rows = table["content"].as_array().expect("rows");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["content"][0]["type"], "tableHeader");
+        assert_eq!(rows[1]["content"][0]["type"], "tableCell");
+        assert_eq!(
+            rows[1]["content"][0]["content"][0]["content"][0]["marks"][0]["type"],
+            "strong"
+        );
+        // An empty cell still holds the paragraph Jira requires.
+        assert_eq!(rows[1]["content"][1]["content"][0]["type"], "paragraph");
+        let back = adf_to_markdown(&adf);
+        assert!(back.contains("| a | b |"), "{back}");
+        assert!(back.contains("| x | y |"), "{back}");
+        assert!(!has_unwritable_content(&adf));
+        // Inside a list Jira takes no table, so its rows stay lines of text.
+        let nested = markdown_to_adf("- item\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |");
+        assert!(!nested.to_string().contains("\"table\""));
     }
 
     #[test]

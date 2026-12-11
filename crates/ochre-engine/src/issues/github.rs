@@ -24,11 +24,13 @@ const CAPABILITIES: Capabilities = Capabilities {
     events: true,
     search: true,
     internal_comments: false,
+    reactions: true,
 };
 
 const ROW: &str = "fragment IssueRow on Issue { number title url state stateReason createdAt updatedAt closedAt author { login avatarUrl ... on User { name } } }";
 const STATUS_FIELDS: &str = "fragment PlanningStatusFields on PlanningStatus { id name category { key state stateReason } }";
 const ACTOR: &str = "login avatarUrl";
+const REACTIONS: &str = "reactionGroups { content viewerHasReacted reactors(first: 10) { totalCount nodes { __typename ... on User { login } ... on Bot { login } ... on Organization { login } ... on Mannequin { login } } } }";
 const CROSS_SOURCE: &str = "source { __typename ... on PullRequest { number title url state isDraft repository { nameWithOwner } } ... on Issue { number url repository { nameWithOwner } } }";
 
 fn search_body(status: bool) -> String {
@@ -57,7 +59,7 @@ fn search_query(status: bool) -> String {
 
 fn detail_fields() -> String {
     format!(
-        "fragment IssueDetailFields on Issue {{ ...IssueRow assignees(first: 100) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ login name avatarUrl }} }} labels(first: 100) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ name color }} }} body viewerCanUpdate viewerCanClose viewerCanReopen comments(last: 100) {{ totalCount pageInfo {{ hasPreviousPage startCursor }} nodes {{ id author {{ {ACTOR} }} body createdAt url }} }} closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number title url state isDraft repository {{ nameWithOwner }} }} }} timelineItems(last: 100, itemTypes: [CLOSED_EVENT REOPENED_EVENT LABELED_EVENT UNLABELED_EVENT ASSIGNED_EVENT UNASSIGNED_EVENT RENAMED_TITLE_EVENT CROSS_REFERENCED_EVENT]) {{ nodes {{ __typename ... on ClosedEvent {{ id createdAt actor {{ {ACTOR} }} }} ... on ReopenedEvent {{ id createdAt actor {{ {ACTOR} }} }} ... on LabeledEvent {{ id createdAt actor {{ {ACTOR} }} label {{ name }} }} ... on UnlabeledEvent {{ id createdAt actor {{ {ACTOR} }} label {{ name }} }} ... on AssignedEvent {{ id createdAt actor {{ {ACTOR} }} assignee {{ ... on User {{ login name }} ... on Bot {{ login }} }} }} ... on UnassignedEvent {{ id createdAt actor {{ {ACTOR} }} assignee {{ ... on User {{ login name }} ... on Bot {{ login }} }} }} ... on RenamedTitleEvent {{ id createdAt actor {{ {ACTOR} }} currentTitle }} ... on CrossReferencedEvent {{ id createdAt actor {{ {ACTOR} }} {CROSS_SOURCE} }} }} }} }}"
+        "fragment IssueDetailFields on Issue {{ ...IssueRow assignees(first: 100) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ login name avatarUrl }} }} labels(first: 100) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ name color }} }} body {REACTIONS} viewerCanUpdate viewerCanClose viewerCanReopen comments(last: 100) {{ totalCount pageInfo {{ hasPreviousPage startCursor }} nodes {{ id author {{ {ACTOR} }} body createdAt url {REACTIONS} }} }} closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ number title url state isDraft repository {{ nameWithOwner }} }} }} timelineItems(last: 100, itemTypes: [CLOSED_EVENT REOPENED_EVENT LABELED_EVENT UNLABELED_EVENT ASSIGNED_EVENT UNASSIGNED_EVENT RENAMED_TITLE_EVENT CROSS_REFERENCED_EVENT]) {{ nodes {{ __typename ... on ClosedEvent {{ id createdAt actor {{ {ACTOR} }} }} ... on ReopenedEvent {{ id createdAt actor {{ {ACTOR} }} }} ... on LabeledEvent {{ id createdAt actor {{ {ACTOR} }} label {{ name }} }} ... on UnlabeledEvent {{ id createdAt actor {{ {ACTOR} }} label {{ name }} }} ... on AssignedEvent {{ id createdAt actor {{ {ACTOR} }} assignee {{ ... on User {{ login name }} ... on Bot {{ login }} }} }} ... on UnassignedEvent {{ id createdAt actor {{ {ACTOR} }} assignee {{ ... on User {{ login name }} ... on Bot {{ login }} }} }} ... on RenamedTitleEvent {{ id createdAt actor {{ {ACTOR} }} currentTitle }} ... on CrossReferencedEvent {{ id createdAt actor {{ {ACTOR} }} {CROSS_SOURCE} }} }} }} }}"
     )
 }
 
@@ -75,10 +77,13 @@ fn detail_query(status: bool) -> String {
     }
 }
 
-const COMMENTS_QUERY: &str = "query IssueComments($owner: String!, $name: String!, $number: Int!, $cursor: String!) { viewer { login } repository(owner: $owner, name: $name) { issue(number: $number) { comments(last: 100, before: $cursor) { pageInfo { hasPreviousPage startCursor } nodes { id author { login avatarUrl } body createdAt url } } } } }";
+const COMMENTS_QUERY: &str = "query IssueComments($owner: String!, $name: String!, $number: Int!, $cursor: String!) { viewer { login } repository(owner: $owner, name: $name) { issue(number: $number) { comments(last: 100, before: $cursor) { pageInfo { hasPreviousPage startCursor } nodes { id author { login avatarUrl } body createdAt url reactionGroups { content viewerHasReacted reactors(first: 10) { totalCount nodes { __typename ... on User { login } ... on Bot { login } ... on Organization { login } ... on Mannequin { login } } } } } } } } }";
 const LINK_QUERY: &str = "query IssueLinkMetadata($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { number title url } } }";
 const NODE_ID_QUERY: &str = "query IssueNodeId($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { id state stateReason } } }";
 const CANDIDATES_QUERY: &str = "query IssueCandidates($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { labels(first: 100) { pageInfo { hasNextPage } nodes { name color description } } assignableUsers(first: 100) { pageInfo { hasNextPage } nodes { login name avatarUrl } } } }";
+const COMMENT_SCOPE_QUERY: &str = "query IssueCommentScope($commentId: ID!) { node(id: $commentId) { __typename ... on IssueComment { issue { number repository { nameWithOwner } } } } }";
+const ADD_REACTION: &str = "mutation AddReaction($subjectId: ID!, $content: ReactionContent!) { addReaction(input: { subjectId: $subjectId, content: $content }) { reaction { content } } }";
+const REMOVE_REACTION: &str = "mutation RemoveReaction($subjectId: ID!, $content: ReactionContent!) { removeReaction(input: { subjectId: $subjectId, content: $content }) { reaction { content } } }";
 const VIEWER_QUERY: &str = "query IssueViewer { viewer { login } }";
 const COLLECTIONS_QUERY: &str = "query IssueCollections($owner: String!, $name: String!, $number: Int!, $labelsCursor: String, $assigneesCursor: String, $closingPullRequestsCursor: String, $withLabels: Boolean!, $withAssignees: Boolean!, $withClosingPullRequests: Boolean!) { repository(owner: $owner, name: $name) { issue(number: $number) { labels(first: 100, after: $labelsCursor) @include(if: $withLabels) { pageInfo { hasNextPage endCursor } nodes { name color } } assignees(first: 100, after: $assigneesCursor) @include(if: $withAssignees) { pageInfo { hasNextPage endCursor } nodes { login name avatarUrl } } closedByPullRequestsReferences(first: 100, after: $closingPullRequestsCursor, includeClosedPrs: true) @include(if: $withClosingPullRequests) { pageInfo { hasNextPage endCursor } nodes { number title url state isDraft repository { nameWithOwner } } } } } }";
 const STATUSES_QUERY: &str = "fragment PlanningStatusFields on PlanningStatus { id name category { key state stateReason } } query IssueStatuses($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { planningStatuses(first: 50) { nodes { ...PlanningStatusFields } } issue(number: $number) { viewerCanSetStatus status { ...PlanningStatusFields } } } }";
@@ -377,6 +382,31 @@ fn event_fields(raw: &Value) -> Option<(&'static str, Option<String>, Option<Eve
     })
 }
 
+/// The reactions of an issue or comment node: only the kinds someone used, in GitHub's order;
+/// `mine` is set when the viewer reacted (GraphQL names no reaction id).
+fn reactions_of(node: &Value) -> Option<Vec<crate::github_pr::Reaction>> {
+    let groups = node["reactionGroups"].as_array()?;
+    Some(
+        groups
+            .iter()
+            .filter_map(|g| {
+                let count = g["reactors"]["totalCount"].as_u64().filter(|n| *n > 0)?;
+                Some(crate::github_pr::Reaction {
+                    content: crate::github_pr::rest_content(g["content"].as_str()?)?.to_owned(),
+                    count,
+                    actors: g["reactors"]["nodes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| n["login"].as_str().map(str::to_owned))
+                        .collect(),
+                    mine: (g["viewerHasReacted"] == true).then_some(1),
+                })
+            })
+            .collect(),
+    )
+}
+
 fn comment_list(v: &Value) -> Vec<Comment> {
     v["nodes"]
         .as_array()
@@ -390,6 +420,7 @@ fn comment_list(v: &Value) -> Vec<Comment> {
                 created_at: c["createdAt"].as_str().unwrap_or_default().to_owned(),
                 url: trimmed(&c["url"]),
                 internal: false,
+                reactions: reactions_of(c),
             })
         })
         .collect()
@@ -696,6 +727,7 @@ impl Tracker for GitHubTracker {
             viewer_permissions: permissions(repo, &raw, !statuses.is_empty()),
             states,
             body: raw["body"].as_str().unwrap_or_default().to_owned(),
+            reactions: reactions_of(&raw),
             comments: comment_list(&raw["comments"]),
             comments_cursor: previous_cursor(&raw["comments"]["pageInfo"]),
             events,
@@ -834,6 +866,54 @@ impl Tracker for GitHubTracker {
             ));
         }
         Ok(())
+    }
+
+    fn set_reaction(
+        &self,
+        t: &Target,
+        subject: Option<&str>,
+        content: &str,
+        reacted: bool,
+    ) -> TResult<()> {
+        let (r, found) = self.verified(&t.host, t, "setReaction")?;
+        let subject_id = match subject {
+            None => found["id"].as_str().unwrap_or_default().to_owned(),
+            Some(comment) => {
+                // Node ids are global: prove the comment belongs to this issue before writing.
+                let data = self.gql(
+                    &t.host,
+                    "setReaction",
+                    COMMENT_SCOPE_QUERY,
+                    json!({ "commentId": comment }),
+                )?;
+                let node = &data["node"];
+                if node["__typename"] != "IssueComment"
+                    || node["issue"]["number"].as_u64() != Some(r.number)
+                    || !node["issue"]["repository"]["nameWithOwner"]
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(&format!("{}/{}", r.owner, r.name)))
+                {
+                    return Err(invalid(
+                        "setReaction",
+                        "The comment does not belong to the selected issue.",
+                    ));
+                }
+                comment.to_owned()
+            }
+        };
+        let content = crate::github_pr::graphql_content(content)
+            .ok_or_else(|| invalid("setReaction", "That is not a reaction."))?;
+        self.gql(
+            &t.host,
+            "setReaction",
+            if reacted {
+                ADD_REACTION
+            } else {
+                REMOVE_REACTION
+            },
+            json!({ "subjectId": subject_id, "content": content }),
+        )
+        .map(drop)
     }
 
     fn set_state(&self, t: &Target, state: &str) -> TResult<()> {

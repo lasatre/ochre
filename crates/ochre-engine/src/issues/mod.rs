@@ -111,6 +111,9 @@ pub struct Comment {
     /// Hidden from the customer: a Jira Service Management internal note.
     #[serde(skip_serializing_if = "is_false")]
     pub internal: bool,
+    /// Absent from a tracker with no reactions, which differs from none on this comment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<crate::github_pr::Reaction>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +166,8 @@ pub struct Capabilities {
     pub events: bool,
     pub search: bool,
     pub internal_comments: bool,
+    /// Reactions can be read and written on the issue and its comments.
+    pub reactions: bool,
 }
 
 /// What the signed-in account may do with this issue.
@@ -210,6 +215,8 @@ pub struct Detail {
     pub states: Vec<State>,
     pub viewer: Option<String>,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<Vec<crate::github_pr::Reaction>>,
     pub comments: Vec<Comment>,
     /// A new comment here is an internal note unless its audience is public.
     #[serde(skip_serializing_if = "is_false")]
@@ -495,6 +502,21 @@ pub trait Tracker: Send + Sync {
     fn comment(&self, t: &Target, body: &str, audience: Option<&str>) -> TResult<()>;
     fn update(&self, t: &Target, u: &Update) -> TResult<()>;
     fn set_state(&self, t: &Target, state: &str) -> TResult<()>;
+    /// Adds a reaction or takes it back; `subject` is a comment id as the detail carried it, none
+    /// for the issue itself. Only called when `capabilities().reactions`.
+    fn set_reaction(
+        &self,
+        _t: &Target,
+        _subject: Option<&str>,
+        _content: &str,
+        _reacted: bool,
+    ) -> TResult<()> {
+        Err(TrackerError::failed(
+            self.kind(),
+            "setReaction",
+            "This tracker does not support reactions.",
+        ))
+    }
     fn candidates(&self, host: &str, scope: &str, query: Option<&str>) -> TResult<Candidates>;
 }
 

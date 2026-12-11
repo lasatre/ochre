@@ -124,6 +124,17 @@ impl Ochre {
         self.issue_job(move |c| c.update(&r, &update)).await
     }
 
+    pub async fn issue_react(
+        &self,
+        r: Ref,
+        subject: Option<String>,
+        content: String,
+        reacted: bool,
+    ) -> Result<(), IssueError> {
+        self.issue_job(move |c| c.set_reaction(&r, subject.as_deref(), &content, reacted))
+            .await
+    }
+
     pub async fn issue_set_state(&self, r: Ref, state: String) -> Result<(), IssueError> {
         self.issue_job(move |c| c.set_state(&r, &state)).await
     }

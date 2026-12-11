@@ -1056,6 +1056,11 @@ fn graphql(call: &Call) -> Value {
             let id = vars["id"].as_str().unwrap_or_default();
             json!({ "node": { "reactions": { "nodes": state["review_reactions"][id].clone() } } })
         }
+        "AddReaction" | "RemoveReaction" if vars["subjectId"].is_string() => {
+            react_on_issue(&mut state, vars, op == "AddReaction");
+            save(&state);
+            json!({ "reaction": { "content": vars["content"] } })
+        }
         "AddReaction" | "RemoveReaction" => {
             let id = vars["id"].as_str().unwrap_or_default().to_owned();
             let content = vars["content"].clone();
@@ -1431,8 +1436,79 @@ fn issue_search(state: &Value, vars: &Value, with_status: bool) -> Value {
     } })
 }
 
+const REACTION_NAMES: [(&str, &str); 8] = [
+    ("+1", "THUMBS_UP"),
+    ("-1", "THUMBS_DOWN"),
+    ("laugh", "LAUGH"),
+    ("hooray", "HOORAY"),
+    ("confused", "CONFUSED"),
+    ("heart", "HEART"),
+    ("rocket", "ROCKET"),
+    ("eyes", "EYES"),
+];
+
+/// GitHub's `reactionGroups` of a subject whose `reactions` map REST names to logins.
+fn reaction_groups(subject: &Value) -> Value {
+    Value::Array(
+        REACTION_NAMES
+            .iter()
+            .map(|(rest, graphql)| {
+                let users = subject["reactions"][*rest]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                json!({
+                    "content": graphql,
+                    "viewerHasReacted": users.iter().any(|u| u == "tester"),
+                    "reactors": {
+                        "totalCount": users.len(),
+                        "nodes": users.iter().map(|u| json!({ "__typename": "User", "login": u })).collect::<Vec<_>>(),
+                    },
+                })
+            })
+            .collect(),
+    )
+}
+
+/// `addReaction` / `removeReaction` on an issue (`I_<repo>_<n>`) or one of its comments.
+fn react_on_issue(state: &mut Value, vars: &Value, add: bool) {
+    let subject = vars["subjectId"].as_str().unwrap_or_default().to_owned();
+    let rest = REACTION_NAMES
+        .iter()
+        .find(|(_, g)| *g == vars["content"].as_str().unwrap_or_default())
+        .map(|(r, _)| *r)
+        .unwrap_or("eyes");
+    let Some(issues) = state["issues"].as_array_mut() else {
+        return;
+    };
+    for issue in issues.iter_mut() {
+        let id = format!(
+            "I_{}_{}",
+            issue["repo"].as_str().unwrap_or_default(),
+            issue["number"]
+        );
+        let target = if id == subject {
+            Some(&mut *issue)
+        } else {
+            issue["comments"]
+                .as_array_mut()
+                .and_then(|l| l.iter_mut().find(|c| c["id"] == subject.as_str()))
+        };
+        if let Some(t) = target {
+            let mut users = t["reactions"][rest].as_array().cloned().unwrap_or_default();
+            users.retain(|u| u != "tester");
+            if add {
+                users.push(json!("tester"));
+            }
+            t["reactions"][rest] = Value::Array(users);
+            return;
+        }
+    }
+}
+
 fn issue_comment_node(repo: &str, number: u64, c: &Value) -> Value {
     json!({
+        "reactionGroups": reaction_groups(c),
         "id": c["id"],
         "author": c["author"].as_str().map(actor),
         "body": c["body"],
@@ -1472,6 +1548,7 @@ fn issue_graphql(op: &str, vars: &Value, state: &mut Value) -> Value {
                 .flatten();
             let mut node = issue_row(&i, status.as_ref());
             node["body"] = i["body"].clone();
+            node["reactionGroups"] = reaction_groups(&i);
             node["viewerCanUpdate"] = json!(state["viewer_can_update"] != false);
             node["viewerCanClose"] = json!(true);
             node["viewerCanReopen"] = json!(true);
@@ -1532,6 +1609,22 @@ fn issue_graphql(op: &str, vars: &Value, state: &mut Value) -> Value {
             "number": i["number"], "title": i["title"],
             "url": format!("https://github.com/{repo}/issues/{number}"),
         })) } }),
+        "IssueCommentScope" => {
+            let id = vars["commentId"].as_str().unwrap_or_default();
+            let found = state["issues"].as_array().and_then(|l| {
+                l.iter()
+                    .find(|i| {
+                        i["comments"]
+                            .as_array()
+                            .is_some_and(|c| c.iter().any(|c| c["id"] == id))
+                    })
+                    .cloned()
+            });
+            json!({ "node": found.map(|i| json!({
+                "__typename": "IssueComment",
+                "issue": { "number": i["number"], "repository": { "nameWithOwner": i["repo"] } },
+            })) })
+        }
         "IssueNodeId" => json!({ "repository": { "issue": issue.map(|i| json!({
             "id": format!("I_{repo}_{number}"), "state": i["state"].as_str().unwrap_or("OPEN"),
             "stateReason": i["state_reason"],
