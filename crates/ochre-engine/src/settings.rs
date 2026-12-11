@@ -32,7 +32,59 @@ pub struct Settings {
     /// Defaults for new threads.
     pub default_provider: ProviderKind,
     pub default_model: Option<String>,
+    /// The reasoning effort new threads start with (a choice id of the model's reasoning
+    /// option); `None` is the model's own default.
+    pub default_effort: Option<String>,
     pub default_permission_mode: PermissionMode,
+    /// T3's `fallbackModelSelection`: the model new threads use when the default model's agent
+    /// is out of usage.
+    pub fallback_model: Option<ModelChoice>,
+    /// T3's `textGenerationModelSelection`: the model that writes thread titles (and commit text
+    /// when no separate writer is set); Claude's Haiku when `None`.
+    pub text_generation_model: Option<ModelChoice>,
+    /// T3's `responseStreamingMode`.
+    pub response_streaming: ResponseStreaming,
+    /// T3's `snoozePresets` (at most 8).
+    pub snooze_presets: Vec<SnoozePreset>,
+    /// T3's `addProjectBaseDirectory`: where the add-project browser opens (empty: the home folder).
+    pub add_project_base_directory: String,
+    /// T3's `ghqCloneLayout`: clones go to `<host>/<owner>/<repo>` under the folder above.
+    pub ghq_clone_layout: bool,
+    /// T3's `continueThreadsAfterServerUpdate`: interrupted threads resume after a restart.
+    pub continue_threads_after_restart: bool,
+    /// T3's `confirmThreadArchive` and `confirmThreadUnpin` (both off by default).
+    pub confirm_thread_archive: bool,
+    pub confirm_thread_unpin: bool,
+    /// T3's `confirmQuit`.
+    pub confirm_quit: ConfirmQuit,
+    /// T3's `composerRichTextEnabled`.
+    pub composer_rich_text: bool,
+    /// T3's `showSkillsInSlashMenu`.
+    pub show_skills_in_slash_menu: bool,
+    /// T3's `screenReaderAnnouncements` and `screenReaderWindowTitle`.
+    pub screen_reader_announcements: ScreenReaderAnnouncements,
+    pub screen_reader_window_title: bool,
+    /// T3's `sidebarProjectSortOrder`.
+    pub project_sort_order: ProjectSortOrder,
+    /// T3's `sidebarWorkingShelfEnabled`.
+    pub working_shelf: bool,
+    /// T3's `pullRequestMergeMethod` (`None`: the one last used) and the method last used.
+    pub merge_method: Option<MergeMethod>,
+    pub last_merge_method: Option<MergeMethod>,
+    /// T3's `removeAgentCreditsOnMerge`.
+    pub remove_agent_credits_on_merge: bool,
+    /// T3's per-provider model favorites, hidden models and custom models.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_prefs: BTreeMap<ProviderKind, ModelPrefs>,
+    /// T3's `textGenerators`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub text_generators: Vec<crate::text_generators::TextGenerator>,
+    /// T3's `secretProviders`, by id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_providers: BTreeMap<String, crate::secret_providers::SecretProvider>,
+    /// T3's `offeredSourceControlProviders`: hosts turned off or on (on when absent).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub offered_scm: BTreeMap<String, bool>,
     /// Where thread worktrees are created; `<home>/worktrees` when `None`.
     pub worktrees_dir: Option<PathBuf>,
     /// T3's `newWorktreesStartFromOrigin` (on by default): new worktrees start from the base
@@ -303,9 +355,32 @@ pub struct ProjectOverrides {
     /// T3's `defaultModelSelection`: the agent and model of new threads (`None`: its default).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<(ProviderKind, Option<String>)>,
+    /// The reasoning effort of the project's default model selection.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub default_effort: Option<Option<String>>,
     /// T3's `defaultRuntimeMode`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_permission_mode: Option<PermissionMode>,
+    /// T3's `textGenerationModelSelection` for this project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_generation_model: Option<ModelChoice>,
+    /// T3's `responseStreamingMode`, `continueThreadsAfterServerUpdate`,
+    /// `removeAgentCreditsOnMerge` for this project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_streaming: Option<ResponseStreaming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continue_threads_after_restart: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remove_agent_credits_on_merge: Option<bool>,
+    /// T3's project `pullRequestMergeMethod`; `Some(None)` is "last selected".
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "double_option"
+    )]
+    pub merge_method: Option<Option<MergeMethod>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub writing_style: Option<crate::scm_text::WritingStyle>,
     /// T3's `sourceControlWriterModelSelection`; `Some(None)` uses the text generation model.
@@ -469,6 +544,13 @@ pub struct Diffs {
     pub hide_test_files: bool,
     /// T3's diff file tree toggle: the file list beside the diff.
     pub file_tree: bool,
+    /// T3's `diffColorScheme`.
+    pub color_scheme: DiffColorScheme,
+    /// T3's `diffFilesCollapsed` (on by default): files start collapsed.
+    pub files_collapsed: bool,
+    /// T3's `proactivePanelsEnabled`: open a linked pull request, or Changes after a big edit,
+    /// without being asked.
+    pub proactive_panels: bool,
 }
 
 impl Default for Diffs {
@@ -478,8 +560,180 @@ impl Default for Diffs {
             ignore_whitespace: true,
             hide_test_files: false,
             file_tree: true,
+            color_scheme: DiffColorScheme::RedGreen,
+            files_collapsed: true,
+            proactive_panels: false,
         }
     }
+}
+
+/// T3's `DiffColorScheme`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiffColorScheme {
+    #[default]
+    RedGreen,
+    BlueOrange,
+}
+
+/// T3's `confirmQuit`: how the quit shortcut asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConfirmQuit {
+    /// Quits at once.
+    Direct,
+    /// Hold the shortcut to quit; two quick presses also quit.
+    #[default]
+    Hold,
+    /// Press it twice.
+    DoubleClick,
+}
+
+/// T3's `ScreenReaderAnnouncements`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScreenReaderAnnouncements {
+    #[default]
+    Status,
+    Messages,
+    Everything,
+}
+
+/// T3's `SidebarProjectSortOrder`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectSortOrder {
+    /// By the last user message in any of its threads.
+    #[default]
+    UpdatedAt,
+    CreatedAt,
+    Manual,
+}
+
+/// T3's `ResponseStreamingMode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ResponseStreaming {
+    /// Text appears once the agent finishes its turn.
+    Turn,
+    /// Each paragraph or code block appears as soon as it is complete.
+    #[default]
+    Paragraph,
+}
+
+/// T3's `PullRequestMergeMethod`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MergeMethod {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl MergeMethod {
+    /// The id the pull request code uses.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Squash => "squash",
+            Self::Rebase => "rebase",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "merge" => Some(Self::Merge),
+            "squash" => Some(Self::Squash),
+            "rebase" => Some(Self::Rebase),
+            _ => None,
+        }
+    }
+}
+
+/// A provider, a model and the reasoning effort chosen for it (T3's `ModelSelection`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub provider: ProviderKind,
+    /// A text generator (T3's text generators) instead of an agent: its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator: Option<String>,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// What T3 keeps per provider about its models (`favorites`, `providerModelPreferences`):
+/// the ones starred, the ones hidden from the picker, and the ones the user added.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelPrefs {
+    pub favorites: Vec<String>,
+    pub hidden: Vec<String>,
+    pub custom: Vec<CustomModel>,
+}
+
+impl ModelPrefs {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// A model id the provider does not list, added by hand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomModel {
+    pub slug: String,
+    pub name: String,
+}
+
+/// A provider variable kept out of `settings.json` (T3's sensitive variables).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum SensitiveVar {
+    /// The value is in the secret store.
+    Local,
+    /// The value is read from a secret provider when the agent starts.
+    Provider { provider: String, reference: String },
+}
+
+/// The secret a provider variable's own value is kept under.
+pub fn provider_env_secret(kind: ProviderKind, name: &str) -> String {
+    format!(
+        "provider-env-{}-{}",
+        crate::provider::binary_name(kind),
+        crate::secrets::encode(name)
+    )
+}
+
+pub const MAX_SNOOZE_PRESETS: usize = 8;
+pub const MAX_SNOOZE_PRESET_MINUTES: u32 = 30 * 24 * 60;
+
+/// T3's `SnoozePresetSetting`: a wake a fixed time from now, or at a local time of a day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SnoozePreset {
+    After {
+        minutes: u32,
+    },
+    /// `day` is `today`, `tomorrow` or a weekday name; `time` is `HH:MM`.
+    At {
+        day: String,
+        time: String,
+    },
+}
+
+/// T3's `DEFAULT_SNOOZE_PRESETS`.
+pub fn default_snooze_presets() -> Vec<SnoozePreset> {
+    let at = |day: &str, time: &str| SnoozePreset::At {
+        day: day.into(),
+        time: time.into(),
+    };
+    vec![
+        SnoozePreset::After { minutes: 60 },
+        SnoozePreset::After { minutes: 180 },
+        at("today", "18:00"),
+        at("tomorrow", "09:00"),
+        at("monday", "09:00"),
+    ]
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -736,6 +990,15 @@ pub struct ProviderSettings {
     /// T3's per-instance "Compact idle threads"; `None` uses the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_compaction: Option<IdleCompactionMode>,
+    /// T3's instance "Display name" and accent color (`#rrggbb`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// T3's sensitive variables: their names; the values live in the secret store or a secret
+    /// provider.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sensitive_env: BTreeMap<String, SensitiveVar>,
 }
 
 /// An added ACP agent (T3's `acpRegistry` instance settings).
@@ -823,6 +1086,9 @@ impl Default for ProviderSettings {
             args: vec![],
             env: BTreeMap::new(),
             idle_compaction: None,
+            display_name: None,
+            accent: None,
+            sensitive_env: BTreeMap::new(),
         }
     }
 }
@@ -891,6 +1157,22 @@ impl Settings {
         if let Some((provider, model)) = &o.default_model {
             s.default_provider = *provider;
             s.default_model = model.clone();
+            s.default_effort = o.default_effort.clone().flatten();
+        }
+        if let Some(v) = &o.text_generation_model {
+            s.text_generation_model = Some(v.clone());
+        }
+        if let Some(v) = o.response_streaming {
+            s.response_streaming = v;
+        }
+        if let Some(v) = o.continue_threads_after_restart {
+            s.continue_threads_after_restart = v;
+        }
+        if let Some(v) = o.remove_agent_credits_on_merge {
+            s.remove_agent_credits_on_merge = v;
+        }
+        if let Some(v) = o.merge_method {
+            s.merge_method = v;
         }
         if let Some(mode) = o.default_permission_mode {
             s.default_permission_mode = mode;
@@ -965,7 +1247,32 @@ impl Default for Settings {
         Self {
             default_provider: ProviderKind::ClaudeCode,
             default_model: None,
-            default_permission_mode: PermissionMode::Supervised,
+            default_effort: None,
+            // T3's `defaultRuntimeMode` is full access.
+            default_permission_mode: PermissionMode::FullAccess,
+            fallback_model: None,
+            text_generation_model: None,
+            response_streaming: ResponseStreaming::Paragraph,
+            snooze_presets: default_snooze_presets(),
+            add_project_base_directory: String::new(),
+            ghq_clone_layout: false,
+            continue_threads_after_restart: true,
+            confirm_thread_archive: false,
+            confirm_thread_unpin: false,
+            confirm_quit: ConfirmQuit::Hold,
+            composer_rich_text: true,
+            show_skills_in_slash_menu: true,
+            screen_reader_announcements: ScreenReaderAnnouncements::Status,
+            screen_reader_window_title: false,
+            project_sort_order: ProjectSortOrder::UpdatedAt,
+            working_shelf: true,
+            merge_method: None,
+            last_merge_method: None,
+            remove_agent_credits_on_merge: false,
+            model_prefs: BTreeMap::new(),
+            text_generators: Vec::new(),
+            secret_providers: BTreeMap::new(),
+            offered_scm: BTreeMap::new(),
             worktrees_dir: None,
             new_worktrees_start_from_origin: true,
             default_thread_env_mode: ThreadEnvMode::Local,

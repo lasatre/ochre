@@ -132,6 +132,13 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
+        crate::settings_dialogs::dialogs(state, &kit, &mut overlays);
+        state
+            .browser
+            .track(&mut overlays, from, "settings_dialogs", true);
+    }
+    {
+        let from = overlays.len();
         crate::side_chat_ui::delete_dialog(state, &kit, &mut overlays);
         state.browser.track(
             &mut overlays,
@@ -1329,12 +1336,14 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
         entries.insert(item.id.clone(), TimelineEntry::Item(item.clone()));
     }
     for (item_id, stream) in &state.streaming {
-        if stream.thread_id == thread.summary.thread.id {
+        if stream.thread_id == thread.summary.thread.id
+            && let Some(text) = state.streamed_text(stream, &thread.summary.thread.project_id)
+        {
             entries
                 .entry(item_id.clone())
                 .or_insert_with(|| TimelineEntry::Streaming {
                     item_id: item_id.clone(),
-                    text: stream.text.clone(),
+                    text,
                 });
         }
     }

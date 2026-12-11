@@ -1538,7 +1538,14 @@ fn menu(state: &AppState, kit: &Kit) -> El {
                 .child(text(item.label).font(kit.ty.ui).color(kit.c.text_base)),
         );
     }
-    if st.is_some_and(|s| !s.local.has_primary_remote) {
+    // T3's "Offer when adding or publishing a project": a host turned off is not offered.
+    let offered = state
+        .settings
+        .offered_scm
+        .get("github.com")
+        .copied()
+        .unwrap_or(true);
+    if offered && st.is_some_and(|s| !s.local.has_primary_remote) {
         list = list.child(
             row()
                 .key("git-menu-publish")

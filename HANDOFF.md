@@ -1734,3 +1734,42 @@ Not done, with reasons:
 - `t3_thread_send_attachments`/`prepare_upload`/`discard`: `thread_send.attachments` takes paths or base64 directly (by design).
 - A turn that Claude Code ends while background tasks are awaited is held open; a thread the user never stops stays Working until the
   task reports, the user presses Stop, or the session exits.
+
+## Settings audit fixes (branch gaps/settings, stacked on gaps/mcp)
+
+**DEFAULT PERMISSION MODE IS NOW FULL ACCESS (T3's `defaultRuntimeMode`).** No ADR records Supervised as a deliberate default, and the
+rule is to match T3. Settings files already saved keep their stored value (settings.json is written whole); only new homes change. An
+agent that lacks full access starts Supervised. Revert with one line in `Settings::default` if wanted.
+
+Done (T3 strings throughout; Ochre-only ones are machine translated):
+- General: default model picker (agent, model, effort; `default_effort`), fallback model (`Ochre::new_thread_model`, used when the
+  default agent's limit window is used up or a thread stopped at a limit), Permissions, Workspace (`default_thread_env_mode`, project
+  override), Sidebar (project order via `AppState::sort_projects`, Working section switch via `shelf::set_working_shelf`),
+  Confirmations (unpin and archive dialogs in `settings_dialogs.rs`, quit shortcut Ctrl+Q: direct/hold/double press with T3's hint pill).
+- Chat: Composer (rich text, skills in the slash menu), Follow-ups, Activity, Screen reader (announcements by level and the window
+  title, `a11y_ui.rs`; the window title is now `project / thread` as T3's).
+- Rich text composer: Markdown stays visible and is drawn as marks (`md_marks.rs`); T3 hides the markers (Tiptap WYSIWYG). Deliberate:
+  the composer's text is the Markdown that is sent.
+- Threads: New projects (base folder opens the add-project browser; ghq clone layout in `clone_layout.rs`), Snooze options editor
+  (`snooze_ui.rs`, feeds the snooze menus; rows keep typed order, the menu sorts), usage limits, Text generation model (also text
+  generators) and Response streaming (`assistant_streaming.rs`, T3's paragraph boundaries plus the 800 ms idle flush).
+- Diffs: diff colors, default file state, proactive panels (`proactive_ui.rs`). Source control: Repositories (automatic pull, remove
+  agent credits, default merge method; `merge_message.rs` is T3's `removeAgentCredits`; stack merges are not cleaned, as T3 says),
+  source control hosts (`scm_hosts.rs`: accounts from `gh auth status`, switch account, saved token per host used by `gh`, rescan,
+  "offer when publishing"). Maintenance: continue threads after restarts.
+- Providers: per-provider Models (favorites, hidden, custom; `models_for` applies them, `models_unfiltered` for Settings), instance rows
+  (display name, accent, usage access, variables with sensitive values kept in the secret store or read from a secret provider),
+  Text generators (`text_generators.rs`, OpenAI-compatible and Anthropic over HTTP, keys in the secret store).
+- Secrets page (1Password `op://`, hidden unless `OCHRE_FEATURE_FLAGS=secretProviders`; `secret_providers.rs`): built, untested.
+- Archive page, About > Legal > Open source licenses (`dev/licenses/generate.py` writes `crates/ochre-ui/assets/third-party-licenses.json`
+  from Cargo's registry plus T3's MIT notice and the toolkit's asset notices; rerun it after dependency changes).
+- Health check interval: already Background activity's "Provider health interval".
+
+Not done, with reasons:
+- Update track / Check for Updates: Ochre ships zip/MSI with no update channel to point at.
+- Privacy policy row: T3 links its own hosted policy; Ochre has no telemetry and no policy page.
+- Devices page: iOS/Android simulator control only.
+- Multi-instance providers (add provider instance wizard, delete instance): the engine keys providers by agent kind; use the config-dir
+  variable for a second account. Model "move up/down" ordering: favorites cover it. GitLab/Bitbucket/Azure hosts: shown as Coming Soon.
+- Guest links, agent feedback, fast worktree checkout: sharing/telemetry/macOS only.
+- Per-project override of the model effort is stored beside the model; `fallback_model` is global as in T3.

@@ -61,6 +61,7 @@ fn merge(method: &str, auto: bool, expected: &str) -> MergeRequest {
         method: method.into(),
         auto,
         expected_head_sha: expected.into(),
+        remove_agent_credits: false,
         stack: None,
     }
 }

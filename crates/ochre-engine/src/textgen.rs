@@ -765,7 +765,7 @@ pub async fn generate_acp(
 }
 
 /// The JSON object in a model's reply: the whole reply, a fenced block, or the outermost braces.
-fn json_object(text: &str) -> Option<Value> {
+pub(crate) fn json_object(text: &str) -> Option<Value> {
     let t = text.trim();
     if let Ok(v @ Value::Object(_)) = serde_json::from_str(t) {
         return Some(v);

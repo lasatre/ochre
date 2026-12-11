@@ -173,6 +173,8 @@ pub struct MergeRequest {
     pub method: String,
     pub auto: bool,
     pub expected_head_sha: String,
+    /// T3's `removeAgentCreditsOnMerge`: the commit message loses agent trailers and footers.
+    pub remove_agent_credits: bool,
     /// Merge every open layer below too: the stack's number and the heads it was pinned to.
     pub stack: Option<(u64, Vec<(u64, String)>)>,
 }
@@ -1403,7 +1405,23 @@ impl Gh {
         // Merge queues always use auto-merge. A PR that became ready since the caller looked
         // merges directly, as `gh pr merge --auto` does.
         let auto = pr["isMergeQueueEnabled"] == true || (req.auto && !immediate);
-        let input = json!({ "pullRequestId": id, "mergeMethod": method, "expectedHeadOid": head });
+        let mut input =
+            json!({ "pullRequestId": id, "mergeMethod": method, "expectedHeadOid": head });
+        if req.remove_agent_credits && req.method != "rebase" {
+            // A merge queue chooses its own message and ignores custom text.
+            if let Some((body, head)) = self.credit_free_body(
+                host,
+                repo,
+                number,
+                method,
+                pr["isMergeQueueEnabled"] == true,
+            )? {
+                input["commitBody"] = json!(body);
+                if req.expected_head_sha.is_empty() {
+                    input["expectedHeadOid"] = json!(head);
+                }
+            }
+        }
         let query = if auto {
             "mutation EnablePullRequestAutoMerge($input: EnablePullRequestAutoMergeInput!) { enablePullRequestAutoMerge(input: $input) { pullRequest { number state } } }"
         } else {
@@ -1411,6 +1429,38 @@ impl Gh {
         };
         self.graphql(host, query, json!({ "input": input }))
             .map(drop)
+    }
+
+    /// The merge message without agent credits and the head it was read at, when it had any.
+    fn credit_free_body(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        method: &str,
+        queued: bool,
+    ) -> Result<Option<(String, String)>, String> {
+        if queued {
+            return Ok(None);
+        }
+        let (owner, name) = split_repo(repo);
+        let read = self.graphql(
+            host,
+            "query PullRequestMergeMessage($owner: String!, $name: String!, $number: Int!, $method: PullRequestMergeMethod!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { isMergeQueueEnabled headRefOid viewerMergeBodyText(mergeType: $method) } } }",
+            json!({ "owner": owner, "name": name, "number": number, "method": method }),
+        )?;
+        let pr = &read["repository"]["pullRequest"];
+        let (Some(text), Some(head)) = (
+            pr["viewerMergeBodyText"].as_str(),
+            pr["headRefOid"].as_str(),
+        ) else {
+            return Ok(None);
+        };
+        if pr["isMergeQueueEnabled"] == true {
+            return Ok(None);
+        }
+        let cleaned = crate::merge_message::remove_agent_credits(text);
+        Ok((cleaned != text).then(|| (cleaned, head.to_owned())))
     }
 
     #[allow(clippy::too_many_arguments)]

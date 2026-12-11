@@ -668,6 +668,7 @@ impl Platform for App {
                                         .to_owned(),
                                     auto: true,
                                     expected_head_sha: head()?,
+                                    remove_agent_credits: false,
                                     stack: None,
                                 },
                             )?,

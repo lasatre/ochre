@@ -553,3 +553,14 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - `auto_pull` on a real repository: turn it on with `project_update`, push from elsewhere, and check the checkout fast-forwards after the
   next status refresh and is left alone with uncommitted changes or local commits.
 - `project_update` with `workspace_root`: threads keep their own worktrees; check the project picker and Files tab follow the new folder.
+- Settings audit: hold Ctrl+Q for 1.2 s in Hold mode (the pill shows, the app quits); tap twice in Double press; release early cancels.
+- Screen reader (NVDA/Narrator): set Screen reader announcements to Status and messages and run a turn with tool calls between messages;
+  expect "Working", each finished message, then "Done"; the window title leads with the status when that row is on.
+- Source control hosts with a real `gh`: Switch account with two logins, save a token for a host and check `gh` calls use it, Rescan.
+- Text generators with a real OpenAI-compatible endpoint and an Anthropic key: Connect lists models, pick one as the text generation
+  model, create a thread and check its title comes from it; remove the generator and check titles fall back to Haiku.
+- Secrets (needs 1Password CLI and `OCHRE_FEATURE_FLAGS=secretProviders`): add a provider, mark a provider variable sensitive with source
+  the provider and `op://vault/item/field`, start the agent and check it sees the value.
+- Fallback model: with the default agent's usage window used up (real account) a new draft starts on the fallback model.
+- Proactive panels and Response streaming (paragraph mode) with a real agent turn; the Open source licenses page opens fast.
+- Default merge method and Remove agent credits with a real GitHub PR (squash with a Co-Authored-By trailer).

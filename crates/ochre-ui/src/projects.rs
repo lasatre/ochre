@@ -309,8 +309,37 @@ pub(crate) fn pickable_with_scratch(state: &AppState) -> Vec<&Project> {
         .iter()
         .filter(|p| p.archived_at.is_none())
         .collect();
-    out.sort_by_key(|p| p.pinned_at.is_none());
+    state.sort_projects(&mut out);
     out
+}
+
+impl AppState {
+    /// T3's `sidebarProjectSortOrder`: pinned projects first, then by the time of the last user
+    /// message (or thread creation), or as the projects were added with "Manual".
+    pub(crate) fn sort_projects(&self, projects: &mut [&Project]) {
+        use ochre_engine::settings::ProjectSortOrder;
+        let order = self.settings.project_sort_order;
+        if order == ProjectSortOrder::Manual {
+            projects.sort_by_key(|p| p.pinned_at.is_none());
+            return;
+        }
+        let stamp = |p: &Project| {
+            self.threads
+                .iter()
+                .filter(|s| s.thread.project_id == p.id)
+                .map(|s| match order {
+                    ProjectSortOrder::CreatedAt => s.thread.created_at,
+                    // Ochre has always ranked by the thread's last activity.
+                    _ => s
+                        .thread
+                        .updated_at
+                        .max(s.latest_user_message_at.unwrap_or(0)),
+                })
+                .max()
+                .unwrap_or(p.created_at)
+        };
+        projects.sort_by_cached_key(|p| (p.pinned_at.is_none(), std::cmp::Reverse(stamp(p))));
+    }
 }
 
 // ---- The icon picker dialog (T3's `ProjectIconPickerDialog`) ----

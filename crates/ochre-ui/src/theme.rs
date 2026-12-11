@@ -574,3 +574,54 @@ mod tests {
         assert!(faded.kit.c.text_base.luminance() < plain.kit.c.text_base.luminance());
     }
 }
+
+thread_local! {
+    /// T3's `diffColorScheme`, set whenever the settings change.
+    static DIFF_SCHEME: std::cell::Cell<ochre_engine::settings::DiffColorScheme> =
+        const { std::cell::Cell::new(ochre_engine::settings::DiffColorScheme::RedGreen) };
+}
+
+pub(crate) fn set_diff_scheme(scheme: ochre_engine::settings::DiffColorScheme) {
+    DIFF_SCHEME.set(scheme);
+}
+
+/// T3's blue-orange scheme: Tailwind's blue (600 light, 400 dark) for additions and orange for
+/// deletions.
+fn blue_orange(dark: bool) -> (Color, Color) {
+    if dark {
+        (color("#60a5fa"), color("#fb923c"))
+    } else {
+        (color("#2563eb"), color("#ea580c"))
+    }
+}
+
+/// The color of added lines and counts, and of deleted ones.
+pub(crate) fn diff_colors(kit: &Kit) -> (Color, Color) {
+    use ochre_engine::settings::DiffColorScheme;
+    match DIFF_SCHEME.get() {
+        DiffColorScheme::RedGreen => (kit.c.success.fg, kit.c.danger.fg),
+        DiffColorScheme::BlueOrange => blue_orange(kit.dark),
+    }
+}
+
+/// The kit a diff view draws with: under blue-orange, its success and danger colors are the
+/// scheme's, so added and deleted lines follow.
+pub(crate) fn diff_kit(kit: &Kit) -> std::borrow::Cow<'_, Kit> {
+    use ochre_engine::settings::DiffColorScheme;
+    if DIFF_SCHEME.get() == DiffColorScheme::RedGreen {
+        return std::borrow::Cow::Borrowed(kit);
+    }
+    let (add, del) = blue_orange(kit.dark);
+    let mut diff = kit.clone();
+    diff.c.success = StateColors {
+        fg: add,
+        icon: add,
+        ..diff.c.success
+    };
+    diff.c.danger = StateColors {
+        fg: del,
+        icon: del,
+        ..diff.c.danger
+    };
+    std::borrow::Cow::Owned(diff)
+}

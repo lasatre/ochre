@@ -555,7 +555,20 @@ impl Ochre {
         ) {
             let _ = crate::settings::save(&config.home, &settings);
         }
-        let recover = ochre_core::recovery(&state, provider::now_ms());
+        // T3's `continueThreadsAfterServerUpdate`: a project can turn the resume off.
+        let recover: Vec<_> = ochre_core::recovery(&state, provider::now_ms())
+            .into_iter()
+            .filter(|command| match command {
+                Command::ContinueAfterRestart { thread_id, .. } => {
+                    state.threads.get(thread_id).is_none_or(|t| {
+                        settings
+                            .for_project(t.project_id.as_str())
+                            .continue_threads_after_restart
+                    })
+                }
+                _ => true,
+            })
+            .collect();
         let (outputs, rx) = mpsc::unbounded_channel();
         let terminals = crate::terminals::Terminals::new(&config.home);
         let terminals_for_ports = terminals.clone();
@@ -647,6 +660,7 @@ impl Ochre {
         tokio::spawn(crate::notify::run(ochre.clone()));
         tokio::spawn(crate::milestones::run(ochre.clone()));
         tokio::spawn(delegation::run(ochre.clone()));
+        ochre.load_scm_tokens();
         ochre.start_secret_sweeps();
         ochre.start_scheduled_tasks();
         ochre.start_workflows();
@@ -1951,6 +1965,13 @@ impl Ochre {
 
     /// T3's "Git URL": clones `url` into `parent/<repository name>` and adds it as a project.
     pub async fn clone_project(&self, url: &str, parent: &str) -> Result<ProjectId, OchreError> {
+        // T3's `ghqCloneLayout`: `<host>/<owner>/<repo>` under the folder.
+        if self.settings().ghq_clone_layout
+            && let Some(layout) = crate::clone_layout::repository_path(url)
+        {
+            let target = crate::paths::expand_home(parent.trim()).join(layout);
+            return self.clone_project_to(url, &target.to_string_lossy()).await;
+        }
         let (url, parent) = (url.to_owned(), std::path::PathBuf::from(parent));
         let dir = tokio::task::spawn_blocking(move || ochre_git::clone_repo(&url, &parent))
             .await
@@ -2347,7 +2368,7 @@ impl Ochre {
             crate::textgen::branch_name_prompt(message, mode, &naming.branch_name_instructions);
         let cwd = std::path::PathBuf::from(path);
         let Some(fragment) = self
-            .generate_short(&cwd, &prompt, &crate::textgen::branch_schema())
+            .generate_short(&cwd, &prompt, &crate::textgen::branch_schema(), true)
             .await
             .and_then(|v| v["branch"].as_str().map(|b| b.trim().to_owned()))
             .filter(|b| !b.is_empty())
@@ -2539,6 +2560,7 @@ impl Ochre {
                 std::path::Path::new(cwd),
                 prompt,
                 &crate::textgen::title_schema(),
+                false,
             )
             .await
             .and_then(|v| crate::textgen::clean(v["title"].as_str()?))?;
@@ -3583,7 +3605,47 @@ impl Ochre {
         self.models_for(kind, None)
     }
 
+    /// The models a picker offers: the provider's, less those hidden in Settings, then the
+    /// user's own, the favorites first (T3's model preferences).
     pub fn models_for(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+    ) -> Vec<crate::models::ModelInfo> {
+        let mut models = self.models_unfiltered_for(kind, instance);
+        if instance.is_some() {
+            return models;
+        }
+        let settings = self.settings();
+        let Some(prefs) = settings.model_prefs.get(&kind) else {
+            return models;
+        };
+        models.retain(|m| m.default || !prefs.hidden.contains(&m.slug));
+        let options = models
+            .first()
+            .map(|m| m.options.clone())
+            .unwrap_or_default();
+        for custom in &prefs.custom {
+            if !models.iter().any(|m| m.slug == custom.slug) {
+                models.push(crate::models::ModelInfo {
+                    slug: custom.slug.clone(),
+                    name: custom.name.clone(),
+                    current: true,
+                    default: false,
+                    options: options.clone(),
+                });
+            }
+        }
+        models.sort_by_key(|m| !prefs.favorites.contains(&m.slug));
+        models
+    }
+
+    /// Every model the provider lists, hidden ones too (what Settings > Models shows).
+    pub fn models_unfiltered(&self, kind: ProviderKind) -> Vec<crate::models::ModelInfo> {
+        self.models_unfiltered_for(kind, None)
+    }
+
+    fn models_unfiltered_for(
         &self,
         kind: ProviderKind,
         instance: Option<&str>,
@@ -5250,15 +5312,111 @@ impl Ochre {
         let name = provider::binary_name(kind);
         let binary = p.binary.or(fallback).unwrap_or_else(|| name.into());
         let binary = which::which(&binary).unwrap_or(binary);
+        let mut env: Vec<(String, String)> = p.env.into_iter().collect();
+        env.extend(self.sensitive_env(kind, &p.sensitive_env));
         LaunchSpec {
             enabled: p.enabled,
             binary,
             args: p.args,
-            env: p.env.into_iter().collect(),
+            env,
             error: None,
             auth_method: None,
             env_remove: vec![],
         }
+    }
+
+    /// A provider's sensitive variables, read from the secret store or a secret provider
+    /// (T3's variables kept "separately"); one that cannot be read is left out.
+    fn sensitive_env(
+        &self,
+        kind: ProviderKind,
+        vars: &std::collections::BTreeMap<String, crate::settings::SensitiveVar>,
+    ) -> Vec<(String, String)> {
+        use crate::settings::SensitiveVar;
+        let store = self.secrets();
+        let providers = self.settings().secret_providers;
+        vars.iter()
+            .filter_map(|(name, var)| {
+                let value = match var {
+                    SensitiveVar::Local => store
+                        .get(&crate::settings::provider_env_secret(kind, name))
+                        .ok()
+                        .flatten(),
+                    SensitiveVar::Provider {
+                        provider,
+                        reference,
+                    } => {
+                        let p = providers.get(provider)?;
+                        if !crate::secret_providers::feature_enabled()
+                            || p.kind != crate::secret_providers::ONE_PASSWORD
+                        {
+                            return None;
+                        }
+                        crate::secret_providers::read_one_password(
+                            bin_override("OCHRE_OP_BIN").as_deref(),
+                            &p.account,
+                            reference,
+                        )
+                    }
+                };
+                value.filter(|v| !v.is_empty()).map(|v| (name.clone(), v))
+            })
+            .collect()
+    }
+
+    /// A saved text generator's API key.
+    pub fn text_generator_key(&self, id: &str) -> Option<String> {
+        self.secrets()
+            .get(&crate::text_generators::key_secret(id))
+            .ok()
+            .flatten()
+            .filter(|k| !k.trim().is_empty())
+    }
+
+    /// Saves a text generator, and its key when one was typed.
+    pub fn save_text_generator(
+        &self,
+        generator: crate::text_generators::TextGenerator,
+        key: Option<String>,
+    ) -> Result<(), OchreError> {
+        if let Some(key) = key {
+            self.secrets()
+                .set(&crate::text_generators::key_secret(&generator.id), &key)?;
+        }
+        let mut settings = self.settings();
+        match settings
+            .text_generators
+            .iter_mut()
+            .find(|g| g.id == generator.id)
+        {
+            Some(existing) => *existing = generator,
+            None => settings.text_generators.push(generator),
+        }
+        self.update_settings(settings)
+    }
+
+    /// Removes a text generator and its key; what used it falls back to the default model.
+    pub fn remove_text_generator(&self, id: &str) -> Result<(), OchreError> {
+        self.secrets()
+            .remove(&crate::text_generators::key_secret(id))?;
+        let mut settings = self.settings();
+        settings.text_generators.retain(|g| g.id != id);
+        if settings
+            .text_generation_model
+            .as_ref()
+            .is_some_and(|c| c.generator.as_deref() == Some(id))
+        {
+            settings.text_generation_model = None;
+        }
+        for o in settings.project_overrides.values_mut() {
+            if o.text_generation_model
+                .as_ref()
+                .is_some_and(|c| c.generator.as_deref() == Some(id))
+            {
+                o.text_generation_model = None;
+            }
+        }
+        self.update_settings(settings)
     }
 
     /// Antigravity's launch: the resolved runtime with its profile, and the sign-in method's

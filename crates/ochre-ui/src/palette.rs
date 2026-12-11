@@ -412,25 +412,11 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
 /// nine get T3's Ctrl+1..9.
 pub(crate) fn project_rows(state: &AppState, offer_scratch: bool) -> Vec<Row> {
     let current = current_project(state).map(|p| p.id.clone());
-    let last_active = |id: &ProjectId| {
-        state
-            .threads
-            .iter()
-            .filter(|s| &s.thread.project_id == id)
-            .map(|s| s.thread.updated_at)
-            .max()
-            .unwrap_or(0)
-    };
     // T3's pickers leave archived projects out and put pinned ones first, the current one
     // ahead of all.
     let mut projects = crate::projects::pickable_with_scratch(state);
-    projects.sort_by_key(|p| {
-        (
-            current.as_ref() != Some(&p.id),
-            p.pinned_at.is_none(),
-            std::cmp::Reverse(last_active(&p.id)),
-        )
-    });
+    state.sort_projects(&mut projects);
+    projects.sort_by_key(|p| current.as_ref() != Some(&p.id));
     let no_project_at = (offer_scratch && state.scratch.available).then(|| {
         no_project_index(
             &projects
@@ -500,17 +486,8 @@ pub(crate) fn no_project_index(entries: &[(bool, bool, bool)]) -> usize {
 
 /// The draft's project selector: every project but "No project", then Add project.
 fn draft_project_rows(state: &AppState) -> Vec<Row> {
-    let last_active = |id: &ProjectId| {
-        state
-            .threads
-            .iter()
-            .filter(|s| &s.thread.project_id == id)
-            .map(|s| s.thread.updated_at)
-            .max()
-            .unwrap_or(0)
-    };
     let mut projects = crate::projects::pickable(state);
-    projects.sort_by_key(|p| (p.pinned_at.is_none(), std::cmp::Reverse(last_active(&p.id))));
+    state.sort_projects(&mut projects);
     let mut rows: Vec<Row> = projects
         .into_iter()
         .map(|project| {

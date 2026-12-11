@@ -270,7 +270,8 @@ fn folder_views(
 ) -> Vec<FolderView> {
     boring_sidebar::sort_by_send(&mut active);
     let mut projects: Vec<&Project> = state.projects.iter().collect();
-    projects.sort_by_key(|p| (p.archived_at.is_some(), p.pinned_at.is_none()));
+    state.sort_projects(&mut projects);
+    projects.sort_by_key(|p| p.archived_at.is_some());
     let order: Vec<ProjectId> = match scope {
         Some(scope) => vec![scope.clone()],
         None => projects.iter().map(|p| p.id.clone()).collect(),

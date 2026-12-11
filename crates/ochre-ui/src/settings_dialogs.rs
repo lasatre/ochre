@@ -1,0 +1,230 @@
+//! State and dialogs of the settings parity features: the archive and unpin confirmations and
+//! the quit shortcut's confirmation. Pages that need more state keep it in their own module's
+//! struct under [`Extra`].
+
+use std::time::{Duration, Instant};
+
+use ochre_core::ThreadId;
+use ochre_engine::settings::ConfirmQuit;
+use ochre_i18n::{jsx, t};
+use rune::{El, KeyEvent, Tx, row, text};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+
+use crate::app::AppState;
+
+/// A thread action waiting for T3's confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadConfirm {
+    Archive(ThreadId),
+    Unpin(ThreadId),
+}
+
+/// T3's `QUIT_DOUBLE_PRESS_MS` and `QUIT_HOLD_DURATION_MS`.
+const DOUBLE_PRESS: Duration = Duration::from_millis(500);
+const HOLD: Duration = Duration::from_millis(1200);
+/// The Q key's virtual key code.
+const VK_Q: u32 = 0x51;
+
+/// The quit shortcut's press in progress (T3's `QuitHold`).
+#[derive(Default)]
+pub(crate) struct QuitPress {
+    last_press: Option<Instant>,
+    /// Hold mode: when the key went down, while it is held.
+    held_since: Option<Instant>,
+    /// The hint on screen and when it goes.
+    hint: Option<(ConfirmQuit, Instant)>,
+    next_check: f64,
+}
+
+#[derive(Default)]
+pub(crate) struct Extra {
+    pub(crate) thread_confirm: Option<ThreadConfirm>,
+    pub(crate) quit: QuitPress,
+    pub(crate) snooze: crate::snooze_ui::SnoozeEdits,
+    pub(crate) proactive: crate::proactive_ui::Proactive,
+    pub(crate) a11y: crate::a11y_ui::Announcer,
+    pub(crate) licenses: crate::licenses_ui::Licenses,
+    pub(crate) models: crate::provider_models_ui::ModelsUi,
+    pub(crate) instances: crate::provider_instance_ui::Instances,
+    pub(crate) generators: crate::text_generators_ui::Generators,
+    pub(crate) scm: crate::scm_hosts_ui::Hosts,
+    pub(crate) secrets: crate::secrets_ui::Secrets,
+}
+
+pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    thread_confirm(state, kit, overlays);
+    quit_hint(state, kit, overlays);
+    crate::text_generators_ui::dialogs(state, kit, overlays);
+    crate::secrets_ui::dialogs(state, kit, overlays);
+}
+
+impl AppState {
+    /// Ctrl+Q (T3's quit shortcut): quits at once, after two presses, or after a hold,
+    /// as "Quit shortcut" in Settings says. `true` when the press was Ctrl+Q.
+    pub(crate) fn quit_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if !event.mods.ctrl || event.mods.alt || event.mods.shift || !event.is_command('q') {
+            return false;
+        }
+        let now = Instant::now();
+        let quit = &mut self.extra.quit;
+        // Auto-repeat while the key is still down is not another press.
+        if quit.held_since.is_some() && ochre_os::keys::key_down(VK_Q) == Some(true) {
+            return true;
+        }
+        let double = quit
+            .last_press
+            .is_some_and(|at| now.duration_since(at) <= DOUBLE_PRESS);
+        quit.last_press = Some(now);
+        quit.held_since = None;
+        quit.hint = None;
+        if double {
+            tx.quit();
+            return true;
+        }
+        match self.settings.confirm_quit {
+            ConfirmQuit::Direct => tx.quit(),
+            ConfirmQuit::DoubleClick => {
+                quit.hint = Some((ConfirmQuit::DoubleClick, now + DOUBLE_PRESS));
+            }
+            ConfirmQuit::Hold => {
+                quit.held_since = Some(now);
+                quit.hint = Some((ConfirmQuit::Hold, now + HOLD + Duration::from_millis(600)));
+            }
+        }
+        true
+    }
+
+    /// Hold mode's timer and the hint's end.
+    pub(crate) fn quit_tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let quit = &mut self.extra.quit;
+        let now = Instant::now();
+        let mut changed = false;
+        if let Some(since) = quit.held_since {
+            if ochre_os::keys::key_down(VK_Q) == Some(false) {
+                quit.held_since = None;
+                quit.hint = None;
+                changed = true;
+            } else if now.duration_since(since) >= HOLD {
+                tx.quit();
+                return true;
+            }
+        }
+        if quit.hint.is_some_and(|(_, until)| now >= until) {
+            quit.hint = None;
+            quit.held_since = None;
+            changed = true;
+        }
+        if quit.hint.is_some() {
+            crate::app::wake_every(clock, &mut quit.next_check, 0.05, tx);
+        }
+        changed
+    }
+}
+
+/// T3's `QuitHoldOverlay`: a pill that says how to finish quitting.
+fn quit_hint(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some((mode, _)) = state.extra.quit.hint else {
+        return;
+    };
+    let shortcut = "Ctrl+Q";
+    let message = match mode {
+        ConfirmQuit::DoubleClick => t!("Press {shortcut} again to quit", shortcut = shortcut),
+        _ => t!(
+            "Hold {shortcut} or press twice to quit",
+            shortcut = shortcut
+        ),
+    };
+    let style = rune::TextStyle {
+        size: 20.0,
+        weight: 700.0,
+        line_height: 28.0,
+        ..kit.ty.body
+    };
+    overlays.push(
+        row()
+            .key("quit-hint")
+            .role("status")
+            .label(message.clone())
+            .absolute(0.0, 0.0)
+            .w_full()
+            .pt(120.0)
+            .justify_center()
+            .child(
+                row()
+                    .px(32.0)
+                    .py(14.0)
+                    .radius(999.0)
+                    .fill(kit.c.text_base.alpha(0.95))
+                    .child(text(message).font(style).color(kit.c.bg_base)),
+            ),
+    );
+}
+
+fn title_of(state: &AppState, id: &ThreadId) -> String {
+    state
+        .threads
+        .iter()
+        .chain(state.archived.iter())
+        .find(|s| &s.thread.id == id)
+        .map(crate::view::non_empty_title)
+        .unwrap_or_default()
+}
+
+fn thread_confirm(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(confirm) = &state.extra.thread_confirm else {
+        return;
+    };
+    let (id, archive) = match confirm {
+        ThreadConfirm::Archive(id) => (id, true),
+        ThreadConfirm::Unpin(id) => (id, false),
+    };
+    let title = title_of(state, id);
+    let actions = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .justify_end()
+        .child(
+            Button::new(jsx!("Cancel"))
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.extra.thread_confirm = None)
+                .build(kit),
+        )
+        .child(
+            Button::new(if archive {
+                t!("Archive thread")
+            } else {
+                t!("Unpin thread")
+            })
+            .on_press(
+                |state: &mut AppState| match state.extra.thread_confirm.take() {
+                    Some(ThreadConfirm::Archive(id)) => state.archive_thread_now(id),
+                    Some(ThreadConfirm::Unpin(id)) => {
+                        state.shelve_now(id, ochre_engine::ShelfAction::Unpin)
+                    }
+                    None => {}
+                },
+            )
+            .build(kit)
+            .key("thread-confirm-ok"),
+        );
+    let dialog = if archive {
+        Dialog::new(
+            "thread-confirm",
+            t!("Archive thread \"{title}\"?", title = title.as_str()),
+        )
+    } else {
+        Dialog::new(
+            "thread-confirm",
+            t!("Unpin thread \"{title}\"?", title = title.as_str()),
+        )
+        .description(t!("This will move the thread out of your pinned section."))
+    };
+    dialog
+        .width(440.0)
+        .fit()
+        .open(true)
+        .on_close(|state: &mut AppState| state.extra.thread_confirm = None)
+        .child(actions)
+        .build(kit, overlays);
+}

@@ -739,11 +739,27 @@ impl AppState {
 pub(crate) fn fresh_diff_state(files: Vec<diff::FileDiff>) -> DiffState {
     static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let count = files.len();
     let mut state = DiffState::new(files);
+    // T3's `diffFilesCollapsed`: files start collapsed or expanded.
+    if FILES_COLLAPSED.get() {
+        for file in 0..count {
+            state.set_collapsed(file, true);
+        }
+    }
     for _ in 0..generation {
         state.set_annotations(Vec::new());
     }
     state
+}
+
+thread_local! {
+    /// T3's `diffFilesCollapsed`, set whenever the settings change.
+    static FILES_COLLAPSED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+pub(crate) fn set_files_collapsed(collapsed: bool) {
+    FILES_COLLAPSED.set(collapsed);
 }
 
 pub(crate) fn is_test_path(path: &str) -> bool {

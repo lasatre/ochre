@@ -1,0 +1,20 @@
+{"events":[
+{"t":0.2,"type":"tap","key":"open-settings"},
+{"t":0.6,"type":"mark","name":"general"},
+{"t":0.8,"type":"tap","key":"settings-nav-Threads"},
+{"t":1.4,"type":"mark","name":"threads"},
+{"t":1.6,"type":"tap","key":"settings-nav-Diffs"},
+{"t":2.2,"type":"mark","name":"diffs"},
+{"t":2.4,"type":"tap","key":"settings-nav-Source control"},
+{"t":3.2,"type":"mark","name":"source-control"},
+{"t":3.4,"type":"tap","key":"settings-nav-Providers"},
+{"t":4.2,"type":"mark","name":"providers"},
+{"t":4.4,"type":"tap","key":"settings-nav-Archive"},
+{"t":5.0,"type":"mark","name":"archive"},
+{"t":5.2,"type":"tap","key":"settings-nav-About"},
+{"t":5.8,"type":"mark","name":"about"},
+{"t":6.0,"type":"tap","key":"settings-licenses-open"},
+{"t":6.6,"type":"mark","name":"licenses"},
+{"t":6.8,"type":"tap","key":"license-0"},
+{"t":7.4,"type":"mark","name":"license-open"}
+]}

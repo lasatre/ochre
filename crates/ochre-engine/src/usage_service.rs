@@ -381,3 +381,63 @@ impl Ochre {
         });
     }
 }
+
+impl Ochre {
+    /// Whether `kind`'s agent is out of usage: one of its limit windows is used up and has not
+    /// reset, or a thread of it stopped at a limit that still holds (T3's fallback model rule).
+    pub fn provider_out_of_usage(&self, kind: ProviderKind) -> bool {
+        let now = crate::provider::now_ms();
+        let provider = match kind {
+            ProviderKind::ClaudeCode => Some(Provider::Claude),
+            ProviderKind::Codex => Some(Provider::Codex),
+            ProviderKind::OpenCode => Some(Provider::Opencode),
+            ProviderKind::Grok => Some(Provider::Grok),
+            ProviderKind::Pi => Some(Provider::Pi),
+            ProviderKind::Muse => Some(Provider::Muse),
+            _ => None,
+        };
+        let used_up = provider.is_some_and(|p| {
+            self.usage_limits().get(&p).is_some_and(|l| {
+                l.windows
+                    .iter()
+                    .any(|w| w.remaining() <= 0 && w.resets_at.is_none_or(|r| r > now))
+            })
+        });
+        used_up
+            || self.read(|s| {
+                s.threads.values().any(|t| {
+                    t.provider == kind
+                        && t.usage_limit
+                            .as_ref()
+                            .is_some_and(|l| l.reset_at.is_some_and(|r| r > now))
+                })
+            })
+    }
+
+    /// T3's new-thread model for a project: its default, or the fallback model when the
+    /// default agent is out of usage and the fallback's is not.
+    pub fn new_thread_model(
+        &self,
+        project: Option<&ochre_core::ProjectId>,
+    ) -> (ProviderKind, Option<String>, Option<String>) {
+        let settings = match project {
+            Some(p) => self.settings_for(p),
+            None => self.settings(),
+        };
+        if let Some(fallback) = &self.settings().fallback_model
+            && self.provider_out_of_usage(settings.default_provider)
+            && !self.provider_out_of_usage(fallback.provider)
+        {
+            return (
+                fallback.provider,
+                Some(fallback.model.clone()).filter(|m| !m.is_empty()),
+                fallback.effort.clone(),
+            );
+        }
+        (
+            settings.default_provider,
+            settings.default_model,
+            settings.default_effort,
+        )
+    }
+}

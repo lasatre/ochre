@@ -25,6 +25,10 @@ const LIVE_OUTPUT_CAP: usize = 64 * 1024;
 pub(crate) struct StreamingText {
     pub(crate) thread_id: ThreadId,
     pub(crate) text: String,
+    /// When the last piece arrived, and whether the idle flush of T3's paragraph streaming
+    /// has been drawn.
+    pub(crate) at: std::time::Instant,
+    pub(crate) flushed: bool,
 }
 
 pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, DiffSource};
@@ -32,6 +36,8 @@ pub(crate) use crate::diff_sources::{DiffCache, DiffLoad, DiffPanel, DiffScope, 
 pub(crate) enum Incoming {
     /// Something voice input's background threads report.
     Voice(Box<crate::voice_ui::Message>),
+    /// A settings page's background work finished: what it changes in the state.
+    Settings(Box<dyn FnOnce(&mut AppState) + Send>),
     /// The SnapShot shortcut was pressed.
     SnapShotPressed,
     /// A capture finished.
@@ -335,8 +341,9 @@ pub(crate) struct EndpointInfo {
 
 /// The text fields of the settings page. They save on every change, like T3's settings.
 pub(crate) struct SettingsEdits {
-    pub(crate) model: TextEdit,
     pub(crate) worktrees: TextEdit,
+    /// T3's `addProjectBaseDirectory`.
+    pub(crate) add_project_base: TextEdit,
     pub(crate) webhook_url: TextEdit,
     pub(crate) webhook_token: TextEdit,
     /// Per provider: binary path, extra arguments (space-separated), env (`KEY=VALUE` lines).
@@ -583,7 +590,6 @@ pub(crate) struct AppState {
     pub(crate) settings: Settings,
     pub(crate) settings_edits: SettingsEdits,
     pub(crate) settings_error: Option<String>,
-    pub(crate) provider_select_open: bool,
     pub(crate) permission_select_open: bool,
     pub(crate) reveal_webhook_token: bool,
     pub(crate) endpoint: Option<EndpointInfo>,
@@ -615,6 +621,8 @@ pub(crate) struct AppState {
     pub(crate) rename: Option<ThreadId>,
     pub(crate) rename_edit: TextEdit,
     pub(crate) delete_confirm: Option<ThreadId>,
+    /// State of the settings parity features (dialogs, editors).
+    pub(crate) extra: Box<crate::settings_dialogs::Extra>,
     /// T3's second question on delete: the thread, its project, and the worktree only it uses.
     pub(crate) delete_worktree: Option<(ThreadId, ProjectId, String)>,
     /// Worktree cleanup settings: a "Delete now" sweep running, and the Advanced and Last run
@@ -745,10 +753,21 @@ impl AppState {
         let custom_search_url = settings.browser.custom_search_url.clone();
         crate::theme::set_custom(&ochre.custom_themes());
         let acp_edits = crate::acp_ui::agent_edits(&settings.acp_agents);
-        let permission_mode = settings.default_permission_mode;
-        let draft_provider = settings.default_provider;
+        crate::theme::set_diff_scheme(settings.diffs.color_scheme);
+        crate::diff_sources::set_files_collapsed(settings.diffs.files_collapsed);
+        crate::shelf::set_working_shelf(settings.working_shelf);
+        crate::shelf::set_snooze_presets(&settings.snooze_presets);
+        let (draft_provider, draft_model, draft_effort) = ochre.new_thread_model(None);
+        let permission_mode = if ochre_engine::provider::capabilities(draft_provider)
+            .permission_modes
+            .contains(&settings.default_permission_mode)
+        {
+            settings.default_permission_mode
+        } else {
+            PermissionMode::Supervised
+        };
         let mut picker_model = TextEdit::default();
-        picker_model.replace_text(settings.default_model.as_deref().unwrap_or(""));
+        picker_model.replace_text(draft_model.as_deref().unwrap_or(""));
         let memory = crate::composer_memory::ComposerMemory::open(&ochre.config().home);
         let terminal_layouts = crate::terminals::Layouts::open(&ochre.config().home);
         let mut state = Self {
@@ -823,6 +842,9 @@ impl AppState {
             main_composer: Box::new(crate::composer::ComposerState {
                 picker: crate::composer::Picker {
                     model: picker_model,
+                    options: draft_effort
+                        .map(|effort| BTreeMap::from([("effort".to_owned(), effort)]))
+                        .unwrap_or_default(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -868,7 +890,7 @@ impl AppState {
             provider_status: BTreeMap::new(),
             welcome: None,
             settings_edits: SettingsEdits {
-                model: seeded_edit(settings.default_model.as_deref()),
+                add_project_base: seeded_edit(Some(settings.add_project_base_directory.as_str())),
                 worktrees: seeded_edit(
                     settings
                         .worktrees_dir
@@ -897,7 +919,6 @@ impl AppState {
             },
             settings,
             settings_error: None,
-            provider_select_open: false,
             permission_select_open: false,
             reveal_webhook_token: false,
             endpoint: None,
@@ -919,6 +940,7 @@ impl AppState {
             rename: None,
             rename_edit: TextEdit::default(),
             delete_confirm: None,
+            extra: Default::default(),
             delete_worktree: None,
             cleanup_pending: false,
             database_notice: Box::default(),
@@ -992,6 +1014,8 @@ impl AppState {
             palette_view: Vec::new(),
             palette_error: None,
         };
+        state.sync_snooze_edits();
+        state.sync_instances();
         state.refresh_endpoint();
         state.probe_scratch();
         if let Some(model) = state
@@ -1068,6 +1092,10 @@ impl AppState {
         changed |= self.machine_load_tick(tx);
         changed |= self.servers_tick(tx);
         changed |= self.voice_tick(clock, tx);
+        changed |= self.quit_tick(clock, tx);
+        changed |= self.proactive_tick(tx);
+        changed |= self.stream_filter_tick(tx);
+        changed |= self.a11y_tick(tx);
         changed |= self.browser_tick(tx);
         changed |= self.terminal_hover_tick(clock, tx);
         changed |= self.html_rows_tick();
@@ -1161,8 +1189,12 @@ impl AppState {
                         .or_insert_with(|| StreamingText {
                             thread_id,
                             text: String::new(),
+                            at: std::time::Instant::now(),
+                            flushed: false,
                         });
                     entry.text.push_str(&text);
+                    entry.at = std::time::Instant::now();
+                    entry.flushed = false;
                 }
                 Incoming::Update(Update::OutputDelta {
                     thread_id,
@@ -1177,8 +1209,12 @@ impl AppState {
                         .or_insert_with(|| StreamingText {
                             thread_id,
                             text: String::new(),
+                            at: std::time::Instant::now(),
+                            flushed: false,
                         });
                     entry.text.push_str(&text);
+                    entry.at = std::time::Instant::now();
+                    entry.flushed = false;
                     // A noisy command keeps its tail: the row shows no more than a screenful.
                     if entry.text.len() > LIVE_OUTPUT_CAP {
                         let mut cut = entry.text.len() - LIVE_OUTPUT_CAP;
@@ -1217,6 +1253,10 @@ impl AppState {
                             ochre_engine::source_control::Cta::None,
                         );
                     }
+                }
+                Incoming::Settings(apply) => {
+                    apply(self);
+                    changed = true;
                 }
                 Incoming::Done => changed = true,
                 Incoming::SideChatStarted {
@@ -1859,6 +1899,17 @@ impl AppState {
 
     /// T3's pin, settle, snooze and wake. Settling, snoozing and unpinning offer undo.
     pub(crate) fn shelve(&mut self, thread_id: ThreadId, action: ochre_engine::ShelfAction) {
+        // T3's `confirmThreadUnpin`: ask before a thread leaves the pinned section.
+        if matches!(action, ochre_engine::ShelfAction::Unpin) && self.settings.confirm_thread_unpin
+        {
+            self.extra.thread_confirm =
+                Some(crate::settings_dialogs::ThreadConfirm::Unpin(thread_id));
+            return;
+        }
+        self.shelve_now(thread_id, action);
+    }
+
+    pub(crate) fn shelve_now(&mut self, thread_id: ThreadId, action: ochre_engine::ShelfAction) {
         use crate::shelf::UndoKind;
         use ochre_engine::ShelfAction;
         let Some(before) = self.shelf_of(&thread_id) else {
@@ -2140,13 +2191,29 @@ impl AppState {
             Some(p) => self.settings.for_project(p.as_str()),
             None => self.settings.clone(),
         };
-        self.draft_provider = defaults.default_provider;
-        self.permission_mode = defaults.default_permission_mode;
+        // T3's fallback model stands in while the default agent is out of usage.
+        let (provider, model, effort) = self.ochre.new_thread_model(self.draft_project.as_ref());
+        self.draft_provider = provider;
+        // T3's default is full access; an agent without it starts supervised.
+        self.permission_mode = if ochre_engine::provider::capabilities(provider)
+            .permission_modes
+            .contains(&defaults.default_permission_mode)
+        {
+            defaults.default_permission_mode
+        } else {
+            PermissionMode::Supervised
+        };
         self.cs_mut()
             .picker
             .model
-            .replace_text(defaults.default_model.as_deref().unwrap_or(""));
+            .replace_text(model.as_deref().unwrap_or(""));
         self.cs_mut().picker.options.clear();
+        if let Some(effort) = effort {
+            self.cs_mut()
+                .picker
+                .options
+                .insert("effort".to_owned(), effort);
+        }
     }
 
     /// Where a new thread goes when nothing is drafted: the current thread's project, else the
@@ -2207,7 +2274,10 @@ impl AppState {
 
     /// The folder browser, starting at the home folder; `clone_url` picks a clone destination.
     pub(crate) fn open_browser(&mut self, clone_url: Option<String>) {
-        self.palette_query.replace_text(crate::folders::START);
+        self.palette_query
+            .replace_text(crate::folders::initial_query(
+                &self.settings.add_project_base_directory,
+            ));
         self.browse = Some(Browse {
             clone_url,
             ..Browse::default()
@@ -2448,6 +2518,12 @@ impl AppState {
             let excess = crate::composer_extras::excess_characters(&typed);
             self.cs_mut().length_error = (excess > 0).then_some(excess);
         }
+        // T3's rich text composer: Markdown is drawn as it is typed.
+        if self.settings.composer_rich_text {
+            crate::md_marks::restyle(&mut self.cs_mut().edit);
+        } else {
+            crate::md_marks::clear(&mut self.cs_mut().edit);
+        }
         // T3 closes the stash list on any prompt change.
         self.cs_mut().stash_open = false;
         self.cs_mut().command_active = 0;
@@ -2568,13 +2644,19 @@ impl AppState {
         {
             commands.push("usage-limits".into());
         }
+        // T3's `showSkillsInSlashMenu`: off, skills only appear after `$`.
+        let slash_skills = if token.starts_with('/') && !self.settings.show_skills_in_slash_menu {
+            Vec::new()
+        } else {
+            skills
+        };
         let entries = crate::commands::entries(
             &token,
             at_start,
             alone,
             has_messages,
             &commands,
-            &skills,
+            &slash_skills,
             self.side_chat_menu(),
         );
         Some((range, entries))
@@ -3654,7 +3736,6 @@ impl AppState {
     pub(crate) fn close_settings(&mut self) {
         self.settings_open = false;
         self.close_diagnostics();
-        self.provider_select_open = false;
         self.permission_select_open = false;
     }
 
@@ -3733,10 +3814,38 @@ impl AppState {
             .project_overrides
             .entry(p.as_str().to_owned())
             .or_default();
-        if (after.default_provider, &after.default_model)
-            != (before.default_provider, &before.default_model)
-        {
+        if (
+            after.default_provider,
+            &after.default_model,
+            &after.default_effort,
+        ) != (
+            before.default_provider,
+            &before.default_model,
+            &before.default_effort,
+        ) {
             o.default_model = Some((after.default_provider, after.default_model.clone()));
+            o.default_effort = Some(after.default_effort.clone());
+        }
+        if after.default_thread_env_mode != before.default_thread_env_mode {
+            o.default_thread_env_mode = Some(after.default_thread_env_mode);
+        }
+        if after.auto_pull != before.auto_pull {
+            o.auto_pull = Some(after.auto_pull);
+        }
+        if after.text_generation_model != before.text_generation_model {
+            o.text_generation_model = after.text_generation_model.clone();
+        }
+        if after.response_streaming != before.response_streaming {
+            o.response_streaming = Some(after.response_streaming);
+        }
+        if after.continue_threads_after_restart != before.continue_threads_after_restart {
+            o.continue_threads_after_restart = Some(after.continue_threads_after_restart);
+        }
+        if after.remove_agent_credits_on_merge != before.remove_agent_credits_on_merge {
+            o.remove_agent_credits_on_merge = Some(after.remove_agent_credits_on_merge);
+        }
+        if after.merge_method != before.merge_method {
+            o.merge_method = Some(after.merge_method);
         }
         if after.default_permission_mode != before.default_permission_mode {
             o.default_permission_mode = Some(after.default_permission_mode);
@@ -3808,7 +3917,10 @@ impl AppState {
         };
         if let Some(o) = self.settings.project_overrides.get_mut(p.as_str()) {
             match key {
-                Scoped::Model => o.default_model = None,
+                Scoped::Model => {
+                    o.default_model = None;
+                    o.default_effort = None;
+                }
                 Scoped::Permission => o.default_permission_mode = None,
                 Scoped::WritingStyle => o.writing_style = None,
                 Scoped::Writer => o.writer_model = None,
@@ -3825,6 +3937,13 @@ impl AppState {
                 Scoped::SpeechWords => o.speech_words = None,
                 Scoped::GuideModel => o.review_guide_model = None,
                 Scoped::GuideInstructions => o.review_guide_instructions = None,
+                Scoped::Workspace => o.default_thread_env_mode = None,
+                Scoped::AutoPull => o.auto_pull = None,
+                Scoped::TextGeneration => o.text_generation_model = None,
+                Scoped::ResponseStreaming => o.response_streaming = None,
+                Scoped::ContinueAfterRestart => o.continue_threads_after_restart = None,
+                Scoped::AgentCredits => o.remove_agent_credits_on_merge = None,
+                Scoped::MergeMethod => o.merge_method = None,
             }
             if o.is_empty() {
                 self.settings.project_overrides.remove(p.as_str());
@@ -3837,9 +3956,6 @@ impl AppState {
     /// The settings text fields a project can override show the picked scope's values.
     pub(crate) fn reseed_scoped_edits(&mut self) {
         let s = self.scoped();
-        self.settings_edits
-            .model
-            .replace_text(s.default_model.as_deref().unwrap_or(""));
         self.settings_edits
             .branch_prefix
             .replace_text(&s.branch_name_prefix);
@@ -3856,7 +3972,6 @@ impl AppState {
 
     /// Folds the text fields into the saved settings and writes them at once.
     pub(crate) fn save_settings(&mut self) {
-        let model = non_empty(self.settings_edits.model.text.trim());
         let prefix = self.settings_edits.branch_prefix.text.trim().to_owned();
         let branch_instructions = self
             .settings_edits
@@ -3878,13 +3993,14 @@ impl AppState {
             .to_owned();
         self.apply_scoped(|s| {
             s.source_control.review_guide_instructions = guide_instructions;
-            s.default_model = model;
             s.branch_name_prefix = prefix;
             s.branch_name_instructions = branch_instructions;
             s.thread_title_instructions = title_instructions;
         });
         self.settings.worktrees_dir =
             non_empty(self.settings_edits.worktrees.text.trim()).map(std::path::PathBuf::from);
+        self.settings.add_project_base_directory =
+            self.settings_edits.add_project_base.text.trim().to_owned();
         self.settings.webhook = self.webhook_from_edits();
         self.settings.source_control.custom_instructions = self
             .settings_edits
@@ -3894,17 +4010,10 @@ impl AppState {
             .to_owned();
 
         self.fold_acp_edits();
-        for (kind, [binary, args, env]) in &self.settings_edits.providers {
+        for (kind, [binary, args, _]) in &self.settings_edits.providers {
             let mut p = self.settings.provider(*kind);
             p.binary = non_empty(binary.text.trim()).map(std::path::PathBuf::from);
             p.args = args.text.split_whitespace().map(str::to_owned).collect();
-            p.env = env
-                .text
-                .lines()
-                .filter_map(|line| line.split_once('='))
-                .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
-                .filter(|(k, _)| !k.is_empty())
-                .collect();
             if p == ochre_engine::settings::ProviderSettings::default_for(*kind) {
                 self.settings.providers.remove(kind);
             } else {
@@ -3921,6 +4030,10 @@ impl AppState {
                 }
             }
         }
+        crate::theme::set_diff_scheme(self.settings.diffs.color_scheme);
+        crate::diff_sources::set_files_collapsed(self.settings.diffs.files_collapsed);
+        crate::shelf::set_working_shelf(self.settings.working_shelf);
+        crate::shelf::set_snooze_presets(&self.settings.snooze_presets);
         self.sync_snap_shot_hook();
         self.notify_settings_changed();
     }
@@ -3937,10 +4050,13 @@ impl AppState {
         }
     }
 
-    pub(crate) fn set_default_provider(&mut self, kind: ProviderKind) {
+    /// The default model, agent and effort of the scope the settings pages show.
+    pub(crate) fn set_default_selection(&mut self, pick: crate::settings_models::Selection) {
         self.edit_scoped(|s| {
-            s.default_provider = kind;
-            if !ochre_engine::provider::capabilities(kind)
+            s.default_provider = pick.provider;
+            s.default_model = pick.model;
+            s.default_effort = pick.effort;
+            if !ochre_engine::provider::capabilities(pick.provider)
                 .permission_modes
                 .contains(&s.default_permission_mode)
             {
@@ -4373,6 +4489,16 @@ impl AppState {
     }
 
     pub(crate) fn archive_thread(&mut self, thread_id: ThreadId) {
+        // T3's `confirmThreadArchive`: a second click before the thread is archived.
+        if self.settings.confirm_thread_archive {
+            self.extra.thread_confirm =
+                Some(crate::settings_dialogs::ThreadConfirm::Archive(thread_id));
+            return;
+        }
+        self.archive_thread_now(thread_id);
+    }
+
+    pub(crate) fn archive_thread_now(&mut self, thread_id: ThreadId) {
         if let Some(shelf) = self.shelf_of(&thread_id) {
             self.note_undo(crate::shelf::UndoKind::Archived, thread_id.clone(), shelf);
         }
@@ -4677,6 +4803,9 @@ impl AppState {
         self.note_input();
         // T3: Esc discards a dictation, and Send while one runs waits for its transcript.
         if self.voice_key(event, tx) {
+            return true;
+        }
+        if self.quit_key(event, tx) {
             return true;
         }
         // T3's details popover closes on Escape unless a menu opened from it takes the key.

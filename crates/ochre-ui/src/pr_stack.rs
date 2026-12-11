@@ -312,6 +312,7 @@ impl AppState {
         let method = view
             .merge_method
             .clone()
+            .or_else(|| self.default_merge_method(key))
             .filter(|m| methods.contains(&m.as_str()))
             .or_else(|| methods.first().map(|m| (*m).to_owned()))
             .unwrap_or_else(|| "merge".to_owned());
@@ -369,6 +370,7 @@ pub(crate) fn dialog(
     let method = view
         .merge_method
         .clone()
+        .or_else(|| state.default_merge_method(key))
         .filter(|m| methods.contains(&m.as_str()))
         .or_else(|| methods.first().map(|m| (*m).to_owned()))
         .unwrap_or_else(|| "merge".to_owned());

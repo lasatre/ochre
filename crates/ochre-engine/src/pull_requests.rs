@@ -628,6 +628,9 @@ impl Ochre {
         args: &MergeArgs,
     ) -> Result<Value, String> {
         let (input, args) = (input.clone(), args.clone());
+        let remove_agent_credits = self
+            .folder_settings(&scope.cwd)
+            .remove_agent_credits_on_merge;
         self.pr_job(scope, move |gh| {
             let t = locate(gh, &input)?;
             let stack = if args.stack {
@@ -643,6 +646,7 @@ impl Ochre {
                     method: args.method.clone().unwrap_or_else(|| "merge".into()),
                     auto: args.auto,
                     expected_head_sha: args.expected_head_sha.clone(),
+                    remove_agent_credits,
                     stack,
                 },
             )?;

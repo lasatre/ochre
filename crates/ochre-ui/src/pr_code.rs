@@ -655,7 +655,7 @@ pub(crate) fn code_tab(
     .on_comment(move |state: &mut AppState, lines, tx: &mut Tx| {
         state.begin_pr_comment(&k_comment, lines, tx)
     })
-    .build(state, kit);
+    .build(state, &crate::theme::diff_kit(kit));
     let _ = detail;
     row()
         .key("pr-code")

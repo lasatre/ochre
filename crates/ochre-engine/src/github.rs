@@ -2,6 +2,7 @@
 //! (`packages/source-control-github/src/server/GitHubSourceControlProvider.ts`); Ochre makes the
 //! same calls with `gh api`, so `gh` handles sign-in. `OCHRE_GH_BIN` points at another `gh`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -38,7 +39,7 @@ pub enum PrState {
 }
 
 pub(crate) const NO_CREDENTIAL: &str = "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.";
-pub(crate) const NOT_AUTHENTICATED: &str =
+pub const NOT_AUTHENTICATED: &str =
     "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.";
 pub(crate) const RATE_LIMITED: &str =
     "GitHub API rate limit exceeded. Requests resume when the limit resets.";
@@ -50,8 +51,20 @@ pub struct Gh {
     pub cwd: PathBuf,
 }
 
+static HOST_TOKENS: std::sync::RwLock<BTreeMap<String, String>> =
+    std::sync::RwLock::new(BTreeMap::new());
+
+/// Gives `gh` a token to use on `host` (T3's saved source control token), or takes it back.
+pub fn set_host_token(host: &str, token: Option<String>) {
+    let mut tokens = HOST_TOKENS.write().unwrap_or_else(|e| e.into_inner());
+    match token {
+        Some(token) => tokens.insert(host.to_lowercase(), token),
+        None => tokens.remove(&host.to_lowercase()),
+    };
+}
+
 impl Gh {
-    fn command(&self, args: &[&str]) -> Result<Command, String> {
+    fn command(&self, host: &str, args: &[&str]) -> Result<Command, String> {
         let gh = self
             .binary
             .clone()
@@ -64,6 +77,20 @@ impl Gh {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(token) = HOST_TOKENS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&host.to_lowercase())
+        {
+            c.env(
+                if host.eq_ignore_ascii_case("github.com") {
+                    "GH_TOKEN"
+                } else {
+                    "GH_ENTERPRISE_TOKEN"
+                },
+                token,
+            );
+        }
         #[cfg(windows)]
         c.creation_flags(0x0800_0000);
         Ok(c)
@@ -72,7 +99,7 @@ impl Gh {
     /// Whether `gh` is signed in to `host` (T3's auth check).
     pub fn check_auth(&self, host: &str) -> Result<(), String> {
         let out = self
-            .command(&["auth", "status", "--hostname", host])?
+            .command(host, &["auth", "status", "--hostname", host])?
             .output()
             .map_err(|_| NO_CREDENTIAL.to_owned())?;
         if out.status.success() {
@@ -92,7 +119,7 @@ impl Gh {
     ) -> Result<Vec<u8>, String> {
         let mut all = vec!["api", "--hostname", host];
         all.extend_from_slice(args);
-        let mut command = self.command(&all)?;
+        let mut command = self.command(host, &all)?;
         if stdin.is_some() {
             command.stdin(Stdio::piped());
         }

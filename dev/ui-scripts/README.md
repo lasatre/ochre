@@ -82,3 +82,6 @@ headless `ochre ui` run on the same home.
 (`tailscale-dialog`, `tailscale`), the Cloudflare tunnel dialog (`tunnel-dialog`, `tunnel-named`) and row (`tunnel`), and a pairing link with the route picker (`link`). Run it with
 `OCHRE_TAILSCALE_BIN` and `OCHRE_CLOUDFLARED_BIN` set to copies of `ochre-fake-tailscale` / `ochre-fake-cloudflared`, `OCHRE_REACH_TRUST_ROUTES=1` and
 `OCHRE_REACH_ADDRESSES=127.0.0.2,127.0.0.3` (debug builds), so nothing real is started and no firewall prompt appears.
+`settings-parity.json` walks the settings pages the T3 parity audit changed (`general`, `threads`,
+`diffs`, `source-control`, `providers`, `archive`, `about`, `licenses`, `license-open`); snap a tall
+window (`--size 1280x2600`) so a long page shows whole. Seed an archived thread for `archive`.

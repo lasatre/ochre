@@ -125,9 +125,9 @@ fn stat(count: u64, addition: bool, kit: &Kit) -> El {
     ))
     .font(kit.ty.mono)
     .color(if addition {
-        kit.c.success.fg
+        crate::theme::diff_colors(kit).0
     } else {
-        kit.c.danger.fg
+        crate::theme::diff_colors(kit).1
     })
 }
 
@@ -326,9 +326,9 @@ fn status_label(status: FileStatus) -> &'static str {
 
 fn status_color(status: FileStatus, kit: &Kit) -> Color {
     match status {
-        FileStatus::Added => kit.c.success.fg,
+        FileStatus::Added => crate::theme::diff_colors(kit).0,
         FileStatus::Modified => kit.c.info.fg,
-        FileStatus::Deleted => kit.c.danger.fg,
+        FileStatus::Deleted => crate::theme::diff_colors(kit).1,
         FileStatus::Renamed => kit.c.warning.fg,
     }
 }
@@ -523,7 +523,7 @@ pub(crate) fn diff_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) ->
             } else {
                 diff
             }
-            .build(state, kit);
+            .build(state, &crate::theme::diff_kit(kit));
             row()
                 .w_full()
                 .grow(1.0)

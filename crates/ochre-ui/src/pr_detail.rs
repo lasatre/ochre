@@ -288,6 +288,19 @@ fn resolve_conflicts_prompt(detail: &Detail) -> String {
 }
 
 impl AppState {
+    /// T3's default merge method: the project's choice, else the one last used on this device.
+    pub(crate) fn default_merge_method(&self, key: &str) -> Option<String> {
+        let project = self.pr_target(key).map(|t| t.project_id);
+        let settings = match &project {
+            Some(p) => self.settings.for_project(p.as_str()),
+            None => self.settings.clone(),
+        };
+        settings
+            .merge_method
+            .or(settings.last_merge_method)
+            .map(|m| m.id().to_owned())
+    }
+
     pub(crate) fn pr_view_mut(&mut self, key: &str) -> Option<&mut DetailView> {
         self.pr.details.get_mut(key).map(|b| &mut **b)
     }
@@ -1319,6 +1332,7 @@ fn header(
     let method = view
         .merge_method
         .clone()
+        .or_else(|| state.default_merge_method(key))
         .filter(|m| methods.contains(&m.as_str()))
         .or_else(|| methods.first().map(|m| (*m).to_owned()))
         .unwrap_or_else(|| "merge".into());
@@ -1904,6 +1918,9 @@ fn actions_menu(
                         .checked(m == method)
                         .on_select(move |state: &mut AppState| {
                             state.pr.menu = Dropdown::None;
+                            state.settings.last_merge_method =
+                                ochre_engine::settings::MergeMethod::parse(&m);
+                            state.save_settings();
                             if let Some(v) = state.pr_view_mut(&k) {
                                 v.merge_method = Some(m.clone());
                             }

@@ -29,6 +29,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     MANAGED.with(|m| *m.borrow_mut() = Some(state.ochre.managed_policy().clone()));
     let diagnostics_shown =
         state.diagnostics.open && PAGES.get(state.settings_page) == Some(&"Maintenance");
+    let licenses_shown =
+        state.extra.licenses.open && PAGES.get(state.settings_page) == Some(&"About");
     let header = row()
         .w_full()
         .h(44.0)
@@ -44,6 +46,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         ))
         .child(if diagnostics_shown {
             crate::diagnostics_ui::breadcrumb(kit)
+        } else if licenses_shown {
+            crate::licenses_ui::breadcrumb(kit)
         } else {
             text(t!("Settings"))
                 .font(kit.ty.ui_medium)
@@ -59,10 +63,12 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .w_full()
             .gap(24.0)
             .child(new_threads_section(state, kit, overlays))
+            .child(crate::settings_rows::sidebar_section(state, kit))
+            .child(crate::settings_rows::confirmations_section(state, kit))
             .child(chat_section(state, kit))
             .child(side_threads_section(state, kit))
             .child(display_section(state, kit)),
-        "Threads" => threads_page(state, kit),
+        "Threads" => threads_page(state, kit, overlays),
         "Appearance" => appearance_section(state, kit, overlays),
         "Keybindings" => crate::keybindings_ui::page(state, kit),
         "Voice" => crate::voice_page::page(state, kit),
@@ -72,6 +78,8 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .w_full()
             .gap(24.0)
             .child(source_control_section(state, kit, overlays))
+            .child(crate::scm_hosts_ui::section_of(state, kit))
+            .child(crate::settings_rows::repositories_section(state, kit))
             .children(crate::issue_settings::issue_trackers_section(
                 state, kit, overlays,
             )),
@@ -106,20 +114,28 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(notifications_section(state, kit))
             .child(webhook_section(state, kit)),
         "Labs" => labs_page(state, kit),
+        "Archive" => crate::archive_page::page(state, kit),
         "Providers" => col()
             .w_full()
             .gap(24.0)
             .child(providers_section(state, kit))
+            .child(crate::text_generators_ui::section_of(state, kit))
             .child(crate::background_ui::updates_section(state, kit))
             .child(advanced_providers_section(state, kit)),
+        "Secrets" => crate::secrets_ui::page(state, kit),
         "Connections" => connect_section(state, kit),
         "Sharing & access" => crate::access_ui::page(state, kit),
+        "About" if state.extra.licenses.open => crate::licenses_ui::page(state, kit),
         "About" => about_section(state, kit),
         _ => import_section(state, kit),
     };
     crate::background_ui::advanced_dialog(state, kit, overlays);
     let mut nav = col().w(180.0).gap(2.0).pt(20.0).px(10.0);
     for (index, name) in PAGES.iter().enumerate() {
+        // T3 shows Secrets only where its feature flag is on.
+        if *name == "Secrets" && !ochre_engine::secret_providers::feature_enabled() {
+            continue;
+        }
         let selected = index == state.settings_page;
         nav = nav.child(
             row()
@@ -142,6 +158,11 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 .on_press(move |state: &mut AppState| {
                     state.settings_page = index;
                     state.close_diagnostics();
+                    state.close_licenses();
+                    if PAGES.get(index) == Some(&"Source control") && state.extra.scm.list.is_none()
+                    {
+                        state.scan_scm_hosts();
+                    }
                     state.refresh_database_storage();
                     if PAGES.get(index) == Some(&"Voice") {
                         state.voice_page_opened();
@@ -207,7 +228,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
-pub(crate) const PAGES: [&str; 21] = [
+pub(crate) const PAGES: [&str; 23] = [
     "General",
     "Threads",
     "Projects",
@@ -222,11 +243,13 @@ pub(crate) const PAGES: [&str; 21] = [
     "Browser",
     "Scheduled tasks",
     "Providers",
+    "Secrets",
     "Notifications",
     "Connections",
     "Sharing & access",
     "Maintenance",
     "Labs",
+    "Archive",
     "Import",
     "About",
 ];
@@ -252,11 +275,13 @@ fn page_label(page: &str) -> String {
         "Browser" => t!("Browser"),
         "Scheduled tasks" => t!("Scheduled tasks"),
         "Providers" => t!("Providers"),
+        "Secrets" => t!("Secrets"),
         "Notifications" => t!("Notifications"),
         "Connections" => t!("Connections"),
         "Sharing & access" => t!("Sharing & access"),
         "Maintenance" => t!("Maintenance"),
         "Labs" => t!("Labs"),
+        "Archive" => t!("Archive"),
         "Import" => t!("Import"),
         "About" => t!("About"),
         other => other.to_owned(),
@@ -302,7 +327,7 @@ pub(crate) fn section(kit: &Kit, title: &str, description: &str, rows: Vec<El>) 
 }
 
 /// T3's settings group: a rounded card whose rows divide.
-fn section_card(kit: &Kit, rows: Vec<El>) -> El {
+pub(crate) fn section_card(kit: &Kit, rows: Vec<El>) -> El {
     let mut card = col()
         .w_full()
         .radius(kit.radius.xl)
@@ -338,11 +363,18 @@ pub(crate) enum Scoped {
     SpeechWords,
     GuideModel,
     GuideInstructions,
+    Workspace,
+    AutoPull,
+    TextGeneration,
+    ResponseStreaming,
+    ContinueAfterRestart,
+    AgentCredits,
+    MergeMethod,
 }
 
 /// Pages whose rows follow the "Applying settings for" scope; the others hold settings saved on
 /// this device only.
-const SCOPED_PAGES: [&str; 8] = [
+const SCOPED_PAGES: [&str; 9] = [
     "General",
     "Voice",
     "Threads",
@@ -351,6 +383,7 @@ const SCOPED_PAGES: [&str; 8] = [
     "Worktrees",
     "Tools",
     "Browser",
+    "Archive",
 ];
 
 thread_local! {
@@ -433,6 +466,13 @@ fn overridden(state: &AppState, project: &str, key: Scoped) -> bool {
         Scoped::SpeechWords => o.speech_words.is_some(),
         Scoped::GuideModel => o.review_guide_model.is_some(),
         Scoped::GuideInstructions => o.review_guide_instructions.is_some(),
+        Scoped::Workspace => o.default_thread_env_mode.is_some(),
+        Scoped::AutoPull => o.auto_pull.is_some(),
+        Scoped::TextGeneration => o.text_generation_model.is_some(),
+        Scoped::ResponseStreaming => o.response_streaming.is_some(),
+        Scoped::ContinueAfterRestart => o.continue_threads_after_restart.is_some(),
+        Scoped::AgentCredits => o.remove_agent_credits_on_merge.is_some(),
+        Scoped::MergeMethod => o.merge_method.is_some(),
     }
 }
 
@@ -606,42 +646,14 @@ fn icon_action_tx(
 // ---- New threads ----
 
 fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
-    let provider_labels: Vec<&str> = ProviderKind::SUPPORTED.iter().map(|k| k.label()).collect();
-    let provider = Select::new("settings-provider", &provider_labels)
-        .appearance(SelectAppearance::Field)
-        .width(220.0)
-        .label(t!("Default provider"))
-        .current(Some(state.scoped().default_provider.label()))
-        .open(state.provider_select_open)
-        .on_toggle(|state: &mut AppState| {
-            state.provider_select_open = !state.provider_select_open;
-        })
-        .on_close(|state: &mut AppState| state.provider_select_open = false)
-        .on_choose(|state: &mut AppState, option, _| {
-            for kind in ProviderKind::SUPPORTED {
-                if kind.label() == option {
-                    state.set_default_provider(kind);
-                    break;
-                }
-            }
-        })
-        .build(kit, overlays);
-
-    let model = TextInput::new(&state.settings_edits.model)
-        .label(t!("Default model"))
-        .placeholder(t!("Provider default"))
-        .width(Some(240.0))
-        .on_edit(|state: &mut AppState| &mut state.settings_edits.model)
-        .on_change(|state: &mut AppState, _| state.save_settings())
-        .build(kit);
-
     let scoped = state.scoped();
+    let project = state.settings_project.is_some();
     let modes = supported_modes(scoped.default_provider);
     let mode_labels: Vec<String> = modes.iter().map(|mode| permission_label(*mode)).collect();
     let permission = Select::new("settings-permission", &mode_labels)
         .appearance(SelectAppearance::Field)
         .width(220.0)
-        .label(t!("Default permission mode"))
+        .label(t!("Default permissions"))
         .current(Some(
             permission_label(scoped.default_permission_mode).as_str(),
         ))
@@ -657,67 +669,190 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         })
         .build(kit, overlays);
 
-    let rows = vec![
-        scoped_row(
-            state,
-            kit,
-            Scoped::Model,
-            &t!("Default provider"),
-            Some(&if state.settings_project.is_some() {
-                t!("The agent new threads in this project run.")
-            } else {
-                t!("The agent new threads run. Projects can override it.")
-            }),
-            provider,
-        ),
-        scoped_row(
-            state,
-            kit,
-            Scoped::Model,
-            &t!("Default model"),
-            Some(&if state.settings_project.is_some() {
-                t!("Model for new threads in this project.")
-            } else {
-                t!("Empty uses the provider's own default model. Projects can override it.")
-            }),
-            model,
-        ),
-        scoped_row(
-            state,
-            kit,
-            Scoped::Permission,
-            &t!("Default permission mode"),
-            Some(&t!(
-                "Only modes the provider enforces natively are offered."
-            )),
-            permission,
-        ),
-        settings_row(
-            kit,
-            &t!("Generate titles"),
-            Some(&t!(
-                "Name new threads from their first message with one small Claude call."
-            )),
-            Switch::new(state.settings.auto_titles)
-                .web()
-                .label(t!("Generate titles"))
-                .hide_label()
-                .on_toggle(|state: &mut AppState| {
-                    state.settings.auto_titles = !state.settings.auto_titles;
+    let model = crate::settings_models::controls(
+        state,
+        kit,
+        crate::settings_models::Binding {
+            keys: [
+                "settings-model-provider",
+                "settings-model-model",
+                "settings-model-effort",
+            ],
+            name: || t!("Model"),
+            optional: false,
+            none: String::new,
+            generators: false,
+            set: |state, selection| {
+                if let Some(pick) = selection {
+                    state.set_default_selection(pick);
+                }
+            },
+        },
+        Some(crate::settings_models::Selection {
+            provider: scoped.default_provider,
+            generator: None,
+            model: scoped.default_model.clone(),
+            effort: scoped.default_effort.clone(),
+        }),
+    );
+    let workspace_reset = (!project
+        && state.settings.default_thread_env_mode != ochre_engine::settings::ThreadEnvMode::Local)
+        .then(|| {
+            reset_button(
+                kit,
+                &t!("Reset default workspace to default"),
+                |state: &mut AppState| {
+                    state.settings.default_thread_env_mode =
+                        ochre_engine::settings::ThreadEnvMode::Local;
                     state.save_settings();
-                })
-                .build(kit),
-        ),
-        scoped_row(
+                },
+            )
+        });
+    let workspace = row()
+        .gap(8.0)
+        .center_y()
+        .children(workspace_reset)
+        .child(menu_select(
+            kit,
+            "settings-workspace",
+            &t!("Default workspace"),
+            &[
+                ("local", &t!("Current checkout")),
+                ("worktree", &t!("New worktree")),
+            ],
+            match scoped.default_thread_env_mode {
+                ochre_engine::settings::ThreadEnvMode::Local => "local",
+                ochre_engine::settings::ThreadEnvMode::Worktree => "worktree",
+            },
+            |state, id| {
+                let mode = ochre_engine::settings::ThreadEnvMode::parse(id).unwrap_or_default();
+                state.edit_scoped(|s| s.default_thread_env_mode = mode);
+            },
+        ));
+    let mut rows = vec![scoped_row(
+        state,
+        kit,
+        Scoped::Model,
+        &t!("Model"),
+        Some(&if project {
+            t!("Model for new threads in this project.")
+        } else {
+            t!("Default model for new threads. Projects can override it.")
+        }),
+        model,
+    )];
+    let mut paths: Vec<&[&str]> = vec![&["default_provider", "default_model"]];
+    if !project {
+        let fallback = crate::settings_models::controls(
             state,
             kit,
-            Scoped::TitleInstructions,
-            &t!("Thread title instructions"),
+            crate::settings_models::Binding {
+                keys: [
+                    "settings-fallback-provider",
+                    "settings-fallback-model",
+                    "settings-fallback-effort",
+                ],
+                name: || t!("Fallback model"),
+                optional: true,
+                none: || t!("None", context = "no fallback model"),
+                generators: false,
+                set: |state, selection| {
+                    state.settings.fallback_model =
+                        selection.map(|pick| ochre_engine::settings::ModelChoice {
+                            generator: pick.generator,
+                            provider: pick.provider,
+                            model: pick.model.unwrap_or_default(),
+                            effort: pick.effort,
+                        });
+                    state.save_settings();
+                },
+            },
+            state
+                .settings
+                .fallback_model
+                .as_ref()
+                .map(|c| crate::settings_models::Selection {
+                    provider: c.provider,
+                    generator: None,
+                    model: Some(c.model.clone()).filter(|m| !m.is_empty()),
+                    effort: c.effort.clone(),
+                }),
+        );
+        let reset = state.settings.fallback_model.is_some().then(|| {
+            reset_button(
+                kit,
+                &t!("Reset fallback model to default"),
+                |state: &mut AppState| {
+                    state.settings.fallback_model = None;
+                    state.save_settings();
+                },
+            )
+        });
+        rows.push(settings_row(
+            kit,
+            &t!("Fallback model"),
             Some(&t!(
-                "Appended to the prompt for new and regenerated thread titles."
+                "Used for new threads when the default model's provider is out of usage."
             )),
-            el(),
-        ),
+            row().gap(8.0).center_y().children(reset).child(fallback),
+        ));
+        paths.push(&[]);
+    }
+    rows.push(scoped_row(
+        state,
+        kit,
+        Scoped::Permission,
+        &t!("Permissions"),
+        Some(&if project {
+            t!("Permissions for new threads in this project.")
+        } else {
+            t!("Default permissions for new threads. Projects can override them.")
+        }),
+        permission,
+    ));
+    rows.push(scoped_row(
+        state,
+        kit,
+        Scoped::Workspace,
+        &t!("Workspace"),
+        Some(&if project {
+            t!("Where new threads in this project start.")
+        } else {
+            t!("Where new threads start. Projects and their t3.json can override it.")
+        }),
+        workspace,
+    ));
+    paths.extend([
+        &["default_permission_mode"][..],
+        &["default_thread_env_mode"],
+    ]);
+    rows.push(settings_row(
+        kit,
+        &t!("Generate titles"),
+        Some(&t!(
+            "Name new threads from their first message with one small Claude call."
+        )),
+        Switch::new(state.settings.auto_titles)
+            .web()
+            .label(t!("Generate titles"))
+            .hide_label()
+            .on_toggle(|state: &mut AppState| {
+                state.settings.auto_titles = !state.settings.auto_titles;
+                state.save_settings();
+            })
+            .build(kit),
+    ));
+    rows.push(scoped_row(
+        state,
+        kit,
+        Scoped::TitleInstructions,
+        &t!("Thread title instructions"),
+        Some(&t!(
+            "Appended to the prompt for new and regenerated thread titles."
+        )),
+        el(),
+    ));
+    rows.push(
         col().w_full().px(16.0).py(12.0).child(
             rune_kit::TextArea::new(&state.settings_edits.title_instructions)
                 .label(t!("Thread title instructions"))
@@ -731,54 +866,17 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 .build(kit)
                 .key("settings-title-instructions"),
         ),
-        settings_row(
-            kit,
-            &t!("Delete confirmation"),
-            Some(&jsx!("Ask before deleting a thread and its chat history.")),
-            switch_row(
-                &t!("Confirm thread deletion"),
-                state.settings.confirm_thread_delete,
-                |state: &mut AppState| {
-                    state.settings.confirm_thread_delete = !state.settings.confirm_thread_delete;
-                    state.save_settings();
-                },
-            )
-            .build(kit),
-        ),
-        settings_row(
-            kit,
-            &t!("Terminal close confirmation"),
-            Some(&jsx!(
-                "Ask before closing terminals and stopping their running processes."
-            )),
-            switch_row(
-                &t!("Confirm terminal closing"),
-                state.settings.confirm_terminal_close,
-                |state: &mut AppState| {
-                    state.settings.confirm_terminal_close = !state.settings.confirm_terminal_close;
-                    state.save_settings();
-                },
-            )
-            .build(kit),
-        ),
-    ];
+    );
+    paths.extend([
+        &["auto_titles"][..],
+        &["thread_title_instructions"],
+        &["thread_title_instructions"],
+    ]);
     section(
         kit,
         &t!("New threads"),
         &t!("What every thread starts with unless you change it in the composer."),
-        lock_rows(
-            rows,
-            &[
-                &["default_provider"],
-                &["default_model"],
-                &["default_permission_mode"],
-                &["auto_titles"],
-                &["thread_title_instructions"],
-                &["thread_title_instructions"],
-                &["confirm_thread_delete"],
-                &["confirm_terminal_close"],
-            ],
-        ),
+        lock_rows(rows, &paths),
     )
 }
 
@@ -1284,7 +1382,7 @@ fn organization_row(state: &AppState, kit: &Kit) -> Option<El> {
 }
 
 fn about_section(state: &AppState, kit: &Kit) -> El {
-    section(
+    let app = section(
         kit,
         &t!("About"),
         "",
@@ -1312,7 +1410,26 @@ fn about_section(state: &AppState, kit: &Kit) -> El {
                 ),
             ])
             .collect(),
-    )
+    );
+    let legal = section(
+        kit,
+        &t!("Legal"),
+        "",
+        vec![settings_row(
+            kit,
+            &t!("Open source licenses"),
+            Some(&t!(
+                "Notices for dependencies, assets, and optional tools used by Ochre."
+            )),
+            Button::new(jsx!("View licenses"))
+                .control_size(ControlSize::Small)
+                .variant(ButtonVariant::Outline)
+                .on_press(|state: &mut AppState| state.open_licenses())
+                .build(kit)
+                .key("settings-licenses-open"),
+        )],
+    );
+    col().w_full().gap(24.0).child(app).child(legal)
 }
 
 fn providers_section(state: &AppState, kit: &Kit) -> El {
@@ -1336,7 +1453,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 (None, None) => (kit.c.warning.fg, t!("Installed; version unknown")),
             },
         };
-        let Some([binary, args, env]) = state.settings_edits.providers.get(&kind) else {
+        let Some([binary, args, _]) = state.settings_edits.providers.get(&kind) else {
             continue;
         };
         let field = |edit: &rune::TextEdit, label: &str, hint: &str, slot: usize| {
@@ -1351,30 +1468,6 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 .build(kit)
         };
         let antigravity = kind == ProviderKind::Antigravity;
-        let (env_help, env_hint) = match kind {
-            ProviderKind::ClaudeCode => (
-                &t!("One KEY=VALUE per line; CLAUDE_CONFIG_DIR picks another Claude account."),
-                r"CLAUDE_CONFIG_DIR=C:\Users\me\.claude-work",
-            ),
-            ProviderKind::Codex => (
-                &t!("One KEY=VALUE per line; CODEX_HOME picks another Codex account."),
-                r"CODEX_HOME=C:\Users\me\.codex-work",
-            ),
-            ProviderKind::Pi => (
-                &t!("One KEY=VALUE per line; PI_CODING_AGENT_DIR picks another Pi home."),
-                r"PI_CODING_AGENT_DIR=C:\Users\me\.pi-work",
-            ),
-            ProviderKind::Muse => (
-                &t!(
-                    "One KEY=VALUE per line; META_API_KEY bills this instance by API key instead of muse login."
-                ),
-                "META_API_KEY=...",
-            ),
-            _ => (
-                &t!("One KEY=VALUE per line, passed to the CLI."),
-                "KEY=value",
-            ),
-        };
         let enabled = Switch::new(settings.enabled)
             .web()
             .label(t!("Enabled"))
@@ -1384,6 +1477,10 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
         let status_row = row()
             .gap(8.0)
             .center_y()
+            .children(
+                crate::provider_instance_ui::accent(state, kind)
+                    .map(|accent| el().size(8.0, 8.0).radius(2.0).fill(accent)),
+            )
             .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
             .child(
                 text(line)
@@ -1438,9 +1535,10 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 ),
             ));
         }
+        let title = crate::provider_instance_ui::display_name(state, kind);
         cards = cards.child(section(
             kit,
-            kind.label(),
+            &title,
             "",
             provider_locks(
                 state,
@@ -1482,24 +1580,11 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                         Some(&t!("Added to every launch.")),
                         field(args, &t!("Extra arguments"), &t!("--flag value"), 1),
                     ),
-                    settings_row(
-                        kit,
-                        &t!("Environment"),
-                        Some(env_help),
-                        rune_kit::TextArea::new(env)
-                            .label(t!("Environment"))
-                            .placeholder(env_hint)
-                            .width(Some(280.0))
-                            .auto_grow(1, 4)
-                            .on_edit(move |state: &mut AppState| {
-                                &mut state.settings_edits.providers.entry(kind).or_default()[2]
-                            })
-                            .on_change(|state: &mut AppState, _| state.save_settings())
-                            .build(kit),
-                    ),
+                    crate::provider_instance_ui::variables(state, kit, kind),
                 ]
                 .into_iter()
                 .chain(compaction_row)
+                .chain(crate::provider_instance_ui::rows(state, kit, kind))
                 .chain(
                     antigravity
                         .then(|| crate::antigravity_ui::rows(state, kit))
@@ -1528,6 +1613,7 @@ fn providers_section(state: &AppState, kit: &Kit) -> El {
                 .collect(),
             ),
         ));
+        cards = cards.child(crate::provider_models_ui::section(state, kit, kind));
     }
     cards.child(crate::acp_ui::agents_section(state, kit))
 }
@@ -1715,7 +1801,11 @@ fn hidden_tool_rows(state: &AppState, kit: &Kit) -> Vec<El> {
 }
 
 /// T3's `SettingResetButton`: a small undo button that puts a setting back to its default.
-fn reset_button(kit: &Kit, label: &str, on_press: impl Fn(&mut AppState) + 'static) -> El {
+pub(crate) fn reset_button(
+    kit: &Kit,
+    label: &str,
+    on_press: impl Fn(&mut AppState) + 'static,
+) -> El {
     el().role("button")
         .label(label)
         .help(t!("Reset to default"))
@@ -1901,50 +1991,60 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
         ToolCalls::HideAll => "hide-all",
         ToolCalls::Zen => "zen",
     };
-    section(
-        kit,
-        &t!("Chat"),
-        &t!("How threads read."),
-        lock_rows(
-            vec![
-            settings_row(
+    let composer = {
+        let mut rows = vec![crate::settings_rows::composer_rows(state, kit).remove(0)];
+        rows.push(settings_row(
+            kit,
+            &t!("Send shortcut"),
+            Some(&t!(
+                "Choose when Enter sends a prompt or inserts a new line"
+            )),
+            menu_select(
                 kit,
+                "settings-send-shortcut",
                 &t!("Send shortcut"),
-                Some(&t!("Choose when Enter sends a prompt or inserts a new line")),
-                menu_select(
-                    kit,
-                    "settings-send-shortcut",
-                    &t!("Send shortcut"),
-                    &[
-                        ("enter", &t!("Enter")),
-                        (
-                            "mod-enter-multiline",
-                            &t!(
-                                "{modifierLabel} + Enter for multiline prompts",
-                                modifierLabel = "Ctrl"
-                            ),
+                &[
+                    ("enter", &t!("Enter")),
+                    (
+                        "mod-enter-multiline",
+                        &t!(
+                            "{modifierLabel} + Enter for multiline prompts",
+                            modifierLabel = "Ctrl"
                         ),
-                        (
-                            "mod-enter",
-                            &t!("{modifierLabel} + Enter always", modifierLabel = "Ctrl"),
-                        ),
-                    ],
-                    match state.settings.send_shortcut {
-                        SendShortcut::Enter => "enter",
-                        SendShortcut::ModEnterMultiline => "mod-enter-multiline",
-                        SendShortcut::ModEnter => "mod-enter",
-                    },
-                    |state, id| {
-                        state.settings.send_shortcut = match id {
-                            "mod-enter-multiline" => SendShortcut::ModEnterMultiline,
-                            "mod-enter" => SendShortcut::ModEnter,
-                            _ => SendShortcut::Enter,
-                        };
-                        state.save_settings();
-                    },
-                ),
+                    ),
+                    (
+                        "mod-enter",
+                        &t!("{modifierLabel} + Enter always", modifierLabel = "Ctrl"),
+                    ),
+                ],
+                match state.settings.send_shortcut {
+                    SendShortcut::Enter => "enter",
+                    SendShortcut::ModEnterMultiline => "mod-enter-multiline",
+                    SendShortcut::ModEnter => "mod-enter",
+                },
+                |state, id| {
+                    state.settings.send_shortcut = match id {
+                        "mod-enter-multiline" => SendShortcut::ModEnterMultiline,
+                        "mod-enter" => SendShortcut::ModEnter,
+                        _ => SendShortcut::Enter,
+                    };
+                    state.save_settings();
+                },
             ),
-            settings_row(
+        ));
+        rows.extend(
+            crate::settings_rows::composer_rows(state, kit)
+                .into_iter()
+                .skip(1),
+        );
+        section(kit, &t!("Composer"), "", rows)
+    };
+    let follow_ups = section(
+        kit,
+        &t!("Follow-ups"),
+        "",
+        lock_rows(
+            vec![settings_row(
                 kit,
                 &t!("Follow-up behavior"),
                 Some(&match state.settings.send_shortcut {
@@ -1979,7 +2079,16 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
                         state.save_settings();
                     },
                 ),
-            ),
+            )],
+            &[&["follow_up"]],
+        ),
+    );
+    let activity = section(
+        kit,
+        &t!("Activity"),
+        "",
+        lock_rows(
+            vec![
             settings_row(
                 kit,
                 &t!("Tool calls in chat"),
@@ -2007,14 +2116,34 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
                         state.save_settings();
                     },
                 ),
-            ),
-        ]
-        .into_iter()
-        .chain(hidden_tool_rows(state, kit))
-        .collect(),
-            &[&["follow_up"], &["tool_calls"], &["hidden_tools"], &["hidden_tools"], &["hidden_tools"], &["hidden_tools"], &["hidden_tools"]],
+            )
+            ]
+            .into_iter()
+            .chain(hidden_tool_rows(state, kit))
+            .collect(),
+            &[
+                &["tool_calls"],
+                &["hidden_tools"],
+                &["hidden_tools"],
+                &["hidden_tools"],
+                &["hidden_tools"],
+                &["hidden_tools"],
+            ],
         ),
-    )
+    );
+    let screen_reader = section(
+        kit,
+        &t!("Screen reader"),
+        "",
+        crate::settings_rows::screen_reader_rows(state, kit),
+    );
+    col()
+        .w_full()
+        .gap(24.0)
+        .child(composer)
+        .child(follow_ups)
+        .child(activity)
+        .child(screen_reader)
 }
 
 // ---- Source control (T3's SourceControlWritingSettings) ----
@@ -2406,6 +2535,7 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
         &t!("Background activity"),
         &t!("Work Ochre does on its own while it runs."),
         vec![
+            crate::settings_rows::continue_threads_row(state, kit),
             crate::background_ui::activity_row(state, kit),
             settings_row(
                 kit,
@@ -2433,7 +2563,7 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
 
 // ---- Threads (T3's /settings/threads) ----
 
-fn threads_page(state: &AppState, kit: &Kit) -> El {
+fn threads_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let scoped = state.scoped();
     let mut settle = vec![
         scoped_row(
@@ -2542,6 +2672,8 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
     col()
         .w_full()
         .gap(24.0)
+        .child(crate::settings_rows::new_projects_section(state, kit))
+        .child(crate::snooze_ui::section_of(state, kit))
         .child(section(
             kit,
             &t!("Auto-settle"),
@@ -2585,6 +2717,7 @@ fn threads_page(state: &AppState, kit: &Kit) -> El {
             ),
         ],
     ))
+    .child(crate::settings_rows::text_generation_section(state, kit, overlays))
 }
 
 // ---- Worktrees (T3's WorktreesSettings and its cleanup rules) ----
@@ -2771,7 +2904,7 @@ fn edit_rules(state: &mut AppState, f: impl FnOnce(&mut ochre_engine::settings::
     }
 }
 
-fn step_button(
+pub(crate) fn step_button(
     kit: &Kit,
     key: String,
     label: String,
@@ -3356,11 +3489,12 @@ fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
 /// start hidden.
 fn diffs_section(state: &AppState, kit: &Kit) -> El {
     use ochre_engine::settings::DiffLayout;
-    section(
+    let (more, pull_requests) = crate::settings_rows::diff_rows(state, kit);
+    let diffs = section(
         kit,
         &t!("Diffs"),
         &t!("How the diff panel shows changes."),
-        vec![
+        [
             settings_row(
                 kit,
                 &t!("Diff layout"),
@@ -3406,8 +3540,17 @@ fn diffs_section(state: &AppState, kit: &Kit) -> El {
                 )
                 .build(kit),
             ),
-        ],
-    )
+        ]
+        .into_iter()
+        .chain(more)
+        .collect(),
+    );
+    col().w_full().gap(24.0).child(diffs).child(section(
+        kit,
+        &t!("Pull requests"),
+        "",
+        pull_requests,
+    ))
 }
 
 fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
@@ -3616,7 +3759,7 @@ fn group_title(kit: &Kit, title: &str) -> El {
 }
 
 /// T3's slider readout: a small mono chip.
-fn readout(kit: &Kit, value: &str) -> El {
+pub(crate) fn readout(kit: &Kit, value: &str) -> El {
     el().min_w(48.0)
         .px(8.0)
         .py(4.0)

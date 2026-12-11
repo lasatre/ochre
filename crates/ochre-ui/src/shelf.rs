@@ -26,71 +26,160 @@ fn local(at: Millis) -> Option<DateTime<Local>> {
     Local.timestamp_millis_opt(at).single()
 }
 
-fn at_time(day: chrono::NaiveDate, hour: u32) -> Option<DateTime<Local>> {
-    let time = NaiveTime::from_hms_opt(hour, 0, 0)?;
-    Local.from_local_datetime(&day.and_time(time)).earliest()
-}
-
 fn short_time(at: &DateTime<Local>) -> String {
     ochre_i18n::format::Formats::current().time(crate::clock::civil(at))
 }
 
-/// T3's default presets: in 1 and 3 hours, this evening, tomorrow and next week, soonest first.
+thread_local! {
+    /// T3's `snoozePresets`, set whenever the settings change.
+    static PRESETS: std::cell::RefCell<Vec<ochre_engine::settings::SnoozePreset>> =
+        std::cell::RefCell::new(ochre_engine::settings::default_snooze_presets());
+}
+
+pub(crate) fn set_snooze_presets(presets: &[ochre_engine::settings::SnoozePreset]) {
+    PRESETS.with(|p| p.borrow_mut().clone_from(&presets.to_vec()));
+}
+
+const WEEKDAYS: [&str; 7] = [
+    "sunday",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+];
+
+/// "In 3 hours", "In 90 minutes", "In 2 days": the largest unit that divides evenly.
+fn duration_label(minutes: u32) -> String {
+    if minutes.is_multiple_of(24 * 60) {
+        t!(
+            "{count, plural, one {In {count} day} other {In {count} days}}",
+            count = minutes / (24 * 60)
+        )
+    } else if minutes.is_multiple_of(60) {
+        t!(
+            "{count, plural, one {In {count} hour} other {In {count} hours}}",
+            count = minutes / 60
+        )
+    } else {
+        t!(
+            "{count, plural, one {In {count} minute} other {In {count} minutes}}",
+            count = minutes
+        )
+    }
+}
+
+fn weekday_label(day: &str, next: bool) -> String {
+    match (day, next) {
+        ("sunday", false) => t!("Sunday"),
+        ("monday", false) => t!("Monday"),
+        ("tuesday", false) => t!("Tuesday"),
+        ("wednesday", false) => t!("Wednesday"),
+        ("thursday", false) => t!("Thursday"),
+        ("friday", false) => t!("Friday"),
+        ("saturday", false) => t!("Saturday"),
+        ("sunday", true) => t!("Next Sunday"),
+        ("monday", true) => t!("Next Monday"),
+        ("tuesday", true) => t!("Next Tuesday"),
+        ("wednesday", true) => t!("Next Wednesday"),
+        ("thursday", true) => t!("Next Thursday"),
+        ("friday", true) => t!("Next Friday"),
+        ("saturday", true) => t!("Next Saturday"),
+        _ => String::new(),
+    }
+}
+
+/// How many days ahead a preset's day is (T3's `snoozePresetDaysAhead`).
+fn days_ahead(day: &str, now: &DateTime<Local>) -> u32 {
+    match day {
+        "today" => 0,
+        "tomorrow" => 1,
+        weekday => {
+            let target = WEEKDAYS.iter().position(|d| *d == weekday).unwrap_or(0) as u32;
+            let today = now.weekday().num_days_from_sunday();
+            match (target + 7 - today) % 7 {
+                0 => 7,
+                n => n,
+            }
+        }
+    }
+}
+
+/// One preset as T3's `resolveSnoozePreset` does: `None` for a time today that has passed.
+pub(crate) fn resolve_preset(
+    setting: &ochre_engine::settings::SnoozePreset,
+    now: &DateTime<Local>,
+) -> Option<Preset> {
+    use ochre_engine::settings::SnoozePreset;
+    let today = now.date_naive();
+    match setting {
+        SnoozePreset::After { minutes } => {
+            let at = *now + Duration::minutes(i64::from(*minutes));
+            Some(Preset {
+                label: duration_label(*minutes),
+                detail: detail_of(&at, today, false),
+                until: at.timestamp_millis(),
+            })
+        }
+        SnoozePreset::At { day, time } => {
+            let ahead = days_ahead(day, now);
+            let (hour, minute) = time.split_once(':')?;
+            let clock = NaiveTime::from_hms_opt(hour.parse().ok()?, minute.parse().ok()?, 0)?;
+            let date = today.checked_add_days(chrono::Days::new(ahead.into()))?;
+            let at = Local
+                .from_local_datetime(&date.and_time(clock))
+                .earliest()?;
+            if at <= *now {
+                return None;
+            }
+            let hour: u32 = hour.parse().ok()?;
+            let label = match ahead {
+                0 if hour < 12 => t!("This morning"),
+                0 if hour < 17 => t!("This afternoon"),
+                0 => t!("This evening"),
+                1 => t!("Tomorrow"),
+                _ if day == "monday" => t!("Next week"),
+                _ if day == "today" || day == "tomorrow" => String::new(),
+                _ => weekday_label(day, ahead == 7),
+            };
+            let names_day = !(ahead > 1 && day == "monday");
+            Some(Preset {
+                label,
+                detail: detail_of(&at, today, names_day),
+                until: at.timestamp_millis(),
+            })
+        }
+    }
+}
+
+fn detail_of(at: &DateTime<Local>, today: chrono::NaiveDate, names_day: bool) -> String {
+    if at.date_naive() == today || names_day {
+        short_time(at)
+    } else {
+        format!(
+            "{} {}",
+            ochre_i18n::format::Formats::current().weekday(
+                crate::clock::weekday(at),
+                ochre_i18n::format::NameLength::Short
+            ),
+            short_time(at)
+        )
+    }
+}
+
+/// The snooze menu's rows: the presets in settings, soonest first, one row per wake minute.
 pub(crate) fn presets(now: Millis) -> Vec<Preset> {
     let Some(now_at) = local(now) else {
         return Vec::new();
     };
-    let today = now_at.date_naive();
-    let mut out = Vec::new();
-    let mut push = |label: String, at: DateTime<Local>, names_day: bool| {
-        if at <= now_at {
-            return;
-        }
-        let detail = if at.date_naive() == today || names_day {
-            short_time(&at)
-        } else {
-            format!(
-                "{} {}",
-                ochre_i18n::format::Formats::current().weekday(
-                    crate::clock::weekday(&at),
-                    ochre_i18n::format::NameLength::Short
-                ),
-                short_time(&at)
-            )
-        };
-        out.push(Preset {
-            label,
-            detail,
-            until: at.timestamp_millis(),
-        });
-    };
-    let in_hours = |count: i64| {
-        t!(
-            "{count, plural, one {In {count} hour} other {In {count} hours}}",
-            count = count
-        )
-    };
-    push(in_hours(1), now_at + Duration::hours(1), false);
-    push(in_hours(3), now_at + Duration::hours(3), false);
-    if let Some(evening) = at_time(today, 18) {
-        // T3 names a today preset by its own hour: before 12 morning, before 17 afternoon.
-        push(t!("This evening"), evening, true);
-    }
-    if let Some(tomorrow) = today.succ_opt().and_then(|d| at_time(d, 9)) {
-        push(t!("Tomorrow"), tomorrow, true);
-    }
-    let to_monday = (7 - today.weekday().num_days_from_monday()) % 7;
-    let monday = today + chrono::Days::new(if to_monday == 0 { 7 } else { to_monday.into() });
-    if let Some(next) = at_time(monday, 9) {
-        let tomorrow = monday == today + chrono::Days::new(1);
-        let label = if tomorrow {
-            t!("Tomorrow")
-        } else {
-            t!("Next week")
-        };
-        push(label, next, tomorrow);
-    }
-    out.sort_by_key(|p| p.until);
+    let mut out: Vec<Preset> = PRESETS.with(|p| {
+        p.borrow()
+            .iter()
+            .filter_map(|setting| resolve_preset(setting, &now_at))
+            .collect()
+    });
+    out.sort_by_key(|p| p.until / 60_000);
     out.dedup_by_key(|p| p.until / 60_000);
     out
 }
@@ -163,13 +252,22 @@ pub(crate) enum Place {
     Settled,
 }
 
+thread_local! {
+    /// T3's `sidebarWorkingShelfEnabled`, set whenever the settings change.
+    static WORKING_SHELF: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+pub(crate) fn set_working_shelf(on: bool) {
+    WORKING_SHELF.set(on);
+}
+
 pub(crate) fn place(summary: &ThreadSummary, now: Millis) -> Place {
     let thread = &summary.thread;
     let shelf = &thread.shelf;
     if shelf.pin.is_some() && !shelf.sleeping(now) {
         return Place::Pinned;
     }
-    if summary.activity == ThreadActivity::Running {
+    if summary.activity == ThreadActivity::Running && WORKING_SHELF.get() {
         return Place::Working;
     }
     // T3 wakes a snoozed thread early on an approval, a question asked after the snooze, or a

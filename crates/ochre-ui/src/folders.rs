@@ -7,6 +7,35 @@ use std::path::{Path, PathBuf};
 /// T3's starting query (`getAddProjectInitialQuery` with no base directory set).
 pub(crate) const START: &str = "~/";
 
+/// T3's `getAddProjectInitialQuery`: where the browser opens for the "Add project starts in"
+/// setting: the home folder when empty, a bare relative name under home.
+pub(crate) fn initial_query(base: &str) -> String {
+    let base = base.trim();
+    if base.is_empty() {
+        return START.to_owned();
+    }
+    let anchored = base == "~"
+        || base.starts_with("~/")
+        || base.starts_with(['/', '\\'])
+        || base.as_bytes().get(1) == Some(&b':')
+        || base.starts_with("./")
+        || base.starts_with("../")
+        || base.starts_with(".\\")
+        || base.starts_with("..\\");
+    let path = if anchored {
+        base.to_owned()
+    } else {
+        format!("~/{base}")
+    };
+    if path.ends_with(is_sep) {
+        path
+    } else if path.contains('\\') {
+        format!("{path}\\")
+    } else {
+        format!("{path}/")
+    }
+}
+
 fn is_sep(c: char) -> bool {
     c == '/' || c == '\\'
 }
@@ -156,6 +185,17 @@ pub(crate) fn parent_query(dir: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_browser_opens_where_the_setting_says() {
+        use super::initial_query as query;
+        assert_eq!(query(""), "~/");
+        assert_eq!(query("  "), "~/");
+        assert_eq!(query("Desktop/dev"), "~/Desktop/dev/");
+        assert_eq!(query("~/code/"), "~/code/");
+        assert_eq!(query(r"D:\src"), r"D:\src\");
+        assert_eq!(query("/srv"), "/srv/");
+    }
+
     use super::*;
 
     fn names(list: &[&str]) -> Vec<String> {

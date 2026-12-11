@@ -2514,18 +2514,19 @@ async fn projects_pin_archive_take_icons_and_override_settings() {
     settings.project_overrides.insert(
         e.project.as_str().to_owned(),
         ochre_engine::settings::ProjectOverrides {
-            default_permission_mode: Some(PermissionMode::FullAccess),
+            default_permission_mode: Some(PermissionMode::Supervised),
             ..Default::default()
         },
     );
     e.ochre.update_settings(settings).unwrap();
     assert_eq!(
         e.ochre.settings_for(&e.project).default_permission_mode,
-        PermissionMode::FullAccess
+        PermissionMode::Supervised
     );
+    // T3's default runtime mode is full access.
     assert_eq!(
         e.ochre.settings().default_permission_mode,
-        PermissionMode::Supervised
+        PermissionMode::FullAccess
     );
 }
 
@@ -5308,4 +5309,48 @@ async fn a_pull_request_link_finds_the_newest_thread_that_has_it_linked() {
         e.ochre.thread_linked_to_pull_request("acme/app", 7),
         Some(older)
     );
+}
+
+#[tokio::test]
+async fn a_providers_models_follow_its_hidden_favorite_and_custom_settings() {
+    use ochre_engine::settings::{CustomModel, ModelPrefs};
+    let e = env().await;
+    let all = e.ochre.models_unfiltered(ProviderKind::ClaudeCode);
+    assert!(all.len() > 2, "Claude lists several models");
+    let (first, other) = (
+        all.iter()
+            .find(|m| !m.default)
+            .expect("a model")
+            .slug
+            .clone(),
+        all.last().expect("a model").slug.clone(),
+    );
+    let mut settings = e.ochre.settings();
+    settings.model_prefs.insert(
+        ProviderKind::ClaudeCode,
+        ModelPrefs {
+            favorites: vec![other.clone()],
+            hidden: vec![first.clone()],
+            custom: vec![CustomModel {
+                slug: "my-model".into(),
+                name: "Mine".into(),
+            }],
+        },
+    );
+    e.ochre.update_settings(settings).unwrap();
+    let shown = e.ochre.models_for(ProviderKind::ClaudeCode, None);
+    assert_eq!(shown[0].slug, other, "favorites come first");
+    assert!(
+        !shown.iter().any(|m| m.slug == first),
+        "hidden models leave the picker"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|m| m.slug == "my-model" && m.name == "Mine")
+    );
+    // Settings still lists what is hidden, and not what was added.
+    let unfiltered = e.ochre.models_unfiltered(ProviderKind::ClaudeCode);
+    assert!(unfiltered.iter().any(|m| m.slug == first));
+    assert!(!unfiltered.iter().any(|m| m.slug == "my-model"));
 }

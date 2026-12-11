@@ -365,12 +365,72 @@ fn summarize(r: &ActionResult) -> (String, Option<String>) {
 impl Ochre {
     /// The agent and model that write commit messages, pull request text and branch names.
     fn writer(&self, cwd: &Path) -> (ProviderKind, super::LaunchSpec, String) {
-        let sc = self.folder_settings(cwd).source_control;
-        let (kind, model) = match sc.writer_model {
-            Some(m) => (sc.writer_provider, m),
-            None => (ProviderKind::ClaudeCode, "haiku".into()),
+        self.writer_for(cwd, true)
+    }
+
+    /// The writer model when `source_control` asks for it (T3's source control writer, which
+    /// falls back to the text generation model), else the text generation model, else Claude's
+    /// Haiku.
+    fn writer_for(
+        &self,
+        cwd: &Path,
+        source_control: bool,
+    ) -> (ProviderKind, super::LaunchSpec, String) {
+        let settings = self.folder_settings(cwd);
+        let sc = settings.source_control;
+        let (kind, model) = match (
+            source_control,
+            sc.writer_model,
+            settings.text_generation_model,
+        ) {
+            (true, Some(m), _) => (sc.writer_provider, m),
+            (_, _, Some(c)) => (c.provider, c.model),
+            _ => (ProviderKind::ClaudeCode, "haiku".into()),
         };
         (kind, self.launch_spec(kind), model)
+    }
+
+    /// The text generator the text generation model names, when it is on (and no separate
+    /// source control writer model takes the job).
+    fn generator_choice(
+        &self,
+        cwd: &Path,
+        source_control: bool,
+    ) -> Option<(crate::text_generators::TextGenerator, String)> {
+        let settings = self.folder_settings(cwd);
+        if source_control && settings.source_control.writer_model.is_some() {
+            return None;
+        }
+        let choice = settings.text_generation_model?;
+        let id = choice.generator?;
+        let generator = settings
+            .text_generators
+            .into_iter()
+            .find(|g| g.id == id && g.enabled)?;
+        Some((generator, choice.model))
+    }
+
+    /// One generation by a text generator, off the async threads.
+    async fn generate_with(
+        &self,
+        generator: crate::text_generators::TextGenerator,
+        model: String,
+        prompt: String,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let key = self.text_generator_key(&generator.id);
+        tokio::task::spawn_blocking(move || {
+            crate::text_generators::generate(
+                generator.kind,
+                &generator.base_url,
+                key.as_deref(),
+                &model,
+                &prompt,
+                timeout,
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     /// A short generation by the writer model (titles, branch names) in `cwd`, `None` (logged)
@@ -380,8 +440,16 @@ impl Ochre {
         cwd: &Path,
         prompt: &str,
         schema: &serde_json::Value,
+        source_control: bool,
     ) -> Option<serde_json::Value> {
-        let (kind, spec, model) = self.writer(cwd);
+        if let Some((generator, model)) = self.generator_choice(cwd, source_control) {
+            return self
+                .generate_with(generator, model, prompt.to_owned(), Duration::from_secs(60))
+                .await
+                .map_err(|e| tracing::debug!(error = %e, "text generation failed"))
+                .ok();
+        }
+        let (kind, spec, model) = self.writer_for(cwd, source_control);
         if !spec.enabled {
             return None;
         }
@@ -408,6 +476,16 @@ impl Ochre {
         schema: serde_json::Value,
         operation: &str,
     ) -> Result<serde_json::Value, String> {
+        if let Some((generator, model)) = self.generator_choice(cwd, true) {
+            return self
+                .generate_with(
+                    generator,
+                    model,
+                    prompt.to_owned(),
+                    Duration::from_secs(180),
+                )
+                .await;
+        }
         let (kind, spec, model) = self.writer(cwd);
         if !spec.enabled {
             return Err("No text generation provider is available. Enable a provider that can generate text in Settings → Providers.".into());
@@ -468,7 +546,7 @@ impl Ochre {
     }
 
     /// The settings of the project `cwd` belongs to.
-    fn folder_settings(&self, cwd: &Path) -> crate::settings::Settings {
+    pub(crate) fn folder_settings(&self, cwd: &Path) -> crate::settings::Settings {
         match self.project_of_folder(cwd) {
             Some(p) => self.settings_for(&p),
             None => self.settings(),
