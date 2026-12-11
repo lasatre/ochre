@@ -2130,6 +2130,7 @@ impl Ochre {
         } else {
             None
         };
+        let mut setup: Option<worktree_setup::SetupHandle> = None;
         let reused =
             worktree.as_ref().is_some_and(|w| w.path.is_some()) || scratch_folder.is_some();
         let generated_branch = scratch_folder.is_none()
@@ -2144,8 +2145,62 @@ impl Ochre {
                 task_folder: Default::default(),
             }),
             (None, None) => None,
-            (Some(w), None) => Some(self.create_worktree(&args.project_id, w).await?),
+            (Some(w), None) => {
+                setup = w.path.is_none().then(|| {
+                    worktree_setup::SetupHandle::begin(
+                        &self.inner.worktree_setups,
+                        &args.project_id,
+                        w.start_from_origin,
+                    )
+                });
+                match self
+                    .create_worktree(&args.project_id, w, setup.as_ref())
+                    .await
+                {
+                    Ok(made) => Some(made),
+                    Err(error) => {
+                        if let Some(setup) = &setup {
+                            let text = error.to_string();
+                            let phase = if text.ends_with(worktree_setup::CANCELLED) {
+                                worktree_setup::SetupPhase::Cancelled
+                            } else {
+                                worktree_setup::SetupPhase::Failed
+                            };
+                            setup.finish(phase, Some(text));
+                        }
+                        return Err(error);
+                    }
+                }
+            }
         };
+        if let (Some(setup), Some(made)) = (&setup, &worktree) {
+            setup.set_info(&made.branch, &made.base_ref, &made.path);
+            // A task folder's worktrees are many and made already; there is nothing to take back.
+            if made.task_folder.is_some() {
+                setup.set_cancellable(false);
+            } else if setup.cancelled() {
+                let (repo, path) = (
+                    self.read(|s| s.projects.get(&args.project_id).map(|p| p.root.clone())),
+                    made.path.clone(),
+                );
+                if let Some(repo) = repo {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        ochre_git::remove_worktree(
+                            std::path::Path::new(&repo),
+                            std::path::Path::new(&path),
+                            true,
+                            true,
+                        )
+                    })
+                    .await;
+                }
+                setup.finish(
+                    worktree_setup::SetupPhase::Cancelled,
+                    Some(worktree_setup::CANCELLED.to_owned()),
+                );
+                return Err(CommandError::Invalid(worktree_setup::CANCELLED.into()).into());
+            }
+        }
         let auto_title = args.title.trim().is_empty();
         let title = if auto_title {
             args.prompt
@@ -2210,18 +2265,58 @@ impl Ochre {
             delegated_from: args.delegated_from,
         })
         .await?;
+        // The thread exists: the card follows it, and the launch can no longer be cancelled.
+        if let Some(setup) = &setup {
+            setup.bind_thread(&thread_id);
+        }
         // T3's setup script: the action marked "Run automatically on worktree creation" runs in
         // terminal `setup-<id>` while the agent starts, or first when it is waited for.
-        if new_worktree {
-            self.run_setup(&thread_id).await?;
+        if new_worktree && let Err(error) = self.run_setup(&thread_id, setup.as_ref()).await {
+            if let Some(setup) = &setup {
+                setup.finish(worktree_setup::SetupPhase::Failed, Some(error.to_string()));
+            }
+            return Err(error);
+        }
+        if let Some(setup) = &setup {
+            setup.stage(
+                worktree_setup::SetupStageId::Script,
+                worktree_setup::SetupStatus::Skipped,
+                None,
+            );
+            setup.stage(
+                worktree_setup::SetupStageId::Agent,
+                worktree_setup::SetupStatus::Running,
+                None,
+            );
         }
         let turn = match args.prompt {
-            Some(p) => Some(
-                self.send_with(&thread_id, &p, None, None, output_schema)
-                    .await?,
-            ),
+            Some(p) => {
+                match self
+                    .send_with(&thread_id, &p, None, None, output_schema)
+                    .await
+                {
+                    Ok(turn) => Some(turn),
+                    Err(error) => {
+                        if let Some(setup) = &setup {
+                            setup.finish(
+                                worktree_setup::SetupPhase::Failed,
+                                Some(error.to_string()),
+                            );
+                        }
+                        return Err(error);
+                    }
+                }
+            }
             None => None,
         };
+        if let Some(setup) = &setup {
+            setup.stage(
+                worktree_setup::SetupStageId::Agent,
+                worktree_setup::SetupStatus::Done,
+                None,
+            );
+            setup.finish(worktree_setup::SetupPhase::Done, None);
+        }
         Ok((thread_id, turn))
     }
 
@@ -2489,6 +2584,7 @@ impl Ochre {
         &self,
         project_id: &ProjectId,
         w: NewWorktree,
+        setup: Option<&worktree_setup::SetupHandle>,
     ) -> Result<WorktreeRef, OchreError> {
         let repo = self
             .read(|s| s.projects.get(project_id).map(|p| p.root.clone()))
@@ -2536,12 +2632,19 @@ impl Ochre {
             .map_err(|e| std::io::Error::other(e.to_string()))?
             .map_err(Into::into);
         }
-        let setup = worktree_setup::SetupHandle::begin(
-            &self.inner.worktree_setups,
-            project_id,
-            w.start_from_origin,
-        );
+        let setup = setup.cloned().unwrap_or_else(|| {
+            worktree_setup::SetupHandle::begin(
+                &self.inner.worktree_setups,
+                project_id,
+                w.start_from_origin,
+            )
+        });
         if let Some(created) = self.create_task_folder(project_id, &w, &setup).await? {
+            setup.stage(
+                worktree_setup::SetupStageId::Submodules,
+                worktree_setup::SetupStatus::Skipped,
+                None,
+            );
             return Ok(created);
         }
         let naming = self.settings_for(project_id);
@@ -2554,6 +2657,9 @@ impl Ochre {
                 Some(b) => b,
                 None => ochre_git::default_base(repo)?,
             };
+            if setup.cancelled() {
+                return Ok(None);
+            }
             let base = if w.start_from_origin {
                 setup.stage(Stage::Fetch, Status::Running, None);
                 let fetched = ochre_git::fetch_worktree_base(repo, &base)?.unwrap_or(base);
@@ -2563,6 +2669,9 @@ impl Ochre {
                 base
             };
             ochre_git::check_base(repo, &base)?;
+            if setup.cancelled() {
+                return Ok(None);
+            }
             setup.stage(Stage::Checkout, Status::Running, None);
             let made = ochre_git::create_worktree_with_prefix(
                 repo,
@@ -2571,12 +2680,57 @@ impl Ochre {
                 w.branch.as_deref(),
                 static_prefix.as_deref(),
             );
-            setup.stage(Stage::Checkout, Status::Done, None);
-            made
+            let made = match made {
+                Ok(made) => made,
+                Err(e) => {
+                    setup.stage(Stage::Checkout, Status::Failed, Some(e.to_string()));
+                    return Err(e);
+                }
+            };
+            // The submodules were checked out inside the creation: the checkout ended when they
+            // began.
+            let ended = crate::provider::now_ms();
+            let took = made
+                .submodules
+                .as_ref()
+                .map_or(0, |(_, took)| took.as_millis() as i64);
+            setup.stage_at(
+                Stage::Checkout,
+                Status::Done,
+                None,
+                None,
+                Some(ended - took),
+            );
+            match &made.submodules {
+                Some((ochre_git::SubmoduleOutcome::Done, _)) => setup.stage_at(
+                    Stage::Submodules,
+                    Status::Done,
+                    None,
+                    Some(ended - took),
+                    Some(ended),
+                ),
+                Some((ochre_git::SubmoduleOutcome::Incomplete(detail), _)) => setup.stage_at(
+                    Stage::Submodules,
+                    Status::Warning,
+                    Some(detail.chars().take(200).collect()),
+                    Some(ended - took),
+                    Some(ended),
+                ),
+                Some((ochre_git::SubmoduleOutcome::Disabled, _)) => setup.stage(
+                    Stage::Submodules,
+                    Status::Skipped,
+                    Some("disabled in t3.json".to_owned()),
+                ),
+                _ => setup.stage(Stage::Submodules, Status::Skipped, None),
+            }
+            Ok(Some(made))
         })
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?
         .map_err(|e| CommandError::Invalid(format!("could not create the worktree: {e}")))?;
+        let Some(created) = created else {
+            return Err(CommandError::Invalid(worktree_setup::CANCELLED.into()).into());
+        };
         Ok(WorktreeRef {
             path: created.path.to_string_lossy().into_owned(),
             branch: created.branch,

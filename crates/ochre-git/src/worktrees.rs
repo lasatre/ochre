@@ -39,6 +39,9 @@ pub struct Worktree {
     pub branch: String,
     /// The base the branch started from, as the caller named it.
     pub base_ref: String,
+    /// What checking out the submodules did and how long it took, for a setup card; not stored.
+    #[serde(skip)]
+    pub submodules: Option<(SubmoduleOutcome, std::time::Duration)>,
 }
 
 /// One entry of `git worktree list --porcelain`.
@@ -256,11 +259,14 @@ pub fn create_worktree_with_prefix(
         return Err(git_failure("git worktree add", &added));
     }
 
-    let _ = init_submodules(&path);
+    let started = std::time::Instant::now();
+    let submodules = init_submodules(&path);
+    let took = started.elapsed();
     Ok(Worktree {
         path,
         branch: branch_name,
         base_ref: base_ref.to_owned(),
+        submodules: Some((submodules, took)),
     })
 }
 

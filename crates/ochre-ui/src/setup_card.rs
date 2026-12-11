@@ -1,48 +1,122 @@
-//! T3's worktree setup card (`WorktreeSetupCard`), while a new thread's worktree is made: a
-//! header and the stages with their state and detail, such as the repository a multi-repository
-//! task folder is on ("api (2 of 3)"). A stage that is running shows a still mark: no spinner,
-//! as nothing here repaints continuously.
+//! T3's worktree setup card (`WorktreeSetupCard`), while a new thread's worktree is made and
+//! after a launch that failed or was cancelled: a header with the elapsed time, the stages
+//! (fetch, checkout with the repository a multi-repository task folder is on, submodules, the
+//! setup script, the agent) with their state, detail and elapsed time, a Details toggle, and
+//! Work locally and Cancel while the launch can still be taken back. A running stage shows a
+//! still mark: no spinner or shimmer, as nothing here repaints continuously.
 
-use ochre_engine::worktree_setup::{SetupStageId, SetupStatus, WorktreeSetup};
-use ochre_i18n::t;
+use ochre_engine::worktree_setup::{SetupPhase, SetupStageId, SetupStatus, WorktreeSetup};
+use ochre_i18n::{jsx, t};
 use rune::{El, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
 use crate::icons;
-use crate::view::glyph;
+use crate::view::{format_duration, glyph, now_millis};
 
 impl AppState {
-    /// Reads the setup stages of the launch under way, quickly while one is. True when they
-    /// changed.
+    /// Reads the setup of the launch under way (the draft's) or of the open thread's worktree,
+    /// quickly while one runs. True when what shows changed.
     pub(crate) fn worktree_setup_tick(&mut self, clock: f64, tx: &mut rune::Tx) -> bool {
-        let Some(project) = self.draft_project.clone().filter(|_| self.launching) else {
-            return self.setup_card.take().is_some();
+        let found = match (&self.draft_project, &self.selected) {
+            (Some(project), _) if self.launching => self.ochre.worktree_setup(project),
+            (None, Some(thread)) => self
+                .ochre
+                .worktree_setup_of(thread)
+                // A finished launch is quiet; one that did not make it stays to say why.
+                .filter(|s| matches!(s.phase, SetupPhase::Running | SetupPhase::Failed)),
+            _ => None,
         };
-        crate::app::wake_every(clock, &mut self.setup_next, 0.25, tx);
-        let now = self.ochre.worktree_setup(&project).map(Box::new);
-        if now == self.setup_card {
+        let running = found
+            .as_ref()
+            .is_some_and(|s| s.phase == SetupPhase::Running);
+        if running {
+            crate::app::wake_every(clock, &mut self.setup_next, 0.25, tx);
+        }
+        // The elapsed times tick by the second while the setup runs.
+        let second = if running { now_millis() / 1000 } else { 0 };
+        let found = found.map(Box::new);
+        if found == self.setup_card && second == self.setup_second {
             return false;
         }
-        self.setup_card = now;
+        self.setup_card = found;
+        self.setup_second = second;
         true
+    }
+
+    /// Cancel on the card: the launch stops at its next stage boundary and its worktree goes.
+    pub(crate) fn cancel_worktree_setup(&mut self) {
+        if let Some(project) = self.draft_project.clone() {
+            self.ochre.cancel_worktree_setup(&project);
+        }
+    }
+
+    /// Work locally: the same, then the message is sent again in the project's own folder.
+    pub(crate) fn work_locally(&mut self) {
+        if self.ochre_cancel_for_local() {
+            self.launch_locally_after_cancel = true;
+        }
+    }
+
+    fn ochre_cancel_for_local(&mut self) -> bool {
+        self.draft_project
+            .clone()
+            .is_some_and(|project| self.ochre.cancel_worktree_setup(&project))
     }
 }
 
-fn stage_label(id: SetupStageId) -> String {
+fn stage_label(setup: &WorktreeSetup, id: SetupStageId) -> String {
     match id {
         SetupStageId::Fetch => t!("Fetch base branch"),
         SetupStageId::Checkout => t!("Check out files"),
+        SetupStageId::Submodules => t!("Init submodules"),
+        SetupStageId::Script => setup
+            .script
+            .as_ref()
+            .map(|(name, _)| name.clone())
+            .unwrap_or_else(|| t!("Run setup script")),
+        SetupStageId::Agent => t!("Start agent"),
     }
 }
 
-pub(crate) fn card(setup: &WorktreeSetup, kit: &Kit) -> El {
+fn header_label(setup: &WorktreeSetup) -> String {
+    match setup.phase {
+        SetupPhase::Running => t!("Setting up worktree…"),
+        SetupPhase::Done => {
+            if setup.stages.iter().any(|s| s.status == SetupStatus::Failed) {
+                t!("Worktree ready, setup script failed")
+            } else {
+                t!("Worktree ready")
+            }
+        }
+        SetupPhase::Failed => t!("Worktree setup failed"),
+        SetupPhase::Cancelled => t!("Worktree setup cancelled"),
+    }
+}
+
+fn elapsed(started: Option<i64>, ended: Option<i64>, running: bool) -> Option<String> {
+    let started = started?;
+    let end = ended.or_else(|| running.then(now_millis))?;
+    Some(format_duration((end - started).max(0)))
+}
+
+/// What the card's buttons do; the thread's card has none beyond Details.
+pub(crate) struct Controls {
+    pub(crate) details_open: bool,
+    /// Cancel and Work locally, while the draft's launch can still be taken back.
+    pub(crate) can_cancel: bool,
+}
+
+pub(crate) fn card(setup: &WorktreeSetup, controls: &Controls, kit: &Kit) -> El {
+    let running = setup.phase == SetupPhase::Running;
     let mut stages = col().w_full().gap(2.0);
     for stage in &setup.stages {
         let (icon, tone) = match stage.status {
             SetupStatus::Done => (&icons::CHECK, kit.c.icon_muted),
             SetupStatus::Running => (&icons::CLOCK, kit.c.text_base),
             SetupStatus::Skipped => (&icons::MINUS, kit.c.icon_muted),
+            SetupStatus::Failed => (&icons::CLOSE, kit.c.danger.fg),
+            SetupStatus::Warning => (&icons::ALERT, kit.c.warning.fg),
             SetupStatus::Pending => (&icons::CIRCLE_DOT, kit.c.icon_faint),
         };
         let trailing = match (stage.status, &stage.detail) {
@@ -54,6 +128,16 @@ pub(crate) fn card(setup: &WorktreeSetup, kit: &Kit) -> El {
             ),
             (_, detail) => detail.clone(),
         };
+        let time = match stage.status {
+            SetupStatus::Pending | SetupStatus::Skipped => None,
+            _ => elapsed(stage.started_at, stage.ended_at.or(setup.ended_at), running),
+        };
+        let label_color = match stage.status {
+            SetupStatus::Pending => kit.c.text_faint,
+            SetupStatus::Failed => kit.c.danger.fg,
+            SetupStatus::Warning => kit.c.warning.fg,
+            _ => kit.c.text_muted,
+        };
         stages = stages.child(
             row()
                 .key(format!("worktree-setup-{:?}", stage.id))
@@ -64,13 +148,9 @@ pub(crate) fn card(setup: &WorktreeSetup, kit: &Kit) -> El {
                 .center_y()
                 .child(glyph(icon, 14.0, tone))
                 .child(
-                    text(stage_label(stage.id))
+                    text(stage_label(setup, stage.id))
                         .font(kit.ty.small)
-                        .color(if stage.status == SetupStatus::Pending {
-                            kit.c.text_faint
-                        } else {
-                            kit.c.text_muted
-                        })
+                        .color(label_color)
                         .truncate()
                         .shrink()
                         .min_w(0.0),
@@ -83,10 +163,51 @@ pub(crate) fn card(setup: &WorktreeSetup, kit: &Kit) -> El {
                         .truncate()
                         .shrink()
                         .min_w(0.0)
-                })),
+                }))
+                .children(time.map(|t| text(t).font(kit.ty.small).color(kit.c.text_muted))),
         );
     }
-    col()
+    let header_color = match setup.phase {
+        SetupPhase::Failed => kit.c.danger.fg,
+        SetupPhase::Done => kit.c.warning.fg,
+        _ => kit.c.text_muted,
+    };
+    let total = elapsed(Some(setup.started_at), setup.ended_at, running);
+    let mut buttons = row().w_full().gap(2.0).center_y().child(
+        Button::new(jsx!("Details"))
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .icon(if controls.details_open {
+                &icons::CHEVRON_DOWN
+            } else {
+                &icons::CHEVRON_RIGHT
+            })
+            .on_press(|state: &mut AppState| state.setup_details = !state.setup_details)
+            .build(kit)
+            .key("worktree-setup-details"),
+    );
+    if controls.can_cancel {
+        buttons = buttons
+            .child(
+                Button::new(jsx!("Work locally"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .icon(&icons::FOLDER)
+                    .on_press(|state: &mut AppState| state.work_locally())
+                    .build(kit)
+                    .key("worktree-setup-local"),
+            )
+            .child(
+                Button::new(jsx!("Cancel"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .icon(&icons::CLOSE)
+                    .on_press(|state: &mut AppState| state.cancel_worktree_setup())
+                    .build(kit)
+                    .key("worktree-setup-cancel"),
+            );
+    }
+    let mut out = col()
         .key("worktree-setup-card")
         .role("status")
         .label(t!("Worktree setup"))
@@ -98,9 +219,63 @@ pub(crate) fn card(setup: &WorktreeSetup, kit: &Kit) -> El {
         .border(1.0, kit.c.border_muted)
         .fill(kit.c.layer_01)
         .child(
-            text(t!("Setting up worktree…"))
-                .font(kit.ty.small_medium)
-                .color(kit.c.text_muted),
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(header_label(setup))
+                        .font(kit.ty.small_medium)
+                        .color(header_color),
+                )
+                .child(el().grow(1.0))
+                .children(total.map(|t| text(t).font(kit.ty.small).color(kit.c.text_muted))),
         )
-        .child(stages)
+        .child(stages);
+    if setup.phase == SetupPhase::Failed
+        && let Some(error) = &setup.error
+    {
+        out = out.child(
+            text(error.clone())
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap(),
+        );
+    }
+    out = out.child(buttons);
+    if controls.details_open {
+        let mut dl = col().w_full().gap(2.0).px(4.0);
+        let mut line = |label: String, value: &Option<String>| {
+            if let Some(value) = value {
+                dl = std::mem::replace(&mut dl, col()).child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .child(
+                            text(label)
+                                .font(kit.ty.small)
+                                .color(kit.c.text_base)
+                                .w(56.0),
+                        )
+                        .child(
+                            text(value.clone())
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted)
+                                .truncate()
+                                .shrink()
+                                .min_w(0.0),
+                        ),
+                );
+            }
+        };
+        line(jsx!("Branch"), &setup.branch);
+        line(jsx!("Base", context = "git base branch"), &setup.base_ref);
+        line(jsx!("Path"), &setup.path);
+        line(
+            jsx!("Setup", context = "setup script"),
+            &setup.script.as_ref().map(|(_, command)| command.clone()),
+        );
+        out = out.child(dl);
+    }
+    out
 }

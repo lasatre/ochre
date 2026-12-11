@@ -72,7 +72,12 @@ impl Ochre {
     /// T3's setup action on a new worktree: in terminal `setup-<id>` while the agent starts, or,
     /// with "Wait for it to finish before the agent starts", before it; then a failure stops
     /// the thread from starting.
-    pub(crate) async fn run_setup(&self, thread_id: &ThreadId) -> Result<(), OchreError> {
+    pub(crate) async fn run_setup(
+        &self,
+        thread_id: &ThreadId,
+        setup: Option<&crate::ochre::worktree_setup::SetupHandle>,
+    ) -> Result<(), OchreError> {
+        use crate::ochre::worktree_setup::{SetupStageId as Stage, SetupStatus as Status};
         let Some(script) = self.read(|s| {
             let t = s.threads.get(thread_id)?;
             s.projects
@@ -84,14 +89,39 @@ impl Ochre {
         }) else {
             return Ok(());
         };
+        if let Some(setup) = setup {
+            setup.set_script(&script.name, &script.command);
+            setup.stage(Stage::Script, Status::Running, None);
+        }
         let terminal_id = format!("setup-{}", script.id);
         if !script.wait_for_setup {
-            if let Err(error) = self.run_project_script(thread_id, &script.id, &terminal_id) {
-                tracing::warn!(%error, "setup script did not start");
+            match self.run_project_script(thread_id, &script.id, &terminal_id) {
+                Ok(_) => {
+                    if let Some(setup) = setup {
+                        setup.stage(Stage::Script, Status::Done, Some("started".into()));
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "setup script did not start");
+                    if let Some(setup) = setup {
+                        setup.stage(Stage::Script, Status::Failed, Some(error.to_string()));
+                    }
+                }
             }
             return Ok(());
         }
         let code = self.run_to_exit(thread_id, &script, &terminal_id).await?;
+        if let Some(setup) = setup {
+            setup.stage(
+                Stage::Script,
+                if code == 0 {
+                    Status::Done
+                } else {
+                    Status::Failed
+                },
+                Some(format!("exited with {code}")),
+            );
+        }
         if code != 0 {
             return Err(CommandError::Invalid(format!(
                 "Setup action \u{201c}{}\u{201d} exited with code {code}, so the agent did not start.",

@@ -529,6 +529,12 @@ pub(crate) struct AppState {
     /// The setup stages of the worktree being made for the launch (T3's setup card).
     pub(crate) setup_card: Option<Box<ochre_engine::worktree_setup::WorktreeSetup>>,
     pub(crate) setup_next: f64,
+    /// The second the card's elapsed times were last drawn at, and whether Details is open.
+    pub(crate) setup_second: i64,
+    pub(crate) setup_details: bool,
+    /// Work locally was pressed: once the cancelled launch lands, the message goes out again
+    /// in the project's own folder.
+    pub(crate) launch_locally_after_cancel: bool,
     pub(crate) error: Option<String>,
     /// The rolled-back turn's prompt, back in the composer once the rewind lands.
     pub(crate) rollback_prompt: Option<String>,
@@ -819,6 +825,9 @@ impl AppState {
             launching: false,
             setup_card: None,
             setup_next: 0.0,
+            setup_second: 0,
+            setup_details: false,
+            launch_locally_after_cancel: false,
             error: None,
             rollback_prompt: None,
             rollback_confirm: None,
@@ -1492,7 +1501,17 @@ impl AppState {
                             if self.cs().edit.text.is_empty() {
                                 crate::commands::restore(&mut self.cs_mut().edit, &prompt);
                             }
-                            self.error = Some(error);
+                            if error.ends_with(ochre_engine::worktree_setup::CANCELLED) {
+                                // A cancelled setup is not an error; Work locally sends again.
+                                self.error = None;
+                                if std::mem::take(&mut self.launch_locally_after_cancel) {
+                                    self.draft_worktree = false;
+                                    self.draft_worktree_path = None;
+                                    self.send_composer_as(false);
+                                }
+                            } else {
+                                self.error = Some(error);
+                            }
                         }
                     }
                 }
@@ -4551,6 +4570,7 @@ impl AppState {
                     self.toggle_project_pin(id);
                 }
             }
+            PaletteAction::ShowLinkedItems => self.show_tab(crate::files::Tab::Linked),
             PaletteAction::DeleteCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
                     self.request_delete(thread_id);

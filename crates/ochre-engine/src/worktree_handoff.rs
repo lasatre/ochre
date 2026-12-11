@@ -124,6 +124,7 @@ impl Ochre {
                     requested_by: Some(thread_id.clone()),
                     ..Default::default()
                 },
+                None,
             )
             .await
             .map_err(|e| format!("operation_failed: {e}"))?;
@@ -202,7 +203,7 @@ impl Ochre {
                 tracing::warn!(%error, "worktree handoff could not move the thread");
                 return;
             }
-            if setup && let Err(error) = ochre.run_setup(&thread_id).await {
+            if setup && let Err(error) = ochre.run_setup(&thread_id, None).await {
                 tracing::warn!(%error, "worktree handoff setup action failed");
             }
             if let Some(prompt) = continuation

@@ -907,12 +907,19 @@ fn main_area(state: &AppState, kit: &Kit) -> El {
     }
     if let Some(setup) = state.setup_card.as_deref() {
         main = main.child(
-            col()
-                .w_full()
-                .items_center()
-                .px(24.0)
-                .pb(8.0)
-                .child(crate::setup_card::card(setup, kit).max_w(chat_width(state))),
+            col().w_full().items_center().px(24.0).pb(8.0).child(
+                crate::setup_card::card(
+                    setup,
+                    &crate::setup_card::Controls {
+                        details_open: state.setup_details,
+                        can_cancel: setup.cancellable
+                            && state.launching
+                            && state.draft_project.is_some(),
+                    },
+                    kit,
+                )
+                .max_w(chat_width(state)),
+            ),
         );
     }
     if state.selected.is_some() || state.draft_project.is_some() {

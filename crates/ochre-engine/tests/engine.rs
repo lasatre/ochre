@@ -27,6 +27,15 @@ fn git(repo: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
+fn git_out(repo: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 async fn env() -> Env {
     let home = tempfile::tempdir().unwrap();
     let repo_dir = tempfile::tempdir().unwrap();
@@ -1841,6 +1850,93 @@ async fn a_new_worktree_branch_is_named_from_the_first_message() {
     };
     assert_eq!(branch, want);
     e.ochre.wait(&thread, WAIT).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_worktree_launch_reports_its_stages_for_the_thread() {
+    use ochre_engine::worktree_setup::{SetupPhase, SetupStageId, SetupStatus};
+    let e = env().await;
+    let (thread, _) = e
+        .ochre
+        .launch_thread_in(
+            LaunchThread {
+                project_id: e.project.clone(),
+                title: String::new(),
+                provider: ProviderKind::ClaudeCode,
+                provider_instance: None,
+                model: None,
+                model_options: Default::default(),
+                permission_mode: PermissionMode::Supervised,
+                prompt: Some("fix the login timeout".into()),
+                delegated_from: None,
+            },
+            Some(ochre_engine::NewWorktree::default()),
+        )
+        .await
+        .unwrap();
+    let setup = e
+        .ochre
+        .worktree_setup_of(&thread)
+        .expect("the launch's setup");
+    assert_eq!(setup.phase, SetupPhase::Done);
+    assert!(setup.ended_at.is_some() && setup.branch.is_some() && setup.path.is_some());
+    let status = |id| setup.stages.iter().find(|s| s.id == id).unwrap().status;
+    assert_eq!(status(SetupStageId::Fetch), SetupStatus::Skipped);
+    assert_eq!(status(SetupStageId::Checkout), SetupStatus::Done);
+    // No submodules and no setup action in this project.
+    assert_eq!(status(SetupStageId::Submodules), SetupStatus::Skipped);
+    assert_eq!(status(SetupStageId::Script), SetupStatus::Skipped);
+    assert_eq!(status(SetupStageId::Agent), SetupStatus::Done);
+    let checkout = setup
+        .stages
+        .iter()
+        .find(|s| s.id == SetupStageId::Checkout)
+        .unwrap();
+    assert!(checkout.started_at.is_some() && checkout.ended_at >= checkout.started_at);
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_a_worktree_setup_removes_the_worktree_and_makes_no_thread() {
+    use ochre_engine::worktree_setup::CANCELLED;
+    let e = env().await;
+    let before = e.ochre.list_threads(None, true).len();
+    let launch = {
+        let (ochre, project) = (e.ochre.clone(), e.project.clone());
+        tokio::spawn(async move {
+            ochre
+                .launch_thread_in(
+                    LaunchThread {
+                        project_id: project,
+                        title: String::new(),
+                        provider: ProviderKind::ClaudeCode,
+                        provider_instance: None,
+                        model: None,
+                        model_options: Default::default(),
+                        permission_mode: PermissionMode::Supervised,
+                        prompt: Some("never starts".into()),
+                        delegated_from: None,
+                    },
+                    Some(ochre_engine::NewWorktree::default()),
+                )
+                .await
+        })
+    };
+    // The card exists as soon as the launch begins; ask for the cancel until it is heard.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !e.ochre.cancel_worktree_setup(&e.project) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the launch never began"
+        );
+        tokio::task::yield_now().await;
+    }
+    let result = launch.await.unwrap();
+    assert!(result.unwrap_err().to_string().ends_with(CANCELLED));
+    assert_eq!(e.ochre.list_threads(None, true).len(), before);
+    assert!(e.ochre.worktree_setup(&e.project).is_none());
+    let listed = git_out(&e.repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
 }
 
 #[tokio::test]
