@@ -133,7 +133,7 @@ fn next_level<'a>(
 
 /// A favorite as settings keep it: provider, instance and model.
 fn favorite_key(kind: ProviderKind, instance: Option<&str>, slug: &str) -> String {
-    format!("{kind:?}|{}|{slug}", instance.unwrap_or_default())
+    ochre_engine::settings::favorite_model_key(kind, instance, slug)
 }
 
 impl AppState {

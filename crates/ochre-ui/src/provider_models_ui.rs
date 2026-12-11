@@ -42,17 +42,6 @@ impl AppState {
         self.save_settings();
     }
 
-    fn toggle_favorite(&mut self, kind: ProviderKind, slug: &str) {
-        let prefs = self.model_prefs_mut(kind);
-        match prefs.favorites.iter().position(|s| s == slug) {
-            Some(at) => {
-                prefs.favorites.remove(at);
-            }
-            None => prefs.favorites.push(slug.to_owned()),
-        }
-        self.save_model_prefs(kind);
-    }
-
     fn toggle_hidden(&mut self, kind: ProviderKind, slug: &str) {
         let prefs = self.model_prefs_mut(kind);
         match prefs.hidden.iter().position(|s| s == slug) {
@@ -110,6 +99,14 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
         .get(&kind)
         .cloned()
         .unwrap_or_default();
+    let favorite_prefix = ochre_engine::settings::favorite_model_key(kind, None, "");
+    let favorites: Vec<String> = state
+        .settings
+        .favorite_models
+        .iter()
+        .filter_map(|key| key.strip_prefix(&favorite_prefix))
+        .map(str::to_owned)
+        .collect();
     let models = state.ochre.models_unfiltered(kind);
     let query = ui
         .filters
@@ -128,11 +125,11 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
             "{count, plural, one {{count} model} other {{count} models}}",
             count = models.len() + prefs.custom.len()
         );
-        if !prefs.favorites.is_empty() {
+        if !favorites.is_empty() {
             line.push_str(" \u{b7} ");
             line.push_str(&t!(
                 "{count, plural, one {{count} favorite} other {{count} favorites}}",
-                count = prefs.favorites.len()
+                count = favorites.len()
             ));
         }
         if hidden_count > 0 {
@@ -202,8 +199,7 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
     if ui.adding == Some(kind) {
         rows.push(add_form(ui, kit, kind));
     }
-    let favorite_models: Vec<(&str, &str, bool)> = prefs
-        .favorites
+    let favorite_models: Vec<(&str, &str, bool)> = favorites
         .iter()
         .filter_map(|slug| {
             models
@@ -229,7 +225,7 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
                 .iter()
                 .map(|c| (c.slug.as_str(), c.name.as_str(), true)),
         )
-        .filter(|(slug, name, _)| matches(slug, name) && !prefs.favorites.iter().any(|f| f == slug))
+        .filter(|(slug, name, _)| matches(slug, name) && !favorites.iter().any(|f| f == slug))
         .collect();
     let (visible, hidden): (Vec<_>, Vec<_>) = others
         .into_iter()
@@ -280,7 +276,7 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
                 slug,
                 name,
                 custom,
-                prefs.favorites.iter().any(|f| f == slug),
+                favorites.iter().any(|f| f == slug),
                 hidden_group || prefs.hidden.iter().any(|h| h == slug),
             ));
         }
@@ -378,7 +374,7 @@ fn model_row(
     )
     .on_press({
         let slug = owned.clone();
-        move |state: &mut AppState| state.toggle_favorite(kind, &slug)
+        move |state: &mut AppState| state.toggle_favorite(kind, None, &slug)
     });
     let eye = (!custom).then(|| {
         icon_button(
@@ -409,7 +405,8 @@ fn model_row(
             move |state: &mut AppState| {
                 let prefs = state.model_prefs_mut(kind);
                 prefs.custom.retain(|c| c.slug != slug);
-                prefs.favorites.retain(|f| f != &slug);
+                let key = ochre_engine::settings::favorite_model_key(kind, None, &slug);
+                state.settings.favorite_models.retain(|k| *k != key);
                 state.save_model_prefs(kind);
             }
         })

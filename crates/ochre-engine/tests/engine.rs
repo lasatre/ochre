@@ -5326,10 +5326,16 @@ async fn a_providers_models_follow_its_hidden_favorite_and_custom_settings() {
         all.last().expect("a model").slug.clone(),
     );
     let mut settings = e.ochre.settings();
+    settings
+        .favorite_models
+        .push(ochre_engine::settings::favorite_model_key(
+            ProviderKind::ClaudeCode,
+            None,
+            &other,
+        ));
     settings.model_prefs.insert(
         ProviderKind::ClaudeCode,
         ModelPrefs {
-            favorites: vec![other.clone()],
             hidden: vec![first.clone()],
             custom: vec![CustomModel {
                 slug: "my-model".into(),

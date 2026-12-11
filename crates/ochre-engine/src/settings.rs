@@ -662,12 +662,10 @@ pub struct ModelChoice {
     pub effort: Option<String>,
 }
 
-/// What T3 keeps per provider about its models (`favorites`, `providerModelPreferences`):
-/// the ones starred, the ones hidden from the picker, and the ones the user added.
+/// What T3 keeps per provider about its models (`providerModelPreferences`): the ones hidden from the picker, and the ones the user added.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelPrefs {
-    pub favorites: Vec<String>,
     pub hidden: Vec<String>,
     pub custom: Vec<CustomModel>,
 }
@@ -1530,4 +1528,10 @@ mod naming_tests {
             serde_json::from_str(&serde_json::to_string(&settings).expect("json")).expect("parses");
         assert_eq!(back, settings);
     }
+}
+
+/// The `Settings::favorite_models` entry for a model: `provider|instance|model`, the instance
+/// empty for a built-in provider.
+pub fn favorite_model_key(kind: ProviderKind, instance: Option<&str>, slug: &str) -> String {
+    format!("{kind:?}|{}|{slug}", instance.unwrap_or_default())
 }

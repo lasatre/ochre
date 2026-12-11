@@ -3636,7 +3636,11 @@ impl Ochre {
                 });
             }
         }
-        models.sort_by_key(|m| !prefs.favorites.contains(&m.slug));
+        models.sort_by_key(|m| {
+            !settings
+                .favorite_models
+                .contains(&crate::settings::favorite_model_key(kind, None, &m.slug))
+        });
         models
     }
 
