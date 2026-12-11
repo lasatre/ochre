@@ -2224,6 +2224,13 @@ impl AppState {
         })
     }
 
+    /// Whether the open thread's agent takes a typed message as the reason for a declined
+    /// approval (T3's `supportsFeedback`: Claude does; the others only get the message after).
+    pub(crate) fn approval_takes_feedback(&self) -> bool {
+        self.thread_provider()
+            .is_some_and(|(kind, _)| kind == ProviderKind::ClaudeCode)
+    }
+
     /// Whether any agent can start a thread (T3's "Enable a provider in Settings").
     pub(crate) fn any_provider_enabled(&self) -> bool {
         ProviderKind::SUPPORTED
@@ -2788,14 +2795,18 @@ impl AppState {
             if text.is_empty() {
                 return;
             }
-            self.cs_mut().edit.replace_text("");
-            self.respond(
-                request,
-                RequestDecision::Deny {
-                    message: Some(text),
-                },
-            );
-            return;
+            if self.approval_takes_feedback() {
+                self.cs_mut().edit.replace_text("");
+                self.respond(
+                    request,
+                    RequestDecision::Deny {
+                        message: Some(text),
+                    },
+                );
+                return;
+            }
+            // The agent cannot take the reason: decline, then send the message as usual.
+            self.respond(request, RequestDecision::Deny { message: None });
         }
         let typed = crate::commands::serialize(&self.cs().edit);
         if (typed.trim().is_empty() && self.cs().pending.is_empty())
@@ -4137,6 +4148,10 @@ impl AppState {
     pub(crate) fn request_delete(&mut self, thread_id: ThreadId) {
         self.header_menu_open = false;
         self.delete_confirm = Some(thread_id);
+        // T3's `confirmThreadDelete` off: the thread goes without asking.
+        if !self.settings.confirm_thread_delete {
+            self.delete_thread();
+        }
     }
 
     pub(crate) fn cancel_delete(&mut self) {

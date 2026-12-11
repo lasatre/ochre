@@ -5647,6 +5647,7 @@ fn summary(s: &State, t: &Thread) -> ThreadSummary {
         plan_ready: ready_plan(s, t).is_some(),
         woke_at: raised_hand(s, t),
         unread: ochre_core::merge::is_unread(s, t),
+        failed: ochre_core::merge::has_unseen_failure(s, t),
         latest_user_message_at: s
             .turns_of(&t.id)
             .filter(|turn| !turn.continuation && turn.idle_compaction.is_none())

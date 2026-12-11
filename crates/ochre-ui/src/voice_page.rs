@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ochre_engine::voice::{CleanupPrompt, Destination};
@@ -20,7 +20,7 @@ use ochre_voice::shortcut::Mode;
 use ochre_voice::whisper::{Acceleration, Unload};
 use ochre_voice::words::{self, CustomWord};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Slider, TextArea, TextInput};
 
 use crate::app::{AppState, Incoming};
 use crate::icons;
@@ -108,16 +108,35 @@ pub(crate) struct MicTest {
 pub(crate) struct Player {
     stop: AtomicBool,
     paused: AtomicBool,
-    started: Instant,
+    /// When the samples at offset zero would have started, so that `elapsed` is the position.
+    started: std::sync::Mutex<Instant>,
     paused_for: std::sync::Mutex<(Option<Instant>, Duration)>,
     done: AtomicBool,
+    /// A seek the playback thread still has to apply, in milliseconds; `NO_SEEK` for none.
+    seek: AtomicU64,
 }
+
+const NO_SEEK: u64 = u64::MAX;
 
 impl Player {
     fn position(&self) -> Duration {
         let (since, total) = *self.paused_for.lock().unwrap_or_else(|e| e.into_inner());
         let paused = total + since.map_or(Duration::ZERO, |s| s.elapsed());
-        self.started.elapsed().saturating_sub(paused)
+        let started = *self.started.lock().unwrap_or_else(|e| e.into_inner());
+        started.elapsed().saturating_sub(paused)
+    }
+
+    /// Moves the position now; `apply` also has the audio jump (the end of a drag).
+    fn seek_to(&self, to: Duration, apply: bool) {
+        let now = Instant::now();
+        *self.started.lock().unwrap_or_else(|e| e.into_inner()) =
+            now.checked_sub(to).unwrap_or(now);
+        let paused = self.paused.load(Ordering::SeqCst);
+        *self.paused_for.lock().unwrap_or_else(|e| e.into_inner()) =
+            (paused.then_some(now), Duration::ZERO);
+        if apply {
+            self.seek.store(to.as_millis() as u64, Ordering::SeqCst);
+        }
     }
 }
 
@@ -595,13 +614,30 @@ impl AppState {
         let Some(samples) = test.samples.clone() else {
             return;
         };
-        let player = Arc::new(Player {
-            stop: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-            started: Instant::now(),
-            paused_for: Default::default(),
-            done: AtomicBool::new(false),
-        });
+        let player = Arc::new(new_player(false));
+        test.player = Some(player.clone());
+        std::thread::spawn(move || play(&samples, &player));
+    }
+
+    /// T3's playback position slider: the audio jumps when the drag ends. Seeking a finished
+    /// playback starts it again, paused at that point.
+    pub(crate) fn mic_test_seek(&mut self, seconds: f32, done: bool) {
+        let test = &mut self.voice.page.mic_test;
+        let Some(samples) = test.samples.clone() else {
+            return;
+        };
+        let to = Duration::from_secs_f32(seconds.max(0.0));
+        if let Some(player) = &test.player
+            && !player.done.load(Ordering::SeqCst)
+        {
+            player.seek_to(to, done);
+            return;
+        }
+        if !done {
+            return;
+        }
+        let player = Arc::new(new_player(true));
+        player.seek_to(to, true);
         test.player = Some(player.clone());
         std::thread::spawn(move || play(&samples, &player));
     }
@@ -628,22 +664,52 @@ impl AppState {
     }
 }
 
+fn new_player(paused: bool) -> Player {
+    let now = Instant::now();
+    Player {
+        stop: AtomicBool::new(false),
+        paused: AtomicBool::new(paused),
+        started: std::sync::Mutex::new(now),
+        paused_for: std::sync::Mutex::new((paused.then_some(now), Duration::ZERO)),
+        done: AtomicBool::new(false),
+        seek: AtomicU64::new(NO_SEEK),
+    }
+}
+
 /// Plays 16 kHz mono samples until they end or `player.stop` is set.
 fn play(samples: &[f32], player: &Player) {
     let Ok(device) = rodio::DeviceSinkBuilder::open_default_sink() else {
         player.done.store(true, Ordering::SeqCst);
         return;
     };
-    let source = rodio::buffer::SamplesBuffer::new(
-        std::num::NonZero::<u16>::MIN,
-        std::num::NonZero::<u32>::new(ochre_voice::SAMPLE_RATE)
-            .unwrap_or(std::num::NonZero::<u32>::MIN),
-        samples.to_vec(),
-    );
-    let sink = rodio::Player::connect_new(device.mixer());
-    sink.append(source);
-    let mut was_paused = false;
+    let rate = ochre_voice::SAMPLE_RATE;
+    let start = |from: usize, paused: bool| {
+        let source = rodio::buffer::SamplesBuffer::new(
+            std::num::NonZero::<u16>::MIN,
+            std::num::NonZero::<u32>::new(rate).unwrap_or(std::num::NonZero::<u32>::MIN),
+            samples[from.min(samples.len())..].to_vec(),
+        );
+        let sink = rodio::Player::connect_new(device.mixer());
+        if paused {
+            sink.pause();
+        }
+        sink.append(source);
+        sink
+    };
+    let at = |ms: u64| (ms as u128 * u128::from(rate) / 1000) as usize;
+    let first = match player.seek.swap(NO_SEEK, Ordering::SeqCst) {
+        NO_SEEK => 0,
+        ms => at(ms),
+    };
+    let mut was_paused = player.paused.load(Ordering::SeqCst);
+    let mut sink = start(first, was_paused);
     while !sink.empty() && !player.stop.load(Ordering::SeqCst) {
+        let seek = player.seek.swap(NO_SEEK, Ordering::SeqCst);
+        if seek != NO_SEEK {
+            sink.stop();
+            was_paused = player.paused.load(Ordering::SeqCst);
+            sink = start(at(seek), was_paused);
+        }
         let paused = player.paused.load(Ordering::SeqCst);
         if paused != was_paused {
             if paused {
@@ -1144,11 +1210,6 @@ fn playback(test: &MicTest, kit: &Kit) -> El {
         ),
         _ => (0.0, false),
     };
-    let fraction = if duration > 0.0 {
-        position / duration
-    } else {
-        0.0
-    };
     row()
         .grow(1.0)
         .gap(10.0)
@@ -1174,7 +1235,18 @@ fn playback(test: &MicTest, kit: &Kit) -> El {
                     kit.c.icon_muted,
                 )),
         )
-        .child(crate::voice_pill::bar(kit, fraction, 220.0))
+        .child(
+            Slider::new("voice-mic-test-seek", position)
+                .range(0.0..=duration.max(0.01))
+                .step(0.01)
+                .label(t!("Recording playback position"))
+                .hide_label()
+                .control_size(ControlSize::Small)
+                .width(220.0)
+                .disabled(duration <= 0.0)
+                .on_change(|state: &mut AppState, seconds, done| state.mic_test_seek(seconds, done))
+                .build(kit),
+        )
         .child(el().grow(1.0))
         .child(
             text(format!("{} / {}", clock(position), clock(duration)))
@@ -2294,5 +2366,30 @@ impl AppState {
     /// The page opens with its fields filled from the settings.
     pub(crate) fn voice_page_opened(&mut self) {
         self.voice_seed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeking_moves_the_position_and_asks_the_audio_to_follow_when_the_drag_ends() {
+        let player = new_player(false);
+        player.seek_to(Duration::from_secs(4), false);
+        assert!(player.position() >= Duration::from_secs(4));
+        assert!(player.position() < Duration::from_secs(5));
+        assert_eq!(player.seek.load(Ordering::SeqCst), NO_SEEK, "mid-drag");
+        player.seek_to(Duration::from_millis(2500), true);
+        assert_eq!(player.seek.load(Ordering::SeqCst), 2500);
+        // A paused player keeps the point it was moved to.
+        let paused = new_player(true);
+        paused.seek_to(Duration::from_secs(3), true);
+        std::thread::sleep(Duration::from_millis(30));
+        let at = paused.position();
+        assert!(
+            at >= Duration::from_secs(3) && at < Duration::from_millis(3020),
+            "{at:?}"
+        );
     }
 }

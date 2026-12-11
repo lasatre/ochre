@@ -1316,6 +1316,7 @@ mod tests {
             plan_ready: false,
             woke_at: None,
             unread: false,
+            failed: false,
             latest_user_message_at: None,
         }
     }

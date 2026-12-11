@@ -1018,6 +1018,29 @@ async fn an_approval_and_a_finished_turn_are_milestones() {
 }
 
 #[tokio::test]
+async fn allowing_for_the_session_sends_the_sessions_permission_update() {
+    let e = env().await;
+    let (thread, _) = e.launch("write:new.txt").await;
+    let request = e.ochre.pending_requests(Some(&thread)).pop().unwrap();
+    assert!(matches!(
+        request.kind,
+        RequestKind::ToolApproval {
+            session_grant: true,
+            ..
+        }
+    ));
+    e.ochre
+        .respond(&request.id, RequestDecision::AllowSession)
+        .await
+        .unwrap();
+    assert_eq!(
+        e.ochre.wait(&thread, WAIT).await.unwrap(),
+        ThreadActivity::Idle
+    );
+    assert_eq!(e.last_text(&thread), "wrote it, allowed for the session");
+}
+
+#[tokio::test]
 async fn approving_a_write_changes_the_workspace_and_the_turn_diff_shows_it() {
     let e = env().await;
     let (thread, activity) = e.launch("write:new.txt").await;
@@ -1311,6 +1334,21 @@ async fn a_fork_merges_back_into_the_thread_it_came_from() {
             .any(|t| t.kind == "merge_back" && t.status == "consumed"),
         "{transfers:?}"
     );
+    // T3 leaves a context handoff row on the turn that carried it.
+    let notice = e.ochre.read(|s| {
+        s.items
+            .values()
+            .filter(|i| i.thread_id == parent)
+            .find_map(|i| match &i.kind {
+                ochre_core::ItemKind::Notice { title, message }
+                    if title == ochre_core::merge::MERGED_TITLE =>
+                {
+                    Some(message.clone())
+                }
+                _ => None,
+            })
+    });
+    assert!(notice.is_some_and(|m| m.contains("went to the agent")));
     // A source point that names no turn is refused.
     let err = e
         .ochre
@@ -1324,6 +1362,26 @@ async fn a_fork_merges_back_into_the_thread_it_came_from() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("No stable source run"), "{err}");
+}
+
+#[tokio::test]
+async fn a_failed_turn_reads_as_failed_until_the_thread_is_visited() {
+    let e = env().await;
+    let (thread, _) = e.launch("fail").await;
+    let failed = |e: &Env| {
+        e.ochre
+            .list_threads(None, false)
+            .into_iter()
+            .find(|s| s.thread.id == thread)
+            .map(|s| s.failed)
+            .unwrap()
+    };
+    assert!(failed(&e));
+    e.ochre.visit_thread(&thread).await.unwrap();
+    assert!(!failed(&e));
+    e.ochre.send(&thread, "hello").await.unwrap();
+    e.ochre.wait(&thread, WAIT).await.unwrap();
+    assert!(!failed(&e), "a later turn that completed is not a failure");
 }
 
 #[tokio::test]

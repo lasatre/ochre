@@ -293,6 +293,24 @@ impl Formats {
         .unwrap_or_default()
     }
 
+    /// `December 4, 2026`, `4. Dezember 2026`: the day, the month in words and the year (T3's
+    /// `getLongDateFormatter`).
+    pub fn long_date(&self, at: Civil) -> String {
+        let Some(date) = at.date() else {
+            return String::new();
+        };
+        let formatter = cached(&self.locale, "ymd-long", 0, |locale| {
+            FixedCalendarDateTimeFormatter::try_new(
+                DateTimeFormatterPreferences::from(locale),
+                YMD::long().with_year_style(YearStyle::Full),
+            )
+            .ok()
+        });
+        formatter
+            .map(|f| f.format(&date).to_string())
+            .unwrap_or_default()
+    }
+
     /// `Mar 4, 2026, 3:05 PM`: `dateStyle: "medium", timeStyle: "short"`.
     pub fn date_time(&self, at: Civil) -> String {
         let formatter = cached(&self.locale, "date-time", self.variant(), |locale| {

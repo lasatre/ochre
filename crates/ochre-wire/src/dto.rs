@@ -22,6 +22,10 @@ pub struct ThreadSummary {
     /// A turn completed since the user last looked at the thread (T3's unread).
     #[serde(default)]
     pub unread: bool,
+    /// The latest turn failed since the user last looked at the thread (T3's unseen run
+    /// failure: the row's "Failed" and the folder's red dot).
+    #[serde(default)]
+    pub failed: bool,
     /// When the user last sent a message (T3's `latestUserAuthoredMessageAt`): the newest turn
     /// they started, not one Ochre resumed by itself.
     #[serde(default)]

@@ -647,7 +647,11 @@ impl AppState {
     }
 
     fn request_delete_side(&mut self, id: ThreadId) {
-        self.side_chats.delete_confirm = Some(id);
+        if self.settings.confirm_thread_delete {
+            self.side_chats.delete_confirm = Some(id);
+        } else {
+            self.delete_side_chat(id);
+        }
     }
 
     fn delete_side_chat(&mut self, id: ThreadId) {
@@ -1195,6 +1199,7 @@ pub(crate) mod tests {
             plan_ready: false,
             woke_at: None,
             unread: false,
+            failed: false,
             latest_user_message_at: None,
         }
     }

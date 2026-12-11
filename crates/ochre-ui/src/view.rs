@@ -986,7 +986,7 @@ impl TimelineRow {
             Self::Streaming {
                 item_id,
                 text: source,
-            } => assistant_markdown(state, item_id, source, true, Vec::new(), kit),
+            } => assistant_markdown(state, item_id, source, true, Vec::new(), None, kit),
             Self::Fold {
                 turn_id,
                 label,
@@ -1601,38 +1601,43 @@ fn render_item(item: &Item, state: &AppState, kit: &Kit) -> El {
                             })
                         }),
                 )
-                .children(
-                    (message_link.is_some() || state.can_rollback(&turn_id)).then(|| {
-                        row()
-                            .key(format!("edit-from-{turn_id}"))
-                            .h(28.0)
-                            .px(4.0)
-                            .center_y()
-                            .gap(2.0)
-                            .group_opacity(0.0, 1.0)
-                            .children(message_link.clone().map(|link| {
-                                icon_action_tx(
-                                    &icons::LINK,
-                                    t!("Copy prompt link"),
-                                    kit,
-                                    move |_: &mut AppState, tx: &mut Tx| tx.copy(link.clone()),
-                                )
-                            }))
-                            .children(state.can_rollback(&turn_id).then(|| {
-                                icon_action(
-                                    &icons::PENCIL,
-                                    t!("Edit from here"),
-                                    kit,
-                                    move |state| state.request_rollback(action_id.clone()),
-                                )
-                            }))
-                    }),
-                )
+                .child({
+                    // T3's message actions: the time (its date in words on hover), then buttons.
+                    row()
+                        .key(format!("edit-from-{turn_id}"))
+                        .h(28.0)
+                        .px(4.0)
+                        .center_y()
+                        .gap(2.0)
+                        .group_opacity(0.0, 1.0)
+                        .child(crate::usage::message_time(item.created_at, kit).mr(6.0))
+                        .children(message_link.clone().map(|link| {
+                            icon_action_tx(
+                                &icons::LINK,
+                                t!("Copy prompt link"),
+                                kit,
+                                move |_: &mut AppState, tx: &mut Tx| tx.copy(link.clone()),
+                            )
+                        }))
+                        .children(state.can_rollback(&turn_id).then(|| {
+                            icon_action(&icons::PENCIL, t!("Edit from here"), kit, move |state| {
+                                state.request_rollback(action_id.clone())
+                            })
+                        }))
+                })
         }
         ItemKind::SecretRequest { .. } => crate::secret_card::render(item, state, kit),
         ItemKind::AssistantText { text: source } => {
             let marks = crate::find::markdown_highlights(state, &item.id, source, kit);
-            assistant_markdown(state, &item.id, source, false, marks, kit)
+            assistant_markdown(
+                state,
+                &item.id,
+                source,
+                false,
+                marks,
+                Some(item.created_at),
+                kit,
+            )
         }
         ItemKind::ToolCall { .. } if is_subagent(item) => render_subagent(item, state, kit),
         ItemKind::Reasoning { .. } | ItemKind::ToolCall { .. } => render_work_entry(
@@ -1797,6 +1802,7 @@ fn assistant_markdown(
     source: &str,
     streaming: bool,
     marks: Marks,
+    at: Option<Millis>,
     kit: &Kit,
 ) -> El {
     let message_id = item_id.to_string();
@@ -1805,6 +1811,7 @@ fn assistant_markdown(
         .w_full()
         .px(4.0)
         .py(2.0)
+        .hover_group()
         // T3's `AssistantSelectionToolbar`: a finished selection offers "Cite".
         .on_selection_change(move |state: &mut AppState, change, _tx: &mut Tx| {
             state.assistant_selection(&message_id, change)
@@ -1824,6 +1831,14 @@ fn assistant_markdown(
             .wrap_anywhere(true)
             .build(kit)
         })
+        // T3's assistant meta row: the time, on hover, once the message has finished.
+        .children(at.filter(|_| !streaming).map(|at| {
+            row()
+                .h(20.0)
+                .center_y()
+                .group_opacity(0.0, 1.0)
+                .child(crate::usage::message_time(at, kit))
+        }))
 }
 
 /// Splits a turn's narration from its tool work: runs of tool calls and reasoning become one
@@ -2771,11 +2786,17 @@ pub(crate) fn render_questions(
 }
 
 pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> El {
-    let RequestKind::ToolApproval { tool_name, input } = &request.kind else {
+    let RequestKind::ToolApproval {
+        tool_name,
+        input,
+        session_grant,
+    } = &request.kind
+    else {
         return el();
     };
     let allow_id = request.id.clone();
     let deny_id = request.id.clone();
+    let more_id = request.id.clone();
     let details_id = format!("approval-details-{}", request.id);
     let toggle_id = details_id.clone();
     let summary = input.to_string();
@@ -2821,7 +2842,34 @@ pub(crate) fn render_approval(request: &Request, expanded: bool, kit: &Kit) -> E
                         })
                         .build(kit)
                         .key("request-allow"),
-                ),
+                )
+                .children(session_grant.then(|| {
+                    // T3's "More approval options" menu; Ochre has no separate Cancel decision.
+                    icon_action_tx(
+                        &icons::ELLIPSIS,
+                        t!("More approval options"),
+                        kit,
+                        move |_, tx| {
+                            let request_id = more_id.clone();
+                            tx.popup_menu(
+                                rune::PopupMenu::new().item(rune::PopupItem::new(
+                                    "allow-session",
+                                    t!("Always allow this session"),
+                                )),
+                                "approval-more",
+                                move |state: &mut AppState, picked, _| {
+                                    if picked == Some("allow-session") {
+                                        state.respond(
+                                            request_id.clone(),
+                                            RequestDecision::AllowSession,
+                                        );
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .key("request-more")
+                })),
         )
         .child(
             row()
@@ -3273,7 +3321,11 @@ pub(crate) fn composer(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     let area = TextArea::new(&state.cs().edit)
         .label(t!("Message", context = "noun, label of the message input"))
         .placeholder(if state.pending_approval().is_some() {
-            t!("Send feedback to decline this request")
+            if state.approval_takes_feedback() {
+                t!("Send feedback to decline this request")
+            } else {
+                t!("Send a message to decline and redirect the agent")
+            }
         } else if plan.is_some() {
             t!("Add feedback to refine the plan, or leave this blank to implement it")
         } else if !state.any_provider_enabled() {
@@ -3516,24 +3568,18 @@ fn stash_menu(state: &AppState, kit: &Kit, pane: &Pane) -> El {
     let now = now_millis();
     let mut list = col().w_full().gap(1.0);
     if state.memory.stash.is_empty() {
+        // T3's single muted line: the empty state, then the shortcut hint.
         list = list.child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .gap(2.0)
-                .child(
-                    text(jsx!("Nothing stashed yet."))
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base),
-                )
-                .child(
-                    text(t!(
-                        "Press Ctrl+S with a prompt in the composer to stash it."
-                    ))
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted)
-                    .wrap(),
-                ),
+            col().w_full().padding(10.0).child(
+                text(format!(
+                    "{} {}",
+                    jsx!("Nothing stashed yet."),
+                    t!("Press Ctrl+S with a prompt in the composer to stash it.")
+                ))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap(),
+            ),
         );
     }
     for entry in &state.memory.stash {
@@ -4347,6 +4393,7 @@ mod tests {
                 plan_ready: false,
                 woke_at: None,
                 unread: false,
+                failed: false,
                 latest_user_message_at: None,
             },
             turns: vec![turn(status)],

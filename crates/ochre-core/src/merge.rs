@@ -242,6 +242,22 @@ pub fn is_unread(state: &State, thread: &Thread) -> bool {
         .is_some_and(|(visited, completed)| completed > visited)
 }
 
+/// The title of the timeline row a delivered merge leaves (T3's context handoff row).
+pub const MERGED_TITLE: &str = "Context handoff";
+
+/// T3's `hasUnseenRunFailure`: the latest turn failed after the user last looked. A thread that
+/// was never visited (imported) has nothing to date it against, so it stays quiet as for unread.
+pub fn has_unseen_failure(state: &State, thread: &Thread) -> bool {
+    let Some(visited) = thread.track.visited_at else {
+        return false;
+    };
+    state
+        .turns_of(&thread.id)
+        .max_by_key(|t| (t.created_at, t.id.clone()))
+        .filter(|t| matches!(t.status, TurnStatus::Failed { .. }))
+        .is_some_and(|t| t.ended_at.unwrap_or(t.created_at) > visited)
+}
+
 /// T3's `thread.mark-unread`: the visit moves to just before the latest completed turn.
 pub fn mark_unread(state: &State, thread: &Thread) -> Result<Thread, CommandError> {
     let completed = latest_completed_at(state, &thread.id).ok_or_else(|| {

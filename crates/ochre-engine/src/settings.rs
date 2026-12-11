@@ -81,6 +81,8 @@ pub struct Settings {
     pub diffs: Diffs,
     /// T3's `confirmTerminalClose`: ask before closing a terminal and stopping its process.
     pub confirm_terminal_close: bool,
+    /// T3's `confirmThreadDelete` (on by default): ask before deleting a thread or side chat.
+    pub confirm_thread_delete: bool,
     /// T3's `keepAwakeWhileAgentsWork` (on by default): the computer does not sleep while
     /// agents work.
     pub keep_awake_while_agents_work: bool,
@@ -898,6 +900,7 @@ impl Default for Settings {
             side_thread_open_target: SideThreadOpenTarget::Panel,
             diffs: Diffs::default(),
             confirm_terminal_close: true,
+            confirm_thread_delete: true,
             keep_awake_while_agents_work: true,
             prompt_suggestions: false,
             background_activity: Default::default(),

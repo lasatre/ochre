@@ -138,6 +138,7 @@ fn finishing_settles_requests_and_tool_calls() {
                 kind: RequestKind::ToolApproval {
                     tool_name: "Write".into(),
                     input: serde_json::json!({}),
+                    session_grant: true,
                 },
                 decision: None,
                 created_at: 1,
@@ -216,6 +217,7 @@ fn a_turn_blocked_on_a_request_is_not_busy() {
                 kind: RequestKind::ToolApproval {
                     tool_name: "Write".into(),
                     input: serde_json::json!({}),
+                    session_grant: true,
                 },
                 decision: None,
                 created_at: 1,
@@ -1780,4 +1782,111 @@ fn a_task_folder_grows_while_a_turn_runs_and_each_repository_keeps_its_own_snaps
         .is_err()
     );
     let _ = &mut plain;
+}
+
+#[test]
+fn a_session_grant_is_refused_where_the_provider_cannot_remember_it() {
+    let (mut s, t) = setup();
+    let (turn, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: turn.clone(),
+        },
+    );
+    let open = |s: &mut State, session_grant: bool| {
+        let id = RequestId::new();
+        run(
+            s,
+            Command::OpenRequest {
+                request: Request {
+                    id: id.clone(),
+                    thread_id: t.clone(),
+                    turn_id: turn.clone(),
+                    native_id: id.to_string(),
+                    kind: RequestKind::ToolApproval {
+                        tool_name: "Bash".into(),
+                        input: serde_json::json!({}),
+                        session_grant,
+                    },
+                    decision: None,
+                    created_at: 1,
+                },
+            },
+        );
+        id
+    };
+    let plain = open(&mut s, false);
+    let refused = decide(
+        &s,
+        &Command::RespondRequest {
+            request_id: plain.clone(),
+            decision: RequestDecision::AllowSession,
+        },
+        2,
+    );
+    assert!(matches!(refused, Err(CommandError::Invalid(_))));
+    run(
+        &mut s,
+        Command::RespondRequest {
+            request_id: plain,
+            decision: RequestDecision::Allow,
+        },
+    );
+    let grantable = open(&mut s, true);
+    let d = run(
+        &mut s,
+        Command::RespondRequest {
+            request_id: grantable.clone(),
+            decision: RequestDecision::AllowSession,
+        },
+    );
+    assert!(d.effects.iter().any(|e| matches!(
+        e,
+        Effect::AnswerRequest {
+            decision: RequestDecision::AllowSession,
+            ..
+        }
+    )));
+    assert_eq!(
+        s.requests[&grantable].decision,
+        Some(RequestDecision::AllowSession)
+    );
+}
+
+#[test]
+fn a_queued_message_records_the_selection_it_is_delivered_with() {
+    let (mut s, t) = setup();
+    let (first, _) = send(&mut s, &t);
+    run(
+        &mut s,
+        Command::MarkTurnStarted {
+            turn_id: first.clone(),
+        },
+    );
+    let (second, _) = send(&mut s, &t);
+    assert_eq!(
+        s.turns[&second].selection.as_ref().unwrap().model,
+        s.threads[&t].model,
+        "queued with what the thread ran on"
+    );
+    // The thread's model changes while the message waits.
+    s.threads.get_mut(&t).unwrap().model = Some("other".into());
+    run(
+        &mut s,
+        Command::FinishTurn {
+            turn_id: first,
+            status: TurnStatus::Completed,
+        },
+    );
+    assert!(!s.turns[&second].waiting);
+    assert_eq!(
+        s.turns[&second]
+            .selection
+            .as_ref()
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("other")
+    );
 }

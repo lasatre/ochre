@@ -824,21 +824,24 @@ fn draft_card(state: &AppState, view: &DetailView, key: &str, kit: &Kit) -> El {
                 .key("pr-draft-input"),
         )
         .child(
+            // T3's `flex flex-wrap`: the hint leads and takes the slack, the dictation capsule
+            // and buttons follow, and a narrow draft wraps them instead of overlapping.
             row()
                 .w_full()
                 .gap(4.0)
                 .center_y()
+                .flex_wrap()
+                .child(
+                    text(jsx!("⌘/Ctrl Enter to send"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint)
+                        .grow(1.0),
+                )
                 .children(crate::voice_pill::controls(
                     state,
                     kit,
                     &crate::voice_ui::Target::PrLine(key.to_owned()),
                 ))
-                .child(
-                    text("⌘/Ctrl Enter to add")
-                        .font(kit.ty.small)
-                        .color(kit.c.text_faint)
-                        .grow(1.0),
-                )
                 .child(
                     Button::new(jsx!("Cancel"))
                         .variant(ButtonVariant::Ghost)
@@ -944,6 +947,7 @@ fn comment_form(state: &AppState, view: &DetailView, detail: &Detail, key: &str,
         .w_full()
         .gap(8.0)
         .center_y()
+        .flex_wrap()
         .children(crate::voice_pill::controls(
             state,
             kit,
@@ -1058,17 +1062,17 @@ fn review_form(state: &AppState, view: &DetailView, can_verdict: bool, key: &str
         t!("Approve", context = "review verdict"),
         t!("Request changes"),
     ];
-    let mut actions =
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .justify_end()
-            .children(crate::voice_pill::controls(
-                state,
-                kit,
-                &crate::voice_ui::Target::PrReview(key.to_owned()),
-            ));
+    let mut actions = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .justify_end()
+        .children(crate::voice_pill::controls(
+            state,
+            kit,
+            &crate::voice_ui::Target::PrReview(key.to_owned()),
+        ));
     if pending > 0 {
         actions = actions.child(
             el().key("pr-review-discard")

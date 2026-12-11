@@ -116,7 +116,10 @@ Still open (differences left, each a candidate for a decision):
 - Title prompts lack T3's rules about tool lookups, images and fork/linked context (Ochre's call
   has no tools); initial prompt label is "The user's first message", not "User message".
 - Idle compaction: fixed 70 minutes, no "Before the cache expires" / "Never" modes, no
-  compaction failed/stopped rows; Claude `contextWindow` and Ultrathink options not offered.
+  compaction failed/stopped rows. Claude's `contextWindow` select (Opus 4.6 and Sonnet 4.6: `--model <slug>[1m]` by
+  T3's `modelSuffixes`, the choice named on the trigger) and a typed Ultrathink (the word in the prompt reads
+  "Ultrathink" on the trigger and locks the Reasoning column with T3's note; an `Ultrathink:` prefix gives way to a pick;
+  an `effort: ultrathink` option, from MCP or the CLI, sends the prefixed prompt) are ported.
 - Tool visibility "hide all" hides every tool call; T3 hides only command, file, search and
   dynamic tools.
 - Snooze wakes only on a new request; T3 also wakes on a fresh run failure.
@@ -126,7 +129,9 @@ Still open (differences left, each a candidate for a decision):
 - Usage-limit banner lacks "Snooze until reset" / "Wake now"; failure text is the fixed fallback.
 - Rollback always restores files (no "Revert and keep changes", no shared-workspace refusal).
 - Missing keybindings: Ctrl+Shift+N/C/E/H/K/T/[/], Ctrl+Alt+N/B, Ctrl+U, F6, Alt+Up (queue edit).
-- Composer: approval/send placeholders and the stash empty state text are not T3's.
+- Composer: the approval placeholders follow T3 ("Send feedback to decline this request" where the agent takes the
+  reason, Claude only; "Send a message to decline and redirect the agent" elsewhere, where the typed message then goes
+  out as a normal message after the decline); the stash empty state is T3's one muted line.
 - Restart continuation does not prepend T3's cancelled-background-work note.
 - `--permission-mode manual` is what Claude's CLI accepts today; T3 sends `default`.
 
@@ -222,8 +227,8 @@ cannot control terminals / manage agents" (Ochre is local only). Known differenc
 terminal refreshes the agent after 2 s of quiet output instead of on process exit (Ochre cannot
 observe the command's child process), and has no MCP / CLI. The Claude check relies on `claude auth
 status --json` `loggedIn`; the signed-out output shape was not observed against a real CLI, so
-verify it. Session import: no "N earlier messages were not imported" notice (no system-notice item
-kind); a changed transcript is not re-imported into its existing thread; the 100,000-record cap
+verify it. Session import: T3's "N earlier messages were not imported" notice now follows the first user message (an
+`ItemKind::Notice`); a changed transcript is not re-imported into its existing thread; the 100,000-record cap
 is not enforced (a 32 MiB budget instead); the model is kept only if it is in the catalog;
 directory identity is by real path, not inode; no managed-policy runtime ceiling. Projects band:
 the warning toast uses the error toast style; the band is hidden when Claude Code is disabled even
@@ -328,14 +333,14 @@ Not ported, with reasons.
   each row); "Add a project to start" / "<selector> to start" draft headings (an Ochre draft
   always has a project); the draft selector is a palette view rather than an inline combobox with
   pin buttons; T3's workspace lease around removal (Ochre has no lease); docs/user pages.
-- Side chats: the refusal while
-  a worktree is pending; subagents as panel tabs; the subagent roll-up, the "Subagent waiting"
+- Side chats: T3's "worktree still being set up" refusal has nothing to refuse (a thread's worktree exists before the
+  thread does). The delete confirmation follows the new Settings > General "Delete confirmation" switch
+  (`confirm_thread_delete`, on by default; it also governs deleting a thread). Not ported: subagents as panel tabs; the subagent roll-up, the "Subagent waiting"
   banner and the snooze interactions; Lineage workflow groups, merge-back, stop and disconnect;
-  general thread @-mentions and the thread chip hover card; the confirm-delete setting; the
+  general thread @-mentions and the thread chip hover card; the
   details card's densities (no measured height, so the layout does not adapt to content).
 - Multi-model: the server-outdated gate and the worktree-layout approval gate (Ochre has
-  neither); "Draft changed while preparing" (no async preparation); the Ultrathink prompt prefix
-  (not offered); per-model traits for the extra models (the Reasoning column and speed/Ultracode
+  neither); "Draft changed while preparing" (no async preparation); per-model traits for the extra models (the Reasoning column and speed/Ultracode
   hide while several are selected; the first model keeps the options chosen before, the others
   use defaults); Shift+Enter toggles the first listed model, since Ochre's list has no
   highlighted row.
@@ -379,11 +384,9 @@ Not ported, with reasons.
 - A parked Claude session is tied to the folder it ran in, so a move to another worktree makes
   switching back start fresh with the handoff.
 - Provider subagents cannot switch provider (they stay locked as in T3's UI).
-- The locked state while a turn runs is not snapped when the turn ends mid-pick; the picker
-  reopens unlocked.
-- Delegated threads' first turn has no selection, so no divider is drawn before it.
-- The picker footer shows the current Claude model on another provider's tab.
-- Queued messages record the selection at send time, not at delivery.
+- (Checked against T3: its picker lock is live, its footer is always the selected model's, and a first run has no
+  divider unless it forks, so the three "leftovers" that were here are T3's behaviour too. A queued message records
+  the selection it is delivered with, as T3 does.)
 - A parked native fork gets "Fork context" only while the context is pending.
 - No provider chooser on fork (T3 has none).
 - The fork divider's `from` needs the source turn's selection; older turns without one show none.
@@ -545,7 +548,9 @@ English besides names, ids and provider-reported text.
 - Numeric dates are padded differently from `Intl` in de.
 - USD formatting is a per-language table, not CLDR currency data.
 - The schedule "Once" time uses a text input, not T3's date-time picker.
-- The message timestamp tooltip, the long date and the elapsed labels are not ported.
+- Message times: a hover row under each user and assistant message shows T3's day-aware time with its tooltip ("3:05 PM,
+  10th December 2026" in English, "{time}, {date}" with the locale's long date elsewhere). The subagent "elapsed" labels
+  (`AgentElapsed`) are not ported: Ochre's subagent rows carry no elapsed time yet (with the lineage rows, batch H).
 - Wording that inserts a translated name as a variable is left where T3 does the same
   ("Move {label}", "Decrease {label}", "{field} price for {model}", "Reasoning: {word}",
   "Pull request #{n}, {state}: {title}", "{days} at {time}"); in languages with cases the
@@ -850,8 +855,7 @@ background even if the user is busy elsewhere).
   made here starts visited; a turn completed since then is unread (`ThreadSummary.unread`, `merge::is_unread`), shown as
   T3's green "Completed" status in the sidebar. The open thread is marked visited while the window has focus
   (`visit_selected`). Imported threads (no visit) are never unread. `thread_shelve action: mark_unread`, `ochre thread shelve
-  <thread> mark_unread`, T3's refusal "Thread {id} has no completed run to mark unread." Not ported: the sidebar's unread dot on
-  other row styles beyond the status word.
+  <thread> mark_unread`, T3's refusal "Thread {id} has no completed run to mark unread." T3 has no separate unread dot any more: its status slot reads "Done" (or "Failed") wherever the layout puts the time, as Ochre's does.
 - Settling one's own thread: `thread_shelve settle` from the thread's own agent during its turn returns
   `{settles_when_turn_ends: true}` and settles after the turn if it completed and nothing else is open
   (`Ochre::settle_when_turn_ends`; T3 also waits out automatic follow-ups and watches, which Ochre does not).
@@ -861,7 +865,9 @@ background even if the user is busy elsewhere).
   fork_delta_summary)" block built from the fork's turns after its branch point with the portable-handoff budget
   (`merge::prompt_context`, `handoff::select_history`), and `MarkTurnStarted` consumes it. Works for side chats too. `status`
   lists the thread's fork and merge transfers. CLI `thread merge-back`, `thread transfers`.
-  Not ported: no timeline item shows a merge (it only travels in the prompt); T3's `refuseAboveDispatchModeLimit` for forks.
+  A delivered merge leaves a "Context handoff" notice on the turn that carried it (T3 shows a handoff row; Ochre's is an
+  `ItemKind::Notice`, "What happened in "<thread>" went to the agent with this message."). Not ported: T3's
+  `refuseAboveDispatchModeLimit` for forks.
 - `output_schema` on `delegate_task`, `thread_send` and `thread_launch` (and `ochre thread send --output-schema`):
   `Turn.output` holds the schema and the value; the prompt gets T3's instructions appended at the provider (not in the
   transcript); `submit_output` (thread agents only, allowed in plan and read-only modes) checks with the `jsonschema` crate
@@ -969,9 +975,9 @@ folders, sorted by `ThreadSummary.latest_user_message_at` (new engine field: new
 and the Working section are off in this mode.
 
 Not ported:
-- The folder dot's "failed" state (and the ", failed" screen-reader suffix): Ochre has no failed-latest-turn status for a
-  thread, so only "needs you", "unread" (a turn finished since the thread was last opened; the row's "Completed"),
-  and "working" occur. The logic and tests cover all four.
+- (The folder dot's "failed" state is built: `ThreadSummary.failed` is T3's `hasUnseenRunFailure`, the latest turn failed
+  after the thread was last opened; a thread never opened, as an imported one, stays quiet. The row says "Failed", and
+  "Done" (T3's current word) where it said "Completed".)
 - The folder's drag-to-composer and the sidebar tree-navigation ids (`data-sidebar-parent`).
 - Folders per project group across environments (Ochre has one environment); the legacy per-cwd expansion keys.
 - `workflowSkippedRunsKept` and the other Labs rows (guest links, linked environments, workflows, simlock,
@@ -1237,7 +1243,15 @@ because the Labs switch and store live on main (`feat` small batch 2): after mer
 - Cyber access programs (Daybreak) and `model_reasoning_summary` pass-through: niche.
 - One app-server per thread instead of T3's shared one: simpler isolation; costs a process per open thread. Shadow homes and
   multiple instances: use the instance's `CODEX_HOME` env only.
-- "Allow for session / always" choices on approvals and elicitations: Ochre's decisions are allow or deny.
+- (Approvals take T3's "Always allow this session": `RequestDecision::AllowSession`, offered by `RequestKind::ToolApproval.session_grant`.
+  Codex answers `acceptForSession` / `approved_for_session` / permission scope `session` / an elicitation's
+  `_meta.persist: "session"` (offered only when the elicitation names the session); the Claude `can_use_tool` reply carries
+  `updatedPermissions` (the CLI's `permission_suggestions` scoped to `session`, else an allow rule for the tool); ACP picks
+  `allow_always` (offered only when the agent lists one, which also covers OpenCode, Kiro's workspace-saving one being
+  excluded as T3 does by not offering what it cannot answer); Pi remembers the confirmation's title+message for the session.
+  T3's separate "Always allow" (`acceptAlways`, persistent) and the approval card's "Cancel" are not ported: no provider
+  Ochre has gives a persistent grant the user cannot already scope, and a cancel is the turn's Stop. T3 binds no keyboard
+  shortcut to these choices, so there is none here. `request_respond` takes `allow_session`; `ochre request allow --session`.)
 - Async questions (`agentMessage` with `delivery: async`), MCP OAuth sign-in notices, `/feedback`, background terminals, wake
   turns Codex starts on its own (their items are dropped when no Ochre turn is open), subagent threads (`collabAgentToolCall` shows
   as a plain `agent.<tool>` row), the `ochre-direct` second registration of wait/delegate tools, `$skill` mention rewriting and
@@ -1282,8 +1296,7 @@ T3's colour). `OCHRE_PI_BIN` overrides the binary. The CLI and MCP provider choi
 (extension-specific, far more code than value); a Pi-native wake (agent work started outside a turn: T3 adopts it as a turn, Ochre's
 process only works when asked); dialog timeouts (an extension's own timeout answers itself); the alias/deferred tool exposure of
 Pi 0.99's `registerMcpServer` (tools are registered directly); user MCP servers (T3 bridges only its own server too); per-session
-`--session-dir` usage scanning (only Pi's own folder is read); "Always allow this session" on a tool (Ochre's approval cards have no
-session grant); the editor dialog's prefill (the card starts empty); the Context window toggle (Ochre always shows its meter); Pi
+`--session-dir` usage scanning (only Pi's own folder is read); the editor dialog's prefill (the card starts empty); the Context window toggle (Ochre always shows its meter); Pi
 as a text-generation writer for titles and commit text; several Pi instances (one Pi).
 
 ### SnapShots
@@ -1342,7 +1355,7 @@ Ported from T3's `apps/server/src/speech`, `apps/web/src/speech`, `packages/clie
 
 **Why Whisper, not T3's GGUF catalog.** T3 runs `transcribe-cpp` (Handy's GGUF models). It is not a Rust-buildable dependency and its licence for redistribution is unclear; `whisper-rs` builds here with cmake and libclang. So the catalog is ten pinned `ggerganov/whisper.cpp` files (tiny to large-v3, compact variants), the default is small (compact).
 
-**Not ported, and why.** Silero VAD (an energy gate instead, no second download). Handy's benchmark grades and the Faster / More accurate badges (no data for Whisper; sort has Smallest / Most accurate / Fastest by size and family). GPU: the `gpu` cargo feature enables whisper's Vulkan backend but needs the Vulkan SDK to build, so this build runs on the CPU and Hardware's Auto equals CPU. Apple Speech and connected environments (one machine). A global recording indicator when the draft is off screen (a recording is cancelled when its draft changes; T3 keeps persistent drafts going). PR comment/review forms and issue comments (Ochre has neither page), the preview Annotate overlay (its field lives in the page; no bridge built). Playback has no seek bar. Language names are English only. Cloud error messages are English as T3's server sends them. Native streaming per model (the preview is a re-read, the final text is always a full pass). `ochre-engine` `task_folders` tests fail in this sandbox (cmd.exe cannot find git/ping); unrelated to voice.
+**Not ported, and why.** Silero VAD (an energy gate instead, no second download). Handy's benchmark grades and the Faster / More accurate badges (no data for Whisper; sort has Smallest / Most accurate / Fastest by size and family). GPU: the `gpu` cargo feature enables whisper's Vulkan backend but needs the Vulkan SDK to build, so this build runs on the CPU and Hardware's Auto equals CPU. Apple Speech and connected environments (one machine). A global recording indicator when the draft is off screen (a recording is cancelled when its draft changes; T3 keeps persistent drafts going). PR comment/review forms and issue comments (Ochre has neither page), the preview Annotate overlay (its field lives in the page; no bridge built). The mic test's playback has T3's position slider (the audio jumps when the drag ends). Language names are English only. Cloud error messages are English as T3's server sends them. Native streaming per model (the preview is a re-read, the final text is always a full pass). `ochre-engine` `task_folders` tests fail in this sandbox (cmd.exe cannot find git/ping); unrelated to voice.
 
 ## Workflows (branch `feat/workflows`, stacked on `feat/voice`, 2026-12-10)
 
@@ -1367,7 +1380,7 @@ Ported from T3's `apps/server/src/workflows`, `skills/t3-workflows`, `docs/user/
 
 ## Dictation in the pull request and issue composers (2026-12-10)
 
-The microphone and recording pill sit in the pull request comment box, the review summary box and the issue comment box (T3's `PullRequestCommentForm`, `PullRequestReviewForm`, `IssueCommentComposer`), as `voice_ui::Target::{PrComment, PrReview, IssueComment}`; `composer.dictation` follows the focused box. The PR diff's line comment draft (T3's `PullRequestReviewAnnotation`) has the same mic (`Target::PrLine`); `dev/ui-scripts/pr-line-voice.json` drives it against the fake gh (`OCHRE_VOICE_FAKE=1`, voice destination Local, a PR #1 in `o/r`; x/y taps are tuned to `--size 1400x900`). The recording capsule overlaps the "Enter to add" hint while recording, as in the review draft.
+The microphone and recording pill sit in the pull request comment box, the review summary box and the issue comment box (T3's `PullRequestCommentForm`, `PullRequestReviewForm`, `IssueCommentComposer`), as `voice_ui::Target::{PrComment, PrReview, IssueComment}`; `composer.dictation` follows the focused box. The PR diff's line comment draft (T3's `PullRequestReviewAnnotation`) has the same mic (`Target::PrLine`); `dev/ui-scripts/pr-line-voice.json` drives it against the fake gh (`OCHRE_VOICE_FAKE=1`, voice destination Local, a PR #1 in `o/r`; x/y taps are tuned to `--size 1400x900`). The row wraps as T3's `flex flex-wrap` does (hint first, then the capsule and buttons), so a narrow draft or review box no longer overlaps the capsule with the hint.
 
 ## Remote control (Phase 7, branch `feat/remote`, stacked on `feat/workflows`, 2026-12-10)
 

@@ -52,6 +52,57 @@ pub(crate) fn when(at: Millis, now: Millis) -> String {
     }
 }
 
+/// T3's `formatChatTimestampTooltip`: a message's time and its date in words, "3:05 PM, 10th
+/// December 2026" in English and "{time}, {date}" with the locale's long date elsewhere.
+pub(crate) fn message_tooltip(at: Millis) -> String {
+    let Some(civil) = crate::clock::civil_at(at) else {
+        return String::new();
+    };
+    let formats = ochre_i18n::format::Formats::current();
+    let time = formats.time(civil);
+    if ochre_i18n::active_locale() != "en" {
+        return t!(
+            "{time}, {date}",
+            context = "message time, then its date",
+            time = time,
+            date = formats.long_date(civil)
+        );
+    }
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let day = u32::from(civil.day);
+    let suffix = match (day % 100, day % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    };
+    let month = MONTHS[usize::from(civil.month.clamp(1, 12)) - 1];
+    format!("{time}, {day}{suffix} {month} {}", civil.year)
+}
+
+/// A message's day-aware time with its tooltip, for the timeline's hover rows (T3's
+/// `formatDayAwareTimestamp`, which reads as `when` does for a past time).
+pub(crate) fn message_time(at: Millis, kit: &Kit) -> El {
+    text(when(at, crate::view::now_millis()))
+        .font(kit.ty.small)
+        .color(kit.c.text_muted)
+        .help(message_tooltip(at))
+}
+
 /// The thread details card: T3's floating card with the Workspace and branch rows and the
 /// Context row.
 pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
@@ -378,6 +429,19 @@ pub(crate) fn snooze_line(summary: &ThreadSummary, now: Millis, kit: &Kit) -> Op
 
 #[cfg(test)]
 mod tests {
+    use super::message_tooltip;
+
+    #[test]
+    fn the_tooltip_names_the_date_in_words() {
+        // 2026-12-01 12:30 UTC lands on the first or second in any zone the tests run in.
+        let tip = message_tooltip(1_796_128_200_000);
+        assert!(tip.contains("December 2026"), "{tip}");
+        assert!(
+            ["1st", "2nd"].iter().any(|d| tip.contains(d)),
+            "an ordinal day: {tip}"
+        );
+    }
+
     use super::*;
 
     #[test]

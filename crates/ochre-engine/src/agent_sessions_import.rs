@@ -781,6 +781,18 @@ fn is_resumable_session_id(id: &str) -> bool {
         )
 }
 
+/// T3's wording for the history an import left out.
+fn omitted_notice(omitted: usize) -> String {
+    format!(
+        "{omitted} earlier {} not imported. This thread keeps the first user message and the most recent history. The original session transcript is unchanged.",
+        if omitted == 1 {
+            "message was"
+        } else {
+            "messages were"
+        }
+    )
+}
+
 /// The thread, its turns and items for one session: a turn per user message, with the
 /// assistant's text after it.
 fn history_of(
@@ -841,6 +853,19 @@ fn history_of(
             },
             created_at: at,
         });
+        // T3's `history-truncated` notice, where the gap is: after the first user message.
+        if session.omitted > 0 && items.len() == 1 {
+            items.push(Item {
+                id: ItemId::new(),
+                thread_id: thread_id.clone(),
+                turn_id: turns[index].id.clone(),
+                kind: ItemKind::Notice {
+                    title: "History trimmed".into(),
+                    message: omitted_notice(session.omitted),
+                },
+                created_at: at,
+            });
+        }
     }
     let thread = Thread {
         id: thread_id,
@@ -1060,6 +1085,16 @@ mod tests {
         assert_eq!(thread.messages[1].text, "u150");
         assert_eq!(thread.omitted, 501 - MAX_IMPORTED_MESSAGES);
         assert_eq!(thread.title, "hello");
+        // The thread says so, right after the first user message.
+        let (_, _, items) = history_of(thread, &ProjectId::from("p"), None, None);
+        let ItemKind::Notice { message, .. } = &items[1].kind else {
+            panic!("{:?}", items[1].kind);
+        };
+        assert!(
+            message.starts_with("301 earlier messages were not imported. This thread keeps"),
+            "{message}"
+        );
+        assert_eq!(omitted_notice(1).split(' ').nth(3), Some("was"));
     }
 
     #[test]

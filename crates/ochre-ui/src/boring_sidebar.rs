@@ -132,8 +132,8 @@ pub(crate) fn folder_dot(statuses: &[RowStatus]) -> Option<Dot> {
 }
 
 /// What the folder dot reads for a thread. A thread whose latest turn finished since the user
-/// last opened it (the row's "Completed") is unread. Ochre has no failed-turn status, so there
-/// is no "failed" dot.
+/// last opened it (the row's "Done") is unread; one whose latest turn failed since then is
+/// failed.
 pub(crate) fn row_status(summary: &ThreadSummary, rolled_need: bool) -> RowStatus {
     use ochre_core::ThreadActivity;
     if rolled_need {
@@ -144,6 +144,7 @@ pub(crate) fn row_status(summary: &ThreadSummary, rolled_need: bool) -> RowStatu
         ThreadActivity::WaitingOnRequest => RowStatus::Approval,
         _ if summary.thread.usage_limit.is_some() => RowStatus::Limited,
         ThreadActivity::Running => RowStatus::Working,
+        ThreadActivity::Idle if summary.failed && !summary.plan_ready => RowStatus::Failed,
         ThreadActivity::Idle if summary.unread && !summary.plan_ready => {
             RowStatus::Ready { unseen: true }
         }
@@ -277,6 +278,7 @@ mod tests {
             plan_ready: false,
             woke_at: None,
             unread: false,
+            failed: false,
             latest_user_message_at: None,
         };
         assert_eq!(row_status(&summary, false), RowStatus::Quiet);
@@ -290,5 +292,13 @@ mod tests {
         summary.plan_ready = false;
         summary.activity = ThreadActivity::Running;
         assert_eq!(row_status(&summary, false), RowStatus::Working);
+        // A failure since the last visit outranks the unread dot.
+        summary.activity = ThreadActivity::Idle;
+        summary.failed = true;
+        assert_eq!(row_status(&summary, false), RowStatus::Failed);
+        assert_eq!(
+            folder_dot(&[row_status(&summary, false)]),
+            Some(Dot::Failed)
+        );
     }
 }

@@ -729,6 +729,20 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         ),
         settings_row(
             kit,
+            &t!("Delete confirmation"),
+            Some(&jsx!("Ask before deleting a thread and its chat history.")),
+            switch_row(
+                &t!("Confirm thread deletion"),
+                state.settings.confirm_thread_delete,
+                |state: &mut AppState| {
+                    state.settings.confirm_thread_delete = !state.settings.confirm_thread_delete;
+                    state.save_settings();
+                },
+            )
+            .build(kit),
+        ),
+        settings_row(
+            kit,
             &t!("Terminal close confirmation"),
             Some(&jsx!(
                 "Ask before closing terminals and stopping their running processes."
@@ -757,6 +771,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 &["auto_titles"],
                 &["thread_title_instructions"],
                 &["thread_title_instructions"],
+                &["confirm_thread_delete"],
                 &["confirm_terminal_close"],
             ],
         ),
