@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::{Ochre, OchreError};
 use crate::forge::{ForgeEnv, ForgeKind};
-use crate::github::{Gh, PrState, PullRequest};
+use crate::github::{PrState, PullRequest};
 use crate::scm_text::{self, Policy, PrInput, Producer, WritingStyle};
 
 /// What the git actions control shows (T3's local and remote status together).
@@ -208,6 +208,23 @@ pub(crate) fn lookup_pr(
         open_only,
     )?;
     Ok(prs.into_iter().find(|p| p.head_ref == branch))
+}
+
+/// Where a new repository is published: GitHub, or GitLab's default host (`GITLAB_HOST`).
+pub fn publish_host(provider: crate::forge::ForgeKind) -> String {
+    match provider {
+        crate::forge::ForgeKind::GitLab => std::env::var("GITLAB_HOST")
+            .ok()
+            .map(|h| {
+                h.trim()
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+                    .to_owned()
+            })
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| "gitlab.com".to_owned()),
+        _ => "github.com".to_owned(),
+    }
 }
 
 /// The checkout's status (T3's `vcs.refreshStatus`): `remote` also fetches the upstream (at
@@ -1125,9 +1142,11 @@ impl Ochre {
         err(Display, level = "info"),
         fields(cwd = %cwd.display(), repository = %format_args!("{owner}/{name}"))
     )]
+    #[allow(clippy::too_many_arguments)]
     pub async fn vcs_publish(
         &self,
         cwd: PathBuf,
+        provider: crate::forge::ForgeKind,
         owner: String,
         name: String,
         private: bool,
@@ -1135,11 +1154,9 @@ impl Ochre {
         ssh: bool,
     ) -> Result<(crate::github::NewRepository, Option<String>), OchreError> {
         let invalid = |e: String| -> OchreError { ochre_core::CommandError::Invalid(e).into() };
-        let gh = Gh {
-            binary: self.forge_env(&cwd).gh,
-            cwd: cwd.clone(),
-        };
-        let created = blocking(move || gh.create_repository("github.com", &owner, &name, private))
+        let forge = self.forge_env(&cwd).forge_of(provider, &cwd);
+        let host = publish_host(provider);
+        let created = blocking(move || forge.create_repository(&host, &owner, &name, private))
             .await
             .map_err(invalid)?;
         let repo = created.clone();
@@ -1200,12 +1217,25 @@ impl Ochre {
         .await
     }
 
-    /// The signed-in GitHub account, for the publish dialog's owner.
-    pub async fn github_login(&self, cwd: PathBuf) -> Option<String> {
-        let gh = Gh {
-            binary: self.forge_env(&cwd).gh,
-            cwd,
-        };
-        blocking(move || gh.login("github.com").ok()).await
+    /// The signed-in account of a host that can publish, for the publish dialog's owner.
+    pub async fn publish_login(
+        &self,
+        cwd: PathBuf,
+        provider: crate::forge::ForgeKind,
+    ) -> Option<String> {
+        let forge = self.forge_env(&cwd).forge_of(provider, &cwd);
+        let host = publish_host(provider);
+        blocking(move || forge.login(&host).ok()).await
+    }
+
+    /// The namespaces the publish dialog offers for a new repository.
+    pub async fn publish_namespaces(
+        &self,
+        cwd: PathBuf,
+        provider: crate::forge::ForgeKind,
+    ) -> Vec<String> {
+        let forge = self.forge_env(&cwd).forge_of(provider, &cwd);
+        let host = publish_host(provider);
+        blocking(move || forge.publish_namespaces(&host).unwrap_or_default()).await
     }
 }

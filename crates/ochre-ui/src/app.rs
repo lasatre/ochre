@@ -281,6 +281,7 @@ pub(crate) enum Incoming {
     GitInit(Result<(), String>),
     GitPublished(Result<(String, String, Option<String>, String), String>),
     GitLogin(Option<String>),
+    GitNamespaces(Vec<String>),
     PrDetail {
         number: u64,
         detail: Option<ochre_engine::github::PrDetail>,
@@ -1731,6 +1732,10 @@ impl AppState {
                 Incoming::GitLogin(login) => {
                     changed = true;
                     self.github_login_loaded(login);
+                }
+                Incoming::GitNamespaces(list) => {
+                    changed = true;
+                    self.publish_namespaces_loaded(list);
                 }
                 Incoming::FileSaved {
                     path,

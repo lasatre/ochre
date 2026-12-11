@@ -982,6 +982,10 @@ pub trait Forge: Send + Sync {
     ) -> Result<NewRepository, String> {
         Err(self.unsupported("create_repository"))
     }
+    /// The namespaces a new repository can be created in (GitLab's user and groups).
+    fn publish_namespaces(&self, host: &str) -> Result<Vec<String>, String> {
+        Err(self.unsupported("publish_namespaces"))
+    }
 }
 
 #[cfg(test)]

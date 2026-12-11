@@ -649,12 +649,13 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "git_publish",
-            "Create a GitHub repository `owner/name` for a project, add it as a remote and push the current branch. Ask the user first.",
+            "Create a GitHub or GitLab repository `owner/name` (a GitLab namespace may be nested: `group/sub/name`) for a project, add it as a remote and push the current branch. Ask the user first.",
             false,
             json!({
                 "project_id": { "type": "string" },
                 "thread_id": thread,
                 "repository": { "type": "string", "description": "owner/name" },
+                "provider": { "type": "string", "enum": ["github", "gitlab"], "default": "github" },
                 "visibility": { "type": "string", "enum": ["private", "public"], "default": "private" },
                 "remote": { "type": "string", "default": "origin" },
                 "protocol": { "type": "string", "enum": ["ssh", "https"], "default": "ssh" }
@@ -3458,11 +3459,16 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         "git_publish" => {
             let cwd = folder(ochre, args)?;
             let (owner, name) = str_arg(args, "repository")?
-                .split_once('/')
+                .rsplit_once('/')
                 .ok_or_else(|| ToolError("`repository` must be owner/name".into()))?;
+            let provider = match args["provider"].as_str() {
+                Some("gitlab") => ochre_engine::forge::ForgeKind::GitLab,
+                _ => ochre_engine::forge::ForgeKind::GitHub,
+            };
             let (repo, pushed) = ochre
                 .vcs_publish(
                     cwd,
+                    provider,
                     owner.to_owned(),
                     name.to_owned(),
                     args["visibility"].as_str() != Some("public"),

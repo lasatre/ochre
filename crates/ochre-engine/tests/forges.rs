@@ -496,3 +496,43 @@ mod tracker {
         );
     }
 }
+
+mod gitlab_publish {
+    use ochre_engine::forge::{Forge, GitLabForge};
+    use serde_json::{Value, json};
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_repository_is_created_in_a_picked_namespace_and_nested_ones_work() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let state = dir.path().join(".git/ochre-fake-glab.json");
+        std::fs::write(
+            &state,
+            json!({ "user": "tester", "namespaces": [
+                { "id": 1, "full_path": "tester", "kind": "user" },
+                { "id": 2, "full_path": "acme/platform", "kind": "group" }] })
+            .to_string(),
+        )
+        .unwrap();
+        let forge = GitLabForge::new(
+            Some(PathBuf::from(env!("CARGO_BIN_EXE_ochre-fake-glab"))),
+            dir.path().to_path_buf(),
+        );
+        assert_eq!(
+            forge.publish_namespaces("gitlab.com").unwrap(),
+            ["tester", "acme/platform"]
+        );
+        let made = forge
+            .create_repository("gitlab.com", "acme/platform", "tool", true)
+            .unwrap();
+        assert_eq!(made.name_with_owner, "acme/platform/tool");
+        assert_eq!(made.ssh_url, "git@gitlab.com:acme/platform/tool.git");
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(after["created"][0]["visibility"], "private");
+        let e = forge
+            .create_repository("gitlab.com", "nowhere", "x", false)
+            .unwrap_err();
+        assert!(e.contains("404") || e.contains("Not Found"), "{e}");
+    }
+}

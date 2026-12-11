@@ -513,6 +513,9 @@ pub(crate) struct Confirm {
 
 pub(crate) struct Publish {
     pub(crate) step: u8,
+    /// Where the repository is created, and the namespaces that host offers (GitLab's).
+    pub(crate) kind: ochre_engine::forge::ForgeKind,
+    pub(crate) namespaces: Vec<String>,
     pub(crate) repo: TextEdit,
     pub(crate) private: bool,
     pub(crate) advanced: bool,
@@ -1043,6 +1046,8 @@ impl AppState {
         remote.replace_text("origin");
         self.git.publish = Some(Publish {
             step: 0,
+            kind: ochre_engine::forge::ForgeKind::GitHub,
+            namespaces: vec![],
             repo: TextEdit::default(),
             private: true,
             advanced: false,
@@ -1052,14 +1057,64 @@ impl AppState {
             error: None,
             result: None,
         });
+        self.load_publish_host();
+    }
+
+    /// The signed-in account (it names the owner) and, for GitLab, the namespaces to pick from.
+    fn load_publish_host(&mut self) {
         let Some(cwd) = self.git_folder() else {
             return;
         };
+        let Some(kind) = self.git.publish.as_ref().map(|p| p.kind) else {
+            return;
+        };
         let ochre = self.ochre.clone();
+        let (cwd2, ochre2) = (cwd.clone(), ochre.clone());
         self.spawn_message(async move {
-            let login = ochre.github_login(cwd).await;
+            let login = ochre.publish_login(cwd, kind).await;
             Incoming::GitLogin(login)
         });
+        if kind == ochre_engine::forge::ForgeKind::GitLab {
+            self.spawn_message(async move {
+                Incoming::GitNamespaces(ochre2.publish_namespaces(cwd2, kind).await)
+            });
+        }
+    }
+
+    pub(crate) fn pick_publish_host(&mut self, kind: ochre_engine::forge::ForgeKind) {
+        if let Some(p) = &mut self.git.publish {
+            if p.kind == kind {
+                return;
+            }
+            p.kind = kind;
+            p.repo = TextEdit::default();
+            p.namespaces.clear();
+        }
+        self.load_publish_host();
+    }
+
+    /// Puts the namespace picked in front of the repository's name.
+    pub(crate) fn pick_publish_namespace(&mut self, namespace: &str) {
+        if let Some(p) = &mut self.git.publish {
+            let name = p.repo.text.rsplit('/').next().unwrap_or("").to_owned();
+            p.repo.replace_text(format!("{namespace}/{name}"));
+        }
+    }
+
+    pub(crate) fn publish_namespaces_loaded(&mut self, list: Vec<String>) {
+        let folder = self
+            .git_folder()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        if let Some(p) = &mut self.git.publish {
+            // The first namespace is the account's own; the repository starts there.
+            if p.repo.text.is_empty()
+                && let Some(first) = list.first()
+            {
+                p.repo.replace_text(format!("{first}/{folder}"));
+            }
+            p.namespaces = list;
+        }
     }
 
     pub(crate) fn github_login_loaded(&mut self, login: Option<String>) {
@@ -1081,20 +1136,20 @@ impl AppState {
         let Some(p) = &mut self.git.publish else {
             return;
         };
-        let Some((owner, name)) = p.repo.text.trim().split_once('/') else {
+        let Some((owner, name)) = p.repo.text.trim().rsplit_once('/') else {
             return;
         };
         let (owner, name) = (owner.trim().to_owned(), name.trim().to_owned());
         let remote = Some(p.remote.text.trim().to_owned())
             .filter(|r| !r.is_empty())
             .unwrap_or_else(|| "origin".into());
-        let (private, ssh) = (p.private, p.ssh);
+        let (private, ssh, kind) = (p.private, p.ssh, p.kind);
         p.running = true;
         p.error = None;
         let ochre = self.ochre.clone();
         self.spawn_message(async move {
             let result = ochre
-                .vcs_publish(cwd, owner, name, private, remote.clone(), ssh)
+                .vcs_publish(cwd, kind, owner, name, private, remote.clone(), ssh)
                 .await
                 .map(|(repo, pushed)| (repo.name_with_owner, repo.url, pushed, remote))
                 .map_err(|e| e.to_string());
@@ -2303,21 +2358,51 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 })
         }));
     let body = match p.step {
-        0 => col().w_full().px(16.0).gap(8.0).child(
-            row()
-                .key("git-publish-github")
-                .role("radio")
-                .label("GitHub")
-                .checked(true)
+        0 => {
+            let radio = |key: &'static str,
+                         label: &'static str,
+                         kind: ochre_engine::forge::ForgeKind,
+                         icon: &'static Icon| {
+                row()
+                    .key(key)
+                    .role("radio")
+                    .label(label)
+                    .checked(p.kind == kind)
+                    .focusable(true)
+                    .w_full()
+                    .padding(12.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(kit.radius.md)
+                    .border(
+                        1.0,
+                        if p.kind == kind {
+                            kit.c.text_accent
+                        } else {
+                            kit.c.border_muted
+                        },
+                    )
+                    .on_press(move |state: &mut AppState| state.pick_publish_host(kind))
+                    .child(glyph(icon, 18.0, kit.c.text_base))
+                    .child(text(label).font(kit.ty.ui_medium).color(kit.c.text_base))
+            };
+            col()
                 .w_full()
-                .padding(12.0)
-                .gap(10.0)
-                .center_y()
-                .radius(kit.radius.md)
-                .border(1.0, kit.c.text_accent)
-                .child(glyph(&icons::GITHUB, 18.0, kit.c.text_base))
-                .child(text("GitHub").font(kit.ty.ui_medium).color(kit.c.text_base)),
-        ),
+                .px(16.0)
+                .gap(8.0)
+                .child(radio(
+                    "git-publish-github",
+                    "GitHub",
+                    ochre_engine::forge::ForgeKind::GitHub,
+                    &icons::GITHUB,
+                ))
+                .child(radio(
+                    "git-publish-gitlab",
+                    "GitLab",
+                    ochre_engine::forge::ForgeKind::GitLab,
+                    &icons::CLOUD_UPLOAD,
+                ))
+        }
         1 => {
             let card = |key: &'static str, label: &str, desc: &str, on: bool, private: bool| {
                 col()
@@ -2367,10 +2452,29 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                         .key("git-publish-repo"),
                 )
                 .child(
-                    text("github.com")
+                    text(ochre_engine::source_control::publish_host(p.kind))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 )
+                .children((!p.namespaces.is_empty()).then(|| {
+                    let current = p
+                        .repo
+                        .text
+                        .rsplit_once('/')
+                        .map(|(o, _)| o.to_owned())
+                        .unwrap_or_default();
+                    crate::settings_view::owned_select(
+                        kit,
+                        "git-publish-namespace",
+                        &t!("Namespace"),
+                        p.namespaces
+                            .iter()
+                            .map(|n| (n.clone(), n.clone()))
+                            .collect(),
+                        current,
+                        |state: &mut AppState, id: &str| state.pick_publish_namespace(id),
+                    )
+                }))
                 .child(
                     text(jsx!("Visibility"))
                         .font(kit.ty.small_medium)

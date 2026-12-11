@@ -263,6 +263,47 @@ fn route(call: &Call, mut state: Value) -> Value {
             .collect();
         return Value::Array(users);
     }
+    if path == "namespaces" {
+        return paged(
+            call,
+            state["namespaces"].as_array().cloned().unwrap_or_default(),
+        );
+    }
+    if let Some(ns) = path.strip_prefix("namespaces/") {
+        let wanted = pct_decode(ns);
+        return state["namespaces"]
+            .as_array()
+            .and_then(|l| l.iter().find(|n| n["full_path"] == wanted.as_str()))
+            .cloned()
+            .unwrap_or_else(|| refuse(404, "404 Namespace Not Found"));
+    }
+    if method == "POST" && path == "projects" {
+        let name = call
+            .b("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let ns_id = call.b("namespace_id").cloned().unwrap_or(Value::Null);
+        let full = state["namespaces"]
+            .as_array()
+            .and_then(|l| l.iter().find(|n| n["id"] == ns_id))
+            .and_then(|n| n["full_path"].as_str())
+            .map_or(name.clone(), |p| format!("{p}/{name}"));
+        let made = json!({
+            "path_with_namespace": full, "web_url": format!("https://gitlab.com/{full}"),
+            "ssh_url_to_repo": format!("git@gitlab.com:{full}.git"),
+            "http_url_to_repo": format!("https://gitlab.com/{full}.git"),
+            "visibility": call.b("visibility"),
+        });
+        if !state["created"].is_array() {
+            state["created"] = json!([]);
+        }
+        if let Some(l) = state["created"].as_array_mut() {
+            l.push(made.clone());
+        }
+        save(&state);
+        return made;
+    }
     let Some(rest) = path.strip_prefix("projects/") else {
         refuse(404, "404 Not Found");
     };

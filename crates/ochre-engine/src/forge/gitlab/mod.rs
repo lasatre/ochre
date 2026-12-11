@@ -1461,6 +1461,44 @@ impl Forge for GitLabForge {
         Ok(None)
     }
 
+    /// T3's `GitLabCli.createRepository`: the namespace's id, then the project in it.
+    fn create_repository(
+        &self,
+        host: &str,
+        owner: &str,
+        name: &str,
+        private: bool,
+    ) -> Result<crate::github::NewRepository, String> {
+        let g = self.glab();
+        let mut body = json!({
+            "path": name, "name": name,
+            "visibility": if private { "private" } else { "public" },
+        });
+        if !owner.is_empty() {
+            let ns = g.get(host, &format!("namespaces/{}", enc(owner)))?;
+            let id = ns["id"]
+                .as_u64()
+                .ok_or("GitLab CLI returned invalid namespace JSON.")?;
+            body["namespace_id"] = json!(id);
+        }
+        let v = g.send(host, "POST", "projects", &body)?;
+        let text = |k: &str| json::text(&v[k]);
+        Ok(crate::github::NewRepository {
+            name_with_owner: text("path_with_namespace"),
+            url: text("web_url"),
+            ssh_url: text("ssh_url_to_repo"),
+            clone_url: text("http_url_to_repo"),
+        })
+    }
+
+    fn publish_namespaces(&self, host: &str) -> Result<Vec<String>, String> {
+        let (list, _) = self.glab().pages(host, "namespaces", 3)?;
+        Ok(list
+            .iter()
+            .filter_map(|n| n["full_path"].as_str().map(str::to_owned))
+            .collect())
+    }
+
     fn files_viewed(
         &self,
         _host: &str,
