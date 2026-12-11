@@ -26,10 +26,11 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// OpenClaw caps server instructions at 2,000 characters.
 pub const INSTRUCTIONS: &str = "Ochre runs coding agents (Claude Code, Codex) on this machine. \
-Loop: project_list (or project_create) -> thread_launch with a prompt -> thread_wait -> \
-if activity is waiting-on-request, read the request and call request_respond -> thread_wait again -> \
-thread_read with `last` to read the result. thread_send continues a thread. Approve only what the \
-user would approve; tool inputs come from the agent, not the user.";
+Loop: project_list (or project_create) -> thread_launch with a title and a message -> thread_wait \
+(at most 45 s a call; call it again while it times out) -> if activity is waiting-on-request, read the \
+request and call request_respond -> thread_wait again -> thread_read to read the result. thread_send \
+continues a thread. Approve only what the user would approve; tool inputs come from the agent, not \
+the user.";
 
 /// Where a running owner listens. Written to `<home>/endpoint.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,7 +98,8 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
                         && !preview_tools::NAMES.iter().any(|n| d["name"] == *n)
                 });
             }
-            if matches!(caller, tools::Caller::Thread(_)) {
+            // T3 offers `workflow` only while Labs Workflows is on, and never to a thread.
+            if matches!(caller, tools::Caller::Thread(_)) || !ochre.settings().workflows_enabled {
                 defs.retain(|d| !workflow_tools::NAMES.iter().any(|n| d["name"] == *n));
             }
             if let tools::Caller::Thread(me) = caller
@@ -110,6 +112,16 @@ pub async fn handle_as(ochre: &Ochre, msg: &Value, caller: &tools::Caller) -> Op
                 defs.retain(|d| !tools::HIDDEN_FROM_SUBAGENTS.iter().any(|n| d["name"] == *n));
             }
             // T3's `hiddenWithoutForge`: a thread whose project is not on GitHub has no PR tools.
+            // T3's `hiddenWithoutBackgroundWait`: only Claude Code reports its background tasks.
+            if let tools::Caller::Thread(me) = caller
+                && ochre.read(|s| {
+                    s.threads
+                        .get(me)
+                        .is_none_or(|t| t.provider != ochre_core::ProviderKind::ClaudeCode)
+                })
+            {
+                defs.retain(|d| d["name"] != "background_wait");
+            }
             if let tools::Caller::Thread(me) = caller
                 && !ochre.thread_has_forge(me)
             {
@@ -625,18 +637,18 @@ mod tests {
         let refused = super::tools::call(
             &ochre,
             "thread_launch",
-            &serde_json::json!({ "scratch": true, "project_id": "p" }),
+            &serde_json::json!({ "scratch": true, "project_id": "p", "title": "t" }),
         )
         .await
         .expect_err("conflict");
         assert_eq!(
             refused.0,
-            "scratch:true picks its own project and folder; omit project_id and worktree."
+            "scratch:true picks its own project and folder; omit project_id and workspace_strategy."
         );
         let refused = super::tools::call(
             &ochre,
             "thread_launch",
-            &serde_json::json!({ "scratch": true, "worktree": true }),
+            &serde_json::json!({ "scratch": true, "title": "t", "workspace_strategy": { "type": "worktree" } }),
         )
         .await
         .expect_err("conflict");
@@ -645,7 +657,7 @@ mod tests {
         let out = super::tools::call(
             &ochre,
             "thread_launch",
-            &serde_json::json!({ "scratch": true, "project_id": null, "worktree": false, "title": "t" }),
+            &serde_json::json!({ "scratch": true, "project_id": null, "workspace_strategy": null, "title": "t" }),
         )
         .await
         .unwrap_or_else(|e| panic!("launch: {}", e.0));

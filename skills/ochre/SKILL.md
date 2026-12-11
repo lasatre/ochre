@@ -18,17 +18,18 @@ is running.
 ## The loop
 
 1. `project_list`. If the folder is missing, `project_create` with its absolute `root`.
-2. `thread_launch` with `project_id` and a complete `prompt`. Keep `permission_mode`
-   `supervised` unless the user asked for more. `provider` is `claude-code` or `open-code`
-   (default: the user's setting). Set `worktree: true` to work on a separate branch and checkout
-   instead of the user's working copy.
-3. `thread_wait` with `thread_id` (up to 600 s per call; call again while `activity` is
-   `running`).
+2. `thread_launch` with `project_id`, a `title` and a complete `message`. Keep `runtime_mode`
+   `supervised` unless the user asked for more (`interaction_mode: "plan"` plans only).
+   `model_selection.provider` is `claude-code` or `open-code` (default: the user's setting). Set
+   `workspace_strategy: {"type": "worktree"}` to work on a separate branch and checkout instead
+   of the user's working copy.
+3. `thread_wait` with `thread_id` (at most 45 s per call; call again while `timed_out` is true
+   and `activity` is `running`).
 4. If `activity` is `waiting-on-request`, look at each `pending_requests[]` entry
    (`tool_name`, `input`). Allow only what the user's request covers:
    `request_respond` with `decision` `allow`, or `deny` with a `message` telling the agent what
    to do instead. Then go back to 3.
-5. When `activity` is `idle`, `thread_read` with `last: 5` and report the agent's final text.
+5. When `activity` is `idle`, `thread_read` (newest 10 messages; `limit` for more) and report the agent's final text.
    `thread_diff` lists the files it changed (`turn_id` for one turn, `patch: true` for diffs).
 6. Follow-ups go to the same thread with `thread_send`. `thread_interrupt` stops it.
    `thread_rollback` undoes a turn and every later one (files and the agent's memory of them);

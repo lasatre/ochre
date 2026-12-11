@@ -19,6 +19,79 @@ fn output_schema_property(description: &str) -> Value {
     json!({ "type": "object", "description": description })
 }
 
+/// T3's tool annotations (`Tool.Title`, `Readonly`, `Destructive`, `Idempotent`, `OpenWorld`) for
+/// the tools it has, by Ochre's name. A hint T3 leaves unset takes the Effect default: not
+/// read-only, destructive, not idempotent, open world. Ochre's own tools keep a plain read-only
+/// and destructive hint.
+struct Hints {
+    title: Option<&'static str>,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    open_world: bool,
+}
+
+fn hints(name: &str) -> Option<Hints> {
+    // (title, read-only, destructive, idempotent, open world); `None` = T3 leaves it unset.
+    let h = |title: Option<&'static str>,
+             ro: Option<bool>,
+             d: Option<bool>,
+             i: Option<bool>,
+             o: Option<bool>| {
+        let read_only = ro.unwrap_or(false);
+        Hints {
+            title,
+            read_only,
+            destructive: d.unwrap_or(!read_only),
+            idempotent: i.unwrap_or(false),
+            open_world: o.unwrap_or(true),
+        }
+    };
+    let (t, f) = (Some(true), Some(false));
+    Some(match name {
+        "project_list" | "project_read" | "mcp_servers_read" | "theme_read"
+        | "environment_read" | "thread_search" | "git_refs" => h(None, t, f, None, None),
+        "project_create"
+        | "project_update"
+        | "project_delete"
+        | "mcp_server_update"
+        | "theme_set"
+        | "environment_preferences_update"
+        | "thread_configure"
+        | "queue"
+        | "request_respond"
+        | "thread_fork" => h(None, None, t, None, None),
+        "project_clone" | "thread_launch" => h(None, None, t, None, t),
+        "thread_list" => h(Some("List Ochre threads"), t, f, t, None),
+        "thread_read" => h(Some("Read an Ochre thread"), f, f, t, None),
+        "thread_update" => h(Some("Update Ochre thread metadata"), None, t, f, None),
+        "thread_send" => h(Some("Send to an Ochre thread"), None, t, None, t),
+        "thread_wait" => h(Some("Wait for an Ochre thread"), t, f, t, None),
+        "thread_interrupt" => h(Some("Interrupt an Ochre thread"), None, t, None, None),
+        "thread_shelve" => h(Some("Organize a thread"), None, t, None, None),
+        "submit_output" | "background_wait" => h(None, t, f, None, None),
+        "worktree_status" => h(Some("Get thread worktree status"), t, f, t, f),
+        "worktree_handoff" => h(Some("Hand off thread to a git worktree"), f, t, f, t),
+        "delegate_task" => h(Some("Delegate a child task"), None, t, None, t),
+        "task_status" => h(Some("Get delegated task status"), f, f, t, None),
+        "task_cancel" => h(Some("Cancel delegated task"), None, t, None, None),
+        "orchestrator_capabilities" => h(Some("Get orchestration capabilities"), t, f, t, None),
+        "schedule_task" => h(Some("Schedule a task"), None, t, None, t),
+        "list_scheduled_tasks" => h(Some("List scheduled tasks"), t, f, t, None),
+        "delete_scheduled_task" => h(Some("Delete a scheduled task"), None, t, None, None),
+        "run_scheduled_task_now" => h(None, None, t, None, t),
+        "request_secret" => h(Some("Request a secret from the user"), None, f, None, None),
+        "create_threads" => h(Some("Create Ochre threads"), None, t, None, t),
+        "send_to_user" => h(Some("Send a message to the user"), t, f, f, f),
+        "tool_search" => h(None, t, f, None, None),
+        _ => return None,
+    })
+}
+
+/// A read that needs no live turn of the caller's thread. T3's `thread_read` and `task_status`
+/// are not annotated read-only (they mark a result delivered) but an agent may call them any time.
+const READS_AS_CALLER: [&str; 2] = ["thread_read", "task_status"];
+
 fn tool(
     name: &str,
     description: &str,
@@ -26,15 +99,32 @@ fn tool(
     properties: Value,
     required: &[&str],
 ) -> Value {
-    let destructive = matches!(name, "thread_delete" | "thread_rollback" | "process_signal");
+    let annotations = match hints(name) {
+        Some(h) => {
+            let mut a = json!({
+                "readOnlyHint": h.read_only,
+                "destructiveHint": h.destructive,
+                "idempotentHint": h.idempotent,
+                "openWorldHint": h.open_world,
+            });
+            if let Some(title) = h.title {
+                a["title"] = json!(title);
+            }
+            a
+        }
+        None => json!({
+            "readOnlyHint": read_only,
+            "destructiveHint": matches!(name, "thread_delete" | "thread_rollback" | "process_signal"),
+        }),
+    };
     let mut def = json!({
         "name": name,
         "description": description,
         "inputSchema": { "type": "object", "properties": properties, "required": required },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": destructive },
+        "annotations": annotations,
     });
     // Claude Code defers MCP tools behind a search; agents that never load this one ask in chat.
-    if name == "request_secret" {
+    if matches!(name, "request_secret" | "send_to_user") {
         def["_meta"] = json!({ "anthropic/alwaysLoad": true });
     }
     def
@@ -55,9 +145,12 @@ fn core_definitions() -> Vec<Value> {
     vec![
         tool(
             "project_list",
-            "List projects (workspace folders) Ochre knows.",
+            "List projects. Pages can shift.",
             true,
-            json!({}),
+            json!({
+                "cursor": { "type": "integer", "minimum": 0 },
+                "limit": { "type": "integer", "minimum": 1, "description": "Max 100." }
+            }),
             &[],
         ),
         tool(
@@ -87,14 +180,20 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "project_create",
-            "Add a project for a folder on this machine. Repositories inside the folder are found on their own, one level down (and one more inside folders that are not repositories); `tracked_folders` adds folders outside it that the project also works in (at most 128 per project, per machine). A project's t3.json `ignoreRepositories` leaves repositories out.",
+            "Register a project folder. `create_workspace_root_if_missing` creates it; a registered folder is rejected. No `workspace_root`: makes a git repo from `title` with a first commit in Ochre's projects folder. Clone first with `project_clone` if needed. Repositories inside the folder are found on their own, one level down (and one more inside folders that are not repositories); `tracked_folders` adds folders outside it that the project also works in (at most 128 per project, per machine). A project's t3.json `ignoreRepositories` leaves repositories out.",
             false,
             json!({
-                "root": { "type": "string", "description": "Absolute folder path" },
-                "name": { "type": "string" },
+                "title": { "type": "string", "minLength": 1 },
+                "workspace_root": { "type": "string", "description": "Absolute folder path" },
+                "create_workspace_root_if_missing": { "type": "boolean" },
+                "default_model_selection": {
+                    "type": ["object", "null"],
+                    "properties": { "provider": { "type": "string" }, "model": { "type": "string" } }
+                },
+                "scripts": { "type": "array", "items": { "type": "object" } },
                 "tracked_folders": { "type": "array", "items": { "type": "object", "properties": { "path": { "type": "string", "description": "Absolute folder path" }, "name": { "type": "string" } }, "required": ["path"] } }
             }),
-            &["root"],
+            &["title"],
         ),
         tool(
             "project_scripts",
@@ -115,7 +214,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "project_update",
-            "Rename, pin, archive or change the icon of a project (T3's project update). Pinned projects come first in project pickers; an archived one is hidden from them, its threads and files kept. `icon` is {kind: lucide, name, color} | {kind: emoji, emoji} | {kind: monogram, text, color} with color one of gray, red, orange, amber, yellow, lime, green, emerald, teal, cyan, sky, blue, indigo, violet, purple, fuchsia, pink, rose; null returns to the automatic icon. `favicon_path` is an image file to use as the icon; null clears it. Returns the project.",
+            "Update one project's settings. Omitted fields are unchanged. Rename, pin, archive or change the icon of a project (T3's project update). Pinned projects come first in project pickers; an archived one is hidden from them, its threads and files kept. `icon` is {kind: lucide, name, color} | {kind: emoji, emoji} | {kind: monogram, text, color} with color one of gray, red, orange, amber, yellow, lime, green, emerald, teal, cyan, sky, blue, indigo, violet, purple, fuchsia, pink, rose; null returns to the automatic icon. `favicon_path` is an image file to use as the icon; null clears it. Returns the project.",
             false,
             json!({
                 "project_id": { "type": "string" },
@@ -124,6 +223,17 @@ fn core_definitions() -> Vec<Value> {
                 "archived": { "type": "boolean" },
                 "icon": { "type": ["object", "null"] },
                 "favicon_path": { "type": ["string", "null"] },
+                "workspace_root": { "type": "string", "description": "The folder the project lives in. An existing folder no other project uses." },
+                "default_model_selection": {
+                    "type": ["object", "null"],
+                    "description": "The agent and model of this project's new threads; null returns to the settings'. Model options are not kept per project.",
+                    "properties": {
+                        "provider": { "type": "string" },
+                        "model": { "type": "string" }
+                    }
+                },
+                "auto_pull": { "type": "boolean", "description": "Fast-forward a branch that is only behind its upstream after each remote status read. Moves the checkout, so off unless asked." },
+                "default_thread_env_mode": { "type": ["string", "null"], "enum": ["local", "worktree", null], "description": "Where this project's new threads start; null follows the settings." },
                 "track_folders": { "type": "array", "items": { "type": "object", "properties": { "path": { "type": "string", "description": "Absolute folder path" }, "name": { "type": "string" } }, "required": ["path"] }, "description": "Folders outside the project's folder to add to it on this machine (up to 128). Removing one never deletes files." },
                 "untrack_folders": { "type": "array", "items": { "type": "string" }, "description": "Paths of added folders to stop tracking." }
             }),
@@ -156,12 +266,12 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "mcp_server_update",
-            "Add, replace or remove (`server: null`) an MCP server Ochre gives agents. `command` (+ `args`, `env`) or `url` (+ `headers`). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secret_ref, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `project_id`, that project only; there `{ enabled }` alone switches the server the settings define. Agents get the change when their next session starts.",
+            "Add, replace or remove (`server: null`) an MCP server Ochre gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secret_ref, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `project_id`, that project only; there `{ enabled }` alone switches the server the settings define. Agents get the change when their next session starts.",
             false,
             json!({
                 "project_id": { "type": "string" },
                 "name": { "type": "string", "description": "Lowercase letters, digits, - and _" },
-                "server": { "type": ["object", "null"] }
+                "server": mcp_server_schema()
             }),
             &["name", "server"],
         ),
@@ -206,14 +316,16 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "project_clone",
-            "Clone a Git URL and add the clone as a project: into `destination_path` (new or empty), or into `parent`/<repository name>.",
+            "Clone a Git URL and add the clone as a project: into `destination_path` (new or empty), or into `parent`/<repository name>. Instead of `url`, `repository` (`owner/name` on GitHub) with `protocol` (ssh default, or https).",
             false,
             json!({
                 "url": { "type": "string" },
+                "repository": { "type": "string", "description": "owner/name on GitHub, instead of `url`." },
+                "protocol": { "type": "string", "enum": ["ssh", "https"] },
                 "destination_path": { "type": "string", "description": "Folder to clone into; new or empty" },
                 "parent": { "type": "string", "description": "Absolute folder the clone goes inside" }
             }),
-            &["url"],
+            &[],
         ),
         tool(
             "thread_implement_plan",
@@ -227,10 +339,11 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_list",
-            "List threads, newest activity first, with activity (idle, running, waiting-on-request), in one project or all. Page with `cursor`.",
+            "List threads newest first, in one project or with `all_projects`. Page with `cursor`.",
             true,
             json!({
                 "project_id": { "type": "string" },
+                "all_projects": { "type": "boolean", "description": "Every project, not just one." },
                 "include_archived": { "type": "boolean" },
                 "statuses": { "type": "array", "items": { "type": "string", "enum": ["idle", "running", "waiting-on-request"] }, "maxItems": 10 },
                 "title_contains": { "type": "string", "maxLength": 256 },
@@ -238,49 +351,100 @@ fn core_definitions() -> Vec<Value> {
                 "snoozed": { "type": "boolean" },
                 "include_subagents": { "type": "boolean", "default": true, "description": "false leaves out delegated tasks' child threads" },
                 "cursor": { "type": "integer", "minimum": 0 },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+                "limit": { "type": "integer", "minimum": 1, "default": 10, "description": "Max 100." }
             }),
             &[],
         ),
         tool(
             "thread_launch",
-            "Start a coding-agent thread in a project (or with `scratch`, in a new Scratch folder), optionally with a first prompt. Returns thread_id.",
+            "Create a top-level thread in its workspace before starting. Task in `message`. Omit `project_id`, model and modes to inherit yours (outside a thread, pass `project_id` or `scratch`); modes cannot exceed yours. On error or lost reply, reuse `client_request_id`. Follow it with `thread_read` or `thread_wait`. Mention it with its `link`.",
             false,
             json!({
                 "project_id": { "type": "string" },
-                "scratch": { "type": "boolean", "description": "No project: a new Scratch folder. Not with project_id or worktree." },
-                "prompt": { "type": "string" },
-                "title": { "type": "string" },
-                "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "muse", "open-code", "kiro", "grok", "fx", "acp"], "description": "Defaults to the user's default provider" },
-                "provider_instance": { "type": "string", "description": "With provider `acp`: the added ACP agent's id, from orchestrator_capabilities" },
-                "model": { "type": "string" },
-                "model_options": { "type": "object", "description": "Per-model options from provider_models, e.g. {\"effort\": \"high\"}" },
-                "worktree": { "type": "boolean", "description": "Work in a new git worktree instead of the project checkout" },
-                "base_ref": { "type": "string", "description": "With worktree: ref to branch from (default: current branch)" },
-                "start_from_origin": { "type": "boolean", "description": "With worktree: fetch the base branch's remote and start from it" },
-                "worktree_path": { "type": "string", "description": "With worktree: work in this existing worktree of the project instead of creating one" },
-                "repositories": { "type": "array", "items": { "type": "string" }, "description": "With worktree, for a project that spans several repositories: the tracked Git folders (absolute paths) to give a worktree on the new branch. Default: all of them, or none when there are more than 8. A project's own worktreeLayout commands (t3.json) run only as a person approved them, and for an agent only from Full access." },
-                "branch": { "type": "string", "description": "With worktree: branch name (default: a temporary ochre/<hex>)" },
-                "permission_mode": { "type": "string", "enum": ["supervised", "accept-edits", "full-access", "plan"], "description": "Defaults to the user's default; prefer supervised" },
-                "output_schema": output_schema_property("As in `thread_send`. Needs `prompt`."),
+                "scratch": { "type": "boolean", "description": "No project: a new Scratch folder. Not with `project_id` or `workspace_strategy`." },
+                "title": { "type": "string", "minLength": 1, "maxLength": 512 },
+                "generate_title": { "type": "boolean", "description": "Name the thread from its first message instead; `title` is its name until then. Needs `message` or `attachments`." },
+                "model_selection": model_selection_schema(),
+                "runtime_mode": runtime_mode_schema(),
+                "interaction_mode": { "type": "string", "enum": ["default", "plan"] },
+                "workspace_strategy": {
+                    "type": "object",
+                    "description": "'worktree': new checkout from `base_ref`. Honor a requested base. Otherwise, independent work uses the default branch as `remote/branch` (e.g. `origin/main`) with `start_from_origin: true`; with no remote, use the local default branch. Required unpublished commits and dependent or stacked work use their local base with `start_from_origin: false`. 'existing_worktree': bind `worktree_path`, a project worktree. 'root': project checkout, the default, not your worktree. Uncommitted edits are not copied.",
+                    "properties": {
+                        "type": { "type": "string", "enum": ["worktree", "existing_worktree", "root"] },
+                        "base_ref": { "type": "string" },
+                        "start_from_origin": { "type": "boolean" },
+                        "branch": { "type": "string", "description": "Default: a temporary ochre/<hex>." },
+                        "worktree_path": { "type": "string" },
+                        "repositories": { "type": "array", "items": { "type": "string" }, "description": "For a project that spans several repositories: the tracked Git folders (absolute paths) to give a worktree on the new branch. Default: all of them, or none when there are more than 8. A project's own worktreeLayout commands (t3.json) run only as a person approved them, and for an agent only from Full access." }
+                    },
+                    "required": ["type"]
+                },
+                "message": { "type": "string", "maxLength": 120000, "description": "First prompt. Omit it and `attachments` for idle." },
+                "attachments": {
+                    "type": "array", "maxItems": 8,
+                    "items": { "type": "object", "properties": { "path": { "type": "string" }, "name": { "type": "string" }, "data": { "type": "string" } } }
+                },
+                "output_schema": output_schema_property("As in `thread_send`. Needs `message`."),
+                "client_request_id": { "type": "string", "maxLength": 256 }
             }),
-            &[],
+            &["title"],
+        ),
+        tool(
+            "create_threads",
+            "Create new top-level threads in this checkout. Not delegation. One thread or its own worktree: `thread_launch`. Project, branch, and worktree inherit.",
+            false,
+            json!({
+                "threads": {
+                    "type": "array", "minItems": 1, "maxItems": 20,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "prompt": { "type": "string", "maxLength": 120000 },
+                            "title": { "type": "string", "maxLength": 512 },
+                            "target": model_selection_schema(),
+                            "runtime_mode": runtime_mode_schema(),
+                            "interaction_mode": { "type": "string", "enum": ["default", "plan"] }
+                        }
+                    }
+                },
+                "client_request_id": { "type": "string", "maxLength": 256 }
+            }),
+            &["threads"],
+        ),
+        tool(
+            "background_wait",
+            "Keep this thread in Working while background work runs. Pass its task ID once started. Not for work left running (dev server, watcher). `waiting=false` clears. Doesn't stop tasks.",
+            true,
+            json!({
+                "task_ids": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1, "maxItems": 20 },
+                "waiting": { "type": "boolean", "description": "Default true; false stops waiting on them." }
+            }),
+            &["task_ids"],
+        ),
+        tool(
+            "send_to_user",
+            "Show the user a Markdown message in this thread, exactly as written, before your turn ends. Use it for content the user must read in full mid-turn, such as a draft, a code block, or what a question you are about to ask refers to. Don't repeat it in your reply.",
+            true,
+            json!({ "message": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "Markdown, shown verbatim." } }),
+            &["message"],
         ),
         tool(
             "thread_send",
-            "Send a message to a thread. It queues behind a running turn, or with `steer` joins it (Claude Code).",
+            "Send a message to any thread. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle thread, steers a running turn, or queues. `queue`: new turn. `steer`: mid-turn update. `restart`: interrupt and restart. A send to a finished child thread starts a fresh task and returns its `task_id`. In your reply, name it as its `link` verbatim.",
             false,
             json!({
                 "thread_id": thread,
-                "text": { "type": "string" },
-                "steer": { "type": "boolean", "default": false, "description": "Join the running turn instead of queueing" },
-                "fresh": { "type": "boolean", "default": false, "description": "Start a fresh provider session (like /clear); earlier messages stay visible" },
+                "message": { "type": "string", "maxLength": 120000 },
+                "mode": { "type": "string", "enum": ["auto", "queue", "steer", "restart"] },
+                "fresh_context": { "type": "boolean", "description": "Start a new provider session without the thread's earlier context, like /clear. Never steers." },
                 "attachments": {
                     "type": "array", "maxItems": 8,
                     "description": "Files to send with the message: {path} of a file on this machine, or {name, data} with base64 data. Images up to 10 MiB, other files up to 50 MiB.",
                     "items": { "type": "object", "properties": { "path": { "type": "string" }, "name": { "type": "string" }, "data": { "type": "string" } } }
                 },
-                "output_schema": output_schema_property("JSON Schema for a result the turn must return as data, read back as `output` from `thread_wait`. Never steers.")
+                "output_schema": output_schema_property("JSON Schema for a result the turn must return as data, read back as `output` from `thread_wait`. Never steers."),
+                "client_request_id": { "type": "string", "maxLength": 256 }
             }),
             &["thread_id"],
         ),
@@ -293,7 +457,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "tool_search",
-            "Find Ochre tools by name or purpose: threads (thread_*), projects (project_*), worktrees and git, preview_* browser, html_render, schedule_task, pull requests, request_secret, and more. Exact names work too. Returns up to 10 tools with their descriptions and input schemas.",
+            "Find Ochre tools you do not have yet. Search loads the tools so you can call them by name. Search by name or purpose: threads (thread_*), projects (project_*), worktrees and git, preview_* browser, html_preview/html_render, schedule_task, pull requests, request_secret. Exact names work too. Returns up to 10 tools with their descriptions and input schemas.",
             true,
             json!({ "query": { "type": "string", "maxLength": 500 } }),
             &["query"],
@@ -307,13 +471,12 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_shelve",
-            "Pin, snooze, settle, archive or mark a thread unread, or undo one of those. Settling this thread (the caller's own) applies when its turn ends, and a failed turn or a queued message leaves it active. Settle means done for now; snooze hides it until `until` (Unix ms) or `snoozed_until` (ISO time); omit both for indefinitely. A new message brings a settled or snoozed thread back. Archived threads keep their history.",
+            "Pin, snooze, settle, archive, or mark a thread unread. Omit `thread_id` for this thread. `snooze` needs `snoozed_until`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
             false,
             json!({
                 "thread_id": thread,
-                "action": { "type": "string", "enum": ["pin", "unpin", "settle", "unsettle", "snooze", "unsnooze", "wake", "archive", "unarchive", "mark_unread"] },
-                "until": { "type": "integer", "description": "Snooze until this Unix time in ms" },
-                "snoozed_until": { "type": "string", "description": "Snooze until this ISO time" }
+                "action": { "type": "string", "enum": ["pin", "unpin", "snooze", "unsnooze", "settle", "unsettle", "archive", "unarchive", "mark_unread"] },
+                "snoozed_until": { "type": "string", "description": "ISO time; with snooze." }
             }),
             &["thread_id", "action"],
         ),
@@ -353,34 +516,45 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_wait",
-            "Wait until the thread is idle or waits on a request (max 600 s). Returns its activity, and `output` when its turn was asked for a result as data and has returned it.",
+            "Wait for a thread's run to finish. No `run_id`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
             true,
             json!({
                 "thread_id": thread,
-                "timeout_seconds": { "type": "number", "default": 120 },
-                "until_output": { "type": "boolean", "description": "Also wait for the `output` the turn was asked for, which a later turn may submit." }
+                "run_id": { "type": "string" },
+                "timeout_ms": { "type": "number", "description": "Default 30000, at most 45000." },
+                "until_delegated_work_settled": { "type": "boolean", "description": "Also wait for its delegated and background tasks and their completions to settle. `result_run` then names the run with its final answer." },
+                "until_output": { "type": "boolean", "description": "Also wait for the `output` the run was asked for, which a later turn may submit." }
             }),
             &["thread_id"],
         ),
         tool(
             "thread_read",
-            "Read a thread: turns and items. `after_item` returns only newer items. Cut-off text: `item_id`, then `text_offset=next_text_offset`.",
+            "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `before_position=earlier_position`; from the start: `after_position=-1`, then `next_position`. Cut-off text: `item_id`, `text_offset=next_text_offset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
             true,
             json!({
                 "thread_id": thread,
-                "after_item": { "type": "string" },
-                "last": { "type": "integer", "description": "Only the last N items" },
                 "item_id": { "type": "string", "description": "Read just this item, its text cut to `max_chars_per_item` from `text_offset`; returns `next_text_offset` (null at the end)" },
                 "text_offset": { "type": "integer", "minimum": 0 },
-                "max_chars_per_item": { "type": "integer", "minimum": 1, "maximum": 20000, "description": "Max 20000." }
+                "view": { "type": "string", "enum": ["messages", "activity"] },
+                "after_position": { "type": "integer", "minimum": -1 },
+                "before_position": { "type": "integer", "minimum": 0 },
+                "limit": { "type": "integer", "minimum": 1, "description": "Max 100." },
+                "run_limit": { "type": "integer", "minimum": 1, "description": "Max 50." },
+                "max_chars_per_item": { "type": "integer", "minimum": 1, "description": "Max 20000." }
             }),
             &["thread_id"],
         ),
         tool(
             "thread_interrupt",
-            "Stop the thread's running and queued turns.",
+            "Interrupt a top-level thread's running turn. No `run_id`: newest running turn. No effect when idle. For a delegate, use `task_cancel`.",
             false,
-            json!({ "thread_id": thread }),
+            json!({
+                "thread_id": thread,
+                "run_id": { "type": "string" },
+                "reason": { "type": "string", "maxLength": 2000 },
+                "stop": { "type": "boolean", "description": "Stop the thread as its Stop button does instead: interrupt its running turn whichever run that is, hold its queued messages, end its pull request watches and stop every task it delegated. `run_id` is then not used." },
+                "client_request_id": { "type": "string", "maxLength": 256 }
+            }),
             &["thread_id"],
         ),
         tool(
@@ -405,10 +579,15 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_update",
-            "Rename a thread (its first line, at most 512 characters), or archive/unarchive it (archived threads leave the default list). Workspace and branch cannot change here.",
+            "Rename a thread (`action:'rename'` with `title`) or regenerate its title. Omit `thread_id` for this thread. Workspace and branch cannot change here.",
             false,
-            json!({ "thread_id": thread, "title": { "type": "string" }, "archived": { "type": "boolean" } }),
-            &["thread_id"],
+            json!({
+                "thread_id": thread,
+                "action": { "type": "string", "enum": ["rename", "regenerate_title"] },
+                "title": { "type": "string", "maxLength": 512, "description": "With rename." },
+                "client_request_id": { "type": "string", "maxLength": 256 }
+            }),
+            &["action"],
         ),
         tool(
             "thread_diff",
@@ -495,10 +674,10 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_fork",
-            "Move context between threads. fork (default): copy the thread from `source_point` (default its latest stable turn) into a new thread with the same setup (same project files, branched agent memory); no turn runs yet. merge_back: merge a fork or side chat from `source_point` into the thread it came from, `target_thread_id`; it goes with that thread's next message. status: the thread's context transfers.",
+            "Move context between threads. Omit `thread_id` for this thread. fork: copy it from `source_point` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `source_point` into a related `target_thread_id` in the same project. status: its context transfers.",
             false,
             json!({
-                "action": { "type": "string", "enum": ["fork", "merge_back", "status"], "default": "fork" },
+                "action": { "type": "string", "enum": ["fork", "merge_back", "status"] },
                 "thread_id": thread,
                 "source_point": {
                     "type": "object",
@@ -514,7 +693,7 @@ fn core_definitions() -> Vec<Value> {
                 "target_thread_id": { "type": "string", "description": "merge_back: the thread the fork came from" },
                 "title": { "type": "string" }
             }),
-            &["thread_id"],
+            &["action"],
         ),
         tool(
             "import_t3",
@@ -563,7 +742,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_search",
-            "Search active threads by title, branch, project, then message text. `project_id`: one project, else all. Not exhaustive.",
+            "Search active threads by title, branch, PR, project, then message text. Skips subagent threads. `project_id`: one project, else yours, else all outside a thread. Not exhaustive.",
             true,
             json!({
                 "query": { "type": "string", "minLength": 2, "maxLength": 200 },
@@ -574,14 +753,19 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "thread_configure",
-            "Read a thread's provider, model, options and permission mode, or set its provider, model and options (from provider_models). The permission mode stays. A new provider (`instance` names an added ACP agent) takes over with the thread's next message and is given the conversation so far; it fails while a turn runs.",
+            "Read a thread's provider, model, and modes, or set its provider, model, and options with `model_selection`. Omit `thread_id` for this thread. Permission modes stay. Values from `orchestrator_capabilities`. A new provider takes over with the thread's next message and is given the conversation so far; it fails while a turn runs.",
             false,
             json!({
                 "thread_id": thread,
-                "provider": { "type": "string" },
-                "instance": { "type": "string", "description": "With provider `acp`: the added agent" },
-                "model": { "type": "string" },
-                "model_options": { "type": "object" }
+                "model_selection": {
+                    "type": "object",
+                    "properties": {
+                        "provider": { "type": "string", "description": "From `orchestrator_capabilities`." },
+                        "provider_instance": { "type": "string", "description": "With provider `acp`: the added agent." },
+                        "model": { "type": "string" },
+                        "options": { "type": "object", "description": "Ids vary by provider; see `orchestrator_capabilities`." }
+                    }
+                }
             }),
             &["thread_id"],
         ),
@@ -601,7 +785,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "worktree_status",
-            "Report a thread's worktree: attached or not, path, branch, project root, and the `start_from_origin` default for new worktrees. For a project that spans several repositories also its `repositories` (each worktree on the thread's branch) and the thread's `folders` it reaches.",
+            "Report this thread's worktree: attached or not, path, branch, project root, and the `start_from_origin` default for new worktrees. For a project that spans several repositories also its `repositories` (each worktree on the thread's branch) and the thread's `folders` it reaches.",
             true,
             json!({ "thread_id": thread }),
             &["thread_id"],
@@ -621,14 +805,17 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "queue",
-            "Manage a thread's queued messages. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. cancel: drop it. promote_to_steer: send it now (into the running turn when the agent can take it, else as the next turn). Writes fail once the message is no longer queued.",
+            "Manage a thread's queued messages. Omit `thread_id` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `before_run_id`, or to the end with null. promote_to_steer: send it now as steering to the active run. Writes fail once the run is no longer queued.",
             false,
             json!({
                 "thread_id": thread,
-                "action": { "type": "string", "enum": ["list", "read", "cancel", "promote_to_steer"] },
-                "queued_turn_id": { "type": "string" },
+                "action": { "type": "string", "enum": ["list", "read", "edit", "cancel", "reorder", "promote_to_steer"] },
+                "queued_run_id": { "type": "string" },
+                "text": { "type": "string", "maxLength": 100000 },
+                "before_run_id": { "type": ["string", "null"] },
+                "target_run_id": { "type": "string" },
                 "cursor": { "type": "integer", "minimum": 0 },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                "limit": { "type": "integer", "minimum": 1, "description": "Max 100." }
             }),
             &["thread_id", "action"],
         ),
@@ -640,6 +827,30 @@ fn core_definitions() -> Vec<Value> {
             &[],
         ),
         tool(
+            "environment_preferences_update",
+            "Update environment-wide preferences. Live full-access or default caller thread only. Omitted fields are unchanged; `custom_instructions: ''` clears it.",
+            false,
+            json!({
+                "default_thread_env_mode": { "type": "string", "enum": ["local", "worktree"] },
+                "new_worktrees_start_from_origin": { "type": "boolean" },
+                "enable_provider_update_checks": { "type": "boolean" },
+                "background_activity": {
+                    "type": "object",
+                    "properties": { "profile": { "type": "string", "enum": ["balanced", "performance", "battery-saver"] } },
+                    "required": ["profile"]
+                },
+                "source_control_writing_style": {
+                    "type": "object",
+                    "properties": {
+                        "mode": { "type": "string", "enum": ["repo_conventions", "conventional_commits", "custom"] },
+                        "follow_change_request_templates": { "type": "boolean" },
+                        "custom_instructions": { "type": "string" }
+                    }
+                }
+            }),
+            &[],
+        ),
+        tool(
             "open_prompt_link",
             "Open an Ochre prompt link (`ochre://new?prompt=&repo=&provider=&model=&pr=`, or a T3 `https://app.t3.codes/new?...` link) in the Ochre window as a prefilled draft. Never sends it: the person reads the draft first. Needs an open window; for the user's own clients, not an agent in a thread.",
             false,
@@ -648,9 +859,9 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "orchestrator_capabilities",
-            "List providers, models, options, and permission modes for `delegate_task`. `search` matches model ids and names.",
+            "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works.",
             true,
-            json!({ "search": { "type": "string", "maxLength": 200, "description": "Match model ids and labels." } }),
+            json!({ "search": { "type": "string", "maxLength": 200, "description": "Match model ids and labels. Replaces the short list." } }),
             &[],
         ),
         tool(
@@ -663,6 +874,7 @@ fn core_definitions() -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "muse", "open-code", "kiro", "grok", "fx", "acp"], "description": "From `orchestrator_capabilities`. Default: yours." },
+                        "provider_instance": { "type": "string", "description": "With provider `acp`: the added ACP agent's id, from `orchestrator_capabilities`." },
                         "model": { "type": "string" },
                         "options": { "type": "object", "description": "Ids vary by provider; see `orchestrator_capabilities`. Given values override inherited. {} clears." }
                     }
@@ -671,8 +883,9 @@ fn core_definitions() -> Vec<Value> {
                 "role": { "type": "string", "enum": ["implementation", "research", "review", "design", "test", "general"] },
                 "isolation": { "type": "string", "enum": ["shared", "worktree"], "description": "'shared' (default): parent checkout. 'worktree': new checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out." },
                 "mode": { "type": "string", "enum": ["async", "wait"], "description": "Default 'async'. 'wait' only if this turn needs the result. A question or approval ends the wait." },
-                "timeout_ms": { "type": "integer", "minimum": 0, "maximum": 45000, "description": "Mode 'wait' only. At most 45 s. A timeout does not cancel the child." },
-                "permission_mode": { "type": "string", "enum": ["plan", "supervised", "accept-edits", "full-access"], "description": "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected." },
+                "timeout_ms": { "type": "number", "description": "Mode 'wait' only. At most 45 s. A timeout does not cancel the child." },
+                "runtime_mode": { "type": "string", "enum": ["inherit", "supervised", "accept-edits", "full-access"], "description": "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected." },
+                "interaction_mode": { "type": "string", "enum": ["inherit", "default", "plan"] },
                 "client_request_id": { "type": "string", "maxLength": 256, "description": "Reuse it to retry the same call. A new call gets a new key." },
                 "output_schema": output_schema_property("JSON Schema for a result the child must return as data, read back as `output` from `task_status`.")
             }),
@@ -680,16 +893,20 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "task_status",
-            "Read one delegated task you started. Do not call it on a running task before its completion wakes you. `work_state`: working, result_available. `summary`: final result. Reading it marks it delivered.",
+            "Read one delegated task you started. Do not call it on a running task before its completion wakes you. `work_state`: working, waiting_for_children, result_available. A finished turn with live child work is not done. `summary`: final result. Reading it marks it delivered.",
             true,
             json!({ "task_id": { "type": "string" } }),
             &["task_id"],
         ),
         tool(
             "task_cancel",
-            "Stop one delegated task by `task_id`. Stops its running and queued turns. A finished task keeps its result.",
+            "Stop one delegated task by `task_id`. Stops its running and queued turns, its delegates, and its PR watches, including later runs in its child thread. A finished task keeps its result.",
             false,
-            json!({ "task_id": { "type": "string" } }),
+            json!({
+                "task_id": { "type": "string" },
+                "reason": { "type": "string", "maxLength": 2000 },
+                "client_request_id": { "type": "string", "maxLength": 256 }
+            }),
             &["task_id"],
         ),
         tool(
@@ -725,7 +942,7 @@ fn core_definitions() -> Vec<Value> {
             json!({
                 "project_id": { "type": "string", "description": "Project to use. Default: your thread's project. Required outside a thread." },
                 "prompt": { "type": "string", "maxLength": 120000 },
-                "schedule": { "type": ["object", "string"], "description": "Trigger: {type:'interval',every_ms}, {type:'fixed_time',time_of_day,weekdays?}, {type:'once',run_at}, or {type:'webhook'}." },
+                "schedule": { "type": ["object", "string"], "description": "Trigger: {type:'interval',every_ms (min 60000)}, {type:'fixed_time',time_of_day,weekdays?}, {type:'once',run_at}, or {type:'webhook'}." },
                 "title": { "type": "string", "maxLength": 512 },
                 "enabled": { "type": "boolean", "description": "Default true." },
                 "bind_to_current_thread": { "type": "boolean", "description": "Post here, else new thread per run. Unset: true in own project, else false; updates keep it." },
@@ -758,14 +975,14 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "run_scheduled_task_now",
-            "Run one scheduled task now. Needs a full-access caller. Returns its thread, or null if not started. Success means started, not finished.",
+            "Run one scheduled task now. Needs a full-access or default caller. Returns its thread, or null if not started. Success means started, not finished.",
             false,
             json!({ "task_id": { "type": "string" } }),
             &["task_id"],
         ),
         tool(
             "link_pull_request",
-            "Link a PR to this thread. Ochre shows its status. For several PRs, use `link_pull_requests`.",
+            "Link a PR to this thread. Ochre shows its status and settles the thread on merge. For several PRs, use `link_pull_requests`.",
             false,
             pr_target(),
             &[],
@@ -838,7 +1055,7 @@ fn core_definitions() -> Vec<Value> {
         ),
         tool(
             "theme_set",
-            "Change Ochre's theme. `appearance` alone sets System, Light or Dark. `theme_id` alone switches to that built-in or custom theme. `theme_id` with `theme` (a theme file object) installs or replaces that custom theme and switches to it.",
+            "Change Ochre's theme. `appearance` alone sets System, Light or Dark. `theme_id` alone switches to that built-in or custom theme. `theme_id` with `theme` (a theme file object) installs or replaces that custom theme and switches to it. Live full-access or default caller thread only.",
             false,
             json!({
                 "theme_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
@@ -865,6 +1082,250 @@ pub enum Caller {
     Thread(ThreadId),
 }
 
+/// The link an agent names a thread by in its reply (T3's `t3-thread://` link; Ochre's UI
+/// already reads that scheme in message text).
+pub(crate) fn thread_link(id: &ThreadId) -> String {
+    format!("t3-thread://{id}")
+}
+
+/// T3's runtime mode and interaction mode of an Ochre permission mode, which folds plan mode in.
+pub(crate) fn mode_pair(mode: PermissionMode) -> (&'static str, &'static str) {
+    match mode {
+        PermissionMode::Plan => ("supervised", "plan"),
+        PermissionMode::Supervised => ("supervised", "default"),
+        PermissionMode::AcceptEdits => ("accept-edits", "default"),
+        PermissionMode::FullAccess => ("full-access", "default"),
+    }
+}
+
+/// The permission mode `runtime_mode` and `interaction_mode` ask for. `inherit` and an omitted
+/// value take `inherited` (the caller's, else the default); plan mode wins over the runtime.
+pub(crate) fn mode_from(
+    runtime: Option<&str>,
+    interaction: Option<&str>,
+    inherited: PermissionMode,
+) -> Result<PermissionMode, ToolError> {
+    let (inherited_runtime, inherited_interaction) = mode_pair(inherited);
+    let interaction = match interaction {
+        None | Some("inherit") => inherited_interaction,
+        Some(i @ ("default" | "plan")) => i,
+        Some(other) => {
+            return Err(ToolError(format!(
+                "`interaction_mode` is default, plan or inherit, not {other}"
+            )));
+        }
+    };
+    let runtime = match runtime {
+        None | Some("inherit") => inherited_runtime,
+        Some(r @ ("supervised" | "accept-edits" | "full-access")) => r,
+        Some(other) => {
+            return Err(ToolError(format!(
+                "`runtime_mode` is supervised, accept-edits, full-access or inherit, not {other}"
+            )));
+        }
+    };
+    Ok(match (interaction, runtime) {
+        ("plan", _) => PermissionMode::Plan,
+        (_, "accept-edits") => PermissionMode::AcceptEdits,
+        (_, "full-access") => PermissionMode::FullAccess,
+        _ => PermissionMode::Supervised,
+    })
+}
+
+/// The shape of `mcp_server_update`'s `server` (T3's `mcpServerFields`).
+fn mcp_server_schema() -> Value {
+    let value = json!({
+        "anyOf": [
+            { "type": "string" },
+            { "type": "object", "properties": { "secret_ref": { "type": "string" }, "prefix": { "type": "string" } }, "required": ["secret_ref"] },
+            { "type": "object", "properties": { "stored": { "const": true } }, "required": ["stored"] }
+        ]
+    });
+    json!({
+        "type": ["object", "null"],
+        "properties": {
+            "enabled": { "type": "boolean" },
+            "command": { "type": "string" },
+            "args": { "type": "array", "items": { "type": "string" } },
+            "env": { "type": "object", "additionalProperties": value },
+            "url": { "type": "string" },
+            "headers": { "type": "object", "additionalProperties": value }
+        }
+    })
+}
+
+/// Results of calls that carried a `client_request_id`, so a retry returns the first result
+/// instead of doing it twice (T3 derives its command ids from the key; Ochre keeps the last 512
+/// until it restarts).
+fn retries() -> &'static std::sync::Mutex<Vec<(String, Value)>> {
+    static RETRIES: std::sync::OnceLock<std::sync::Mutex<Vec<(String, Value)>>> =
+        std::sync::OnceLock::new();
+    RETRIES.get_or_init(Default::default)
+}
+
+fn retry_key(args: &Value, tool: &str) -> Option<String> {
+    let key = args["client_request_id"].as_str()?.trim();
+    (!key.is_empty()).then(|| {
+        format!(
+            "{tool}\0{}\0{key}",
+            args["current_thread_id"].as_str().unwrap_or("outside")
+        )
+    })
+}
+
+fn replayed(args: &Value, tool: &str) -> Option<Value> {
+    let key = retry_key(args, tool)?;
+    let done = retries().lock().unwrap_or_else(|e| e.into_inner());
+    done.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+}
+
+fn remember(args: &Value, tool: &str, result: &Value) {
+    let Some(key) = retry_key(args, tool) else {
+        return;
+    };
+    let mut done = retries().lock().unwrap_or_else(|e| e.into_inner());
+    if done.len() >= 512 {
+        done.remove(0);
+    }
+    done.push((key, result.clone()));
+}
+
+/// The project settings `project_update` keeps beside the project: its default model, auto pull
+/// and where its new threads start.
+fn project_overrides_from(
+    ochre: &Ochre,
+    project_id: &ProjectId,
+    args: &Value,
+) -> Result<(), ToolError> {
+    let model = args.get("default_model_selection");
+    let auto_pull = args["auto_pull"].as_bool();
+    let env = args.get("default_thread_env_mode");
+    if model.is_none() && auto_pull.is_none() && env.is_none() {
+        return Ok(());
+    }
+    let mut settings = ochre.settings();
+    let overrides = settings
+        .project_overrides
+        .entry(project_id.as_str().to_owned())
+        .or_default();
+    match model {
+        None => {}
+        Some(Value::Null) => overrides.default_model = None,
+        Some(v) => {
+            let provider: ProviderKind = serde_json::from_value(v["provider"].clone())
+                .map_err(|e| ToolError(format!("`default_model_selection.provider`: {e}")))?;
+            overrides.default_model = Some((provider, v["model"].as_str().map(str::to_owned)));
+        }
+    }
+    if let Some(v) = auto_pull {
+        overrides.auto_pull = Some(v);
+    }
+    match env {
+        None => {}
+        Some(Value::Null) => overrides.default_thread_env_mode = None,
+        Some(v) => {
+            overrides.default_thread_env_mode = Some(
+                v.as_str()
+                    .and_then(ochre_engine::settings::ThreadEnvMode::parse)
+                    .ok_or_else(|| {
+                        ToolError("`default_thread_env_mode` is local or worktree.".into())
+                    })?,
+            );
+        }
+    }
+    ochre.update_settings(settings)?;
+    Ok(())
+}
+
+fn clipped_instructions(settings: &ochre_engine::settings::Settings) -> (String, bool) {
+    let text = &settings.source_control.custom_instructions;
+    (
+        text.chars().take(4_000).collect::<String>(),
+        text.chars().count() > 4_000,
+    )
+}
+
+/// T3's `preferences` of `environment_read`.
+fn preferences_json(
+    settings: &ochre_engine::settings::Settings,
+    instructions: &str,
+    truncated: bool,
+) -> Value {
+    json!({
+        "default_provider": settings.default_provider,
+        "default_thread_env_mode": settings.default_thread_env_mode,
+        "new_worktrees_start_from_origin": settings.new_worktrees_start_from_origin,
+        "enable_provider_update_checks": settings.provider_update_checks,
+        "background_activity": { "profile": settings.background_activity.profile },
+        "source_control_writing_style": {
+            "mode": settings.source_control.writing_style,
+            "follow_change_request_templates": settings.source_control.follow_templates,
+            "custom_instructions": instructions,
+            "truncated": truncated,
+        }
+    })
+}
+
+fn runtime_mode_schema() -> Value {
+    json!({ "type": "string", "enum": ["supervised", "accept-edits", "full-access"], "description": "Omit unless the user asks for a supervised child. Narrow modes pause for human approval, not read-only. Above yours is rejected." })
+}
+
+/// T3's `ModelSelection` / delegation `target`, on Ochre's provider names.
+fn model_selection_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "provider": { "type": "string", "enum": ["claude-code", "codex", "pi", "muse", "open-code", "kiro", "grok", "fx", "acp"], "description": "From `orchestrator_capabilities`." },
+            "provider_instance": { "type": "string", "description": "With provider `acp`: the added ACP agent's id." },
+            "model": { "type": "string" },
+            "options": { "type": "object", "description": "Ids vary by provider; see `orchestrator_capabilities`." }
+        }
+    })
+}
+
+/// The caller's runtime mode as a number, to hold a new thread's explicit one to it.
+fn runtime_rank(runtime: &str) -> u8 {
+    match runtime {
+        "full-access" => 3,
+        "accept-edits" => 2,
+        _ => 1,
+    }
+}
+
+/// The mode `thread_launch`, `create_threads` and `delegate_task` give a new thread: what its
+/// `runtime_mode` and `interaction_mode` say, else the caller's, which they may not exceed.
+fn child_mode(args: &Value, caller: PermissionMode) -> Result<PermissionMode, ToolError> {
+    let runtime = args["runtime_mode"].as_str();
+    if let Some(wanted) = runtime.filter(|r| *r != "inherit")
+        && runtime_rank(wanted) > runtime_rank(mode_pair(caller).0)
+    {
+        return Err(ToolError(format!(
+            "Runtime mode {wanted} is broader than this thread's {}.",
+            mode_pair(caller).0
+        )));
+    }
+    mode_from(runtime, args["interaction_mode"].as_str(), caller)
+}
+
+/// Saves a project's actions from `[{name, command, ...}]`.
+async fn project_scripts_from(
+    ochre: &Ochre,
+    project_id: &ProjectId,
+    list: &Value,
+) -> Result<(), ToolError> {
+    let mut scripts: Vec<ProjectScript> = Vec::new();
+    for raw in list.as_array().cloned().unwrap_or_default() {
+        let mut raw = raw;
+        if raw.get("id").is_none() {
+            raw["id"] = json!("");
+        }
+        scripts
+            .push(serde_json::from_value(raw).map_err(|e| ToolError(format!("bad script: {e}")))?);
+    }
+    ochre.set_project_scripts(project_id, scripts).await?;
+    Ok(())
+}
+
 fn rank(mode: PermissionMode) -> u8 {
     match mode {
         PermissionMode::Plan => 0,
@@ -885,9 +1346,13 @@ fn mode_name(mode: PermissionMode) -> String {
 pub const HIDDEN_FROM_SUBAGENTS: [&str; 2] = ["watch_pull_request", "unwatch_pull_request"];
 
 /// Tools only an agent inside a thread sees (T3's `hiddenFromOutsideClients`).
-pub const THREAD_ONLY: [&str; 9] = [
+pub const THREAD_ONLY: [&str; 13] = [
     "submit_output",
+    "background_wait",
     "worktree_handoff",
+    "worktree_status",
+    "create_threads",
+    "send_to_user",
     "tool_search",
     "delegate_task",
     "task_status",
@@ -913,7 +1378,7 @@ const PROJECT_DEFAULTS: [&str; 11] = [
 ];
 // Tools that change projects or settings, which only a full-access thread may call (T3's
 // `writesEnvironment`).
-const ENVIRONMENT_WRITES: [&str; 11] = [
+const ENVIRONMENT_WRITES: [&str; 13] = [
     "process_signal",
     "run_scheduled_task_now",
     "project_create",
@@ -925,6 +1390,8 @@ const ENVIRONMENT_WRITES: [&str; 11] = [
     "mcp_server_update",
     "import_t3",
     "agent_sessions_import",
+    "theme_set",
+    "environment_preferences_update",
 ];
 
 /// `[{path, name?}]` as the project tools take added folders.
@@ -1030,9 +1497,13 @@ pub async fn call_as(
     if props.get("thread_id").is_some() && args["thread_id"].is_null() {
         args["thread_id"] = json!(me);
     }
-    if PROJECT_DEFAULTS.contains(&name) && args["project_id"].is_null() {
+    if PROJECT_DEFAULTS.contains(&name)
+        && args["project_id"].is_null()
+        && args["all_projects"].as_bool() != Some(true)
+    {
         args["project_id"] = json!(my_project);
     }
+    args["current_thread_id"] = json!(me);
     if name == "task_status" {
         let view = ochre.task_view(me, &str_arg(&args, "task_id")?.into(), true)?;
         return Ok(serde_json::to_value(view)?);
@@ -1044,6 +1515,48 @@ pub async fn call_as(
             Ok(turn_id) => Ok(json!({ "turn_id": turn_id })),
             Err(message) => Err(ToolError(message)),
         };
+    }
+    if name == "background_wait" {
+        // As T3's `readsAsCaller`: Claude Code can start a turn by itself before Ochre has
+        // one open, so a live turn is not asked for.
+        let ids: Vec<String> = args["task_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if ids.is_empty() || ids.len() > 20 {
+            return Err(ToolError("`task_ids` takes 1 to 20 task ids.".into()));
+        }
+        let waiting = args["waiting"].as_bool().unwrap_or(true);
+        let (matched, unmatched) = ochre.await_background(me, &ids, waiting).await?;
+        if waiting && matched.is_empty() {
+            return Err(ToolError(format!(
+                "None of these is background work this thread started: {}.",
+                unmatched.join(", ")
+            )));
+        }
+        return Ok(json!({ "matched": matched, "unmatched": unmatched }));
+    }
+    if name == "send_to_user" {
+        if !live {
+            return Err(ToolError(
+                "The calling provider no longer owns an active thread run.".into(),
+            ));
+        }
+        let message = args["message"].as_str().unwrap_or("");
+        let length = message.chars().count();
+        if length == 0 || length > 4000 {
+            return Err(ToolError(
+                "`message` is 1 to 4000 characters of Markdown.".into(),
+            ));
+        }
+        // The timeline shows the tool's result as the agent's own words.
+        return Ok(json!({
+            "sent_message": message,
+            "message": "Shown to the user. Don't repeat it.",
+        }));
     }
     if name == "worktree_handoff" {
         if !live {
@@ -1067,13 +1580,27 @@ pub async fn call_as(
                 .is_some_and(|t| t.delegated_from.is_some())
         });
         let no_forge = !ochre.thread_has_forge(me);
+        // T3 leaves out what `isEnabled()` says is off for this thread.
+        let mut unavailable: Vec<&str> = vec![];
+        if !ochre.agent_browser_access(me) {
+            unavailable.extend(crate::preview_tools::NAMES);
+        }
+        if ochre.read(|s| {
+            s.threads
+                .get(me)
+                .is_none_or(|t| t.provider != ProviderKind::ClaudeCode)
+        }) {
+            unavailable.push("background_wait");
+        }
+        unavailable.extend(crate::workflow_tools::NAMES);
         return Ok(tool_search(
             args["query"].as_str().unwrap_or_default(),
             subagent,
             no_forge,
+            &unavailable,
         ));
     }
-    if def["annotations"]["readOnlyHint"] == true {
+    if def["annotations"]["readOnlyHint"] == true || READS_AS_CALLER.contains(&name) {
         return call(ochre, name, &args).await;
     }
     if !live {
@@ -1122,36 +1649,32 @@ pub async fn call_as(
             mode_name(my_mode)
         )));
     }
-    // A thread it starts runs within its own mode: an explicit broader one is refused, the
-    // default one steps down.
+    if name == "thread_interrupt"
+        && let Some(t) = args["thread_id"].as_str()
+        && ochre.read(|s| {
+            s.threads
+                .get(&ThreadId::from(t))
+                .is_some_and(|t| t.delegated_from.is_some())
+        })
+    {
+        return Err(ToolError(
+            "This thread is a delegated task. Stop it with `task_cancel`.".into(),
+        ));
+    }
+    // A thread it starts runs within its own mode: an explicit broader one is refused, and
+    // what is left out is its own (model, modes, project).
     if name == "thread_launch" {
         // The project's own layout commands run for an agent's worktree only from Full access.
         args["requested_by"] = json!(me);
-        match args.get("permission_mode").filter(|v| !v.is_null()) {
-            Some(v) => {
-                let wanted: PermissionMode = serde_json::from_value(v.clone())
-                    .map_err(|e| ToolError(format!("`permission_mode`: {e}")))?;
-                if rank(wanted) > rank(my_mode) {
-                    return Err(ToolError(format!(
-                        "Permission mode {} is broader than this thread's {}.",
-                        mode_name(wanted),
-                        mode_name(my_mode)
-                    )));
-                }
-            }
-            None => {
-                let project = args["project_id"].as_str().map(ProjectId::from);
-                let default = project
-                    .map(|p| ochre.settings_for(&p))
-                    .unwrap_or_else(|| ochre.settings())
-                    .default_permission_mode;
-                let mode = if rank(default) > rank(my_mode) {
-                    my_mode
-                } else {
-                    default
-                };
-                args["permission_mode"] = json!(mode);
-            }
+        args["permission_mode"] = json!(child_mode(&args, my_mode)?);
+        let mine = ochre.read(|s| s.threads.get(me).cloned());
+        if let Some(t) = mine.filter(|_| !args["model_selection"].is_object()) {
+            args["model_selection"] = json!({
+                "provider": t.provider,
+                "provider_instance": t.provider_instance,
+                "model": t.model,
+                "options": t.model_options,
+            });
         }
     }
     // T3: a thread that settles itself while its turn runs settles when the turn ends.
@@ -1186,13 +1709,8 @@ pub async fn call_as(
                 ),
                 None => None,
             };
-            let permission_mode = match args.get("permission_mode").filter(|v| !v.is_null()) {
-                Some(v) => Some(
-                    serde_json::from_value(v.clone())
-                        .map_err(|e| ToolError(format!("`permission_mode`: {e}")))?,
-                ),
-                None => None,
-            };
+            // Left out, a child runs as its parent does; it never runs broader.
+            let permission_mode = Some(child_mode(&args, my_mode)?);
             let wait = args["mode"].as_str() == Some("wait");
             let view = ochre
                 .delegate_task(
@@ -1202,14 +1720,18 @@ pub async fn call_as(
                         title: args["title"].as_str().map(str::to_owned),
                         role: args["role"].as_str().map(str::to_owned),
                         provider,
+                        provider_instance: target["provider_instance"].as_str().map(str::to_owned),
                         model: target["model"].as_str().map(str::to_owned),
                         model_options: options,
                         worktree: args["isolation"].as_str() == Some("worktree"),
                         permission_mode,
                         wait_ms: wait.then(|| {
-                            args["timeout_ms"]
-                                .as_u64()
-                                .unwrap_or(ochre_engine::delegation::MAX_WAIT_MS)
+                            args["timeout_ms"].as_f64().map_or(
+                                ochre_engine::delegation::MAX_WAIT_MS,
+                                |ms| {
+                                    (ms.max(0.0) as u64).min(ochre_engine::delegation::MAX_WAIT_MS)
+                                },
+                            )
                         }),
                         client_request_id: args["client_request_id"].as_str().map(str::to_owned),
                         output_schema: args.get("output_schema").filter(|v| v.is_object()).cloned(),
@@ -1217,6 +1739,96 @@ pub async fn call_as(
                 )
                 .await?;
             return Ok(serde_json::to_value(view)?);
+        }
+        "create_threads" => {
+            if let Some(done) = replayed(&args, "create_threads") {
+                return Ok(done);
+            }
+            let requests = args["threads"].as_array().cloned().unwrap_or_default();
+            if requests.is_empty() || requests.len() > 20 {
+                return Err(ToolError("`threads` takes 1 to 20 threads.".into()));
+            }
+            let mine = ochre
+                .read(|s| s.threads.get(me).cloned())
+                .ok_or_else(|| ToolError("The calling thread was not found.".into()))?;
+            let mut made: Vec<(ThreadId, Option<TurnId>)> = vec![];
+            for request in &requests {
+                let outcome = async {
+                    let prompt = request["prompt"].as_str().unwrap_or("");
+                    if prompt.chars().count() > 120_000 {
+                        return Err(ToolError("`prompt` is at most 120000 characters.".into()));
+                    }
+                    let mode = child_mode(request, my_mode)?;
+                    let target = &request["target"];
+                    let provider: ProviderKind =
+                        match target.get("provider").filter(|v| !v.is_null()) {
+                            Some(v) => serde_json::from_value(v.clone())
+                                .map_err(|e| ToolError(format!("`target.provider`: {e}")))?,
+                            None => mine.provider,
+                        };
+                    let same = provider == mine.provider
+                        && target["provider_instance"]
+                            .as_str()
+                            .is_none_or(|i| Some(i) == mine.provider_instance.as_deref());
+                    let launch = LaunchThread {
+                        project_id: mine.project_id.clone(),
+                        title: request["title"]
+                            .as_str()
+                            .unwrap_or("")
+                            .trim()
+                            .chars()
+                            .take(512)
+                            .collect(),
+                        provider,
+                        provider_instance: target["provider_instance"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| mine.provider_instance.clone().filter(|_| same)),
+                        model: target["model"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| mine.model.clone().filter(|_| same)),
+                        model_options: string_options(&target["options"]).unwrap_or_else(|| {
+                            if same {
+                                mine.model_options.clone()
+                            } else {
+                                Default::default()
+                            }
+                        }),
+                        permission_mode: mode,
+                        prompt: (!prompt.trim().is_empty()).then(|| prompt.to_owned()),
+                        delegated_from: None,
+                    };
+                    // The checkout the caller works in: its worktree, or the project folder.
+                    let worktree = mine.worktree.as_ref().map(|w| ochre_engine::NewWorktree {
+                        base_ref: None,
+                        branch: None,
+                        start_from_origin: false,
+                        path: Some(w.path.clone()),
+                        repositories: None,
+                        requested_by: Some(me.clone()),
+                    });
+                    Ok(ochre.launch_thread_in(launch, worktree).await?)
+                }
+                .await;
+                match outcome {
+                    Ok(pair) => made.push(pair),
+                    Err(e) => {
+                        // All or none, as T3 rolls the batch back.
+                        for (id, _) in &made {
+                            let _ = ochre.delete_thread(id).await;
+                        }
+                        return Err(ToolError(format!("{} No thread was created.", e.0)));
+                    }
+                }
+            }
+            let threads: Vec<Value> = made
+                .iter()
+                .map(|(id, turn)| launched_json(ochre, id, turn.as_ref()))
+                .collect();
+            let out = json!({ "threads": threads });
+            remember(&args, "create_threads", &out);
+            return Ok(out);
         }
         "request_secret" => {
             let fields: Vec<SecretField> = match args.get("fields").filter(|v| !v.is_null()) {
@@ -1286,9 +1898,18 @@ pub async fn call_as(
             return Ok(json!({ "servers": ochre.mcp_servers_read(project.as_ref())["servers"] }));
         }
         "task_cancel" => {
-            return Ok(ochre
-                .task_cancel(me, &str_arg(&args, "task_id")?.into())
-                .await?);
+            if let Some(done) = replayed(&args, "task_cancel") {
+                return Ok(done);
+            }
+            let done = ochre
+                .task_cancel_because(
+                    me,
+                    &str_arg(&args, "task_id")?.into(),
+                    args["reason"].as_str(),
+                )
+                .await?;
+            remember(&args, "task_cancel", &done);
+            return Ok(done);
         }
         "schedule_task" => return schedule_task(ochre, &args, Some(me)),
         "delete_scheduled_task" => {
@@ -1699,7 +2320,157 @@ fn source_point(args: &Value) -> Result<ochre_core::merge::SourcePoint, ToolErro
 /// T3's `tool_search`: the tools whose name or description fits the query, best first (an exact
 /// name 100, a name part 3, a description part 1), at most 10 with their input schemas kept
 /// under 8,000 bytes in all. Ochre lists every tool up front, so nothing is loaded by it.
-fn tool_search(query: &str, hidden_from_subagent: bool, no_forge: bool) -> Value {
+/// `{ id: value }` model options as the strings a thread stores.
+fn string_options(value: &Value) -> Option<std::collections::BTreeMap<String, String>> {
+    value.as_object().map(|o| {
+        o.iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| v.to_string()),
+                )
+            })
+            .collect()
+    })
+}
+
+/// A new thread as `thread_launch` and `create_threads` report it.
+fn launched_json(ochre: &Ochre, thread: &ThreadId, turn: Option<&TurnId>) -> Value {
+    ochre.read(|s| {
+        let t = s.threads.get(thread);
+        json!({
+            "thread_id": thread,
+            "link": thread_link(thread),
+            "project_id": t.map(|t| t.project_id.clone()),
+            "title": t.map(|t| t.title.clone()),
+            "model_selection": t.map(|t| json!({
+                "provider": t.provider,
+                "provider_instance": t.provider_instance,
+                "model": t.model,
+                "options": t.model_options,
+            })),
+            "run_id": turn,
+            "status": turn.and_then(|id| s.turns.get(id)).map(|turn| ochre_engine::thread_run::turn_status(s, turn)),
+        })
+    })
+}
+
+/// T3's `thread_read`: a page of the thread's items by position, with its newest runs.
+fn thread_read(ochre: &Ochre, args: &Value) -> Result<Value, ToolError> {
+    let thread: ThreadId = str_arg(args, "thread_id")?.into();
+    let view = ochre
+        .read_thread(&thread)
+        .ok_or_else(|| ToolError(format!("not found: thread {thread}")))?;
+    let max_chars = args["max_chars_per_item"]
+        .as_u64()
+        .map_or(20_000, |n| n.clamp(1, 20_000)) as usize;
+    if let Some(id) = args["item_id"].as_str() {
+        let item = view
+            .items
+            .iter()
+            .find(|i| i.id.as_str() == id)
+            .ok_or_else(|| ToolError(format!("not found: item {id}")))?;
+        let offset = args["text_offset"].as_u64().unwrap_or(0) as usize;
+        let (item, next) = ochre_core::handoff::read_item_text(item, offset, max_chars);
+        return Ok(json!({ "item": item, "next_text_offset": next }));
+    }
+    let activity = args["view"].as_str() == Some("activity");
+    // Positions count the items of the view, oldest first.
+    let all: Vec<(usize, &Item)> = view
+        .items
+        .iter()
+        .filter(|i| {
+            activity
+                || matches!(
+                    i.kind,
+                    ItemKind::UserMessage { .. } | ItemKind::AssistantText { .. }
+                )
+        })
+        .enumerate()
+        .collect();
+    let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
+    let page: Vec<&(usize, &Item)> = match (
+        args["after_position"].as_i64(),
+        args["before_position"].as_u64(),
+    ) {
+        (Some(after), _) => {
+            let from = usize::try_from(after + 1).unwrap_or(0);
+            all.iter().filter(|(p, _)| *p >= from).take(limit).collect()
+        }
+        (None, Some(before)) => {
+            let older: Vec<_> = all.iter().filter(|(p, _)| (*p as u64) < before).collect();
+            older[older.len().saturating_sub(limit)..].to_vec()
+        }
+        (None, None) => all[all.len().saturating_sub(limit)..].iter().collect(),
+    };
+    let first = page.first().map(|(p, _)| *p);
+    let last = page.last().map(|(p, _)| *p);
+    let items: Vec<Value> = page
+        .iter()
+        .map(|(position, item)| {
+            let (item, next) = ochre_core::handoff::read_item_text(item, 0, max_chars);
+            let mut v = serde_json::to_value(&item).unwrap_or_default();
+            v["position"] = json!(position);
+            v["text_truncated"] = json!(next.is_some());
+            v["next_text_offset"] = json!(next);
+            v
+        })
+        .collect();
+    let run_limit = args["run_limit"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
+    let recent_runs: Vec<Value> = view.turns[view.turns.len().saturating_sub(run_limit)..]
+        .iter()
+        .filter(|t| !t.waiting)
+        .map(|t| {
+            json!({
+                "run_id": t.id,
+                "status": ochre.read(|s| ochre_engine::thread_run::turn_status(s, t)),
+                "provider": t.provider,
+                "model": t.selection.as_ref().and_then(|s| s.model.clone()),
+                "requested_at": t.created_at,
+                "started_at": t.started_at,
+                "completed_at": t.ended_at,
+            })
+        })
+        .collect();
+    let mut thread_json = serde_json::to_value(&view.summary).unwrap_or_default();
+    thread_json["thread_id"] = json!(thread);
+    thread_json["link"] = json!(thread_link(&thread));
+    thread_json["pending_request_count"] = json!(
+        view.requests
+            .iter()
+            .filter(|r| r.decision.is_none())
+            .count()
+    );
+    let out = json!({
+        "thread": thread_json,
+        "recent_runs": recent_runs,
+        "items": items,
+        "next_position": last,
+        "has_more": last.is_some_and(|l| l + 1 < all.len()),
+        "earlier_position": first.filter(|f| *f > 0).map(|_| first),
+    });
+    // Reading a delegated task's final result marks it delivered, as `task_status` does.
+    if view.summary.thread.delegated_from.is_some()
+        && let Some(parent) = view
+            .summary
+            .thread
+            .delegated_from
+            .as_ref()
+            .map(|d| d.parent_thread_id.clone())
+    {
+        let _ = ochre.task_view(&parent, &thread, true);
+    }
+    Ok(out)
+}
+
+fn tool_search(
+    query: &str,
+    hidden_from_subagent: bool,
+    no_forge: bool,
+    unavailable: &[&str],
+) -> Value {
     const MAX_RESULTS: usize = 10;
     const MAX_BYTES: usize = 8_000;
     let terms: Vec<String> = query
@@ -1711,6 +2482,7 @@ fn tool_search(query: &str, hidden_from_subagent: bool, no_forge: bool) -> Value
     let mut found: Vec<(usize, Value)> = definitions()
         .into_iter()
         .filter(|d| d["name"] != "tool_search")
+        .filter(|d| !unavailable.iter().any(|n| d["name"] == *n))
         .filter(|d| !hidden_from_subagent || !HIDDEN_FROM_SUBAGENTS.iter().any(|n| d["name"] == *n))
         .filter(|d| {
             !no_forge
@@ -1799,7 +2571,15 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         return crate::workflow_tools::call(ochre, args).await;
     }
     Ok(match name {
-        "project_list" => json!({ "projects": ochre.list_projects() }),
+        "project_list" => {
+            let projects = ochre.list_projects();
+            let total = projects.len();
+            let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
+            let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+            let page: Vec<_> = projects.into_iter().skip(cursor).take(limit).collect();
+            let next = (cursor + limit < total).then_some(cursor + limit);
+            json!({ "projects": page, "next_cursor": next })
+        }
         "trace_diagnostics" => serde_json::to_value(ochre.trace_diagnostics().await)?,
         "process_diagnostics" => serde_json::to_value(&*ochre.process_diagnostics().await)?,
         "process_signal" => {
@@ -1824,14 +2604,43 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             })
         }
         "project_create" => {
+            let title = str_arg(args, "title")?.trim();
+            if title.is_empty() {
+                return Err(ToolError("`title` is required.".into()));
+            }
             let tracked = tracked_folders_arg(&args["tracked_folders"])?;
-            let id = ochre
-                .create_project(args["name"].as_str().unwrap_or(""), str_arg(args, "root")?)
-                .await?;
+            let scripts = args["scripts"].as_array().is_some_and(|s| !s.is_empty());
+            let id = match args["workspace_root"].as_str() {
+                Some(root) => {
+                    if !std::path::Path::new(root).is_dir() {
+                        if args["create_workspace_root_if_missing"].as_bool() == Some(true) {
+                            std::fs::create_dir_all(root)?;
+                        } else {
+                            return Err(ToolError(format!(
+                                "{root} is not an existing folder. Pass `create_workspace_root_if_missing` to create it."
+                            )));
+                        }
+                    }
+                    ochre.create_project(title, root).await?
+                }
+                None => {
+                    // As T3: defaults a new repository would silently drop are refused.
+                    if scripts || !tracked.is_empty() {
+                        return Err(ToolError(
+                            "`scripts` and `tracked_folders` need a `workspace_root`.".into(),
+                        ));
+                    }
+                    ochre.new_project(title).await?
+                }
+            };
             if !tracked.is_empty() {
                 ochre.track_folders(&id, tracked).await?;
             }
-            json!({ "project_id": id })
+            if scripts {
+                project_scripts_from(ochre, &id, &args["scripts"]).await?;
+            }
+            project_overrides_from(ochre, &id, args)?;
+            json!({ "project_id": id, "project": ochre.read(|s| s.projects.get(&id).cloned()) })
         }
         "project_new" => json!({ "project_id": ochre.new_project(str_arg(args, "name")?).await? }),
         "project_scripts" => {
@@ -1858,6 +2667,12 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             if let Some(path) = args.get("favicon_path") {
                 patch.favicon_path = Some(path.as_str().map(str::to_owned));
             }
+            if let Some(root) = args["workspace_root"].as_str() {
+                if !std::path::Path::new(root.trim()).is_dir() {
+                    return Err(ToolError(format!("{root} is not an existing folder.")));
+                }
+                patch.root = Some(root.to_owned());
+            }
             let untrack: Vec<String> = args["untrack_folders"]
                 .as_array()
                 .map(|l| {
@@ -1874,6 +2689,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 ochre.track_folders(&project_id, track).await?;
             }
             ochre.update_project(&project_id, patch).await?;
+            project_overrides_from(ochre, &project_id, args)?;
             json!({ "project": ochre.read(|s| s.projects.get(&project_id).cloned()) })
         }
         "thread_tools" => {
@@ -1920,18 +2736,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "project_set_scripts" => {
             let project_id: ProjectId = str_arg(args, "project_id")?.into();
-            let mut scripts: Vec<ProjectScript> = Vec::new();
-            for raw in args["scripts"].as_array().cloned().unwrap_or_default() {
-                let mut raw = raw;
-                if raw.get("id").is_none() {
-                    raw["id"] = json!("");
-                }
-                scripts.push(
-                    serde_json::from_value(raw)
-                        .map_err(|e| ToolError(format!("bad script: {e}")))?,
-                );
-            }
-            ochre.set_project_scripts(&project_id, scripts).await?;
+            project_scripts_from(ochre, &project_id, &args["scripts"]).await?;
             let saved = ochre.read(|s| {
                 s.projects
                     .get(&project_id)
@@ -1984,7 +2789,27 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "terminal_id": terminal })
         }
         "project_clone" => {
-            let url = str_arg(args, "url")?;
+            let url = match (args["url"].as_str(), args["repository"].as_str()) {
+                (Some(url), None) => url.to_owned(),
+                (None, Some(repository)) => {
+                    if repository.matches('/').count() != 1
+                        || repository.contains(char::is_whitespace)
+                    {
+                        return Err(ToolError("`repository` is owner/name.".into()));
+                    }
+                    match args["protocol"].as_str().unwrap_or("ssh") {
+                        "https" => format!("https://github.com/{repository}.git"),
+                        "ssh" => format!("git@github.com:{repository}.git"),
+                        other => {
+                            return Err(ToolError(format!(
+                                "`protocol` is ssh or https, not {other}"
+                            )));
+                        }
+                    }
+                }
+                _ => return Err(ToolError("Give `url`, or `repository`.".into())),
+            };
+            let url = url.as_str();
             let id = match args["destination_path"].as_str() {
                 Some(dest) => ochre.clone_project_to(url, dest).await?,
                 None => {
@@ -2006,7 +2831,11 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "turn_id": ochre.implement_plan(&thread, mode).await? })
         }
         "thread_list" => {
-            let project = args["project_id"].as_str().map(ProjectId::from);
+            let all_projects = args["all_projects"].as_bool().unwrap_or(false);
+            let project = args["project_id"]
+                .as_str()
+                .filter(|_| !all_projects)
+                .map(ProjectId::from);
             let include = args["include_archived"].as_bool().unwrap_or(false);
             let statuses: Option<Vec<String>> = args["statuses"]
                 .as_array()
@@ -2059,95 +2888,138 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let total = threads.len();
             let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
             let limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 100) as usize;
-            let page: Vec<_> = threads.into_iter().skip(cursor).take(limit).collect();
+            let page: Vec<Value> = threads
+                .into_iter()
+                .skip(cursor)
+                .take(limit)
+                .map(|t| {
+                    let mut v = serde_json::to_value(&t).unwrap_or_default();
+                    v["thread_id"] = json!(t.thread.id);
+                    v["link"] = json!(thread_link(&t.thread.id));
+                    v
+                })
+                .collect();
             let next = (cursor + limit < total).then_some(cursor + limit);
-            json!({ "threads": page, "total": total, "next_cursor": next })
+            json!({
+                "project_id": project,
+                "current_thread_id": args["current_thread_id"],
+                "threads": page,
+                "total": total,
+                "next_cursor": next,
+            })
         }
         "thread_launch" => {
+            if let Some(done) = replayed(args, "thread_launch") {
+                return Ok(done);
+            }
             // Missing choices fall back to the user's defaults from Settings, as the project
             // overrides them.
             let scratch = args["scratch"].as_bool().unwrap_or(false);
+            let strategy = args.get("workspace_strategy").filter(|v| v.is_object());
             let given = |key: &str| !args[key].is_null() && args[key].as_bool() != Some(false);
-            if scratch
-                && [
-                    "project_id",
-                    "worktree",
-                    "worktree_path",
-                    "base_ref",
-                    "branch",
-                    "start_from_origin",
-                ]
-                .iter()
-                .any(|key| given(key))
-            {
+            if scratch && (given("project_id") || strategy.is_some()) {
                 return Err(ToolError(
-                    "scratch:true picks its own project and folder; omit project_id and worktree."
+                    "scratch:true picks its own project and folder; omit project_id and workspace_strategy."
                         .into(),
+                ));
+            }
+            let title: String = str_arg(args, "title")?.trim().chars().take(512).collect();
+            if title.is_empty() {
+                return Err(ToolError("`title` is required.".into()));
+            }
+            let message = args["message"].as_str().unwrap_or("");
+            if message.chars().count() > 120_000 {
+                return Err(ToolError("`message` is at most 120000 characters.".into()));
+            }
+            let text = with_attachments(ochre, message, &args["attachments"])?;
+            let has_text = !text.trim().is_empty();
+            let generate_title = args["generate_title"].as_bool().unwrap_or(false);
+            if generate_title && !has_text {
+                return Err(ToolError(
+                    "Title generation requires a message or attachments. No thread was created."
+                        .into(),
+                ));
+            }
+            if args["output_schema"].is_object() && !has_text {
+                return Err(ToolError(
+                    "output_schema needs a message that asks for the result.".into(),
                 ));
             }
             let project_id: ProjectId = if scratch {
                 ochre.ensure_scratch_project().await?
             } else {
-                str_arg(args, "project_id")?.into()
+                str_arg(args, "project_id")
+                    .map_err(|_| {
+                        ToolError(
+                            "Pass `project_id` (or `scratch`): this MCP client is not running inside a thread."
+                                .into(),
+                        )
+                    })?
+                    .into()
             };
             let defaults = ochre.settings_for(&project_id);
-            let provider: ProviderKind = match args.get("provider").filter(|v| !v.is_null()) {
+            let selection = &args["model_selection"];
+            let provider: ProviderKind = match selection.get("provider").filter(|v| !v.is_null()) {
                 Some(v) => serde_json::from_value(v.clone())
-                    .map_err(|e| ToolError(format!("`provider`: {e}")))?,
+                    .map_err(|e| ToolError(format!("`model_selection.provider`: {e}")))?,
                 None => defaults.default_provider,
             };
             let permission_mode: PermissionMode =
                 match args.get("permission_mode").filter(|v| !v.is_null()) {
                     Some(v) => serde_json::from_value(v.clone())
                         .map_err(|e| ToolError(format!("`permission_mode`: {e}")))?,
-                    None => defaults.default_permission_mode,
+                    None => mode_from(
+                        args["runtime_mode"].as_str(),
+                        args["interaction_mode"].as_str(),
+                        defaults.default_permission_mode,
+                    )?,
                 };
-            let model = args["model"].as_str().map(str::to_owned).or_else(|| {
+            let model = selection["model"].as_str().map(str::to_owned).or_else(|| {
                 (provider == defaults.default_provider)
                     .then_some(defaults.default_model)
                     .flatten()
             });
             let launch = LaunchThread {
-                provider_instance: args["provider_instance"].as_str().map(str::to_owned),
-                project_id,
-                title: args["title"].as_str().unwrap_or("").into(),
+                provider_instance: selection["provider_instance"].as_str().map(str::to_owned),
+                project_id: project_id.clone(),
+                title: title.clone(),
                 provider,
                 model,
-                model_options: args["model_options"]
-                    .as_object()
-                    .map(|o| {
-                        o.iter()
-                            .map(|(k, v)| {
-                                (
-                                    k.clone(),
-                                    v.as_str()
-                                        .map(str::to_owned)
-                                        .unwrap_or_else(|| v.to_string()),
-                                )
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                model_options: string_options(&selection["options"]).unwrap_or_default(),
                 permission_mode,
-                prompt: args["prompt"].as_str().map(str::to_owned),
+                prompt: has_text.then(|| text.clone()),
                 delegated_from: None,
             };
-            let worktree =
-                args["worktree"]
-                    .as_bool()
-                    .unwrap_or(false)
-                    .then(|| ochre_engine::NewWorktree {
-                        base_ref: args["base_ref"].as_str().map(str::to_owned),
-                        branch: args["branch"].as_str().map(str::to_owned),
-                        start_from_origin: args["start_from_origin"].as_bool().unwrap_or(false),
-                        path: args["worktree_path"].as_str().map(str::to_owned),
-                        repositories: args["repositories"].as_array().map(|list| {
+            let worktree = match strategy.and_then(|s| s["type"].as_str()) {
+                None | Some("root") => None,
+                Some(kind @ ("worktree" | "existing_worktree")) => {
+                    let strategy = strategy.expect("a strategy");
+                    if kind == "existing_worktree" && strategy["worktree_path"].as_str().is_none() {
+                        return Err(ToolError(
+                            "`existing_worktree` needs a `worktree_path`.".into(),
+                        ));
+                    }
+                    Some(ochre_engine::NewWorktree {
+                        base_ref: strategy["base_ref"].as_str().map(str::to_owned),
+                        branch: strategy["branch"].as_str().map(str::to_owned),
+                        start_from_origin: strategy["start_from_origin"].as_bool().unwrap_or(false),
+                        path: (kind == "existing_worktree")
+                            .then(|| strategy["worktree_path"].as_str().map(str::to_owned))
+                            .flatten(),
+                        repositories: strategy["repositories"].as_array().map(|list| {
                             list.iter()
                                 .filter_map(|v| v.as_str().map(str::to_owned))
                                 .collect()
                         }),
                         requested_by: args["requested_by"].as_str().map(ThreadId::from),
-                    });
+                    })
+                }
+                Some(other) => {
+                    return Err(ToolError(format!(
+                        "`workspace_strategy.type` is worktree, existing_worktree or root, not {other}"
+                    )));
+                }
+            };
             let (thread_id, turn_id) = match args.get("output_schema").filter(|v| v.is_object()) {
                 Some(schema) => {
                     ochre
@@ -2156,36 +3028,68 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 }
                 None => ochre.launch_thread_in(launch, worktree).await?,
             };
-            json!({ "thread_id": thread_id, "turn_id": turn_id })
+            if generate_title {
+                let (ochre, thread) = (ochre.clone(), thread_id.clone());
+                tokio::spawn(async move {
+                    let _ = ochre.regenerate_title(&thread).await;
+                });
+            }
+            let out = launched_json(ochre, &thread_id, turn_id.as_ref());
+            remember(args, "thread_launch", &out);
+            out
+        }
+        "create_threads" => {
+            return Err(ToolError(
+                "`create_threads` creates threads in the calling thread's checkout, so it needs an agent running inside Ochre. This MCP client is not running inside a thread.".into(),
+            ));
         }
         "thread_send" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            let text = with_attachments(
-                ochre,
-                args["text"].as_str().unwrap_or(""),
-                &args["attachments"],
-            )?;
+            if let Some(done) = replayed(args, "thread_send") {
+                return Ok(done);
+            }
+            let message = args["message"].as_str().unwrap_or("");
+            if message.chars().count() > 120_000 {
+                return Err(ToolError("`message` is at most 120000 characters.".into()));
+            }
+            let text = with_attachments(ochre, message, &args["attachments"])?;
             if text.trim().is_empty() {
-                return Err(ToolError("give `text` or `attachments`".into()));
+                return Err(ToolError("give `message` or `attachments`".into()));
             }
-            if let Some(schema) = args.get("output_schema").filter(|v| v.is_object()) {
-                if args["steer"].as_bool().unwrap_or(false)
-                    || args["fresh"].as_bool().unwrap_or(false)
-                {
-                    return Err(ToolError(
-                        "A turn asked for a result as data is sent on its own: leave out `steer` and `fresh`."
-                            .into(),
-                    ));
+            let mode = match args["mode"].as_str().unwrap_or("auto") {
+                "auto" => ochre_engine::thread_run::SendMode::Auto,
+                "queue" => ochre_engine::thread_run::SendMode::Queue,
+                "steer" => ochre_engine::thread_run::SendMode::Steer,
+                "restart" => ochre_engine::thread_run::SendMode::Restart,
+                other => {
+                    return Err(ToolError(format!(
+                        "`mode` is auto, queue, steer or restart, not {other}"
+                    )));
                 }
-                json!({ "turn_id": ochre.send_for_output(&thread, &text, schema.clone()).await? })
-            } else if args["fresh"].as_bool().unwrap_or(false) {
-                json!({ "turn_id": ochre.send_fresh(&thread, &text).await? })
-            } else if args["steer"].as_bool().unwrap_or(false) {
-                ochre.steer(&thread, &text).await?;
-                json!({ "steered": true })
-            } else {
-                json!({ "turn_id": ochre.send(&thread, &text).await? })
+            };
+            let schema = args.get("output_schema").filter(|v| v.is_object()).cloned();
+            let sent = ochre
+                .send_in_mode(
+                    &thread,
+                    &text,
+                    mode,
+                    args["fresh_context"].as_bool().unwrap_or(false),
+                    schema,
+                )
+                .await?;
+            let mut out = json!({
+                "thread_id": thread,
+                "link": thread_link(&thread),
+                "message_id": sent.message_id,
+                "run_id": sent.turn_id,
+                "status": sent.status,
+                "delivery": sent.delivery,
+            });
+            if let Some(task) = sent.task_id {
+                out["task_id"] = json!(task);
             }
+            remember(args, "thread_send", &out);
+            out
         }
         "thread_auto_resume" => {
             ochre
@@ -2216,15 +3120,18 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .map_err(|_| ToolError("`snoozed_until` must be an ISO time".into()))?
                         .timestamp_millis(),
                 ),
-                None => args["until"].as_i64(),
+                None => None,
             };
+            if str_arg(args, "action")? == "snooze" && until.is_none() {
+                return Err(ToolError("`snooze` needs `snoozed_until`.".into()));
+            }
             let action = match str_arg(args, "action")? {
                 "pin" => ShelfAction::Pin,
                 "unpin" => ShelfAction::Unpin,
                 "settle" => ShelfAction::Settle,
                 "unsettle" => ShelfAction::Unsettle,
                 "snooze" => ShelfAction::Snooze(until),
-                "wake" | "unsnooze" => ShelfAction::Wake,
+                "unsnooze" => ShelfAction::Wake,
                 other => return Err(ToolError(format!("unknown action `{other}`"))),
             };
             let shelf = ochre.shelve(&thread, action).await?;
@@ -2285,68 +3192,80 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "resumed": true })
         }
         "thread_wait" => {
-            let secs = args["timeout_seconds"]
-                .as_f64()
-                .unwrap_or(120.0)
-                .clamp(0.0, 600.0);
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            let started = std::time::Instant::now();
-            let mut activity = ochre.wait(&thread, Duration::from_secs_f64(secs)).await?;
-            let output = |ochre: &Ochre| {
-                ochre.read(|s| {
-                    s.turns_of(&thread)
-                        .filter(|t| t.output.schema.is_some())
-                        .max_by(|a, b| a.id.cmp(&b.id))
-                        .map(|t| t.output.value.clone())
-                })
-            };
-            // The result a turn was asked for may come from a later turn.
-            if args["until_output"].as_bool().unwrap_or(false) {
-                while output(ochre) == Some(None)
-                    && started.elapsed() < Duration::from_secs_f64(secs)
-                {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    if activity == ThreadActivity::Idle {
-                        activity = ochre.wait(&thread, Duration::from_millis(0)).await?;
-                    }
-                }
+            let timeout_ms = args["timeout_ms"]
+                .as_f64()
+                .unwrap_or(ochre_engine::thread_run::DEFAULT_WAIT_MS as f64)
+                .clamp(1.0, ochre_engine::thread_run::MAX_THREAD_WAIT_MS as f64)
+                as u64;
+            let waited = ochre
+                .wait_run(
+                    &thread,
+                    ochre_engine::thread_run::WaitRun {
+                        run_id: args["run_id"].as_str().map(TurnId::from),
+                        timeout: Duration::from_millis(timeout_ms),
+                        until_delegated_work_settled: args["until_delegated_work_settled"]
+                            .as_bool()
+                            .unwrap_or(false),
+                        until_output: args["until_output"].as_bool().unwrap_or(false),
+                    },
+                )
+                .await?;
+            // A running task of the caller's wakes it when it finishes; a child asking a
+            // question needs an answer, not a wake.
+            let wakes_caller = waited.timed_out
+                && waited.status != "waiting"
+                && args["current_thread_id"].as_str().is_some_and(|me| {
+                    ochre.read(|s| {
+                        s.threads.get(&thread).is_some_and(|t| {
+                            t.delegated_from
+                                .as_ref()
+                                .is_some_and(|d| d.parent_thread_id.as_str() == me)
+                        }) && s.pending_requests(Some(&thread)).next().is_none()
+                    })
+                });
+            let mut result = json!({
+                "thread_id": thread,
+                "run_id": waited.run_id,
+                "status": waited.status,
+                "activity": waited.activity,
+                "timed_out": waited.timed_out,
+                "pending_requests": ochre.pending_requests(Some(&thread)),
+            });
+            if wakes_caller {
+                result["next"] = json!(ochre_engine::delegation::RUNNING_TASK_NEXT);
             }
-            let mut result = json!({ "activity": activity, "pending_requests": ochre.pending_requests(Some(&thread)) });
-            if let Some(Some(value)) = output(ochre) {
-                result["output"] = value;
+            if let Some((run, status)) = waited.result_run {
+                result["result_run"] = json!({ "run_id": run, "status": status });
+            }
+            if let Some(output) = waited.output {
+                result["output"] = output;
             }
             result
         }
-        "thread_read" => {
-            let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            let mut view = ochre
-                .read_thread(&thread)
-                .ok_or_else(|| ToolError(format!("not found: thread {thread}")))?;
-            if let Some(id) = args["item_id"].as_str() {
-                let item = view
-                    .items
-                    .iter()
-                    .find(|i| i.id.as_str() == id)
-                    .ok_or_else(|| ToolError(format!("not found: item {id}")))?;
-                let offset = args["text_offset"].as_u64().unwrap_or(0) as usize;
-                let max = args["max_chars_per_item"]
-                    .as_u64()
-                    .map_or(20_000, |n| n.clamp(1, 20_000)) as usize;
-                let (item, next) = ochre_core::handoff::read_item_text(item, offset, max);
-                return Ok(json!({ "item": item, "next_text_offset": next }));
-            }
-            if let Some(after) = args["after_item"].as_str() {
-                view.items.retain(|i| i.id.as_str() > after);
-            }
-            if let Some(last) = args["last"].as_u64() {
-                let skip = view.items.len().saturating_sub(last as usize);
-                view.items.drain(..skip);
-            }
-            serde_json::to_value(view)?
-        }
+        "thread_read" => thread_read(ochre, args)?,
         "thread_interrupt" => {
-            ochre.interrupt(&str_arg(args, "thread_id")?.into()).await?;
-            json!({ "ok": true })
+            let thread: ThreadId = str_arg(args, "thread_id")?.into();
+            if let Some(done) = replayed(args, "thread_interrupt") {
+                return Ok(done);
+            }
+            let reason = args["reason"].as_str();
+            if reason.is_some_and(|r| r.chars().count() > 2000) {
+                return Err(ToolError("`reason` is at most 2000 characters.".into()));
+            }
+            let interrupted = if args["stop"].as_bool().unwrap_or(false) {
+                ochre.stop_thread(&thread, reason).await?
+            } else {
+                let run = args["run_id"].as_str().map(TurnId::from);
+                ochre.interrupt_run(&thread, run.as_ref(), reason).await?
+            };
+            let out = json!({
+                "thread_id": thread,
+                "run_id": interrupted,
+                "status": if interrupted.is_some() { "interrupt_requested" } else { "no_active_run" },
+            });
+            remember(args, "thread_interrupt", &out);
+            out
         }
         "request_list" => {
             let thread = args["thread_id"].as_str().map(ThreadId::from);
@@ -2399,26 +3318,40 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "thread_update" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            if let Some(title) = args["title"].as_str() {
-                // As T3: the first line, at most 512 characters.
-                let title: String = title
-                    .trim()
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .chars()
-                    .take(512)
-                    .collect();
-                if title.is_empty() {
-                    return Err(ToolError("`title` is empty".into()));
+            match str_arg(args, "action")? {
+                "rename" => {
+                    let Some(title) = args["title"].as_str() else {
+                        return Err(ToolError("`rename` needs a `title`.".into()));
+                    };
+                    // As T3: the first line, at most 512 characters.
+                    let title: String = title
+                        .trim()
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(512)
+                        .collect();
+                    if title.is_empty() {
+                        return Err(ToolError("`title` is empty".into()));
+                    }
+                    ochre.rename_thread(&thread, &title).await?;
+                    json!({ "thread_id": thread, "title": title })
                 }
-                ochre.rename_thread(&thread, &title).await?;
+                "regenerate_title" => {
+                    if !args["title"].is_null() {
+                        return Err(ToolError("`regenerate_title` takes no `title`.".into()));
+                    }
+                    let title = ochre.regenerate_title(&thread).await?;
+                    json!({ "thread_id": thread, "title": title })
+                }
+                other => {
+                    return Err(ToolError(format!(
+                        "`action` must be rename or regenerate_title, not {other}"
+                    )));
+                }
             }
-            if let Some(archived) = args["archived"].as_bool() {
-                ochre.set_archived(&thread, archived).await?;
-            }
-            json!({ "ok": true })
         }
         "thread_diff" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
@@ -2551,7 +3484,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "thread_fork" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            let action = args["action"].as_str().unwrap_or("fork");
+            let action = str_arg(args, "action")?;
             if action == "status" {
                 return Ok(json!({ "transfers": ochre.thread_transfers(&thread) }));
             }
@@ -2630,16 +3563,27 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let matches = ochre.read(|s| {
                 ochre_engine::thread_search::search(s, &query, project.as_ref(), limit, now)
             });
-            json!({ "matches": matches })
+            let matches: Vec<Value> = matches
+                .into_iter()
+                .map(|m| {
+                    let mut v = serde_json::to_value(&m).unwrap_or_default();
+                    if let Some(id) = v["thread_id"].as_str() {
+                        v["link"] = json!(thread_link(&ThreadId::from(id)));
+                    }
+                    v
+                })
+                .collect();
+            json!({ "current_thread_id": args["current_thread_id"], "matches": matches })
         }
         "thread_configure" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
             let current = ochre
                 .read(|s| s.threads.get(&thread).cloned())
                 .ok_or_else(|| ToolError("The thread was not found.".into()))?;
-            let model = args["model"].as_str().map(str::to_owned);
+            let selection_arg = &args["model_selection"];
+            let model = selection_arg["model"].as_str().map(str::to_owned);
             let options: Option<std::collections::BTreeMap<String, String>> =
-                args["model_options"].as_object().map(|o| {
+                selection_arg["options"].as_object().map(|o| {
                     o.iter()
                         .map(|(k, v)| {
                             (
@@ -2651,16 +3595,18 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         })
                         .collect()
                 });
-            let instance = args["instance"].as_str().map(str::to_owned);
-            let wanted: Option<ProviderKind> = if args.get("provider").is_some_and(|p| !p.is_null())
-            {
-                Some(
-                    serde_json::from_value(args["provider"].clone())
-                        .map_err(|e| ToolError(format!("`provider`: {e}")))?,
-                )
-            } else {
-                None
-            };
+            let instance = selection_arg["provider_instance"]
+                .as_str()
+                .map(str::to_owned);
+            let wanted: Option<ProviderKind> =
+                if selection_arg.get("provider").is_some_and(|p| !p.is_null()) {
+                    Some(
+                        serde_json::from_value(selection_arg["provider"].clone())
+                            .map_err(|e| ToolError(format!("`provider`: {e}")))?,
+                    )
+                } else {
+                    None
+                };
             // The model and options belong to the provider; a new one starts on what is asked
             // for, else its defaults.
             let selection = wanted.map(|provider| ProviderSelection {
@@ -2692,13 +3638,17 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             let t = ochre
                 .read(|s| s.threads.get(&thread).cloned())
                 .ok_or_else(|| ToolError("The thread was not found.".into()))?;
+            let (runtime_mode, interaction_mode) = mode_pair(t.permission_mode);
             json!({
                 "thread_id": t.id,
-                "provider": t.provider,
-                "provider_instance": t.provider_instance,
-                "model": t.model,
-                "model_options": t.model_options,
-                "permission_mode": t.permission_mode,
+                "model_selection": {
+                    "provider": t.provider,
+                    "provider_instance": t.provider_instance,
+                    "model": t.model,
+                    "options": t.model_options,
+                },
+                "runtime_mode": runtime_mode,
+                "interaction_mode": interaction_mode,
             })
         }
         "project_read" => {
@@ -2762,10 +3712,15 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "queue" => {
             let thread: ThreadId = str_arg(args, "thread_id")?.into();
-            // Queued turns in send order, each with its message.
+            // Queued turns in send order (a reorder moves them), each with its message.
             let queued: Vec<(TurnId, String)> = ochre.read(|s| {
-                s.turns_of(&thread)
-                    .filter(|t| t.status == TurnStatus::Queued)
+                let mut turns: Vec<_> = s
+                    .turns_of(&thread)
+                    .filter(|t| t.status == TurnStatus::Queued && t.waiting)
+                    .collect();
+                turns.sort_by_key(|t| (t.queue_order.unwrap_or(i64::MAX), t.id.clone()));
+                turns
+                    .into_iter()
                     .map(|t| {
                         let text = s
                             .items
@@ -2786,9 +3741,9 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                 (text.chars().take(n).collect::<String>(), truncated)
             };
             let wanted = || -> Result<TurnId, ToolError> {
-                let id: TurnId = args["queued_turn_id"]
+                let id: TurnId = args["queued_run_id"]
                     .as_str()
-                    .ok_or_else(|| ToolError("This action needs `queued_turn_id`.".into()))?
+                    .ok_or_else(|| ToolError("This action needs `queued_run_id`.".into()))?
                     .into();
                 if queued.iter().any(|(t, _)| t == &id) {
                     Ok(id)
@@ -2806,7 +3761,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .take(limit)
                         .map(|(id, text)| {
                             let (text, truncated) = cut(text, 1_000);
-                            json!({ "queued_turn_id": id, "text": text, "truncated": truncated })
+                            json!({ "queued_run_id": id, "text": text, "truncated": truncated })
                         })
                         .collect();
                     let next = (cursor + limit < queued.len()).then_some(cursor + limit);
@@ -2820,10 +3775,32 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
                         .map(|(_, x)| x.as_str())
                         .unwrap_or_default();
                     let (text, truncated) = cut(text, 16_000);
-                    json!({ "queued_turn_id": id, "text": text, "truncated": truncated })
+                    json!({ "queued_run_id": id, "text": text, "truncated": truncated })
+                }
+                "edit" => {
+                    let id = wanted()?;
+                    let text = args["text"]
+                        .as_str()
+                        .ok_or_else(|| ToolError("`edit` needs `text`.".into()))?;
+                    if text.chars().count() > 100_000 {
+                        return Err(ToolError("`text` is at most 100000 characters.".into()));
+                    }
+                    ochre.edit_queued(&id, text).await?;
+                    json!({ "ok": true })
                 }
                 "cancel" => {
                     ochre.cancel_queued(&wanted()?).await?;
+                    json!({ "ok": true })
+                }
+                "reorder" => {
+                    let id = wanted()?;
+                    let before = match args.get("before_run_id").filter(|v| !v.is_null()) {
+                        None => None,
+                        Some(v) => Some(TurnId::from(v.as_str().ok_or_else(|| {
+                            ToolError("`before_run_id` is a run id, or null.".into())
+                        })?)),
+                    };
+                    ochre.reorder_queued(&id, before.as_ref()).await?;
                     json!({ "ok": true })
                 }
                 "promote_to_steer" => {
@@ -2841,29 +3818,66 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
         }
         "environment_read" => {
             let settings = ochre.settings();
-            let (instructions, truncated) = {
-                let text = &settings.source_control.custom_instructions;
-                (
-                    text.chars().take(4_000).collect::<String>(),
-                    text.chars().count() > 4_000,
-                )
-            };
+            let (instructions, truncated) = clipped_instructions(&settings);
             let load = ochre.host_load().await;
             json!({
                 "server_version": env!("CARGO_PKG_VERSION"),
                 "platform": std::env::consts::OS,
                 "machine": ochre_engine::host_resources::machine_json(&load),
-                "preferences": {
-                    "default_provider": settings.default_provider,
-                    "new_worktrees_start_from_origin": settings.new_worktrees_start_from_origin,
-                    "source_control_writing_style": {
-                        "mode": settings.source_control.writing_style,
-                        "follow_change_request_templates": settings.source_control.follow_templates,
-                        "custom_instructions": instructions,
-                        "truncated": truncated,
-                    }
-                }
+                "preferences": preferences_json(&settings, &instructions, truncated),
             })
+        }
+        "environment_preferences_update" => {
+            use ochre_engine::settings::ThreadEnvMode;
+            let mut settings = ochre.settings();
+            if let Some(v) = args.get("default_thread_env_mode").filter(|v| !v.is_null()) {
+                settings.default_thread_env_mode =
+                    v.as_str().and_then(ThreadEnvMode::parse).ok_or_else(|| {
+                        ToolError("`default_thread_env_mode` is local or worktree.".into())
+                    })?;
+            }
+            if let Some(v) = args["new_worktrees_start_from_origin"].as_bool() {
+                settings.new_worktrees_start_from_origin = v;
+            }
+            if let Some(v) = args["enable_provider_update_checks"].as_bool() {
+                settings.provider_update_checks = v;
+            }
+            if let Some(profile) = args["background_activity"]["profile"].as_str() {
+                use ochre_engine::background::{BackgroundActivity, Profile};
+                settings.background_activity = BackgroundActivity::preset(match profile {
+                    "performance" => Profile::Performance,
+                    "balanced" => Profile::Balanced,
+                    "battery-saver" => Profile::BatterySaver,
+                    other => {
+                        return Err(ToolError(format!(
+                            "`background_activity.profile` is balanced, performance or battery-saver, not {other}"
+                        )));
+                    }
+                });
+            }
+            let style = &args["source_control_writing_style"];
+            if style.is_object() {
+                if let Some(mode) = style["mode"].as_str() {
+                    settings.source_control.writing_style = serde_json::from_value(json!(mode))
+                        .map_err(|_| {
+                            ToolError(
+                                "`mode` is repo_conventions, conventional_commits or custom."
+                                    .into(),
+                            )
+                        })?;
+                }
+                if let Some(v) = style["follow_change_request_templates"].as_bool() {
+                    settings.source_control.follow_templates = v;
+                }
+                if let Some(text) = style["custom_instructions"].as_str() {
+                    // '' clears it.
+                    settings.source_control.custom_instructions = text.to_owned();
+                }
+            }
+            ochre.update_settings(settings)?;
+            let settings = ochre.settings();
+            let (instructions, truncated) = clipped_instructions(&settings);
+            preferences_json(&settings, &instructions, truncated)
         }
         "orchestrator_capabilities" => {
             let search = args["search"].as_str().map(str::to_lowercase);
@@ -2916,7 +3930,7 @@ pub async fn call(ochre: &Ochre, name: &str, args: &Value) -> Result<Value, Tool
             json!({ "providers": providers })
         }
         "delegate_task" | "task_status" | "task_cancel" | "request_secret" | "submit_output"
-        | "tool_search" | "worktree_handoff" => {
+        | "tool_search" | "worktree_handoff" | "send_to_user" | "background_wait" => {
             return Err(ToolError(format!(
                 "`{name}` acts as the calling thread, so it needs an agent running inside Ochre. This MCP client is not running inside a thread."
             )));
@@ -3162,10 +4176,10 @@ mod outside_agent_tests {
 
     #[test]
     fn tool_search_ranks_by_name_then_description_and_caps_results() {
-        let found = tool_search("thread_shelve", false, false);
+        let found = tool_search("thread_shelve", false, false, &[]);
         assert_eq!(found["tools"][0]["name"], "thread_shelve");
         assert!(found["tools"][0]["inputSchema"].is_object());
-        let many = tool_search("thread", false, false);
+        let many = tool_search("thread", false, false, &[]);
         assert!(many["tools"].as_array().is_some_and(|t| t.len() == 10));
         assert!(
             many["tools"]
@@ -3175,10 +4189,13 @@ mod outside_agent_tests {
                 .iter()
                 .all(|t| t["name"] != "tool_search")
         );
-        assert_eq!(tool_search("qqqqzzzz", false, false)["tools"], json!([]));
+        assert_eq!(
+            tool_search("qqqqzzzz", false, false, &[])["tools"],
+            json!([])
+        );
         assert!(json!(found).to_string().len() < 8_100);
         // A subagent is not shown what T3 hides from it.
-        let watch = tool_search("watch_pull_request", true, false);
+        let watch = tool_search("watch_pull_request", true, false, &[]);
         assert!(
             watch["tools"]
                 .as_array()

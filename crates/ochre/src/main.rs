@@ -116,6 +116,27 @@ enum Cmd {
     Git(GitCmd),
     /// This Ochre's version, platform and preferences.
     Environment,
+    /// Change environment-wide preferences (T3's environment preferences).
+    Preferences {
+        /// local or worktree: where a new thread's draft starts.
+        #[arg(long)]
+        default_thread_env_mode: Option<String>,
+        /// New worktrees start from the base branch's remote (true or false).
+        #[arg(long)]
+        start_from_origin: Option<bool>,
+        /// Look up newer versions of the provider CLIs (true or false).
+        #[arg(long)]
+        provider_update_checks: Option<bool>,
+        /// balanced, performance or battery-saver.
+        #[arg(long)]
+        background_profile: Option<String>,
+        /// repo_conventions, conventional_commits or custom.
+        #[arg(long)]
+        writing_style: Option<String>,
+        /// Custom writing instructions; an empty value clears them.
+        #[arg(long)]
+        writing_instructions: Option<String>,
+    },
     #[command(subcommand)]
     Schedule(ScheduleCmd),
     /// Pull requests: a thread's links and watches, and T3's pull request and CI tools.
@@ -845,6 +866,19 @@ enum ProjectCmd {
         /// An image file to use as the icon; an empty value clears it.
         #[arg(long)]
         favicon_path: Option<String>,
+        /// Move the project to another existing folder no other project uses.
+        #[arg(long)]
+        root: Option<String>,
+        /// The agent and model of the project's new threads: `provider` or `provider:model`;
+        /// an empty value follows the settings again.
+        #[arg(long)]
+        default_model: Option<String>,
+        /// Fast-forward a branch that is only behind its upstream after each remote read.
+        #[arg(long)]
+        auto_pull: Option<bool>,
+        /// local or worktree: where the project's new threads start; empty follows the settings.
+        #[arg(long)]
+        default_thread_env_mode: Option<String>,
     },
 }
 
@@ -887,9 +921,7 @@ enum ThreadCmd {
         options: Vec<String>,
     },
     /// The thread's worktree: attached, path, branch and the project root.
-    Worktree {
-        thread: String,
-    },
+    Worktree { thread: String },
     /// The thread's queued messages; --read, --cancel or --send-now one of them.
     Queue {
         thread: String,
@@ -952,7 +984,11 @@ enum ThreadCmd {
         /// A file to send with the message; repeat for more (up to 8).
         #[arg(long = "attach")]
         attach: Vec<String>,
-        /// Join the running turn instead of queueing behind it (Claude Code).
+        /// auto (default), queue, steer or restart: `auto` starts an idle thread, steers a
+        /// running turn that can take it, or queues; `restart` interrupts the running turn.
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        /// Join the running turn (same as --mode steer).
         #[arg(long)]
         steer: bool,
         /// Start a fresh provider session first, like /clear (earlier messages stay visible).
@@ -974,22 +1010,39 @@ enum ThreadCmd {
     },
     Read {
         thread: String,
+        /// The newest N items (up to 100; default 10).
+        #[arg(long, alias = "last")]
+        limit: Option<u64>,
+        /// messages (default) or activity (every item).
         #[arg(long)]
-        last: Option<u64>,
+        view: Option<String>,
+        /// Items after this position (-1 reads from the start); the result's `next_position`.
+        #[arg(long, allow_hyphen_values = true)]
+        after: Option<i64>,
+        /// Items before this position; the result's `earlier_position`.
+        #[arg(long)]
+        before: Option<u64>,
     },
     Interrupt {
         thread: String,
+        /// Interrupt this run, not the newest running one.
+        #[arg(long)]
+        run: Option<String>,
+        /// Stop the thread as its Stop button does: also hold its queue, end its pull request
+        /// watches and stop the tasks it delegated.
+        #[arg(long)]
+        stop: bool,
+        #[arg(long)]
+        reason: Option<String>,
     },
     /// Generate a better title from the thread's messages.
-    Retitle {
-        thread: String,
-    },
+    Retitle { thread: String },
     /// Pin, unpin, settle, unsettle, snooze, wake or mark a thread unread in the sidebar.
     Shelve {
         thread: String,
         /// pin, unpin, settle, unsettle, snooze, wake, archive, unarchive or mark_unread
         action: String,
-        /// With snooze: wake at this Unix time in ms (default: indefinitely).
+        /// With snooze (needed): wake at this Unix time in ms.
         #[arg(long)]
         until: Option<i64>,
     },
@@ -1012,9 +1065,7 @@ enum ThreadCmd {
         turn: Option<String>,
     },
     /// The context transfers (forks and merge-backs) a thread takes part in.
-    Transfers {
-        thread: String,
-    },
+    Transfers { thread: String },
     /// Undo a turn and every later one (files and conversation).
     Rollback {
         thread: String,
@@ -1434,8 +1485,32 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             favicon_path,
             track,
             untrack,
+            root,
+            default_model,
+            auto_pull,
+            default_thread_env_mode,
         }) => {
             let mut args = json!({ "project_id": project });
+            if let Some(root) = root {
+                args["workspace_root"] = json!(std::path::absolute(&root)?.to_string_lossy());
+            }
+            if let Some(model) = default_model {
+                args["default_model_selection"] = if model.is_empty() {
+                    json!(null)
+                } else {
+                    let (provider, model) = match model.split_once(':') {
+                        Some((p, m)) => (p.to_owned(), Some(m.to_owned())),
+                        None => (model, None),
+                    };
+                    json!({ "provider": provider, "model": model })
+                };
+            }
+            if let Some(v) = auto_pull {
+                args["auto_pull"] = json!(v);
+            }
+            if let Some(v) = default_thread_env_mode {
+                args["default_thread_env_mode"] = if v.is_empty() { json!(null) } else { json!(v) };
+            }
             if !track.is_empty() {
                 args["track_folders"] = tracked_folders(&track)?;
             }
@@ -1468,7 +1543,15 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             (
                 call(
                     "project_create",
-                    json!({ "root": root, "name": name, "tracked_folders": tracked_folders(&track)? }),
+                    json!({
+                        "title": if name.is_empty() {
+                            root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                        } else {
+                            name
+                        },
+                        "workspace_root": root,
+                        "tracked_folders": tracked_folders(&track)?,
+                    }),
                 )
                 .await?,
                 None,
@@ -1507,20 +1590,27 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             model,
             options,
         }) => {
-            let mut args = json!({ "thread_id": thread, "model": model });
+            let mut selection = json!({ "model": model });
             if let Some(provider) = provider {
-                args["provider"] = json!(provider);
+                selection["provider"] = json!(provider);
             }
             if let Some(instance) = instance {
-                args["instance"] = json!(instance);
+                selection["provider_instance"] = json!(instance);
             }
+            let mut args = json!({ "thread_id": thread });
             if !options.is_empty() {
                 let mut map = serde_json::Map::new();
                 for o in &options {
                     let (k, v) = o.split_once('=').context("use --option name=value")?;
                     map.insert(k.to_owned(), json!(v));
                 }
-                args["model_options"] = serde_json::Value::Object(map);
+                selection["options"] = serde_json::Value::Object(map);
+            }
+            if !selection["model"].is_null()
+                || !selection["provider"].is_null()
+                || !selection["options"].is_null()
+            {
+                args["model_selection"] = selection;
             }
             (call("thread_configure", args).await?, None)
         }
@@ -1543,7 +1633,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             (
                 call(
                     "queue",
-                    json!({ "thread_id": thread, "action": action, "queued_turn_id": id }),
+                    json!({ "thread_id": thread, "action": action, "queued_run_id": id }),
                 )
                 .await?,
                 None,
@@ -1570,6 +1660,28 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             None,
         ),
         Cmd::Environment => (call("environment_read", json!({})).await?, None),
+        Cmd::Preferences {
+            default_thread_env_mode,
+            start_from_origin,
+            provider_update_checks,
+            background_profile,
+            writing_style,
+            writing_instructions,
+        } => {
+            let mut args = json!({
+                "default_thread_env_mode": default_thread_env_mode,
+                "new_worktrees_start_from_origin": start_from_origin,
+                "enable_provider_update_checks": provider_update_checks,
+            });
+            if let Some(profile) = background_profile {
+                args["background_activity"] = json!({ "profile": profile });
+            }
+            if writing_style.is_some() || writing_instructions.is_some() {
+                args["source_control_writing_style"] =
+                    json!({ "mode": writing_style, "custom_instructions": writing_instructions });
+            }
+            (call("environment_preferences_update", args).await?, None)
+        }
         Cmd::Theme(ThemeCmd::Show) => (call("theme_read", json!({})).await?, None),
         Cmd::Theme(ThemeCmd::Clear) => (
             call("theme_set", json!({ "theme_id": "default" })).await?,
@@ -2088,13 +2200,31 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                     })
                     .collect::<Vec<_>>()
             });
+            let strategy = if worktree_path.is_some() {
+                json!({ "type": "existing_worktree", "worktree_path": worktree_path })
+            } else if worktree {
+                json!({ "type": "worktree", "base_ref": base, "branch": branch,
+                        "start_from_origin": start_from_origin, "repositories": repositories })
+            } else {
+                json!(null)
+            };
+            // A thread is named: the given title, else its first message names it.
+            let (title, generate) = match (title, prompt.as_deref()) {
+                (Some(t), _) => (t, false),
+                (None, Some(p)) => (p.lines().next().unwrap_or("").chars().take(80).collect(), true),
+                (None, None) => ("New thread".to_owned(), false),
+            };
+            let (runtime_mode, interaction_mode) = match permission_mode.as_deref() {
+                Some("plan") => (None, Some("plan")),
+                other => (other, None),
+            };
             let v = call(
                 "thread_launch",
-                json!({ "project_id": project, "scratch": scratch.then_some(true), "prompt": prompt, "title": title, "provider": provider,
-                        "provider_instance": instance, "model": model, "permission_mode": permission_mode,
-                        "worktree": worktree, "base_ref": base, "branch": branch,
-                        "start_from_origin": start_from_origin, "worktree_path": worktree_path,
-                        "repositories": repositories }),
+                json!({ "project_id": project, "scratch": scratch.then_some(true), "message": prompt, "title": title,
+                        "generate_title": generate.then_some(true),
+                        "model_selection": { "provider": provider, "provider_instance": instance, "model": model },
+                        "runtime_mode": runtime_mode, "interaction_mode": interaction_mode,
+                        "workspace_strategy": strategy }),
             )
             .await?;
             let wait = (wait && prompt.is_some()).then(|| (v["thread_id"].clone(), timeout));
@@ -2104,6 +2234,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             thread,
             text,
             attach,
+            mode,
             steer,
             fresh,
             output_schema,
@@ -2126,9 +2257,9 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
                 "thread_send",
                 json!({
                     "thread_id": thread,
-                    "text": text,
-                    "steer": steer,
-                    "fresh": fresh,
+                    "message": text,
+                    "mode": if steer { "steer" } else { mode.as_str() },
+                    "fresh_context": fresh,
                     "output_schema": output_schema,
                     "attachments": attach.iter().map(|p| json!({ "path": p })).collect::<Vec<_>>(),
                 }),
@@ -2139,26 +2270,49 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         Cmd::Thread(ThreadCmd::Wait { thread, timeout }) => {
             (json!({}), Some((json!(thread), timeout)))
         }
-        Cmd::Thread(ThreadCmd::Read { thread, last }) => (
-            call("thread_read", json!({ "thread_id": thread, "last": last })).await?,
+        Cmd::Thread(ThreadCmd::Read {
+            thread,
+            limit,
+            view,
+            after,
+            before,
+        }) => (
+            call(
+                "thread_read",
+                json!({ "thread_id": thread, "limit": limit, "view": view, "after_position": after, "before_position": before }),
+            )
+            .await?,
             None,
         ),
-        Cmd::Thread(ThreadCmd::Interrupt { thread }) => (
-            call("thread_interrupt", json!({ "thread_id": thread })).await?,
+        Cmd::Thread(ThreadCmd::Interrupt {
+            thread,
+            run,
+            stop,
+            reason,
+        }) => (
+            call(
+                "thread_interrupt",
+                json!({ "thread_id": thread, "run_id": run, "stop": stop.then_some(true), "reason": reason }),
+            )
+            .await?,
             None,
         ),
         Cmd::Thread(ThreadCmd::Shelve {
             thread,
             action,
             until,
-        }) => (
-            call(
-                "thread_shelve",
-                json!({ "thread_id": thread, "action": action, "until": until }),
+        }) => {
+            let action = if action == "wake" { "unsnooze".to_owned() } else { action };
+            let snoozed_until = until.map(ochre_engine::milestones::iso);
+            (
+                call(
+                    "thread_shelve",
+                    json!({ "thread_id": thread, "action": action, "snoozed_until": snoozed_until }),
+                )
+                .await?,
+                None,
             )
-            .await?,
-            None,
-        ),
+        }
         Cmd::Thread(ThreadCmd::Retitle { thread }) => (
             call("thread_regenerate_title", json!({ "thread_id": thread })).await?,
             None,
@@ -2170,7 +2324,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
         }) => (
             call(
                 "thread_fork",
-                json!({ "thread_id": thread, "turn_id": turn, "title": title }),
+                json!({ "action": "fork", "thread_id": thread, "turn_id": turn, "title": title }),
             )
             .await?,
             None,
@@ -2456,7 +2610,7 @@ async fn cli_command(cmd: Cmd) -> anyhow::Result<ExitCode> {
             .as_secs_f64();
         let mut w = call(
             "thread_wait",
-            json!({ "thread_id": thread, "timeout_seconds": left.min(600.0) }),
+            json!({ "thread_id": thread, "timeout_ms": (left.min(45.0) * 1000.0).max(1.0) }),
         )
         .await?;
         let activity = w["activity"].as_str().unwrap_or_default().to_owned();

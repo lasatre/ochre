@@ -101,11 +101,13 @@ async fn thread_configure_switches_the_provider() {
     let out = ok(call(
         &ochre,
         "thread_configure",
-        &json!({ "thread_id": thread, "provider": "open-code", "model": "big" }),
+        &json!({ "thread_id": thread, "model_selection": { "provider": "open-code", "model": "big" } }),
     )
     .await);
-    assert_eq!(out["provider"], "open-code");
-    assert_eq!(out["model"], "big");
+    assert_eq!(out["model_selection"]["provider"], "open-code");
+    assert_eq!(out["model_selection"]["model"], "big");
+    assert_eq!(out["runtime_mode"], "supervised");
+    assert_eq!(out["interaction_mode"], "default");
     let t = ochre.read(|s| s.threads[&thread].clone());
     assert_eq!(t.provider, ProviderKind::OpenCode);
     assert_eq!(t.parked_sessions[0].session_id.as_deref(), Some("sess"));
@@ -113,10 +115,10 @@ async fn thread_configure_switches_the_provider() {
     let back = ok(call(
         &ochre,
         "thread_configure",
-        &json!({ "thread_id": thread, "provider": "claude-code" }),
+        &json!({ "thread_id": thread, "model_selection": { "provider": "claude-code" } }),
     )
     .await);
-    assert_eq!(back["provider"], "claude-code");
+    assert_eq!(back["model_selection"]["provider"], "claude-code");
     let t = ochre.read(|s| s.threads[&thread].clone());
     assert_eq!(t.provider_session_id.as_deref(), Some("sess"));
 }

@@ -64,7 +64,7 @@ async fn folders_are_added_listed_and_removed_through_the_project_tools() {
     let created = ok(call(
         &ochre,
         "project_create",
-        &json!({ "root": shop, "tracked_folders": [{ "path": elsewhere }] }),
+        &json!({ "title": "shop", "workspace_root": shop, "tracked_folders": [{ "path": elsewhere }] }),
     )
     .await);
     let id = created["project_id"].as_str().unwrap().to_owned();
@@ -114,7 +114,12 @@ async fn project_read_shows_the_layout_commands_and_agents_get_no_way_to_approve
         json!({ "worktreeLayout": { "create": "./new.sh", "remove": "./rm.sh" } }).to_string(),
     )
     .unwrap();
-    let id = ok(call(&ochre, "project_create", &json!({ "root": shop })).await)["project_id"]
+    let id = ok(call(
+        &ochre,
+        "project_create",
+        &json!({ "title": "shop", "workspace_root": shop }),
+    )
+    .await)["project_id"]
         .as_str()
         .unwrap()
         .to_owned();

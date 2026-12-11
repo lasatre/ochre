@@ -212,7 +212,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         def(
             "preview_evaluate",
-            "Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB. Needs your tab, or an unclaimed one. To read a tab the user drives, use `preview_snapshot`. Page tools write only on user request.",
+            "Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB. Needs your tab, or an unclaimed one. To read a tab the user drives, use `preview_snapshot`. Page tools write only on user request. Show results with `html_render`, never page tools.",
             json!({
                 "tabId": tab_id(),
                 "expression": { "type": "string", "minLength": 1, "maxLength": 64000 },
@@ -827,8 +827,9 @@ mod tests {
         );
         assert_eq!(
             description("preview_evaluate"),
-            t3("Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB. Needs your tab, or an unclaimed one. To read a tab the user drives, use `preview_snapshot`. Page tools write only on user request. Show results with `html_render`, never page tools.")
-                .replace(" Show results with `html_render`, never page tools.", "")
+            t3(
+                "Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB. Needs your tab, or an unclaimed one. To read a tab the user drives, use `preview_snapshot`. Page tools write only on user request. Show results with `html_render`, never page tools."
+            )
         );
         assert_eq!(
             description("preview_wait_for"),
