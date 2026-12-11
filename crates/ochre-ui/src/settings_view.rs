@@ -63,7 +63,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
             .child(side_threads_section(state, kit))
             .child(display_section(state, kit)),
         "Threads" => threads_page(state, kit),
-        "Appearance" => appearance_section(state, kit),
+        "Appearance" => appearance_section(state, kit, overlays),
         "Keybindings" => crate::keybindings_ui::page(state, kit),
         "Voice" => crate::voice_page::page(state, kit),
         "SnapShots" => crate::snap_shot_ui::page(state, kit),
@@ -1878,7 +1878,7 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
 }
 
 fn chat_section(state: &AppState, kit: &Kit) -> El {
-    use ochre_engine::settings::ToolCalls;
+    use ochre_engine::settings::{SendShortcut, ToolCalls};
     let current = match state.settings.tool_calls {
         ToolCalls::ShowAll => "show-all",
         ToolCalls::HideSuccessful => "hide-successful",
@@ -1892,11 +1892,58 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
         vec![
             settings_row(
                 kit,
+                &t!("Send shortcut"),
+                Some(&t!("Choose when Enter sends a prompt or inserts a new line")),
+                menu_select(
+                    kit,
+                    "settings-send-shortcut",
+                    &t!("Send shortcut"),
+                    &[
+                        ("enter", &t!("Enter")),
+                        (
+                            "mod-enter-multiline",
+                            &t!(
+                                "{modifierLabel} + Enter for multiline prompts",
+                                modifierLabel = "Ctrl"
+                            ),
+                        ),
+                        (
+                            "mod-enter",
+                            &t!("{modifierLabel} + Enter always", modifierLabel = "Ctrl"),
+                        ),
+                    ],
+                    match state.settings.send_shortcut {
+                        SendShortcut::Enter => "enter",
+                        SendShortcut::ModEnterMultiline => "mod-enter-multiline",
+                        SendShortcut::ModEnter => "mod-enter",
+                    },
+                    |state, id| {
+                        state.settings.send_shortcut = match id {
+                            "mod-enter-multiline" => SendShortcut::ModEnterMultiline,
+                            "mod-enter" => SendShortcut::ModEnter,
+                            _ => SendShortcut::Enter,
+                        };
+                        state.save_settings();
+                    },
+                ),
+            ),
+            settings_row(
+                kit,
                 &t!("Follow-up behavior"),
-                Some(&t!(
-                    "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter to do the opposite for one message.",
-                    modifier = "Ctrl"
-                )),
+                Some(&match state.settings.send_shortcut {
+                    SendShortcut::ModEnterMultiline => t!(
+                        "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter for single-line prompts or {modifier} + Shift + Enter for multiline prompts to do the opposite for one message.",
+                        modifier = "Ctrl"
+                    ),
+                    SendShortcut::ModEnter => t!(
+                        "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Shift + Enter to do the opposite for one message.",
+                        modifier = "Ctrl"
+                    ),
+                    SendShortcut::Enter => t!(
+                        "Queue follow-ups while the agent runs or steer the current run. Press {modifier} + Enter to do the opposite for one message.",
+                        modifier = "Ctrl"
+                    ),
+                }),
                 menu_select(
                     kit,
                     "settings-follow-up",
@@ -2303,6 +2350,7 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
         &t!("Background activity"),
         &t!("Work Ochre does on its own while it runs."),
         vec![
+            crate::background_ui::activity_row(state, kit),
             settings_row(
                 kit,
                 &t!("Keep awake while agents work"),
@@ -2323,7 +2371,6 @@ fn maintenance_section(state: &AppState, kit: &Kit) -> El {
                     .key("settings-keep-awake"),
                 ),
             ),
-            crate::background_ui::activity_row(state, kit),
         ],
     )
 }
@@ -3305,7 +3352,7 @@ fn diffs_section(state: &AppState, kit: &Kit) -> El {
     )
 }
 
-fn appearance_section(state: &AppState, kit: &Kit) -> El {
+fn appearance_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let a = &state.settings.appearance;
     let schemes = [
         (ColorScheme::System, &t!("System")),
@@ -3497,7 +3544,7 @@ fn appearance_section(state: &AppState, kit: &Kit) -> El {
         )))
         .child(group_title(kit, &t!("Typography")).child(section_card(
             kit,
-            crate::appearance_ui::typography_section(state, kit),
+            crate::appearance_ui::typography_section(state, kit, overlays),
         )))
 }
 

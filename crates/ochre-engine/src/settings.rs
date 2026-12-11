@@ -75,6 +75,8 @@ pub struct Settings {
     pub hidden_tools: HiddenTools,
     /// What sending does while a turn runs (T3's follow-up behavior; Ctrl+Enter does the other).
     pub follow_up: FollowUp,
+    /// T3's `sendShortcut`: when Enter sends the prompt and when it adds a line.
+    pub send_shortcut: SendShortcut,
     /// T3's `sideThreadOpenTarget`: where a click opens a side chat.
     pub side_thread_open_target: SideThreadOpenTarget,
     /// T3's Diffs settings.
@@ -445,6 +447,30 @@ pub enum FollowUp {
     Steer,
     /// Wait for it to finish.
     Queue,
+}
+
+/// T3's `sendShortcut`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SendShortcut {
+    /// Enter sends, Shift+Enter adds a line.
+    #[default]
+    Enter,
+    /// Enter sends a one-line prompt; a prompt with a line break needs Ctrl+Enter.
+    ModEnterMultiline,
+    /// Only Ctrl+Enter sends.
+    ModEnter,
+}
+
+impl SendShortcut {
+    /// T3's `composerRequiresModifier`: whether plain Enter adds a line to this prompt.
+    pub fn requires_modifier(self, prompt: &str) -> bool {
+        match self {
+            Self::Enter => false,
+            Self::ModEnter => true,
+            Self::ModEnterMultiline => prompt.contains(['\r', '\n']),
+        }
+    }
 }
 
 /// Where a click opens a side chat; the modifier click takes the other place.
@@ -897,6 +923,7 @@ impl Default for Settings {
             tool_calls: ToolCalls::ShowAll,
             hidden_tools: HiddenTools::default(),
             follow_up: FollowUp::Steer,
+            send_shortcut: SendShortcut::Enter,
             side_thread_open_target: SideThreadOpenTarget::Panel,
             diffs: Diffs::default(),
             confirm_terminal_close: true,
@@ -1088,6 +1115,14 @@ mod background_tests {
 #[cfg(test)]
 mod naming_tests {
     use super::*;
+
+    #[test]
+    fn send_shortcut_needs_a_modifier_by_prompt() {
+        assert!(!SendShortcut::Enter.requires_modifier("a\nb"));
+        assert!(SendShortcut::ModEnter.requires_modifier("a"));
+        assert!(!SendShortcut::ModEnterMultiline.requires_modifier("a"));
+        assert!(SendShortcut::ModEnterMultiline.requires_modifier("a\nb"));
+    }
 
     #[test]
     fn branch_naming_defaults_and_project_overrides() {

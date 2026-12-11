@@ -3,6 +3,7 @@
 //! Remove, and new bindings. Edits go to `keybindings.json` through the engine.
 
 use ochre_engine::keybindings::{self, Rule};
+use ochre_engine::settings::SendShortcut;
 use ochre_i18n::{Msg, jsx, msg, t};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
@@ -431,6 +432,17 @@ impl AppState {
             return;
         };
         let original = d.original.clone();
+        // A project action keeps its shortcut on the action.
+        if let Some(id) = keybindings::script_of(&rule.command) {
+            let id = id.to_owned();
+            self.set_script_shortcut(&id, Some(rule.key));
+            if adding {
+                self.keybindings_page.add = None;
+            } else {
+                self.keybindings_page.edit = None;
+            }
+            return;
+        }
         // T3: giving an unassigned binding a key brings back its default `when`.
         if rule.when.as_deref() == Some("false")
             && original.as_ref().is_some_and(|o| o.key != rule.key)
@@ -453,6 +465,13 @@ impl AppState {
     }
 
     fn kb_menu(&mut self, rule: Rule, picked: Option<&str>) {
+        if let Some(id) = keybindings::script_of(&rule.command) {
+            if picked == Some("remove") {
+                let id = id.to_owned();
+                self.set_script_shortcut(&id, None);
+            }
+            return;
+        }
         let result = match picked {
             Some("reset") => keybindings::defaults()
                 .into_iter()
@@ -772,7 +791,7 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
                 .child(rune::icon(&icons::ALERT, 14.0).color(kit.c.warning.fg)),
         );
     }
-    if !project {
+    {
         let default_exists = keybindings::defaults()
             .iter()
             .any(|d| d.command == rule.command);
@@ -789,7 +808,7 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
                 ),
             ));
         }
-        if r.source == Source::Custom && !r.unassigned {
+        if (r.source == Source::Custom && !r.unassigned) || project {
             menu = menu.item(rune::PopupItem::new("remove", jsx!("Remove")));
         }
         let anchor = format!("kb-menu-{index}");
@@ -823,20 +842,6 @@ fn binding_row(state: &AppState, all: &[RowData], r: &RowData, index: usize, kit
         if let Some(d) = editing.filter(|d| d.changed()) {
             right = right.child(save_button(d, false, kit));
         }
-    } else {
-        right = right.child(
-            el().px(10.0)
-                .h(28.0)
-                .center()
-                .radius(kit.radius.md)
-                .border(1.0, kit.c.border_muted)
-                .help(t!("Change it in the project's action"))
-                .child(
-                    text(label_of(&rule.key))
-                        .font(kit.ty.mono)
-                        .color(kit.c.text_muted),
-                ),
-        );
     }
     let mut out = col()
         .key(format!("keybinding-{}-{index}", rule.command))
@@ -905,12 +910,25 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
             );
         }
         for (i, c) in matches.into_iter().enumerate() {
-            let shortcuts: Vec<String> = kb
+            // T3's preview labels: multiline sending can use either shortcut.
+            let modes: &[bool] = match state.settings.send_shortcut {
+                SendShortcut::Enter => &[false],
+                SendShortcut::ModEnterMultiline => &[false, true],
+                SendShortcut::ModEnter => &[true],
+            };
+            let mut shortcuts: Vec<String> = Vec::new();
+            for r in kb
                 .rules
                 .iter()
                 .filter(|r| r.rule.command == c && r.rule.when.as_deref() != Some("false"))
-                .map(|r| r.shortcut.label())
-                .collect();
+            {
+                for &mode in modes {
+                    let label = r.shortcut_in(mode).label();
+                    if !shortcuts.contains(&label) {
+                        shortcuts.push(label);
+                    }
+                }
+            }
             let pick = c.clone();
             list = list.child(
                 row()

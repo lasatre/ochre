@@ -77,6 +77,8 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
         ))
     } else if welcome_shown {
         root.child(crate::welcome::page(state, &kit))
+    } else if state.right_panel_maximized() {
+        root
     } else {
         root.child(main_area(state, &kit))
     };
@@ -253,6 +255,16 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
             &mut overlays,
             from,
             "crate::theme_editor::import_dialog",
+            true,
+        );
+    }
+    {
+        let from = overlays.len();
+        crate::theme_search::update_dialog(state, &kit, &mut overlays);
+        state.browser.track(
+            &mut overlays,
+            from,
+            "crate::theme_search::update_dialog",
             true,
         );
     }
@@ -3507,12 +3519,22 @@ fn composer_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bo
         return state.history_key(matches!(event.key, Key::Up));
     }
     if matches!(event.key, Key::Enter) && !event.mods.shift {
+        // T3's `sendShortcut`: while Enter alone does not send, a plain Enter adds a line and
+        // Ctrl+Enter is the ordinary send.
+        let modified = event.mods.ctrl || event.mods.cmd;
+        let requires = state
+            .settings
+            .send_shortcut
+            .requires_modifier(&state.cs().edit.text);
+        if requires && !modified {
+            return false;
+        }
         if state.ready_plan().is_some() && state.cs().edit.text.trim().is_empty() {
             state.implement_plan();
         } else if state.can_resume() {
             state.resume_thread();
         } else {
-            state.send_composer_as(event.mods.ctrl || event.mods.cmd);
+            state.send_composer_as(modified && !requires);
         }
         true
     } else {

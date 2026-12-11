@@ -78,6 +78,11 @@ impl AppState {
         }
     }
 
+    /// The shortcut in force for `editor.openFavorite`, as the menu shows it.
+    fn favorite_editor_shortcut(&self) -> Option<rune::Shortcut> {
+        self.shortcut_label("editor.openFavorite")?.parse().ok()
+    }
+
     /// `editor.openFavorite`: opens the thread's folder in the favorite editor. `false` when
     /// there is nothing to open or no editor, so the chord goes on.
     pub(crate) fn open_favorite_editor(&mut self) -> bool {
@@ -95,7 +100,11 @@ impl AppState {
 
 /// The menu of installed editors; the favorite is checked. Picking one makes it the favorite
 /// without opening anything, as in T3's toolbar.
-fn editor_menu(available: &[&'static str], preferred: Option<&str>) -> rune::PopupMenu {
+fn editor_menu(
+    available: &[&'static str],
+    preferred: Option<&str>,
+    shortcut: Option<rune::Shortcut>,
+) -> rune::PopupMenu {
     let mut menu = rune::PopupMenu::new();
     if available.is_empty() {
         return menu.item(
@@ -103,7 +112,13 @@ fn editor_menu(available: &[&'static str], preferred: Option<&str>) -> rune::Pop
         );
     }
     for id in available {
-        menu = menu.item(rune::PopupItem::new(*id, label(id)).checked(preferred == Some(*id)));
+        let favorite = preferred == Some(*id);
+        let mut item = rune::PopupItem::new(*id, label(id)).checked(favorite);
+        // T3 shows the open-favorite shortcut beside the favorite.
+        if let Some(shortcut) = shortcut.clone().filter(|_| favorite) {
+            item = item.key_equivalent(shortcut);
+        }
+        menu = menu.item(item);
     }
     menu
 }
@@ -112,10 +127,11 @@ fn choose_menu(
     key: &'static str,
     available: Vec<&'static str>,
     preferred: Option<&'static str>,
+    shortcut: Option<rune::Shortcut>,
     tx: &mut Tx,
 ) {
     tx.popup_menu(
-        editor_menu(&available, preferred),
+        editor_menu(&available, preferred, shortcut),
         key,
         |state: &mut AppState, picked, _| {
             if let Some(id) = picked.and_then(editors::find) {
@@ -181,8 +197,15 @@ pub(crate) fn details_row(state: &AppState, kit: &Kit) -> Option<El> {
         .center()
         .radius(8.0)
         .hover(kit.c.text_base.alpha(0.08))
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-            choose_menu("details-open-in-menu", available.clone(), preferred, tx)
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            let shortcut = state.favorite_editor_shortcut();
+            choose_menu(
+                "details-open-in-menu",
+                available.clone(),
+                preferred,
+                shortcut,
+                tx,
+            )
         })
         .child(glyph(&icons::CHEVRON_DOWN, 16.0, kit.c.text_muted));
     let body = row().w_full().gap(2.0).child(primary).child(chevron);
@@ -219,8 +242,15 @@ pub(crate) fn file_picker(state: &AppState, kit: &Kit, absolute: PathBuf) -> El 
         .center()
         .radius(kit.radius.md)
         .hover(kit.c.hover)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-            choose_menu("file-open-in-menu", available.clone(), preferred, tx)
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            let shortcut = state.favorite_editor_shortcut();
+            choose_menu(
+                "file-open-in-menu",
+                available.clone(),
+                preferred,
+                shortcut,
+                tx,
+            )
         })
         .child(glyph(&icons::CHEVRON_DOWN, 12.0, color));
     let group = row().gap(0.0).center_y().child(open).child(chevron);
@@ -242,9 +272,13 @@ mod tests {
         assert!(!state.open_favorite_editor());
         assert!(!state.run_command("editor.openFavorite", &mut rune::Tx::default()));
         let have = ["vscode", "zed", FILE_MANAGER];
-        let menu = format!("{:?}", editor_menu(&have, Some("zed")));
+        let menu = format!(
+            "{:?}",
+            editor_menu(&have, Some("zed"), "ctrl+o".parse().ok())
+        );
         assert!(menu.contains("zed") && menu.contains("vscode"));
-        assert!(format!("{:?}", editor_menu(&[], None)).contains("_none"));
+        assert!(format!("{:?}", editor_menu(&[], None, None)).contains("_none"));
+        assert!(menu.contains("key_equivalent: Some"));
         assert_eq!(label(FILE_MANAGER), editors::file_manager_name());
         assert_eq!(label("vscode"), "VS Code");
     }

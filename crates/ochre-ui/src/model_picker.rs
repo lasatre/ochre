@@ -76,6 +76,59 @@ impl AppState {
         }
         self.set_model_option(id, value);
     }
+
+    /// T3's `composer.increaseEffort` / `decreaseEffort`: the next (or previous) reasoning
+    /// level, wrapping, from where a typed Ultrathink sits in the catalog order. `false` when
+    /// there is no level to step, or the prompt's own "ultrathink" owns it.
+    pub(crate) fn step_reasoning(&mut self, direction: i32) -> bool {
+        if self.selected.is_none() && self.draft_project.is_none() {
+            return false;
+        }
+        let model = current_model(self);
+        let typed = ultrathink(self, &model);
+        let Some(effort) = reasoning(&model) else {
+            return false;
+        };
+        let pickable = |id: &str| !NOT_LEVELS.contains(&id);
+        if typed == PromptUltrathink::Body
+            || effort.choices.iter().filter(|c| pickable(&c.id)).count() < 2
+        {
+            return false;
+        }
+        let ids: Vec<&str> = effort.choices.iter().map(|c| c.id.as_str()).collect();
+        let current = if typed == PromptUltrathink::None {
+            chosen(self, effort)
+        } else {
+            Some("ultrathink".to_owned())
+        };
+        let Some(next) = next_level(&ids, current.as_deref(), direction, pickable) else {
+            return false;
+        };
+        let id = effort.id.clone();
+        self.pick_reasoning(id, next.to_owned());
+        true
+    }
+}
+
+/// The level a step lands on: walk the catalog order from the current level, wrapping, to the
+/// next pickable one.
+fn next_level<'a>(
+    ids: &[&'a str],
+    current: Option<&str>,
+    direction: i32,
+    pickable: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let ordered: Vec<&str> = if direction >= 0 {
+        ids.to_vec()
+    } else {
+        ids.iter().rev().copied().collect()
+    };
+    let position = current
+        .and_then(|c| ordered.iter().position(|o| *o == c))
+        .map_or(-1, |p| p as isize);
+    let after = ordered.iter().skip((position + 1) as usize);
+    let before = ordered.iter().take(position.max(0) as usize);
+    after.chain(before).copied().find(|id| pickable(id))
 }
 
 pub(crate) fn provider_icon(kind: ProviderKind) -> (&'static Icon, Color) {
@@ -1145,6 +1198,20 @@ pub(crate) fn numbered_model(state: &AppState, n: usize) -> Option<(ProviderKind
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stepping_walks_the_catalog_and_wraps() {
+        let ids = ["low", "medium", "high", "ultrathink", "max"];
+        let pick = |id: &str| id != "ultrathink";
+        let step = |cur, dir| super::next_level(&ids, cur, dir, pick);
+        assert_eq!(step(Some("low"), 1), Some("medium"));
+        assert_eq!(step(Some("high"), 1), Some("max"));
+        assert_eq!(step(Some("ultrathink"), 1), Some("max"));
+        assert_eq!(step(Some("ultrathink"), -1), Some("high"));
+        assert_eq!(step(Some("max"), 1), Some("low"));
+        assert_eq!(step(Some("low"), -1), Some("max"));
+        assert_eq!(step(None, 1), Some("low"));
+    }
+
     use super::{PromptUltrathink, prompt_ultrathink, short_name, strip_ultrathink_prefix};
 
     #[test]

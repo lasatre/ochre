@@ -312,19 +312,36 @@ impl AppState {
         if self.actions.editor.is_some() || self.selected.is_none() {
             return false;
         }
-        let Some(binding) = keybinding_of(event) else {
-            return false;
-        };
+        let keys = crate::keys::event_keys(event);
+        let m = event.mods;
         let Some(id) = self
             .project_scripts()
             .into_iter()
-            .find(|s| s.keybinding.as_deref() == Some(binding.as_str()))
+            .find(|s| {
+                s.keybinding
+                    .as_deref()
+                    .and_then(ochre_engine::keybindings::parse_shortcut)
+                    .is_some_and(|shortcut| {
+                        keys.iter()
+                            .any(|k| shortcut.matches(k, m.ctrl || m.cmd, m.logo, m.alt, m.shift))
+                    })
+            })
             .map(|s| s.id)
         else {
             return false;
         };
         self.run_script(&id, tx);
         true
+    }
+
+    /// Sets or clears a project action's shortcut (the Keybindings page edits it here).
+    pub(crate) fn set_script_shortcut(&mut self, id: &str, key: Option<String>) {
+        let mut scripts = self.project_scripts();
+        let Some(script) = scripts.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        script.keybinding = key;
+        self.save_scripts(scripts, false);
     }
 
     pub(crate) fn open_action_editor(&mut self, script_id: Option<&str>, tx: &mut Tx) {
@@ -335,7 +352,7 @@ impl AppState {
         tx.focus_when_shown("action-name", false);
     }
 
-    fn save_scripts(&mut self, scripts: Vec<ProjectScript>, close: bool) {
+    pub(crate) fn save_scripts(&mut self, scripts: Vec<ProjectScript>, close: bool) {
         let Some(project_id) = self.thread_project().map(|p| p.id.clone()) else {
             return;
         };

@@ -588,6 +588,33 @@ pub struct Resolved {
     pub when: Option<When>,
 }
 
+impl Resolved {
+    /// T3's `shortcutForContext`: while Enter alone does not send (`composerRequiresModifier`),
+    /// a plain Mod+Enter send rule needs Shift too, so Mod+Enter is the ordinary send.
+    pub fn shortcut_in(&self, requires_modifier: bool) -> Shortcut {
+        let s = &self.shortcut;
+        let send = matches!(
+            self.rule.command.as_str(),
+            "composer.sendAlternate" | "composer.sendBackground"
+        );
+        if requires_modifier
+            && send
+            && s.key == "enter"
+            && s.r#mod
+            && !s.meta
+            && !s.ctrl
+            && !s.alt
+            && !s.shift
+        {
+            return Shortcut {
+                shift: true,
+                ..s.clone()
+            };
+        }
+        s.clone()
+    }
+}
+
 pub fn compile(rule: &Rule) -> Option<Resolved> {
     let shortcut = parse_shortcut(&rule.key)?;
     let when = match &rule.when {
@@ -626,8 +653,10 @@ pub fn resolve<'a>(
     context: &dyn Fn(&str) -> bool,
 ) -> Option<&'a Resolved> {
     let (ctrl, meta, alt, shift) = mods;
+    let requires_modifier = context("composerRequiresModifier");
     rules.iter().rev().find(|r| {
-        r.shortcut.matches(key, ctrl, meta, alt, shift)
+        r.shortcut_in(requires_modifier)
+            .matches(key, ctrl, meta, alt, shift)
             && r.when.as_ref().is_none_or(|w| w.eval(context))
     })
 }
@@ -941,6 +970,28 @@ pub fn remove(home: &std::path::Path, rule: &Rule) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_rules_take_shift_while_enter_alone_does_not_send() {
+        let rules = merge(&[]);
+        let running = |name: &str| matches!(name, "composerFocus" | "turnRunning");
+        let ctrl_enter = |c: &dyn Fn(&str) -> bool| {
+            resolve(&rules, "enter", (true, false, false, false), c).map(|r| r.rule.command.clone())
+        };
+        let shift_enter = |c: &dyn Fn(&str) -> bool| {
+            resolve(&rules, "enter", (true, false, false, true), c).map(|r| r.rule.command.clone())
+        };
+        assert_eq!(
+            ctrl_enter(&running).as_deref(),
+            Some("composer.sendAlternate")
+        );
+        let modal = |name: &str| running(name) || name == "composerRequiresModifier";
+        assert_eq!(ctrl_enter(&modal), None);
+        assert_eq!(
+            shift_enter(&modal).as_deref(),
+            Some("composer.sendAlternate")
+        );
+    }
 
     #[test]
     fn shortcuts_parse_like_t3() {

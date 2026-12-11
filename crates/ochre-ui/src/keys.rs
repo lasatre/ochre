@@ -111,6 +111,12 @@ impl AppState {
             ("modelPickerOpen", self.cs().picker.open),
             ("composerFocus", composer),
             (
+                "composerRequiresModifier",
+                self.settings
+                    .send_shortcut
+                    .requires_modifier(&self.cs().edit.text),
+            ),
+            (
                 "draftThreadRoute",
                 self.thread.is_none() && self.draft_project.is_some(),
             ),
@@ -154,7 +160,14 @@ impl AppState {
             .filter(mine)
             .find(|r| r.when.as_ref().is_none_or(|w| w.eval(&plain)))
             .or_else(|| kb.rules.iter().rev().find(mine))
-            .map(|r| r.shortcut.label())
+            .map(|r| {
+                r.shortcut_in(
+                    self.settings
+                        .send_shortcut
+                        .requires_modifier(&self.cs().edit.text),
+                )
+                .label()
+            })
     }
 
     /// Runs a command; `false` when Ochre has nothing for it here (the key then goes on).
@@ -207,6 +220,7 @@ impl AppState {
             "terminal.next" => self.cycle_terminal(true, tx),
             "editor.openFavorite" => return self.open_favorite_editor(),
             "rightPanel.toggle" => self.toggle_right_panel(),
+            "rightPanel.toggleMaximized" => self.toggle_right_panel_maximized(),
             "threadPanel.toggle" => self.toggle_thread_details(),
             "rightPanel.new" => {
                 if !self.right_panel_open() {
@@ -285,6 +299,8 @@ impl AppState {
                         !self.cs().picker.open || command != "modelPicker.toggle";
                 }
             }
+            "composer.increaseEffort" => return self.step_reasoning(1),
+            "composer.decreaseEffort" => return self.step_reasoning(-1),
             "modelPicker.previousProvider" | "modelPicker.nextProvider" => {
                 let step = if command.ends_with("previousProvider") {
                     -1

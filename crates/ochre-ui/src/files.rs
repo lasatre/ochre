@@ -142,6 +142,11 @@ pub(crate) struct Files {
     pub(crate) explorer: bool,
     /// The panel is hidden, its tabs kept (T3's panel toggle; only closing a tab closes it).
     pub(crate) hidden: bool,
+    /// T3's maximized right panel: it fills the window beside the sidebar and the chat steps
+    /// aside. Reset with the panel whenever the thread changes.
+    pub(crate) maximized: bool,
+    /// The panel was asked to open maximized while it had no tab: the next surface does.
+    pub(crate) maximize_next: bool,
     /// The mutation id the window last acted on (see `workspace_sync`).
     pub(crate) mutation: Option<crate::workspace_sync::Seen>,
     /// A tree load is under way (T3's "Refreshing…").
@@ -280,10 +285,30 @@ impl AppState {
         !self.files.tabs.is_empty() && !self.files.hidden
     }
 
+    /// Whether the open panel fills the window.
+    pub(crate) fn right_panel_maximized(&self) -> bool {
+        self.files.maximized && self.right_panel_open()
+    }
+
+    /// T3's `rightPanel.toggleMaximized`: a closed panel opens straight into maximized.
+    pub(crate) fn toggle_right_panel_maximized(&mut self) {
+        if self.right_panel_open() {
+            self.files.maximized = !self.files.maximized;
+        } else if self.files.tabs.is_empty() {
+            self.files.maximize_next = true;
+            self.surfaces_open = true;
+        } else {
+            self.files.hidden = false;
+            self.files.maximized = true;
+        }
+    }
+
     /// Hides the panel; its tabs, and the side chats among them, stay.
     pub(crate) fn hide_right_panel(&mut self) {
         self.float_on_panel_close();
         self.files.hidden = true;
+        self.files.maximized = false;
+        self.files.maximize_next = false;
         self.surfaces_open = false;
         self.files.add_menu = false;
     }
@@ -293,6 +318,9 @@ impl AppState {
         self.surfaces_open = false;
         self.files.add_menu = false;
         self.files.hidden = false;
+        if std::mem::take(&mut self.files.maximize_next) {
+            self.files.maximized = true;
+        }
         if let Some(at) = self.files.tabs.iter().position(|t| *t == tab) {
             self.files.active = at;
             self.save_side_tabs();
@@ -860,6 +888,7 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             }
         })
         .child(strip)
+        .child(maximize_button(state, kit))
         .child(
             el().key("right-panel-close")
                 .role("button")
@@ -883,9 +912,11 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         Some(Tab::Issue(key)) => crate::issue_detail::detail_body(state, key, true, kit, overlays),
         None => el(),
     };
+    let wide = state.right_panel_maximized();
     col()
         .key("right-panel")
         .w(560.0)
+        .grow(if wide { 1.0 } else { 0.0 })
         .h_full()
         .shrink()
         .min_w(0.0)
@@ -894,6 +925,41 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         .border_sides([0.0, 0.0, 0.0, 1.0], kit.c.border_muted)
         .child(header)
         .child(col().w_full().grow(1.0).shrink().min_h(0.0).child(body))
+}
+
+/// T3's `RightPanelMaximizeControl`.
+fn maximize_button(state: &AppState, kit: &Kit) -> El {
+    let maximized = state.right_panel_maximized();
+    let label = if maximized {
+        t!("Restore panel size")
+    } else {
+        t!("Maximize panel")
+    };
+    let help = match state.shortcut_label("rightPanel.toggleMaximized") {
+        Some(shortcut) if maximized => t!("Restore panel size ({shortcut})", shortcut = shortcut),
+        Some(shortcut) => t!("Maximize panel ({shortcut})", shortcut = shortcut),
+        None => label.clone(),
+    };
+    el().key("right-panel-maximize")
+        .role("button")
+        .label(label)
+        .help(help)
+        .checked(maximized)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .center()
+        .radius(kit.radius.md)
+        .hover(kit.c.hover)
+        .on_press(|state: &mut AppState| state.toggle_right_panel_maximized())
+        .child(glyph(
+            if maximized {
+                &icons::MINIMIZE
+            } else {
+                &icons::MAXIMIZE
+            },
+            14.0,
+            kit.c.icon_muted,
+        ))
 }
 
 /// T3's "Browser" entry: a click opens the default profile, and with more than one profile
