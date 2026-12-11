@@ -1531,3 +1531,83 @@ Text and guides: `textgen::generate_codex` is T3's `codex exec` runner (read-onl
 
 **Not ported, and why.** Codex: requests (approvals, questions) a subagent thread makes are refused as before (they arrive for a thread the session did not open); a subagent that outlives the parent's turn stops recording when the turn ends; `thread-source` for `codex exec`, model fallback by family, image attachments and launch args for `codex exec`; generated images are not appended to the reply as Markdown (the app does not draw local Markdown images); async `agentMessage` delivery. Live output is not pushed to remote clients (they get the output when the command ends). Antigravity: client-read repair of tool rows, subagent child work, post-settle replies. Devin terminal ids are not shared with the user's terminal panes. Pi: a Pi-native wake. "Allow for session / always" was left to the approvals batch.
 The Pi test that read the shared catalog no longer races Claude's probe (its Claude binary is absent).
+
+## Muse Code and the Cursor decision (main, 2026-12-11)
+
+Built without a Muse install or a Meta account, against `ochre-fake-muse` (a scripted `muse serve`; its header lists the prompts).
+Ported from `packages/provider-muse` (`adapter.ts`, `sdk.ts`, `protocol.ts`, `itemPresentation.ts`, `modelCatalog.ts`, `status.ts`,
+`usage.ts`, `usageLimits.ts`, `maintenance.ts`, `textGeneration.ts`), Meta's MIT `@muse-code/sdk` transport (`connection.js`, `spawn.js`,
+`msp.d.ts`) and `docs/user/providers-muse.md`; frame shapes were read from T3's recorded transcripts under
+`apps/server/src/orchestration-v2/testkit/fixtures/muse_*`. Nothing here has run against real Muse output: TESTING-LATER lists what to try.
+
+**Built.** `provider/muse_wire.rs` (launch, connection, catalog, approvals, tool rows, usage, versions, one-shot runs) and
+`provider/muse.rs` (translator and session loop, one `muse serve` per thread), `bin/ochre-fake-muse.rs`, `tests/muse.rs`.
+- Launch: `muse [launch args] serve --trust-workspace` (`--disable-sandbox` in Full access; read-only hosts for probes and text:
+  `--disable-shell --disable-write`, `--no-session-log` unless the run needs the log). Frames are NDJSON JSON-RPC 2.0 (10 MiB limit);
+  `initialize` (client `ochre`, requests `sessionMcp`) then `initialized`, `model/list`, then `session/start` or `session/resume`. Every
+  command carries a client UUIDv7 `commandId`; a `turn/start` refused as `overloaded` or `backpressured` is sent again, same id, up to
+  three times. The inherited `META_API_KEY` is dropped (a provider environment setting wins), `MUSE_NO_AUTO_UPDATE=1`, a Windows `.cmd`
+  or `.bat` launcher runs under `cmd.exe /d /c` (T3's quoting), workspace roots are canonical (verbatim `\\?\` for turns on Windows).
+  Shutdown closes stdin, waits ten seconds, then ends the process tree.
+- Sessions: Ochre mints the session UUIDv7 and records it as the thread's provider session; a new process resumes it
+  (`session/resume` with `excludeItems`, then `session/setApprovalMode`); a session Muse no longer has fails the turn with "gone" and the
+  next message starts fresh with the conversation handed over. Fork and rewind are handoffs of the kept conversation, as in T3 (Muse
+  rejects completed-turn forks).
+- Turns: the model is set (`session/setModel`) when it differs, then `turn/start` with a `<runtime_info>` part (Ochre's instructions when
+  its MCP server runs, the other folders, MCP app notes), the message, images as `base64Data`, `displayText`, `workspaceRoots`,
+  `ifBusy: "queue"` and the effort (the model's own default, or the user's pick when the model offers it). Ochre's MCP server is passed as
+  an optional `streamableHttp` session server named `ochre` (a Muse without `sessionMcp` fails the open with T3's message).
+  Steer is `turn/steer` (with `expectedTurnId`), Stop is `turn/interrupt` (joined turns first; no confirmation in 30 s ends the turn as
+  interrupted and restarts the process next time), `/compact` is `session/compact` (the compaction item ends the turn; a `noop` fails it
+  with Muse's reason; stopping a compaction ends the process, as T3 does).
+- Items: agent messages (streamed), reasoning, tool calls as Bash / Edit / Write / WebSearch / WebFetch rows or the tool's own name
+  (shell output streams into the row), the todo list as an `update_plan` row, compaction, workflows as one `Workflow` row listing their
+  agents, subagents as provider subagent threads (prompt and result; Muse 1.4 cannot read a child session), retries as one notice per chain
+  ("Retrying", then "Retried"). A turn Muse starts by itself (a subagent or workflow finished) becomes a turn without a message.
+- Cards: approvals show as Bash / Read / Edit / Write / WebFetch cards; Allow, Allow for the session (offered when Muse offers a
+  session-scoped choice: `approvedForSession` or a session policy amendment, `RequestKind::ToolApproval.session_grant`) and Deny map to the
+  plainest matching choice; a shell approval has no `denied`, so a Deny is its `abort`, carrying the user's words as `feedback` when the
+  choice takes it. A workflow child's approval (`subagentOrigin`) is shown on the current turn and answered for the user in Full access (Muse
+  does not carry `allowAll` to children). Muse's questions become question cards (single or multiple choice; answers go by label, anything
+  else as a note or free text, 500 characters at most).
+- Models: `model/list` (a read-only host, also the status check) as the picker catalog: names as T3 labels them (`muse-spark-1.3` reads
+  "Muse Spark 1.3"), Reasoning from each model's `variants` (T3's fallback of low to max, default high, when it reports none), the default
+  model marked. Welcome signs in with `muse login` in its terminal when the catalog is empty (T3 has no Muse onboarding; Muse has no
+  installer here, so a missing Muse shows "Not installed" and the Providers page). Settings: the ordinary provider rows plus a
+  `META_API_KEY` hint; `OCHRE_MUSE_BIN` overrides the binary.
+- Usage: the Usage page reads `<museHome>/sessions/**/session.jsonl` (`model_completed` and `automated_review_completed` events, T3's cache
+  and reasoning subset rules, deduplicated by the source run record). `museHome` is what a read-only host reports at `initialize`, asked
+  once per binary and remembered. Muse's account-wide `usage/changed` fills the Session and Weekly windows (plan = its tier) while a session
+  runs and is kept between runs; a usage-limit failure (`error.quota`, or a 429 whose text says quota) records the reset (an exhausted window,
+  the quota's time, or "resets at <time>") and the "Muse Code" label.
+- Text: `textgen::Writer::Muse` is T3's `MuseTextGeneration`: a read-only host in an empty folder, `approvalMode: denyUnmatched`, the catalog
+  default model at low effort, the last agent message as the answer; commits, PR text, titles and branch names can use it (Settings >
+  Commits & pull requests lists Muse's models). T3 has no Muse review guide, so none is offered.
+- Updates: T3's channel check (`https://api.meta.ai/muse-code/channels/<MUSE_CHANNEL>`, stable by default; `OCHRE_MUSE_LATEST_URL` in the
+  provider environment overrides it) with T3's revision-aware comparison; the update runs `mise upgrade muse` for a mise install, or Meta's
+  launcher itself with its synchronous-refresh environment (`MUSE_SYNC_UPDATE=1`, `MUSE_NO_AUTO_UPDATE=0`, `MUSE_UPDATE_INTERVAL_SECONDS=0`);
+  never on Windows and for any other install: the Providers row then says an update is available and offers no button (`Update.command` empty).
+  Untested against Meta's channel (TESTING-LATER).
+- Policy, CLI and MCP: `driver_of(Muse)` is T3's `muse`; `--provider muse` and the MCP tools' `provider: "muse"`; a prompt link's
+  `provider=muse`; the picker and Usage show T3's Muse mark.
+
+**Not ported, and why**
+- Custom model ids ("add an allowed ID under Custom models") and several Muse instances: Ochre's built-in providers have neither (only
+  added ACP agents have custom models); the catalog's models and one install.
+- User MCP servers: only Ochre's own server is passed, as T3 does.
+- Child session items: Muse cannot read them (T3 too); a workflow's agents are lines in its row rather than T3's nested subagent rows.
+- A subagent that outlives the turn that spawned it: T3 keeps the host and the child's row running (`hasPendingBackgroundWork`); here it
+  stops recording when its parent turn ends (as Codex's). A turn Muse starts by itself begins at once; T3 holds it until a continuation
+  request dispatches.
+- Per-turn token usage on the turn (`turnTokenUsage`): Ochre keeps only the context meter (`session/contextUsage`).
+- "Always allow" (`localPersistent`): not ported for any provider (see the Codex notes).
+- The Context window switch (`reportsContextWindow`): Ochre always shows the meter. Accept edits and Plan modes: Muse has neither, as T3.
+- Muse goals: T3's adapter maps none.
+
+**Cursor (decided, not built).** There was no Cursor CLI to test with, so no adapter was written
+blind. T3's Cursor provider drives Cursor's proprietary `@cursor/sdk` in-process in its Node server; Ochre will not take that: the SDK's
+licence is proprietary (not redistributable in an MIT repository) and it is a Node harness, not a protocol Ochre could speak from Rust. The
+route left open is Cursor's own CLI: if `cursor-agent` (or `agent`) offers a headless stream-json mode (`--print --output-format
+stream-json` style), a native adapter can be modelled on `provider/claude.rs` with a fake test double, as the Claude stream-json adapter is.
+TESTING-LATER has the next step: install the CLI, read `--help`, record a session, then build. Until then Cursor stays out of
+`ProviderKind` (`policy::KNOWN_DRIVERS` still parses a T3 policy that names it).

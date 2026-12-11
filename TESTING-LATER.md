@@ -445,3 +445,56 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Hold Shift on the pull request list: every row shows its quick actions; release it and only the hovered row does. Check with the window focused by real input (the headless run cannot press Shift).
 - Review guide: open a guide at stop 3, close the pull request tab, open it again: expect stop 3. Settings with a project picked: the review guide model and instructions can be overridden for that project and used by "Write guide".
 - Worktree setup card: start a new thread with "Start from remote" on a real remote (Fetch base branch running, then Check out files) and on a multi-repository project (Check out files shows "name (n of m)").
+
+## Muse Code (built against `ochre-fake-muse`, never run against a real Muse or a Meta account; 2026-12-11)
+- Launch and handshake: with Muse installed and signed in (`muse login`), turn Muse Code on in Settings > Providers, press Refresh and start a
+  thread. Expect `muse serve --trust-workspace` to start, `initialize` to answer (`schema.version` 1, `grantedCapabilities` listing
+  `sessionMcp`), `model/list` to fill the picker, and a first reply. If `initialize` is refused, compare its reply with
+  `apps/server/src/orchestration-v2/testkit/fixtures/muse_*/muse_transcript.ndjson`.
+- Models and efforts: the picker should list Muse's catalog with a Reasoning column from each model's `variants` (a model with `variants:
+  "unknown"` gets low to max). Pick a non-default model and effort and check the next turn uses them (`session/setModel` before
+  `turn/start`). "Default" should be the catalog's `isDefault` model.
+- Approvals: in Supervised mode ask for a shell command. Expect a Bash card; Allow, "Allow for this session" (only when Muse offers a
+  session-scoped choice: look at `availableChoices` in the card's request) and Deny (Muse's `abort`, with your words as `feedback`).
+  Check that Deny does not leave the turn hanging and that a file write asks as Write or Edit. Full access should start Muse with
+  `--disable-sandbox`, `approvalMode: allowAll` and `:unrestricted`, and never ask.
+- Questions: have Muse ask a question (`request_user_input`); a single and a multiple-choice card; answers by label, a typed answer as a
+  note or free text (the 500 character limit).
+- Steer, Stop, `/compact`: steer a running turn; Stop one (expect `turn/interrupt` and an Interrupted turn within a second or two; with
+  none in 30 s the turn is ended and the process restarted); `/compact` (expect the compaction row; nothing to compact fails the turn with
+  Muse's reason).
+- Resume and fork: close Ochre, reopen, send on an old thread: `session/resume` with the saved id, then the mode set again. A fork or
+  rewind should hand over the conversation as text (Muse has no native fork). Delete the session folder under `<museHome>/sessions` and
+  send: expect "gone" once, then a fresh session.
+- Ochre's MCP server: `session/start` and `session/resume` carry `config.mcpServers.ochre` (`streamableHttp`, `mode: optional`, a bearer
+  header). Ask Muse to call an Ochre tool such as `thread_list`. With an old Muse that grants no `sessionMcp` the turn fails with "Update
+  Muse Code to a version that supports session MCP servers."
+- Subagents and workflows: have Muse spawn a subagent and run a workflow. Expect a subagent child thread with the prompt and the result
+  (Muse 1.4 shows no child items) and one Workflow row listing its agents. A subagent still running when its turn ends stops recording.
+  A turn Muse starts by itself (after a background agent finishes) should appear as a turn without a message.
+- Child approvals: in Full access a workflow child's approval is answered by Ochre; in Supervised it shows as a card on the current turn.
+- Retries: with a flaky model request expect one "Retrying" row per chain that becomes "Retried" once the model answers.
+- Windows launcher: Muse installed as a `.cmd` shim (for example by mise or a package manager) should start through `cmd.exe /d /c`; a
+  path with spaces or `&` should still work. Check `\\?\` workspace roots in turns on a real Windows Muse.
+- API key: `META_API_KEY` in the environment of Ochre must not reach Muse (the process uses `muse login`); setting it in the provider's
+  Environment must.
+- Usage: after a few turns, Settings > Usage should show Muse Code (allow it first). The folder is what `initialize` reports as `museHome`;
+  compare token counts with `<museHome>/sessions/**/session.jsonl` (`model_completed` events). The Session and Weekly windows should
+  appear after Muse's first `usage/changed` and survive between runs; a quota failure (429) should say when it resets.
+- Text generation: with a Muse model as the writer (Settings > Commits & pull requests), a commit message and a thread title should come
+  back as JSON from a read-only host in an empty folder; check no session log is left behind unwantedly and that a signed-out Muse says
+  "Muse Code is not signed in. Run `muse login`".
+- Update check: with an older Muse, Providers should show "Update available" from `https://api.meta.ai/muse-code/channels/muse-stable`
+  (`MUSE_CHANNEL=muse-canary` for canary). On Linux or macOS with Meta's launcher "Update now" runs it with `MUSE_SYNC_UPDATE=1` and the
+  version should move; with mise it runs `mise upgrade muse`; on Windows there is no button. The channel manifest's shape
+  (`{"version": "x.y.z-R<n>"}`) is T3's, never fetched here.
+- Sign-in state: Muse has no signed-out signal; a signed-out Muse should show "Muse Code returned no models" (the catalog is empty) or fail
+  on the first turn with Muse's own error. Check which happens and whether Welcome's "Sign in" (`muse login` in its terminal) should
+  show earlier.
+
+## Cursor (not built)
+- Install Cursor's CLI (`cursor-agent` or `agent`) and run `<cli> --help`: look for a headless mode that streams JSON events (a
+  `--print`/`-p` flag with `--output-format stream-json`, and a flag to take user input as stream-json too). If there is one, record a
+  session with a tool call and an approval, write `ochre-fake-cursor` from it and an adapter modelled on `provider/claude.rs`; if the
+  CLI only has an interactive TUI or an editor-bound agent, Cursor stays out. T3's own provider uses `@cursor/sdk` in a Node process
+  (proprietary licence), which Ochre does not ship.
