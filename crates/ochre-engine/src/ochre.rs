@@ -3155,12 +3155,17 @@ impl Ochre {
                 if let Some(catalog) =
                     crate::textgen::probe_catalog(&spec.binary, &spec.env, &cwd).await
                 {
-                    *ochre
+                    // A running session's own catalog is fresher: the probe only fills a gap.
+                    let mut slot = ochre
                         .inner
                         .catalog
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(catalog);
-                    let _ = ochre.inner.updates.send(Update::Catalog);
+                        .unwrap_or_else(|e| e.into_inner());
+                    if slot.is_none() {
+                        *slot = Some(catalog);
+                        drop(slot);
+                        let _ = ochre.inner.updates.send(Update::Catalog);
+                    }
                 }
             });
         }

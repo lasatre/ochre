@@ -193,9 +193,11 @@ mod tests {
         assert_eq!(lane_inset_beside_player(1600.0, 768.0, false, 1500.0), None);
         // Close to the column's right edge, the column moves left to clear it.
         let inset = lane_inset_beside_player(1600.0, 768.0, false, 1000.0).expect("narrows");
-        let width = 1600.0 - 2.0 * LANE_PADDING - inset;
-        assert!(LANE_PADDING + width <= 1000.0 - CARD_GAP + 0.01, "{width}");
-        assert!(width >= MIN_CHAT_WIDTH);
+        // The column is centred in what the inset leaves, at its own cap.
+        let width = 768.0_f32;
+        let left = (1600.0 - inset - width) / 2.0;
+        assert!(left + width <= 1000.0 - CARD_GAP + 0.01, "{left}");
+        assert!(left >= LANE_PADDING - 0.01 && width >= MIN_CHAT_WIDTH);
         // No room for 640 beside it: the player floats over the column instead.
         assert_eq!(lane_inset_beside_player(1600.0, 768.0, false, 600.0), None);
         // An inline card counts as before when the player is clear of the column.
