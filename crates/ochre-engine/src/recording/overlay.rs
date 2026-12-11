@@ -113,7 +113,7 @@ impl Decorations {
         Self {
             show_keys,
             show_mouse,
-            primary: [0x25, 0x63, 0xeb],
+            primary: super::theme().0,
             ring: None,
             key: None,
             human: None,
@@ -121,6 +121,10 @@ impl Decorations {
             controller: Controller::None,
             pointer_held: false,
         }
+    }
+
+    pub fn primary(&self) -> [u8; 3] {
+        self.primary
     }
 
     pub fn apply(&mut self, input: &Input, now: f64) {

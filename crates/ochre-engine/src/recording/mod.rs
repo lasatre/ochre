@@ -27,6 +27,22 @@ use crate::automation::{AutomationError, PageLink};
 
 /// T3's limit on a recording handed to an agent (`PROVIDER_SEND_TURN_MAX_FILE_BYTES`).
 pub const MAX_AGENT_BYTES: u64 = 50 * 1024 * 1024;
+/// The window's primary and background colours (T3's annotation theme): the agent's cursor and
+/// the click ring follow them. Set by the window when its theme changes.
+static THEME: Mutex<([u8; 3], [u8; 3])> = Mutex::new(([0x25, 0x63, 0xeb], [0xff, 0xff, 0xff]));
+
+pub fn set_theme(primary: [u8; 3], background: [u8; 3]) {
+    *THEME.lock().unwrap_or_else(|e| e.into_inner()) = (primary, background);
+}
+
+pub fn theme() -> ([u8; 3], [u8; 3]) {
+    *THEME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn hex(color: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
+}
+
 pub const VIDEO_MIME: &str = "video/mp4";
 
 /// The folders and settings a recording call needs, filled in by the facade.
@@ -452,5 +468,11 @@ mod tests {
             sweep_old(&dir.path().join("missing"), 1, later).expect("none"),
             Swept::default()
         );
+    }
+
+    #[test]
+    fn a_colour_is_written_as_css_hex() {
+        assert_eq!(hex([1, 2, 255]), "#0102ff");
+        assert_eq!(overlay::Decorations::new(true, true).primary(), theme().0);
     }
 }

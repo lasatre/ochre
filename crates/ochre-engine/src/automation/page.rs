@@ -178,16 +178,18 @@ const SHRINK_PNG: &str = r#"async function (png, width, height) {
 
 /// The agent's pointer, drawn into the page (T3's `AgentBrowserCursor`). It ignores the mouse,
 /// hides from the accessibility tree and fades after a while.
-const CURSOR_SCRIPT: &str = r##"((x, y, click) => {
+const CURSOR_SCRIPT: &str = r##"((x, y, click, primary, background) => {
   let c = document.getElementById('__ochre_agent_cursor');
   if (!c) {
     c = document.createElement('div');
     c.id = '__ochre_agent_cursor';
     c.setAttribute('aria-hidden', 'true');
     c.style.cssText = 'position:fixed;left:0;top:0;width:20px;height:20px;z-index:2147483647;pointer-events:none;transition:transform 160ms ease-out,opacity 300ms;opacity:0;will-change:transform';
-    c.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.3))"><path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z" fill="#fff" stroke="#2563eb" stroke-width="2" stroke-linejoin="round"/></svg>';
+    c.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" style="filter:drop-shadow(0 1px 2px rgba(0,0,0,.3))"><path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z" fill="' + background + '" stroke="' + primary + '" stroke-width="2" stroke-linejoin="round"/></svg>';
     (document.documentElement || document.body).appendChild(c);
   }
+  c.querySelector('path').setAttribute('fill', background);
+  c.querySelector('path').setAttribute('stroke', primary);
   c.style.opacity = '1';
   c.style.transform = 'translate(' + (x - 2) + 'px,' + (y - 2) + 'px)';
   if (click) {
@@ -575,7 +577,13 @@ impl Run {
 
     /// Draws the agent's pointer; the page may refuse, which is no matter.
     async fn show_pointer(&self, x: f64, y: f64, click: bool) {
-        let expression = format!("({CURSOR_SCRIPT})({x}, {y}, {click})");
+        let (primary, background) = crate::recording::theme();
+        let (primary, background) = (
+            crate::recording::hex(primary),
+            crate::recording::hex(background),
+        );
+        let expression =
+            format!("({CURSOR_SCRIPT})({x}, {y}, {click}, \"{primary}\", \"{background}\")");
         let _ = tokio::time::timeout(
             Duration::from_millis(400),
             self.link.send(

@@ -878,6 +878,11 @@ impl Ochre {
         self.inner.automation.set_host(host);
     }
 
+    /// The window's colours, for the agent's cursor and the click ring in recordings.
+    pub fn set_recording_theme(&self, primary: [u8; 3], background: [u8; 3]) {
+        crate::recording::set_theme(primary, background);
+    }
+
     /// Where recordings go and how they are made, from the Browser settings.
     fn recording_env(&self, by_agent: bool) -> crate::recording::Env {
         let b = self.settings().browser;
@@ -888,7 +893,9 @@ impl Ochre {
                 fps: if b.recording_frame_rate == 60 { 60 } else { 30 },
                 show_keys: b.recording_show_key_presses,
                 show_mouse: b.recording_show_mouse_presses,
-                max_bytes: by_agent.then_some(crate::recording::MAX_AGENT_BYTES),
+                // T3 records on and refuses what is over 50 MiB at the end; a margin above the limit stops a
+                // runaway recording and still leaves it over, so the refusal is the same.
+                max_bytes: by_agent.then_some(crate::recording::MAX_AGENT_BYTES + (1 << 20)),
             },
         }
     }
