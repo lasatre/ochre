@@ -11,7 +11,13 @@
 //! reads OpenAI's release channel and updates with `codex update`; an npm install asks the
 //! registry for `@openai/codex`.
 //!
-//! Not ported: T3's other package managers (pnpm, bun, yarn, mise), Antigravity, and Pi (T3 has
+//! A package-manager install is found by where the launcher lives, as T3 does: bun
+//! (`~/.bun/bin`), pnpm's global folders, yarn's `global/node_modules` and mise's installs and
+//! shims. Each updates with its own command; bun, pnpm and yarn read the registry's latest tag,
+//! and mise asks `mise latest <tool>`, which honours its own release-age settings.
+//!
+//! Not ported: T3's ownership probes (`mise ls`, `npm prefix -g`, `bun outdated`, `pnpm outdated`
+//! for the release-age rules), Volta, Homebrew, WinGet, Chocolatey, Antigravity, and Pi (T3 has
 //! no update check for it).
 
 use std::collections::HashMap;
@@ -34,7 +40,56 @@ const NATIVE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases"
 pub enum Install {
     Native,
     Npm,
+    Bun,
+    Pnpm,
+    Yarn,
+    Mise,
 }
+
+/// The launcher's path as T3 normalizes it: forward slashes, lower case.
+fn normalized(binary: &Path) -> String {
+    binary.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+/// T3's path rules for a package manager's global installs; any other path is an npm global.
+pub fn package_install_of(binary: &Path) -> Install {
+    let path = normalized(binary);
+    let mise = (path.contains("/mise/installs/") && !path.contains("/mise/installs/node/"))
+        || path.contains("/mise/shims/")
+        || path.contains("/mise/command-wrappers/");
+    let yarn = path.find("/yarn/").is_some_and(|at| {
+        let rest = &path[at + "/yarn/".len()..];
+        rest.starts_with("global/node_modules/") || rest.starts_with("data/global/node_modules/")
+    });
+    if mise {
+        Install::Mise
+    } else if path.contains("/.bun/bin/") {
+        Install::Bun
+    } else if path.contains("/.local/share/pnpm/")
+        || path.contains("/library/pnpm/")
+        || path.contains("/local/share/pnpm/")
+        || path.contains("/appdata/local/pnpm/")
+        || path.contains("/pnpm/global/")
+    {
+        Install::Pnpm
+    } else if yarn {
+        Install::Yarn
+    } else {
+        Install::Npm
+    }
+}
+
+/// The mise tool and npm package are named alike for the providers T3 maps (`claude`, `codex`).
+fn mise_tool(npm_package: &str) -> &'static str {
+    if npm_package == CODEX_NPM_PACKAGE {
+        "codex"
+    } else {
+        "claude"
+    }
+}
+
+/// A lookup that asks mise instead of a web address: `mise:<tool>`.
+const MISE_LOOKUP: &str = "mise:";
 
 /// T3's `isCommandPath` for the native launcher, on the normalized path.
 pub fn install_of(binary: &Path) -> Install {
@@ -45,7 +100,7 @@ pub fn install_of(binary: &Path) -> Install {
     {
         Install::Native
     } else {
-        Install::Npm
+        package_install_of(binary)
     }
 }
 
@@ -61,7 +116,7 @@ pub fn codex_install_of(binary: &Path) -> Install {
     if codex_standalone_home(binary).is_some() {
         Install::Native
     } else {
-        Install::Npm
+        package_install_of(binary)
     }
 }
 
@@ -69,14 +124,14 @@ pub fn codex_install_of(binary: &Path) -> Install {
 pub fn codex_latest_url(install: Install) -> String {
     match install {
         Install::Native => CODEX_NATIVE_CHANNEL.to_owned(),
-        Install::Npm => format!("https://registry.npmjs.org/{CODEX_NPM_PACKAGE}/latest"),
+        Install::Mise => format!("{MISE_LOOKUP}{}", mise_tool(CODEX_NPM_PACKAGE)),
+        _ => format!("https://registry.npmjs.org/{CODEX_NPM_PACKAGE}/latest"),
     }
 }
 
 /// The version in a Codex lookup: the registry's `version`, or the channel's `rust-vX.Y.Z` tag.
 pub fn parse_codex_latest(install: Install, body: &str) -> Option<String> {
     match install {
-        Install::Npm => parse_latest(install, body),
         Install::Native => {
             let tag = serde_json::from_str::<serde_json::Value>(body)
                 .ok()?
@@ -86,6 +141,7 @@ pub fn parse_codex_latest(install: Install, body: &str) -> Option<String> {
             let version = tag.strip_prefix("rust-v")?.to_owned();
             triple(&version).map(|_| version)
         }
+        _ => parse_latest(install, body),
     }
 }
 
@@ -104,7 +160,8 @@ pub fn channel_of(settings_json: Option<&str>) -> &'static str {
 pub fn latest_url(install: Install, channel: &str) -> String {
     match install {
         Install::Native => format!("{NATIVE_RELEASES}/{channel}"),
-        Install::Npm => format!("https://registry.npmjs.org/{NPM_PACKAGE}/latest"),
+        Install::Mise => format!("{MISE_LOOKUP}{}", mise_tool(NPM_PACKAGE)),
+        _ => format!("https://registry.npmjs.org/{NPM_PACKAGE}/latest"),
     }
 }
 
@@ -112,12 +169,13 @@ pub fn latest_url(install: Install, channel: &str) -> String {
 /// plain `x.y.z`.
 pub fn parse_latest(install: Install, body: &str) -> Option<String> {
     let version = match install {
-        Install::Npm => serde_json::from_str::<serde_json::Value>(body)
+        // `mise latest` prints the version alone.
+        Install::Native | Install::Mise => body.trim().to_owned(),
+        _ => serde_json::from_str::<serde_json::Value>(body)
             .ok()?
             .get("version")?
             .as_str()?
             .to_owned(),
-        Install::Native => body.trim().to_owned(),
     };
     triple(&version).map(|_| version)
 }
@@ -157,17 +215,57 @@ pub fn update_command_for(
     install: Install,
     binary: &Path,
 ) -> (String, Vec<String>) {
+    let package = format!("{npm_package}@latest");
+    let args = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
     match install {
         Install::Native => (binary.display().to_string(), vec!["update".into()]),
         Install::Npm => (
             "npm".into(),
-            vec![
-                "install".into(),
-                "-g".into(),
-                format!("{npm_package}@latest"),
-            ],
+            [args(&["install", "-g"]), vec![package]].concat(),
         ),
+        Install::Bun => ("bun".into(), [args(&["i", "-g"]), vec![package]].concat()),
+        Install::Pnpm => {
+            // pnpm 10 skips unapproved install scripts; the approval flag needs 10.4.
+            let allow = pnpm_allows_build()
+                .then(|| format!("--allow-build={npm_package}"))
+                .into_iter()
+                .collect();
+            (
+                "pnpm".into(),
+                [args(&["add", "-g"]), allow, vec![package]].concat(),
+            )
+        }
+        Install::Yarn => (
+            "yarn".into(),
+            [args(&["global", "add"]), vec![package]].concat(),
+        ),
+        Install::Mise => ("mise".into(), args(&["upgrade", mise_tool(npm_package)])),
     }
+}
+
+/// Whether this pnpm takes `--allow-build` (10.4 and later). Asked once, with `pnpm --version`;
+/// blocks the first time.
+fn pnpm_allows_build() -> bool {
+    static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        let mut command =
+            std::process::Command::new(which::which("pnpm").unwrap_or_else(|_| "pnpm".into()));
+        command.arg("--version");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        command
+            .output()
+            .ok()
+            .and_then(|out| parse_current(&String::from_utf8_lossy(&out.stdout)))
+            .is_some_and(|v| pnpm_version_allows_build(&v))
+    })
+}
+
+fn pnpm_version_allows_build(version: &str) -> bool {
+    triple(version).is_some_and(|(major, minor, _)| (major, minor) >= (10, 4))
 }
 
 /// The command as the user would type it.
@@ -206,6 +304,9 @@ impl LatestCache {
 
 /// Reads `url` (blocking, [`LOOKUP_TIMEOUT`]).
 pub fn fetch(url: &str) -> Result<String, String> {
+    if let Some(tool) = url.strip_prefix(MISE_LOOKUP) {
+        return mise_latest(tool);
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(LOOKUP_TIMEOUT))
         .build()
@@ -219,6 +320,23 @@ pub fn fetch(url: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// `mise latest <tool>`: what `mise upgrade` would install, which can differ from the registry
+/// under mise's release-age settings.
+fn mise_latest(tool: &str) -> Result<String, String> {
+    let mut command = std::process::Command::new(which::which("mise").map_err(|e| e.to_string())?);
+    command.args(["latest", tool]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let out = command.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
 /// A newer version of a provider CLI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Update {
@@ -230,6 +348,71 @@ pub struct Update {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn package_manager_installs_are_found_by_path() {
+        use super::*;
+        let of = |p: &str| package_install_of(Path::new(p));
+        assert_eq!(of(r"C:\Users\me\.bun\bin\claude.exe"), Install::Bun);
+        assert_eq!(
+            of(r"C:\Users\me\AppData\Local\pnpm\claude.cmd"),
+            Install::Pnpm
+        );
+        assert_eq!(of("/home/me/.local/share/pnpm/codex"), Install::Pnpm);
+        assert_eq!(
+            of("/home/me/.config/yarn/global/node_modules/.bin/codex"),
+            Install::Yarn
+        );
+        assert_eq!(
+            of("/home/me/.local/share/mise/installs/claude/latest/bin/claude"),
+            Install::Mise
+        );
+        assert_eq!(of("/home/me/.local/share/mise/shims/codex"), Install::Mise);
+        // npm globals under mise's own Node belong to npm.
+        assert_eq!(
+            of("/home/me/.local/share/mise/installs/node/22/bin/codex"),
+            Install::Npm
+        );
+        assert_eq!(of("/usr/local/bin/claude"), Install::Npm);
+        assert_eq!(
+            install_of(Path::new("/home/me/.local/bin/claude.exe")),
+            Install::Native
+        );
+    }
+
+    #[test]
+    fn each_manager_updates_and_looks_up_its_own_way() {
+        use super::*;
+        let bin = Path::new("x");
+        let cmd = |i, pkg| {
+            command_line(
+                &update_command_for(pkg, i, bin).0,
+                &update_command_for(pkg, i, bin).1,
+            )
+        };
+        assert_eq!(
+            cmd(Install::Bun, NPM_PACKAGE),
+            "bun i -g @anthropic-ai/claude-code@latest"
+        );
+        assert_eq!(
+            cmd(Install::Yarn, CODEX_NPM_PACKAGE),
+            "yarn global add @openai/codex@latest"
+        );
+        assert_eq!(cmd(Install::Mise, CODEX_NPM_PACKAGE), "mise upgrade codex");
+        assert_eq!(cmd(Install::Mise, NPM_PACKAGE), "mise upgrade claude");
+        assert_eq!(latest_url(Install::Mise, "latest"), "mise:claude");
+        assert_eq!(codex_latest_url(Install::Mise), "mise:codex");
+        assert_eq!(
+            parse_latest(Install::Mise, "2.1.341\n").as_deref(),
+            Some("2.1.341")
+        );
+        assert_eq!(
+            parse_latest(Install::Bun, r#"{"version":"2.1.341"}"#).as_deref(),
+            Some("2.1.341")
+        );
+        assert!(pnpm_version_allows_build("10.4.0") && pnpm_version_allows_build("11.0.1"));
+        assert!(!pnpm_version_allows_build("10.3.9") && !pnpm_version_allows_build("9.15.0"));
+    }
+
     #[test]
     fn codex_installs_and_releases_read_as_t3_reads_them() {
         use super::*;

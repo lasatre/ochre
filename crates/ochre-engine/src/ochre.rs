@@ -5138,6 +5138,10 @@ impl Ochre {
         let install = match hook("OCHRE_CLAUDE_INSTALL").as_deref() {
             Some("native") => updates::Install::Native,
             Some("npm") => updates::Install::Npm,
+            Some("bun") => updates::Install::Bun,
+            Some("pnpm") => updates::Install::Pnpm,
+            Some("yarn") => updates::Install::Yarn,
+            Some("mise") => updates::Install::Mise,
             _ => updates::install_of(&binary),
         };
         let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
@@ -5213,7 +5217,7 @@ impl Ochre {
                 looked?
             }
         };
-        let (program, args) = update_command_of(kind, install, &binary);
+        let (program, args) = command_off_thread(kind, install, &binary).await;
         Ok(latest
             .filter(|latest| updates::is_newer(&current, latest))
             .map(|latest| updates::Update {
@@ -5231,7 +5235,7 @@ impl Ochre {
         }
         let before = self.provider_status(kind, false).await.version;
         let (binary, install, _) = self.provider_install(kind);
-        let (program, args) = update_command_of(kind, install, &binary);
+        let (program, args) = command_off_thread(kind, install, &binary).await;
         let program = which::which(&program).unwrap_or_else(|_| program.into());
         let mut cmd = tokio::process::Command::new(&program);
         if kind == ProviderKind::Codex
@@ -5778,6 +5782,18 @@ fn is_inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
     let (path, dir) = (norm(path), norm(dir));
     path.strip_prefix(&dir)
         .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// [`update_command_of`] where it may ask `pnpm --version`.
+async fn command_off_thread(
+    kind: ProviderKind,
+    install: crate::provider_updates::Install,
+    binary: &std::path::Path,
+) -> (String, Vec<String>) {
+    let binary = binary.to_path_buf();
+    tokio::task::spawn_blocking(move || update_command_of(kind, install, &binary))
+        .await
+        .unwrap_or_default()
 }
 
 fn update_command_of(
