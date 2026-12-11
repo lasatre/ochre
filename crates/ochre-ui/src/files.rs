@@ -762,6 +762,9 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             Tab::Diff => &icons::DIFF,
             Tab::Files => &icons::FOLDER,
             Tab::File(path) => rune_kit::file_icon(path),
+            Tab::Side(side) if crate::side_chat_ui::is_subagent_tab(state, side) => {
+                &icons::SUBAGENT
+            }
             Tab::Side(_) => &icons::MESSAGES_SQUARE,
             Tab::Browser(_) => &icons::GLOBE,
             Tab::PullRequest(_) => &icons::GIT_PR,
@@ -913,10 +916,10 @@ pub(crate) fn right_panel(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
         None => el(),
     };
     let wide = state.right_panel_maximized();
-    col()
-        .key("right-panel")
-        .w(560.0)
-        .grow(if wide { 1.0 } else { 0.0 })
+    let panel = col().key("right-panel").w(560.0);
+    // `grow` resets the flex basis too, so a panel at its width must not ask for it.
+    let panel = if wide { panel.grow(1.0) } else { panel };
+    panel
         .h_full()
         .shrink()
         .min_w(0.0)
