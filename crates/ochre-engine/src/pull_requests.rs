@@ -127,7 +127,7 @@ fn check_json(c: &WatchCheck) -> Value {
     json!({
         "name": c.name,
         "status": check_status_name(c.status),
-        "description": null,
+        "description": c.description,
         "url": c.url,
         "required": c.required,
     })
@@ -912,10 +912,10 @@ fn read_pull_request(gh: &Gh, input: &TargetInput, args: &ReadArgs) -> Result<Va
         } else {
             (wants_threads.then_some(0), wants_comments.then_some(0))
         };
-        let remarks = if wants_comments {
-            gh.conversation(h, r, n)?
+        let (remarks, comments_capped) = if wants_comments {
+            gh.conversation_capped(h, r, n)?
         } else {
-            vec![]
+            (vec![], false)
         };
         let resolved: Vec<bool> = threads.iter().map(|t| t.is_resolved).collect();
         let comment_json: Vec<Value> = remarks
@@ -957,7 +957,7 @@ fn read_pull_request(gh: &Gh, input: &TargetInput, args: &ReadArgs) -> Result<Va
             include_resolved,
         );
         let mut conversation = json!({
-            "truncated": wants_threads && threads_truncated,
+            "truncated": (wants_comments && comments_capped) || (wants_threads && threads_truncated),
             "next_cursor": page.next.map(|(t, c)| encode_cursor(&json!({
                 "threads": t, "comments": c, "include_resolved": include_resolved
             }))),

@@ -239,7 +239,7 @@ fn the_diff_comes_whole_or_by_pages_of_files() {
 fn edits_labels_reviewers_drafts_and_comments_reach_github() {
     let mut p = pr(1, "Old");
     p["labels"] = json!([{ "name": "bug" }]);
-    let f = Fake::new(json!({ "pulls": [p], "known_users": ["alice"] }));
+    let f = Fake::new(json!({ "pulls": [p], "known_users": ["alice"], "teams": ["team-a"] }));
     let (h, r) = ("github.com", "o/r");
     f.gh.edit_pull_request(h, r, 1, Some("New title"), Some("New body"))
         .unwrap();
@@ -262,7 +262,7 @@ fn edits_labels_reviewers_drafts_and_comments_reach_github() {
         .collect();
     assert_eq!(names, ["ci"]);
 
-    f.gh.request_reviewers(h, r, 1, &["alice".into(), "org/team-a".into()])
+    f.gh.request_reviewers(h, r, 1, &["alice".into(), "o/team-a".into()])
         .unwrap();
     let asked = f.pr(1)["requested_reviewers"].clone();
     assert_eq!(asked, json!([{ "login": "alice" }, { "team": "team-a" }]));
@@ -608,4 +608,133 @@ fn opening_a_pull_request_can_start_it_as_a_draft() {
         f.gh.open_pull_request("github.com", "o/r", "main", "feat", "T", "B", true)
             .unwrap();
     assert!(pr.is_draft && pr.number == 1 && pr.head_ref == "feat");
+}
+
+#[test]
+fn a_conversation_says_when_the_comment_reader_stopped_at_its_cap() {
+    let comment = |i: u64| {
+        json!({
+            "id": i, "user": { "login": "a" }, "body": "x",
+            "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+        })
+    };
+    let mut p = pr(3, "Add x");
+    p["comments"] = json!((1..=120).map(comment).collect::<Vec<_>>());
+    let f = Fake::new(json!({ "pulls": [p.clone()] }));
+    let (all, capped) = f.gh.conversation_capped("github.com", "o/r", 3).unwrap();
+    assert_eq!((all.len(), capped), (120, false));
+    p["comments"] = json!((1..=520).map(comment).collect::<Vec<_>>());
+    f.set(json!({ "pulls": [p] }));
+    let (all, capped) = f.gh.conversation_capped("github.com", "o/r", 3).unwrap();
+    assert_eq!((all.len(), capped), (500, true));
+}
+
+#[test]
+fn actions_the_viewer_may_not_take_are_refused_before_the_host_is_asked() {
+    let mut p = pr(3, "Add x");
+    p["user"] = json!({ "login": "someone-else" });
+    let f = Fake::new(json!({
+        "pulls": [p],
+        "repo": { "permissions": { "pull": true, "push": false } },
+    }));
+    let e =
+        f.gh.set_labels("github.com", "o/r", 3, &["bug".into()], true);
+    assert_eq!(
+        e.unwrap_err(),
+        "You need triage access on this repository to change its labels."
+    );
+    let e = f.gh.set_open("github.com", "o/r", 3, false).unwrap_err();
+    assert!(e.contains("to close it."), "{e}");
+    let e =
+        f.gh.request_reviewers("github.com", "o/r", 3, &["grace".into()])
+            .unwrap_err();
+    assert_eq!(
+        e,
+        "You need write access on this repository to ask for a review."
+    );
+    let e =
+        f.gh.merge_pull_request(
+            "github.com",
+            "o/r",
+            3,
+            &merge("merge", false, "0000003aaaa"),
+        )
+        .unwrap_err();
+    assert_eq!(e, "You need write access on this repository to merge.");
+    assert_eq!(f.pr(3)["state"], "open");
+    // The pull request's own author may close it without write access.
+    let mut mine = pr(4, "Mine");
+    mine["user"] = json!({ "login": "tester" });
+    f.set(json!({
+        "pulls": [mine],
+        "repo": { "permissions": { "pull": true, "push": false } },
+    }));
+    f.gh.set_open("github.com", "o/r", 4, false).unwrap();
+    assert_eq!(f.pr(4)["state"], "closed");
+}
+
+#[test]
+fn reviewers_are_matched_to_the_hosts_logins_and_teams() {
+    let f = Fake::new(json!({
+        "pulls": [pr(3, "Add x")],
+        "known_users": ["ada", "Grace"],
+        "teams": ["core"],
+    }));
+    assert_eq!(
+        f.gh.reviewer_candidates("github.com", "o/r").unwrap(),
+        ["ada", "Grace", "o/core"]
+    );
+    f.gh.request_reviewers("github.com", "o/r", 3, &["grace".into(), "O/Core".into()])
+        .unwrap();
+    assert_eq!(
+        f.pr(3)["requested_reviewers"],
+        json!([{ "login": "Grace" }, { "team": "core" }])
+    );
+    let e =
+        f.gh.request_reviewers("github.com", "o/r", 3, &["nobody".into()])
+            .unwrap_err();
+    assert_eq!(e, "No reviewer named nobody can be requested on this PR.");
+}
+
+#[test]
+fn checks_are_kept_per_workflow_and_name_with_the_newest_run_winning() {
+    let run = |suite: u64, name: &str, status: &str, conclusion: Value, at: &str| {
+        json!({
+            "name": name, "status": status, "conclusion": conclusion, "completed_at": at,
+            "check_suite": { "id": suite },
+        })
+    };
+    let f = Fake::new(json!({
+        "pulls": [pr(3, "Add x")],
+        "approval_runs": [
+            { "id": 1, "check_suite_id": 10, "name": "CI" },
+            { "id": 2, "check_suite_id": 20, "name": "Lint" },
+        ],
+        "check_runs": [
+            run(10, "build", "completed", json!("failure"), "2026-12-01T00:00:00Z"),
+            run(10, "build", "completed", json!("success"), "2026-12-01T01:00:00Z"),
+            run(20, "build", "in_progress", Value::Null, "2026-12-01T00:30:00Z"),
+            run(10, "test", "completed", json!("success"), "2026-12-01T01:00:00Z"),
+        ],
+        "statuses": [{ "context": "deploy", "state": "success", "description": "Deployed " }],
+    }));
+    let view = f.gh.pr_view("github.com", "o/r", 3).unwrap();
+    let names: Vec<_> = view
+        .checks
+        .iter()
+        .map(|c| (c.name.as_str(), c.description.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("CI / build", None),
+            ("Lint / build", None),
+            ("test", None),
+            ("deploy", Some("Deployed")),
+        ]
+    );
+    assert_eq!(
+        view.checks[0].status,
+        ochre_engine::github::CheckStatus::Success
+    );
 }

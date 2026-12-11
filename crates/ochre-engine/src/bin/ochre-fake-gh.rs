@@ -440,9 +440,19 @@ fn rest(call: &Call) -> Value {
             |_| state["labels"].clone(),
         );
     }
+    if path.starts_with("orgs/") && path.ends_with("/teams") && method == "GET" {
+        return Value::Array(
+            state["teams"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|t| json!({ "slug": t }))
+                .collect(),
+        );
+    }
     if path.ends_with("/collaborators") && method == "GET" {
         return state["known_users"].as_array().map_or_else(
-            || json!([{ "login": "ada" }, { "login": "grace" }, { "login": "tester" }]),
+            || json!([{ "login": "ada" }, { "login": "alice" }, { "login": "grace" }, { "login": "tester" }]),
             |users| Value::Array(users.iter().map(|u| json!({ "login": u })).collect()),
         );
     }
@@ -553,9 +563,10 @@ fn rest(call: &Call) -> Value {
             (_, true) => "comments",
             _ => "review_comments",
         };
+        let skip = (page_of(&call.query) as usize - 1) * 100;
         return pull(&state, number)
-            .map(|p| p[field].clone())
-            .filter(|v| v.is_array() && page_of(&call.query) == 1)
+            .and_then(|p| p[field].as_array().cloned())
+            .map(|list| json!(list.into_iter().skip(skip).take(100).collect::<Vec<_>>()))
             .unwrap_or_else(|| json!([]));
     }
     if path.contains("/pulls/") {
@@ -621,7 +632,7 @@ fn rest(call: &Call) -> Value {
         };
     }
     if path.ends_with("/status") {
-        return json!({ "statuses": [] });
+        return json!({ "statuses": state["statuses"].clone() });
     }
     if path.starts_with("repos/") {
         let mut repo =

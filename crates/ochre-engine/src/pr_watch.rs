@@ -1505,6 +1505,7 @@ mod tests {
             status,
             url: None,
             required: false,
+            description: None,
         }
     }
 

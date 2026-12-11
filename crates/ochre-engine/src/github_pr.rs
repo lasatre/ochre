@@ -184,6 +184,15 @@ pub struct CheckRef {
     pub url: Option<String>,
 }
 
+/// What a pull request operation needs of the viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Triage,
+    Write,
+    /// Write access, or having opened the pull request.
+    WriteOrAuthor,
+}
+
 #[derive(Clone, Debug)]
 pub struct CheckLog {
     pub name: String,
@@ -205,6 +214,10 @@ const DIFF_FILES_PAGE: usize = 100;
 const REVIEW_THREAD_PAGES: usize = 10;
 const CHECK_LOG_MAX_BYTES: usize = 16 * 1024 * 1024;
 const LOG_TAIL_MAX_CHARS: usize = 32_000;
+const REVIEWER_REQUEST_REFUSAL: &str =
+    "You need write access on this repository to ask for a review.";
+const LABEL_CHANGE_REFUSAL: &str =
+    "You need triage access on this repository to change its labels.";
 const NOT_A_JOB: &str = "This check is not a GitHub Actions job, so GitHub cannot re-run it.";
 const ONE_JOB_AT_A_TIME: &str =
     "GitHub re-runs one job of a run at a time. Re-run this one after the other finishes.";
@@ -694,6 +707,7 @@ impl Gh {
         labels: &[String],
         applied: bool,
     ) -> Result<(), String> {
+        self.require_access(host, repo, number, Access::Triage, LABEL_CHANGE_REFUSAL)?;
         let issue = format!("repos/{repo}/issues/{number}/labels");
         if applied {
             return self
@@ -709,6 +723,51 @@ impl Gh {
         Ok(())
     }
 
+    /// Refuses with `refusal` when the viewer's access to the repository is below `needed`
+    /// (T3 asks the host for the viewer's permissions before an action and words the refusal
+    /// itself). Permissions the host does not report count as enough: GitHub decides then.
+    pub(crate) fn require_access(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        needed: Access,
+        refusal: &str,
+    ) -> Result<(), String> {
+        let Ok(repository) = self.api(host, &[&format!("repos/{repo}")]) else {
+            return Ok(());
+        };
+        let perm = &repository["permissions"];
+        if perm.is_null() {
+            return Ok(());
+        }
+        let has = |keys: &[&str]| keys.iter().any(|k| perm[*k].as_bool() == Some(true));
+        let enough = match needed {
+            Access::Triage => has(&["admin", "maintain", "push", "triage"]),
+            Access::Write => has(&["admin", "maintain", "push"]),
+            Access::WriteOrAuthor => {
+                has(&["admin", "maintain", "push"]) || self.is_author(host, repo, number)
+            }
+        };
+        if enough {
+            Ok(())
+        } else {
+            Err(refusal.to_owned())
+        }
+    }
+
+    fn is_author(&self, host: &str, repo: &str, number: u64) -> bool {
+        let (Ok(me), Ok(pr)) = (
+            self.login(host),
+            self.api(host, &[&format!("repos/{repo}/pulls/{number}")]),
+        ) else {
+            return true;
+        };
+        pr["user"]["login"]
+            .as_str()
+            .is_none_or(|a| a.eq_ignore_ascii_case(&me))
+    }
+
     /// Requests reviews from logins, or from `org/team` teams.
     pub fn request_reviewers(
         &self,
@@ -717,12 +776,25 @@ impl Gh {
         number: u64,
         names: &[String],
     ) -> Result<(), String> {
+        self.require_access(host, repo, number, Access::Write, REVIEWER_REQUEST_REFUSAL)?;
+        let candidates = self.reviewer_candidates(host, repo).ok();
         let mut users = vec![];
         let mut teams = vec![];
         for name in names {
+            // A login or `org/team`, matched to the host's own spelling (T3's `reviewerNamed`).
+            let name = match &candidates {
+                Some(list) => list
+                    .iter()
+                    .find(|c| c.eq_ignore_ascii_case(name))
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!("No reviewer named {name} can be requested on this PR.")
+                    })?,
+                None => name.clone(),
+            };
             match name.split_once('/') {
                 Some((_, slug)) => teams.push(slug.to_owned()),
-                None => users.push(name.clone()),
+                None => users.push(name),
             }
         }
         self.api_json(
@@ -780,14 +852,39 @@ impl Gh {
             .collect())
     }
 
-    /// People a review can be requested from, for the reviewer picker.
+    /// People and teams a review can be requested from, for the reviewer picker and for matching
+    /// a name: collaborators' logins, then the owner organization's teams as `org/slug`.
     pub fn reviewer_candidates(&self, host: &str, repo: &str) -> Result<Vec<String>, String> {
-        let v = self.api(host, &[&format!("repos/{repo}/collaborators?per_page=100")])?;
-        Ok(v.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|u| u["login"].as_str().map(str::to_owned))
-            .collect())
+        let mut out = vec![];
+        for page in 1..=5 {
+            let v = self.api(
+                host,
+                &[&format!(
+                    "repos/{repo}/collaborators?per_page=100&page={page}"
+                )],
+            )?;
+            let list = v.as_array().cloned().unwrap_or_default();
+            out.extend(
+                list.iter()
+                    .filter_map(|u| u["login"].as_str().map(str::to_owned)),
+            );
+            if list.len() < 100 {
+                break;
+            }
+        }
+        let (owner, _) = split_repo(repo);
+        // A personal repository has no teams, and a non-member is refused: both read as none.
+        if let Ok(teams) = self.api(host, &[&format!("orgs/{owner}/teams?per_page=100")]) {
+            out.extend(
+                teams
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| t["slug"].as_str())
+                    .map(|slug| format!("{owner}/{slug}")),
+            );
+        }
+        Ok(out)
     }
 
     /// People who can be assigned in the repository whose name matches `query` (the author
@@ -999,6 +1096,17 @@ impl Gh {
         number: u64,
         ready: bool,
     ) -> Result<(), String> {
+        self.require_access(
+            host,
+            repo,
+            number,
+            Access::WriteOrAuthor,
+            if ready {
+                "You need write access on this repository, or to have opened this change request, to mark it ready for review."
+            } else {
+                "You need write access on this repository, or to have opened this change request, to return it to a draft."
+            },
+        )?;
         let id = self.node_id(host, repo, number)?;
         let query = if ready {
             "mutation MarkPullRequestReadyForReview($pullRequestId: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) { pullRequest { id } } }"
@@ -1011,6 +1119,17 @@ impl Gh {
 
     /// Closes or reopens it.
     pub fn set_open(&self, host: &str, repo: &str, number: u64, open: bool) -> Result<(), String> {
+        self.require_access(
+            host,
+            repo,
+            number,
+            Access::WriteOrAuthor,
+            if open {
+                "You need write access on this repository, or to have opened this change request, to reopen it."
+            } else {
+                "You need write access on this repository, or to have opened this change request, to close it."
+            },
+        )?;
         self.api_json(
             host,
             "PATCH",
@@ -1223,6 +1342,13 @@ impl Gh {
         let repository = self
             .api(host, &[&format!("repos/{repo}")])
             .unwrap_or(Value::Null);
+        if repository["permissions"].is_object()
+            && ["admin", "maintain", "push"]
+                .iter()
+                .all(|k| repository["permissions"][*k].as_bool() != Some(true))
+        {
+            return Err("You need write access on this repository to merge.".into());
+        }
         let allowed = |key: &str| repository[key].as_bool() != Some(false);
         let (key, label) = match req.method.as_str() {
             "squash" => ("allow_squash_merge", "squash"),
@@ -1632,9 +1758,20 @@ impl Gh {
         repo: &str,
         number: u64,
     ) -> Result<Vec<crate::github::Remark>, String> {
-        let mut all = self.remarks(host, repo, number, 1_000)?;
+        self.conversation_capped(host, repo, number)
+            .map(|(all, _)| all)
+    }
+
+    /// `conversation`, and whether the read stopped at its cap with more left.
+    pub fn conversation_capped(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+    ) -> Result<(Vec<crate::github::Remark>, bool), String> {
+        let (mut all, capped) = self.remarks_capped(host, repo, number, 1_000)?;
         all.sort_by_key(|r| r.created_at);
-        Ok(all)
+        Ok((all, capped))
     }
 
     /// Opens a pull request from `head` into `base` as a draft when asked.

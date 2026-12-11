@@ -474,6 +474,40 @@ pub struct WatchCheck {
     pub status: CheckStatus,
     pub url: Option<String>,
     pub required: bool,
+    /// A commit status's own line (T3's `PullRequestCheck.description`).
+    pub description: Option<String>,
+}
+
+/// One check per workflow and name, the newest (an unfinished one outranks finished ones, as a
+/// re-run does); names two workflows share read `workflow / name` (T3's `dedupeChecks`).
+fn dedupe_checks(entries: Vec<(String, WatchCheck, String)>) -> Vec<WatchCheck> {
+    let mut kept: Vec<(String, WatchCheck, String)> = vec![];
+    for (workflow, check, at) in entries {
+        match kept
+            .iter_mut()
+            .find(|(w, c, _)| *w == workflow && c.name == check.name && !check.name.is_empty())
+        {
+            Some(slot) => {
+                if at >= slot.2 {
+                    *slot = (workflow, check, at);
+                }
+            }
+            None => kept.push((workflow, check, at)),
+        }
+    }
+    let shared = |name: &str| kept.iter().filter(|(_, c, _)| c.name == name).count() > 1;
+    let mut out: Vec<WatchCheck> = kept
+        .iter()
+        .map(|(w, c, _)| {
+            let mut c = c.clone();
+            if !w.is_empty() && shared(&c.name) {
+                c.name = format!("{w} / {}", c.name);
+            }
+            c
+        })
+        .collect();
+    out.sort_by_key(|c| !matches!(c.status, CheckStatus::Failure | CheckStatus::Cancelled));
+    out
 }
 
 /// A comment or review on a pull request (T3's `PullRequestComment`).
@@ -563,32 +597,54 @@ impl Gh {
         sha: &str,
         base_ref: &str,
     ) -> Result<Vec<WatchCheck>, String> {
-        let mut checks = vec![];
         let required = self.required_checks(host, repo, base_ref);
+        // Workflow names tell two jobs of one name apart (T3 keys a check by workflow and name).
+        let workflows = self.workflow_names(host, repo, sha);
+        let mut entries: Vec<(String, WatchCheck, String)> = vec![];
         for page in 1..=3 {
             let runs = self.api(
                 host,
                 &[&format!(
-                    "repos/{repo}/commits/{sha}/check-runs?per_page=100&page={page}"
+                    "repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100&page={page}"
                 )],
             )?;
             let list = runs["check_runs"].as_array().cloned().unwrap_or_default();
             for r in &list {
                 let name = r["name"].as_str().unwrap_or_default().to_owned();
-                checks.push(WatchCheck {
-                    required: required.contains(&name),
-                    status: check_run_status(r),
-                    url: r["html_url"]
+                let status = check_run_status(r);
+                let at = if status == CheckStatus::Pending {
+                    "9999-12-31T23:59:59Z".to_owned()
+                } else {
+                    r["completed_at"]
                         .as_str()
-                        .or_else(|| r["details_url"].as_str())
-                        .map(str::to_owned),
-                    name,
-                });
+                        .or_else(|| r["started_at"].as_str())
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                let workflow = r["check_suite"]["id"]
+                    .as_u64()
+                    .and_then(|id| workflows.get(&id).cloned())
+                    .unwrap_or_default();
+                entries.push((
+                    workflow,
+                    WatchCheck {
+                        required: required.contains(&name),
+                        status,
+                        url: r["html_url"]
+                            .as_str()
+                            .or_else(|| r["details_url"].as_str())
+                            .map(str::to_owned),
+                        description: None,
+                        name,
+                    },
+                    at,
+                ));
             }
             if list.len() < 100 {
                 break;
             }
         }
+        let mut checks = dedupe_checks(entries);
         let status = self.api(host, &[&format!("repos/{repo}/commits/{sha}/status")])?;
         for s in status["statuses"].as_array().into_iter().flatten() {
             let name = s["context"].as_str().unwrap_or_default().to_owned();
@@ -603,10 +659,44 @@ impl Gh {
                     .as_str()
                     .filter(|u| !u.is_empty())
                     .map(str::to_owned),
+                description: s["description"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_owned),
                 name,
             });
         }
         Ok(checks)
+    }
+
+    /// The workflow each check suite of the commit belongs to, by suite id; empty when the
+    /// account cannot list runs.
+    fn workflow_names(
+        &self,
+        host: &str,
+        repo: &str,
+        sha: &str,
+    ) -> std::collections::HashMap<u64, String> {
+        let Ok(v) = self.api(
+            host,
+            &[&format!(
+                "repos/{repo}/actions/runs?head_sha={sha}&per_page=100"
+            )],
+        ) else {
+            return Default::default();
+        };
+        v["workflow_runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                Some((
+                    r["check_suite_id"].as_u64()?,
+                    r["name"].as_str()?.to_owned(),
+                ))
+            })
+            .collect()
     }
 
     /// The status checks branch protection or rulesets require on `branch`; none when the
@@ -658,6 +748,20 @@ impl Gh {
         number: u64,
         since: i64,
     ) -> Result<Vec<Remark>, String> {
+        self.remarks_capped(host, repo, number, since)
+            .map(|(r, _)| r)
+    }
+
+    /// `remarks`, and whether a list still had pages when the reader stopped at its cap (T3's
+    /// `commentsTruncated`).
+    pub fn remarks_capped(
+        &self,
+        host: &str,
+        repo: &str,
+        number: u64,
+        since: i64,
+    ) -> Result<(Vec<Remark>, bool), String> {
+        let mut capped = false;
         let since_iso = chrono::DateTime::from_timestamp_millis(since - 1_000)
             .unwrap_or_default()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -695,6 +799,7 @@ impl Gh {
                 if list.len() < 100 {
                     break;
                 }
+                capped |= page == 5;
             }
         }
         for page in 1..=5 {
@@ -733,8 +838,9 @@ impl Gh {
             if list.len() < 100 {
                 break;
             }
+            capped |= page == 5;
         }
-        Ok(out)
+        Ok((out, capped))
     }
 }
 
