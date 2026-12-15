@@ -1,10 +1,8 @@
 //! The pull request list's Sort, Filters and Views menus and the saved view dialog (T3's
 //! `PullRequestCompactFilterMenu`, `PullRequestFiltersMenu`, `SavedViewsMenu`).
 
-use ochre_engine::pr_page::{
-    self, ChecksFilter, DraftFilter, Involvement, ListState, ReviewFilter,
-};
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::pr_page::{self, ChecksFilter, DraftFilter, Involvement, ListState, ReviewFilter};
 use ochre_wire::pr_page::{ListPrefs, SavedView, VIEW_NAME_MAX, ViewNameError};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
@@ -803,7 +801,7 @@ impl AppState {
         }
         search.seq += 1;
         search.loading = true;
-        let (seq, ochre) = (search.seq, self.ochre.clone());
+        let (seq, api) = (search.seq, self.pr_api());
         let host = self
             .pr
             .list
@@ -814,9 +812,7 @@ impl AppState {
         self.spawn_message(async move {
             crate::app::Incoming::Pr(Box::new(crate::pr_page::Reply::Authors {
                 seq,
-                result: ochre
-                    .pr_page_author_search(&host, project.as_deref(), &text)
-                    .await,
+                result: api.author_search(&host, project.as_deref(), &text).await,
             }))
         });
         true

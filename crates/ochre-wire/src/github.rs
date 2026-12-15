@@ -67,3 +67,27 @@ pub struct NewRepository {
     pub ssh_url: String,
     pub clone_url: String,
 }
+
+/// A check as a pull request watch reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchCheck {
+    pub name: String,
+    pub status: CheckStatus,
+    pub url: Option<String>,
+    pub required: bool,
+    /// A commit status's own line (T3's `PullRequestCheck.description`).
+    pub description: Option<String>,
+}
+
+/// A comment or review on a pull request (T3's `PullRequestComment`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remark {
+    pub id: String,
+    pub author: Option<String>,
+    pub body: String,
+    pub created_at: i64,
+    pub edited_at: Option<i64>,
+    pub path: Option<String>,
+    pub url: Option<String>,
+    pub review_state: Option<String>,
+}

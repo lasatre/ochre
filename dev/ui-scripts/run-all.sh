@@ -115,6 +115,17 @@ stop_owner "$home4"
 # The layout comes after the thread: an unapproved layout refuses a worktree thread.
 printf '{"scripts":[{"name":"test","command":"echo ran-test"}],"worktreeLayout":{"create":"echo laid-out","remove":"echo taken-down"}}' > "$run/shop/t3.json"
 
+# A fifth home for the pull request page: a project whose origin is github.com/o/r, three pull
+# requests served by the fake gh (its state file is copied fresh before every run) and a saved
+# review guide for #1.
+home5="$run/home5"; mkdir -p "$home5/review-guides/github.com/o/r" "$run/repo-pr"
+cp "$here/seed/pr-guide.json" "$home5/review-guides/github.com/o/r/1.json"
+(cd "$run/repo-pr" && git init -q -b main . && printf 'hi\n' > readme.txt && git add . && git -c user.name=t -c user.email=t@t commit -qm init &&
+  git remote add origin https://github.com/o/r.git)
+project5="$(OCHRE_HOME="$(winpath "$home5")" env "${iso[@]}" "$exe" project create "$(winpath "$run/repo-pr")" 2>/dev/null | field project_id)"
+sleep 3
+stop_owner "$home5"
+
 fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
@@ -164,7 +175,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar) continue ;; esac
+  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -192,6 +203,14 @@ for name in repositories-details repositories-draft repositories-settings action
 done
 for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/branch-toolbar.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
   run_script "$here/branch-toolbar.json" "$run/home" "$project" "$thread" "$mark"
+done
+# The pull request page runs against the fifth home; each mark gets a fresh copy of the fake's state.
+for name in pr-page pr-page-edit; do
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    rm -rf "$run/home5x"; cp -r "$home5" "$run/home5x"
+    cp "$here/seed/pr-gh.json" "$run/gh-state.json"
+    OCHRE_FAKE_GH_STATE="$(winpath "$run/gh-state.json")" run_script "$here/$name.json" "$run/home5x" "$project5" "$thread" "$mark"
+  done
 done
 [ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"
 exit $fail

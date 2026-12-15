@@ -348,9 +348,9 @@ pub(crate) enum Incoming {
         create: bool,
     },
     PrThreadCheckout {
-        mode: ochre_engine::pr_page_ops::CheckoutMode,
+        mode: ochre_wire::pr_page_ops::CheckoutMode,
         project: ProjectId,
-        result: Result<ochre_engine::pr_page_ops::Checkout, String>,
+        result: Result<ochre_wire::pr_page_ops::Checkout, String>,
     },
 }
 
@@ -704,7 +704,7 @@ pub(crate) struct AppState {
     pub(crate) usage_page: crate::usage_page::UsagePage,
     /// The pull request page (and the pull requests open in a thread's panel).
     pub(crate) pr: Box<crate::pr_page::PrPage>,
-    pub(crate) pr_panel_refs: BTreeMap<String, ochre_engine::pr_page_ops::PageRef>,
+    pub(crate) pr_panel_refs: BTreeMap<String, ochre_wire::pr_page_ops::PageRef>,
     /// The issues page, the issues open in a thread's panel and the tracker settings.
     pub(crate) issues: Box<crate::issue_page::IssuePage>,
     /// Settings > Source control: the host tokens.

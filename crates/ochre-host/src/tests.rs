@@ -2126,3 +2126,167 @@ async fn branches_diffs_and_stacked_actions_run_on_the_host_and_report_steps_fir
     assert_eq!(failed.code, "git-action");
     assert!(failed.data.is_some());
 }
+
+/// The fake `gh` the engine's own tests use: a workspace binary, found beside this test
+/// executable or in one of the folders above it.
+fn fake_gh() -> std::path::PathBuf {
+    let name = format!("ochre-fake-gh{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .unwrap()
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join(&name))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| panic!("{name} is built with the workspace"))
+}
+
+#[tokio::test]
+async fn pull_request_page_methods_read_and_act_on_the_host() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("readme.txt"), "hi\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "init"]);
+    git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+    let pull = |number: u64, title: &str| {
+        json!({
+            "number": number, "title": title, "body": "Body.",
+            "html_url": format!("https://github.com/o/r/pull/{number}"),
+            "base": { "ref": "main" },
+            "head": { "ref": "feature", "sha": "abc1234def5678", "repo": { "full_name": "o/r" } },
+            "state": "open", "merged_at": null, "draft": false, "user": { "login": "ada" },
+            "created_at": "2026-12-01T00:00:00Z", "updated_at": format!("2026-12-0{number}T00:00:00Z"),
+            "diff": "diff --git a/a.rs b/a.rs\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/a.rs\n@@ -0,0 +1 @@\n+fn a() {}\n",
+        })
+    };
+    std::fs::write(
+        repo.join(".git/ochre-fake-gh.json"),
+        json!({ "pulls": [pull(1, "Add a"), pull(2, "Fix b")] }).to_string(),
+    )
+    .unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().join("home"),
+        claude_binary: Some(home.path().join("no-such-claude")),
+        opencode_binary: Some(home.path().join("no-such-opencode")),
+        gh_binary: Some(fake_gh()),
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let created = call(
+        &ctx,
+        "project_create",
+        json!({ "name": "repo", "root": repo.to_string_lossy() }),
+    )
+    .await
+    .unwrap();
+    let target = json!({
+        "project_id": created["project_id"], "host": "github.com", "repository": "o/r", "number": 1,
+    });
+
+    let projects = call(&ctx, "pr_page_projects", json!({})).await.unwrap();
+    assert_eq!(projects["projects"][0]["repository"], "o/r");
+    let list = call(
+        &ctx,
+        "pr_page_list",
+        serde_json::to_value(ochre_wire::pr_page_ops::PageListInput::default()).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list["viewers"]["github.com"], "tester");
+    let numbers: Vec<u64> = list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, vec![2, 1]);
+
+    let detail = call(&ctx, "pr_page_detail", target.clone()).await.unwrap();
+    assert_eq!(detail["title"], "Add a");
+    assert_eq!(detail["head_sha"], "abc1234def5678");
+    let activity = call(&ctx, "pr_page_activity", target.clone())
+        .await
+        .unwrap();
+    assert!(activity["comments"].as_array().unwrap().is_empty());
+    let diff = call(
+        &ctx,
+        "pr_page_diff",
+        json!({ "target": target, "from": null }),
+    )
+    .await
+    .unwrap();
+    assert!(diff["patch"].as_str().unwrap().contains("+fn a() {}"));
+
+    call(
+        &ctx,
+        "pr_page_edit",
+        json!({ "target": target, "title": "Add a, renamed", "body": null }),
+    )
+    .await
+    .unwrap();
+    let renamed = call(&ctx, "pr_page_detail", target.clone()).await.unwrap();
+    assert_eq!(renamed["title"], "Add a, renamed");
+    call(
+        &ctx,
+        "pr_page_act",
+        json!({ "target": target, "action": "Close" }),
+    )
+    .await
+    .unwrap();
+    let closed = call(&ctx, "pr_page_detail", target.clone()).await.unwrap();
+    assert_eq!(closed["state"], "closed");
+    let none = call(&ctx, "guide_get", target.clone()).await.unwrap();
+    assert!(none["guide"].is_null() && none["run"].is_null());
+    assert_eq!(none["current_head_sha"], "abc1234def5678");
+
+    // A forge's refusal answers as `forge` with its message.
+    let missing = call(
+        &ctx,
+        "pr_page_detail",
+        json!({
+            "project_id": created["project_id"], "host": "github.com", "repository": "o/r",
+            "number": 99,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "forge");
+    assert!(!missing.message.is_empty());
+
+    for (name, scope) in [
+        ("pr_page_list", Scope::Read),
+        ("pr_page_detail", Scope::Read),
+        ("pr_page_edit", Scope::Operate),
+        ("pr_page_merge", Scope::Operate),
+        ("pr_page_checkout", Scope::Operate),
+        ("guide_get", Scope::Read),
+        ("guide_generate", Scope::Operate),
+        ("triage_prepare", Scope::Operate),
+    ] {
+        assert_eq!(
+            METHODS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s),
+            Some(scope),
+            "{name}"
+        );
+    }
+}

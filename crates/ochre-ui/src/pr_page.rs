@@ -6,13 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use ochre_engine::pr_page::{self, Involvement, ListState, Sort};
-use ochre_engine::pr_page_ops::{PAGE_SIZE, PageList, PageListInput, PageProject, PageRef};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::github::PrState;
+use ochre_wire::pr_page::{self, Involvement, ListState, Sort};
 use ochre_wire::pr_page::{
     GroupKey, ListEntry, ListFilters, ListPrefs, Mergeability, ReviewDecision, parse_query,
 };
+use ochre_wire::pr_page_ops::{PAGE_SIZE, PageList, PageListInput, PageProject, PageRef};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, TextInput};
 
@@ -75,15 +75,15 @@ pub(crate) enum Reply {
     Detail {
         key: String,
         seq: u64,
-        result: Result<Box<ochre_engine::github_page::Detail>, String>,
+        result: Result<Box<ochre_wire::github_page::Detail>, String>,
     },
     Activity {
         key: String,
-        result: Result<Box<ochre_engine::github_page::Activity>, String>,
+        result: Result<Box<ochre_wire::github_page::Activity>, String>,
     },
     Diff {
         key: String,
-        result: Result<ochre_engine::pr_page_ops::PageDiff, String>,
+        result: Result<ochre_wire::pr_page_ops::PageDiff, String>,
     },
     Reactions {
         key: String,
@@ -104,7 +104,7 @@ pub(crate) enum Reply {
     },
     DiffMore {
         key: String,
-        result: Result<ochre_engine::pr_page_ops::PageDiff, String>,
+        result: Result<ochre_wire::pr_page_ops::PageDiff, String>,
     },
     Viewed {
         key: String,
@@ -118,13 +118,13 @@ pub(crate) enum Reply {
     },
     Checkout {
         key: String,
-        mode: ochre_engine::pr_page_ops::CheckoutMode,
-        result: Result<ochre_engine::pr_page_ops::Checkout, String>,
+        mode: ochre_wire::pr_page_ops::CheckoutMode,
+        result: Result<ochre_wire::pr_page_ops::Checkout, String>,
     },
     Projects(Vec<PageProject>),
     Guide {
         key: String,
-        result: Result<Box<ochre_engine::review_guide::GuideResult>, String>,
+        result: Result<Box<ochre_wire::review_guide::GuideResult>, String>,
     },
     Edited {
         key: String,
@@ -141,7 +141,7 @@ pub(crate) enum Reply {
     },
     GuideStarted {
         key: String,
-        result: Result<Box<ochre_engine::review_guide::GuideResult>, String>,
+        result: Result<Box<ochre_wire::review_guide::GuideResult>, String>,
     },
 }
 
@@ -293,11 +293,9 @@ impl AppState {
     }
 
     fn load_pr_projects(&mut self) {
-        let ochre = self.ochre.clone();
+        let api = self.pr_api();
         self.spawn_message(async move {
-            let projects = tokio::task::spawn_blocking(move || ochre.pr_page_projects())
-                .await
-                .unwrap_or_default();
+            let projects = api.projects().await;
             Incoming::Pr(Box::new(Reply::Projects(projects)))
         });
     }
@@ -346,11 +344,11 @@ impl AppState {
             limit: Some(self.pr.rows.max(PAGE_SIZE)),
             cursors: BTreeMap::new(),
         };
-        let ochre = self.ochre.clone();
+        let api = self.pr_api();
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::List {
                 seq,
-                result: ochre.pr_page_list(input).await,
+                result: api.list(input).await,
             }))
         });
     }
@@ -1280,7 +1278,7 @@ fn row_view(
 /// T3's `pullRequestQuickActions`: close and merge an open one, close and mark ready a draft,
 /// reopen a closed one, nothing for a merged one.
 fn quick_actions(entry: &ListEntry, target: &PageRef, busy: bool, kit: &Kit) -> Option<El> {
-    use ochre_engine::pr_page_ops::QuickAction as Q;
+    use ochre_wire::pr_page_ops::QuickAction as Q;
     let actions: &[Q] = match (entry.state, entry.is_draft) {
         (PrState::Merged, _) => return None,
         (PrState::Closed, _) => &[Q::Reopen],
@@ -1335,7 +1333,7 @@ impl AppState {
     fn pr_quick(
         &mut self,
         target: &PageRef,
-        action: ochre_engine::pr_page_ops::QuickAction,
+        action: ochre_wire::pr_page_ops::QuickAction,
         name: &'static str,
     ) {
         if self.pr.quick_pending.is_some() {
@@ -1345,12 +1343,12 @@ impl AppState {
             "{}:{}#{}",
             target.host, target.repository, target.number
         ));
-        let (ochre, target) = (self.ochre.clone(), target.clone());
+        let (api, target) = (self.pr_api(), target.clone());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Quick {
                 key: target.key(),
                 action: name,
-                result: ochre.pr_page_quick(&target, action).await,
+                result: api.quick(&target, action).await,
             }))
         });
     }
@@ -1384,7 +1382,10 @@ impl AppState {
 impl AppState {
     fn pr_repository_projects(&mut self) -> Vec<pr_page::RepositoryProject> {
         if !self.pr.projects_known {
-            self.pr.projects = self.ochre.pr_page_projects();
+            self.pr.projects = self
+                .call_text::<ochre_wire::method::PrPageProjects>(ochre_wire::Empty {})
+                .map(|p| p.projects)
+                .unwrap_or_default();
             self.pr.projects_known = true;
         }
         self.pr

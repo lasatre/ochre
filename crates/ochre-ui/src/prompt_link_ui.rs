@@ -3,9 +3,9 @@
 //! branch or worktree changes.
 
 use ochre_core::{ProjectId, ProviderKind};
-use ochre_engine::pr_page_ops::{Checkout, CheckoutMode, PageRef};
 use ochre_engine::prompt_link::{self, LinkedPrompt, NewThreadLink, PullRequest, pull_request_url};
 use ochre_i18n::{jsx, t};
+use ochre_wire::pr_page_ops::{Checkout, CheckoutMode, PageRef};
 use ochre_wire::prompt_link::Repository;
 use ochre_wire::source_control::Cta;
 use rune::Tx;
@@ -206,11 +206,9 @@ impl AppState {
             number,
         };
         self.toast(t!("Checking out..."), None, false, Cta::None);
-        let ochre = self.ochre.clone();
+        let api = self.pr_api();
         self.spawn_message(async move {
-            let result = ochre
-                .pr_page_checkout(&target, CheckoutMode::Worktree)
-                .await;
+            let result = api.checkout(&target, CheckoutMode::Worktree).await;
             Incoming::LinkCheckedOut(Box::new(LinkCheckout {
                 project,
                 prompt,

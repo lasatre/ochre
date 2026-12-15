@@ -163,11 +163,11 @@ impl AppState {
                 }
             }
         }
-        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        let (api, k) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Reactions {
                 key: k,
-                result: ochre.pr_page_reactions(&target, subjects).await,
+                result: api.reactions(&target, subjects).await,
             }))
         });
     }
@@ -185,8 +185,8 @@ impl AppState {
             return;
         };
         self.pr.react_menu = None;
-        let (ochre, k, s, c) = (
-            self.ochre.clone(),
+        let (api, k, s, c) = (
+            self.pr_api(),
             key.to_owned(),
             subject.to_owned(),
             content.to_owned(),
@@ -195,7 +195,7 @@ impl AppState {
             let subject = (!s.is_empty()).then_some(s);
             Incoming::Pr(Box::new(Reply::Reacted {
                 key: k,
-                result: ochre.pr_page_react(&target, subject, &c, on).await,
+                result: api.react(&target, subject, &c, on).await,
             }))
         });
     }

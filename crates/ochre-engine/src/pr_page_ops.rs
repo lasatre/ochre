@@ -9,164 +9,34 @@ use std::path::PathBuf;
 use ochre_core::ProjectId;
 use ochre_git::vcs;
 
-use crate::forge::{Forge, ViewedFiles};
-use crate::github_page::{Activity, Detail, SearchInput, group_checks};
-use crate::pr_page::{
-    Involvement, ListEntry, ListFilters, ListState, RepositoryProject, matches_filters,
-    rank_matches,
+pub use ochre_wire::pr_page_ops::{
+    Checkout, CheckoutMode, PAGE_SIZE, PageAction, PageDiff, PageList, PageListInput, PageProject,
+    PageRef, QuickAction, check_counts, local_branch_name,
 };
+
+use crate::forge::{Forge, ViewedFiles};
+use crate::github_page::{Activity, Detail, SearchInput};
+use crate::pr_page::{ListEntry, matches_filters, rank_matches};
 use crate::pr_watch::TargetInput;
 use crate::pull_requests::{MergeArgs, PrScope, RespondArgs, ReviewArgs, ReviewLine, UpdateArgs};
 
 use super::Ochre;
 
-/// The most pages of a pull request's diff the page reads before it says the rest is not shown.
-const DIFF_PAGES: usize = 10;
-/// T3's `PAGE_SIZE` for the listing: GitHub serves a hundred per request, and one more than the
-/// page is its "is there more" probe.
-pub const PAGE_SIZE: u64 = 99;
-
-/// A project whose repository is on GitHub.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PageProject {
-    pub project_id: ProjectId,
-    pub title: String,
-    pub host: String,
-    pub repository: String,
-    pub root: PathBuf,
-    pub kind: crate::forge::ForgeKind,
+/// A pull request's web address; which host it is on comes from the engine's host rules.
+pub trait PageRefUrl {
+    fn url(&self) -> String;
 }
 
-impl PageProject {
-    pub fn as_repository(&self) -> RepositoryProject {
-        RepositoryProject {
-            project_id: self.project_id.to_string(),
-            title: self.title.clone(),
-            host: self.host.clone(),
-            repository: self.repository.clone(),
-        }
-    }
-}
-
-/// What the list asks for.
-#[derive(Clone, Debug, Default)]
-pub struct PageListInput {
-    pub state: ListState,
-    pub involvement: Involvement,
-    pub project_id: Option<String>,
-    pub host: Option<String>,
-    pub text: String,
-    pub filters: ListFilters,
-    /// How many rows each host's page holds; defaults to [`PAGE_SIZE`].
-    pub limit: Option<u64>,
-    /// Where each host's next page starts (from [`PageList::next_cursors`]).
-    pub cursors: BTreeMap<String, String>,
-}
-
-/// An answer for the list.
-#[derive(Clone, Debug, Default)]
-pub struct PageList {
-    pub entries: Vec<ListEntry>,
-    /// The signed-in account per host.
-    pub viewers: BTreeMap<String, String>,
-    /// Hosts whose rows could not be read, with why.
-    pub errors: Vec<(String, String)>,
-    pub truncated: bool,
-    pub next_cursors: BTreeMap<String, String>,
-    /// Every host the projects are on, for the provider menu.
-    pub hosts: Vec<String>,
-    /// There are no projects on GitHub to list.
-    pub no_projects: bool,
-    /// The kind of host each of `hosts` is.
-    pub kinds: BTreeMap<String, crate::forge::ForgeKind>,
-}
-
-/// A pull request the page works on: the project that reads it, and its repository.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PageRef {
-    pub project_id: ProjectId,
-    pub host: String,
-    pub repository: String,
-    pub number: u64,
-}
-
-impl PageRef {
-    pub fn url(&self) -> String {
+impl PageRefUrl for PageRef {
+    fn url(&self) -> String {
         let kind =
             crate::forge::kind_of_host(&self.host).unwrap_or(crate::forge::ForgeKind::GitHub);
         crate::pr_watch::change_request_url(kind, &self.host, &self.repository, self.number)
     }
-
-    /// A stable key for caches and tabs.
-    pub fn key(&self) -> String {
-        format!("{}/{}#{}", self.host, self.repository, self.number)
-    }
 }
 
-/// What a list row's hover buttons do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuickAction {
-    Close,
-    Merge,
-    Ready,
-    Reopen,
-}
-
-/// The branch actions of the page's detail (T3's `PullRequestAction`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PageAction {
-    Ready,
-    Draft,
-    Close,
-    Reopen,
-    DisableAutoMerge,
-    UpdateBranch {
-        rebase: bool,
-        expected_head: String,
-    },
-    DeleteBranch,
-    /// Opens a pull request that undoes a merged one (T3's `revert`).
-    Revert,
-    ApproveWorkflows {
-        expected_head: String,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CheckoutMode {
-    /// A folder of its own (a worktree), for a new thread.
-    Worktree,
-    /// Switch the project's own checkout.
-    Local,
-}
-
-/// Where a checkout landed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Checkout {
-    pub branch: String,
-    /// The worktree's folder (worktree mode).
-    pub worktree: Option<String>,
-}
-
-/// The pull request's diff as far as the page reads it.
-#[derive(Clone, Debug, Default)]
-pub struct PageDiff {
-    pub patch: String,
-    /// The diff is longer than the pages read.
-    pub more: bool,
-    /// Where "Load more files" continues.
-    pub next_cursor: Option<String>,
-}
-
-/// The local branch a pull request is checked out as: its own head branch, or a `pr-N-` name
-/// when it comes from a fork or the name is taken by other work.
-pub fn local_branch_name(head_branch: &str, same_repository: bool, number: u64) -> String {
-    if same_repository {
-        head_branch.to_owned()
-    } else {
-        format!("pr-{number}-{head_branch}")
-    }
-}
+/// The most pages of a pull request's diff the page reads before it says the rest is not shown.
+const DIFF_PAGES: usize = 10;
 
 fn blocking_error(e: tokio::task::JoinError) -> String {
     e.to_string()
@@ -939,11 +809,4 @@ impl Ochre {
         .await
         .map_err(blocking_error)?
     }
-}
-
-/// Counts for the checks line: failed, running and passed (T3's `describePullRequestChecks`
-/// groups).
-pub fn check_counts(checks: &[crate::github::WatchCheck]) -> (usize, usize, usize) {
-    let (attention, running, done) = group_checks(checks);
-    (attention.len(), running.len(), done.len())
 }

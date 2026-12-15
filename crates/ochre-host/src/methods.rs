@@ -869,6 +869,292 @@ mod handlers {
         Ok(ochre_wire::pr_watch::LinkedThread { thread_id })
     }
 
+    fn forge_error(message: String) -> WireError {
+        WireError::new("forge", message)
+    }
+
+    pub async fn pr_page_projects(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::pr_page_ops::PageProjects, WireError> {
+        let projects = on_facade(ctx, |o| o.pr_page_projects()).await?;
+        Ok(ochre_wire::pr_page_ops::PageProjects { projects })
+    }
+
+    pub async fn pr_page_list(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageListInput,
+    ) -> Result<ochre_wire::pr_page_ops::PageList, WireError> {
+        ctx.ochre.pr_page_list(p).await.map_err(forge_error)
+    }
+
+    pub async fn pr_page_detail(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageRef,
+    ) -> Result<ochre_wire::github_page::Detail, WireError> {
+        ctx.ochre.pr_page_detail(&p).await.map_err(forge_error)
+    }
+
+    pub async fn pr_page_activity(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageRef,
+    ) -> Result<ochre_wire::github_page::Activity, WireError> {
+        ctx.ochre.pr_page_activity(&p).await.map_err(forge_error)
+    }
+
+    pub async fn pr_page_diff(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::DiffFromParams,
+    ) -> Result<ochre_wire::pr_page_ops::PageDiff, WireError> {
+        ctx.ochre
+            .pr_page_diff_from(&p.target, p.from)
+            .await
+            .map_err(forge_error)
+    }
+
+    pub async fn pr_page_files_viewed(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageRef,
+    ) -> Result<ochre_wire::pr_page_ops::ViewedMarks, WireError> {
+        let marks = ctx
+            .ochre
+            .pr_page_files_viewed(&p)
+            .await
+            .map_err(forge_error)?;
+        Ok(ochre_wire::pr_page_ops::ViewedMarks { marks })
+    }
+
+    pub async fn pr_page_set_viewed(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::SetViewedParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_set_viewed(&p.target, &p.path, p.viewed)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_act(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::ActParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_act(&p.target, p.action)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_quick(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::QuickParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_quick(&p.target, p.action)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_merge(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::MergeParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_merge(&p.target, &p.expected_head, &p.method, p.auto, p.stack)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_rebase_stack(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::RebaseStackParams,
+    ) -> Result<ochre_wire::pr_page_ops::Rebased, WireError> {
+        let layers = ctx
+            .ochre
+            .pr_page_rebase_stack(&p.target, p.stack_number, p.pinned)
+            .await
+            .map_err(forge_error)?;
+        Ok(ochre_wire::pr_page_ops::Rebased { layers })
+    }
+
+    pub async fn pr_page_comment(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::CommentParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_comment(&p.target, &p.body, p.thread.as_deref())
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_resolve_thread(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::ResolveThreadParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_resolve_thread(&p.target, &p.thread, p.resolved)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_review(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageReviewParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_review(&p.target, &p.verdict, &p.body, p.comments, p.expected_head)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_edit(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::EditParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_edit(&p.target, p.title, p.body)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_set_labels(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::LabelsParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_set_labels(&p.target, p.add, p.remove)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_author_search(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::AuthorSearchParams,
+    ) -> Result<ochre_wire::pr_page_ops::People, WireError> {
+        let logins = ctx
+            .ochre
+            .pr_page_author_search(&p.host, p.project_id.as_deref(), &p.text)
+            .await
+            .map_err(forge_error)?;
+        Ok(ochre_wire::pr_page_ops::People { logins })
+    }
+
+    pub async fn pr_page_reactions(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::ReactionsParams,
+    ) -> Result<ochre_wire::pr_page_ops::Reactions, WireError> {
+        let reactions = ctx
+            .ochre
+            .pr_page_reactions(&p.target, p.subjects)
+            .await
+            .map_err(forge_error)?;
+        Ok(ochre_wire::pr_page_ops::Reactions { reactions })
+    }
+
+    pub async fn pr_page_react(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::ReactParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_react(&p.target, p.subject, &p.content, p.on)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_repo_labels(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageRef,
+    ) -> Result<ochre_wire::pr_page_ops::RepoLabels, WireError> {
+        let labels = ctx
+            .ochre
+            .pr_page_repo_labels(&p)
+            .await
+            .map_err(forge_error)?;
+        Ok(ochre_wire::pr_page_ops::RepoLabels { labels })
+    }
+
+    pub async fn pr_page_reviewer_candidates(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageRef,
+    ) -> Result<ochre_wire::pr_page_ops::People, WireError> {
+        let logins = ctx
+            .ochre
+            .pr_page_reviewer_candidates(&p)
+            .await
+            .map_err(forge_error)?;
+        Ok(ochre_wire::pr_page_ops::People { logins })
+    }
+
+    pub async fn pr_page_set_reviewers(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::ReviewersParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_set_reviewers(&p.target, p.add, p.remove)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_set_maintainer_edits(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::MaintainerEditsParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .pr_page_set_maintainer_edits(&p.target, p.allow)
+            .await
+            .map_err(forge_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pr_page_checkout(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::CheckoutParams,
+    ) -> Result<ochre_wire::pr_page_ops::Checkout, WireError> {
+        ctx.ochre
+            .pr_page_checkout(&p.target, p.mode)
+            .await
+            .map_err(forge_error)
+    }
+
+    pub async fn guide_get(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageRef,
+    ) -> Result<ochre_wire::review_guide::GuideResult, WireError> {
+        ctx.ochre.guide_get(&p).await.map_err(forge_error)
+    }
+
+    pub async fn guide_generate(
+        ctx: &Ctx,
+        p: ochre_wire::pr_page_ops::PageRef,
+    ) -> Result<ochre_wire::pr_page_ops::Generated, WireError> {
+        let (result, started) = ctx.ochre.guide_generate(&p).await.map_err(forge_error)?;
+        Ok(ochre_wire::pr_page_ops::Generated { result, started })
+    }
+
+    pub async fn triage_prepare(
+        ctx: &Ctx,
+        p: ochre_wire::triage::TriageClient,
+    ) -> Result<ochre_wire::triage::Triaged, WireError> {
+        let prepared = ctx
+            .ochre
+            .prepare_triage(p)
+            .await
+            .map_err(|e| WireError::new("triage", e.to_string()))?;
+        Ok(ochre_wire::triage::Triaged {
+            prompt: prepared.prompt,
+        })
+    }
+
     pub async fn git_refs(
         ctx: &Ctx,
         p: ochre_wire::git::RefsParams,

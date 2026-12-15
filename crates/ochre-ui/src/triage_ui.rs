@@ -81,22 +81,23 @@ impl AppState {
             tokio::time::sleep(std::time::Duration::from_secs_f64(SLOW_SECS)).await;
             Incoming::TriageSlow
         });
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let client = ochre_engine::triage::TriageClient {
+            let who = ochre_wire::triage::TriageClient {
                 label: Some("Ochre desktop".to_owned()),
-                app_version: Some(ochre_engine::triage::VERSION.to_owned()),
+                app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
                 os: Some(std::env::consts::OS.to_owned()),
             };
             let result = async {
-                let prepared = ochre
-                    .prepare_triage(client)
+                let prepared = client
+                    .call::<ochre_wire::method::TriagePrepare>(who)
                     .await
-                    .map_err(|e| e.to_string())?;
-                let project = ochre
-                    .ensure_scratch_project()
+                    .map_err(|e| e.message())?;
+                let project = client
+                    .call::<ochre_wire::method::ScratchEnsure>(ochre_wire::Empty {})
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map(|created| created.project_id)
+                    .map_err(|e| crate::client_calls::engine_text(&e))?;
                 Ok((project, prepared.prompt))
             }
             .await;

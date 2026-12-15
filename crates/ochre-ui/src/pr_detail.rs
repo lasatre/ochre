@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use ochre_engine::github::WatchCheck;
-use ochre_engine::github_page::{Activity, Detail};
-use ochre_engine::pr_page_ops::{Checkout, CheckoutMode, PageAction, PageDiff, PageRef};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::github::PrState;
+use ochre_wire::github::WatchCheck;
+use ochre_wire::github_page::{Activity, Detail};
 use ochre_wire::pr_page::Mergeability;
+use ochre_wire::pr_page_ops::{Checkout, CheckoutMode, PageAction, PageDiff, PageRef};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Menu, MenuEntry, MenuItem, SegmentedControl,
@@ -95,7 +95,7 @@ pub(crate) struct DetailView {
     /// A reply being written under a review thread, by thread id.
     pub(crate) reply: Option<(String, TextEdit)>,
     pub(crate) seq: u64,
-    pub(crate) guide: Slot<Box<ochre_engine::review_guide::GuideResult>>,
+    pub(crate) guide: Slot<Box<ochre_wire::review_guide::GuideResult>>,
     pub(crate) guide_ui: crate::pr_guide::GuideUi,
     /// What the thread a checkout opens starts with.
     pub(crate) handoff_prompt: Option<String>,
@@ -326,13 +326,13 @@ impl AppState {
         view.seq += 1;
         view.detail.loading = true;
         let (seq, key_owned) = (view.seq, key.to_owned());
-        let ochre = self.ochre.clone();
+        let api = self.pr_api();
         let t2 = target.clone();
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Detail {
                 key: key_owned,
                 seq,
-                result: ochre.pr_page_detail(&t2).await.map(Box::new),
+                result: api.detail(&t2).await.map(Box::new),
             }))
         });
         self.load_pr_activity(key, true);
@@ -380,11 +380,11 @@ impl AppState {
             return;
         }
         view.activity.loading = true;
-        let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
+        let (api, key_owned) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Activity {
                 key: key_owned,
-                result: ochre.pr_page_activity(&target).await.map(Box::new),
+                result: api.activity(&target).await.map(Box::new),
             }))
         });
     }
@@ -397,19 +397,19 @@ impl AppState {
             return;
         };
         view.diff.loading = true;
-        let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
-        let viewed = (self.ochre.clone(), target.clone(), key.to_owned());
+        let (api, key_owned) = (self.pr_api(), key.to_owned());
+        let viewed = (self.pr_api(), target.clone(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Diff {
                 key: key_owned,
-                result: ochre.pr_page_diff(&target).await,
+                result: api.diff_from(&target, None).await,
             }))
         });
         self.spawn_message(async move {
-            let (ochre, target, key) = viewed;
+            let (api, target, key) = viewed;
             Incoming::Pr(Box::new(Reply::Viewed {
                 key,
-                result: ochre.pr_page_files_viewed(&target).await,
+                result: api.files_viewed(&target).await,
             }))
         });
     }
@@ -429,11 +429,11 @@ impl AppState {
             return;
         }
         view.diff_more_loading = true;
-        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        let (api, k) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::DiffMore {
                 key: k,
-                result: ochre.pr_page_diff_from(&target, Some(cursor)).await,
+                result: api.diff_from(&target, Some(cursor)).await,
             }))
         });
     }
@@ -618,20 +618,16 @@ impl AppState {
         }
         view.pending = Some(name);
         view.armed = None;
-        let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
+        let (api, key_owned) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             let result = match run {
-                PrRun::Page(action) => ochre.pr_page_act(&target, action).await,
+                PrRun::Page(action) => api.act(&target, action).await,
                 PrRun::Merge {
                     head,
                     method,
                     auto,
                     stack,
-                } => {
-                    ochre
-                        .pr_page_merge(&target, &head, &method, auto, stack)
-                        .await
-                }
+                } => api.merge(&target, &head, &method, auto, stack).await,
                 PrRun::RebaseStack {
                     number,
                     stack_number,
@@ -641,10 +637,7 @@ impl AppState {
                         number,
                         ..target.clone()
                     };
-                    ochre
-                        .pr_page_rebase_stack(&top, stack_number, pinned)
-                        .await
-                        .map(drop)
+                    api.rebase_stack(&top, stack_number, pinned).await.map(drop)
                 }
             };
             Incoming::Pr(Box::new(Reply::Acted {
@@ -726,12 +719,12 @@ impl AppState {
             "checkout"
         });
         view.handoff_prompt = prompt;
-        let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
+        let (api, key_owned) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Checkout {
                 key: key_owned,
                 mode,
-                result: ochre.pr_page_checkout(&target, mode).await,
+                result: api.checkout(&target, mode).await,
             }))
         });
     }

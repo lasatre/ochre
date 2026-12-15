@@ -4,8 +4,8 @@
 //! and starts a draft thread there.
 
 use ochre_core::ProjectId;
-use ochre_engine::pr_page_ops::{Checkout, CheckoutMode, PageRef};
 use ochre_i18n::t;
+use ochre_wire::pr_page_ops::{Checkout, CheckoutMode, PageRef};
 use rune::{TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
@@ -108,12 +108,12 @@ impl AppState {
             dialog.pending = Some(mode);
             dialog.error = None;
         }
-        let ochre = self.ochre.clone();
+        let api = self.pr_api();
         self.spawn_message(async move {
             Incoming::PrThreadCheckout {
                 mode,
                 project,
-                result: ochre.pr_page_checkout(&target, mode).await,
+                result: api.checkout(&target, mode).await,
             }
         });
     }

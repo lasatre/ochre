@@ -2,9 +2,9 @@
 //! PR", "Fix findings in a thread" and "Write guide"): each opens a thread that knows the pull
 //! request, with the prompt in the composer.
 
-use ochre_engine::github_page::Detail;
-use ochre_engine::pr_page_ops::CheckoutMode;
 use ochre_i18n::t;
+use ochre_wire::github_page::Detail;
+use ochre_wire::pr_page_ops::CheckoutMode;
 use rune_kit::{Menu, MenuItem};
 
 use crate::app::AppState;
@@ -117,13 +117,13 @@ pub(crate) fn add_items(
 impl AppState {
     pub(crate) fn pr_ask(&mut self, key: &str) {
         if let Some(pr) = self.handoff_pr(key) {
-            self.pr_handoff(key, ochre_engine::pr_handoff::ask(&pr));
+            self.pr_handoff(key, ochre_wire::pr_handoff::ask(&pr));
         }
     }
 
     pub(crate) fn pr_explain(&mut self, key: &str) {
         if let Some(pr) = self.handoff_pr(key) {
-            self.pr_handoff(key, ochre_engine::pr_handoff::explain(&pr));
+            self.pr_handoff(key, ochre_wire::pr_handoff::explain(&pr));
         }
     }
 
@@ -131,7 +131,7 @@ impl AppState {
     /// pull request and the remark in the composer. A remark on a line travels as its whole
     /// thread, as T3 does.
     pub(crate) fn pr_add_to_chat(&mut self, key: &str, id: &str) {
-        use ochre_engine::pr_handoff::{Finding, add_comment};
+        use ochre_wire::pr_handoff::{Finding, add_comment};
         let Some(pr) = self.handoff_pr(key) else {
             return;
         };
@@ -179,7 +179,7 @@ impl AppState {
         request: &str,
     ) {
         if let Some(pr) = self.handoff_pr(key) {
-            let prompt = ochre_engine::pr_handoff::add_selection(&pr, path, lines, code, request);
+            let prompt = ochre_wire::pr_handoff::add_selection(&pr, path, lines, code, request);
             self.pr_handoff(key, prompt);
         }
     }
@@ -196,9 +196,9 @@ impl AppState {
             .and_then(|v| v.activity.data.as_deref())
             .and_then(|a| a.threads.iter().find(|t| t.id == thread_id))
             .map(|t| {
-                ochre_engine::pr_handoff::fix_finding(
+                ochre_wire::pr_handoff::fix_finding(
                     &pr,
-                    &ochre_engine::pr_handoff::Finding::Thread(t),
+                    &ochre_wire::pr_handoff::Finding::Thread(t),
                     false,
                 )
             })
@@ -219,7 +219,7 @@ impl AppState {
         };
         let detail: Option<&Detail> = view.detail.data.as_deref();
         let activity = view.activity.data.as_deref();
-        let threads: Vec<&ochre_engine::github_pr::ReviewThread> = activity
+        let threads: Vec<&ochre_wire::github_pr::ReviewThread> = activity
             .map(|a| a.threads.iter().collect())
             .unwrap_or_default();
         let remarks: Vec<String> = activity
@@ -228,7 +228,7 @@ impl AppState {
                     .iter()
                     .filter(|c| c.review_state.is_some())
                     .filter_map(|c| {
-                        let body = ochre_engine::pr_handoff::readable_body(&c.body)?;
+                        let body = ochre_wire::pr_handoff::readable_body(&c.body)?;
                         Some(format!(
                             "{}{}: {body}",
                             c.author.as_deref().unwrap_or("ghost"),
@@ -256,7 +256,7 @@ impl AppState {
             })
             .unwrap_or_default();
         let truncated = activity.is_some_and(|a| a.threads_truncated);
-        let prompt = ochre_engine::pr_handoff::fix_findings(
+        let prompt = ochre_wire::pr_handoff::fix_findings(
             &pr, &threads, &remarks, &checks, truncated, false,
         );
         self.pr_checkout(key, CheckoutMode::Worktree, Some(prompt));

@@ -122,16 +122,16 @@ impl AppState {
         };
         self.cs_mut().pr_search = None;
         let pane = self.subject_pane();
-        let ochre = self.ochre.clone();
+        let api = self.pr_api();
         self.spawn_message(async move {
-            let input = ochre_engine::pr_page_ops::PageListInput {
-                state: ochre_engine::pr_page::ListState::All,
+            let input = ochre_wire::pr_page_ops::PageListInput {
+                state: ochre_wire::pr_page::ListState::All,
                 project_id: Some(project.to_string()),
                 text: query.clone(),
                 limit: Some(20),
                 ..Default::default()
             };
-            let result = ochre.pr_page_list(input).await.and_then(|list| {
+            let result = api.list(input).await.and_then(|list| {
                 match (list.entries.is_empty(), list.errors.first()) {
                     (true, Some((_, error))) => Err(error.clone()),
                     _ => Ok(list.entries),

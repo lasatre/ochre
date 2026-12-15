@@ -5,11 +5,11 @@
 
 use std::collections::BTreeSet;
 
-use ochre_engine::pr_handoff::{HandoffPr, StopContext};
-use ochre_engine::review_guide::{
+use ochre_i18n::{jsx, t};
+use ochre_wire::pr_handoff::{HandoffPr, StopContext};
+use ochre_wire::review_guide::{
     Excerpt, Guide, GuideResult, LineKind, Note, Run, Stop, excerpt_lines,
 };
-use ochre_i18n::{jsx, t};
 use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _};
 
@@ -88,11 +88,11 @@ impl AppState {
             return;
         };
         view.guide.loading = true;
-        let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
+        let (api, key_owned) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Guide {
                 key: key_owned,
-                result: ochre.guide_get(&target).await.map(Box::new),
+                result: api.guide_get(&target).await.map(Box::new),
             }))
         });
     }
@@ -109,11 +109,11 @@ impl AppState {
             return;
         }
         view.guide_ui.starting = true;
-        let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
+        let (api, key_owned) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::GuideStarted {
                 key: key_owned,
-                result: ochre
+                result: api
                     .guide_generate(&target)
                     .await
                     .map(|(result, _)| Box::new(result)),
@@ -287,7 +287,7 @@ impl AppState {
                 .map(|e| (e.path.as_str(), e.side == "old", e.start, e.end))
                 .collect(),
         };
-        let prompt = ochre_engine::pr_handoff::ask_about_stop(&pr, &context, question);
+        let prompt = ochre_wire::pr_handoff::ask_about_stop(&pr, &context, question);
         self.pr_handoff(key, prompt);
     }
 

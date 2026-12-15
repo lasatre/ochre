@@ -80,6 +80,7 @@ mod open_in;
 mod palette;
 mod plan_card;
 pub mod platform;
+mod pr_api;
 mod pr_checkout_dialog;
 mod pr_code;
 mod pr_detail;

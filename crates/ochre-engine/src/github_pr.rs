@@ -2,7 +2,9 @@
 //! review threads, edits, reviews, merges, stacks and CI logs. REST and GraphQL both go through
 //! `gh api`, so `gh` keeps the sign-in.
 
-pub use ochre_wire::github_pr::{REACTION_ORDER, Reaction};
+pub use ochre_wire::github_pr::{
+    REACTION_ORDER, Reaction, ReviewThread, Stack, StackLayer, ThreadComment,
+};
 use serde_json::{Value, json};
 
 use crate::github::{
@@ -109,27 +111,6 @@ pub struct PrPage {
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct ThreadComment {
-    /// The REST id, for reacting (`review-comment:<id>`).
-    pub id: Option<u64>,
-    pub author: Option<String>,
-    pub body: String,
-    pub created_at: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct ReviewThread {
-    pub id: String,
-    pub path: String,
-    pub line: Option<u64>,
-    pub is_resolved: bool,
-    pub is_outdated: bool,
-    pub comments: Vec<ThreadComment>,
-    /// Where the rest of the thread's comments begin, when it has more than one page.
-    pub next_comments_cursor: Option<String>,
-}
-
 /// A page of a pull request's diff.
 #[derive(Clone, Debug)]
 pub struct DiffPage {
@@ -147,24 +128,6 @@ pub struct LineComment {
     /// `RIGHT` (the PR's head) or `LEFT` (its base).
     pub side: &'static str,
     pub body: String,
-}
-
-/// The stack a pull request belongs to (GitHub's stacked pull requests).
-#[derive(Clone, Debug)]
-pub struct Stack {
-    pub number: u64,
-    pub base: String,
-    /// Bottom to top.
-    pub layers: Vec<StackLayer>,
-}
-
-#[derive(Clone, Debug)]
-pub struct StackLayer {
-    pub number: u64,
-    pub head_branch: String,
-    pub head_sha: Option<String>,
-    pub state: PrState,
-    pub is_draft: bool,
 }
 
 /// How a merge goes.

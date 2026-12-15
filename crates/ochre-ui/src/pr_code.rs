@@ -3,11 +3,11 @@
 //! pull request's diff with line comments kept as a local draft until the review is submitted,
 //! GitHub's per-file viewed marks, and the verdict.
 
-use ochre_engine::github_page::Detail;
-use ochre_engine::pr_page_ops::PageRef;
-use ochre_engine::pull_requests::ReviewLine;
 use ochre_i18n::{jsx, t};
 use ochre_wire::github::PrState;
+use ochre_wire::github_page::Detail;
+use ochre_wire::pr_page_ops::PageRef;
+use ochre_wire::pull_requests::ReviewLine;
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::diff::{self, Annotation, DiffMode, DiffState, DiffView, LineRange, LineRef, Side};
 use rune_kit::{
@@ -264,9 +264,9 @@ impl AppState {
             path.to_owned(),
             if now_viewed { "VIEWED" } else { "UNVIEWED" }.to_owned(),
         );
-        let (ochre, key_owned, path) = (self.ochre.clone(), key.to_owned(), path.to_owned());
+        let (api, key_owned, path) = (self.pr_api(), key.to_owned(), path.to_owned());
         self.spawn_message(async move {
-            let result = ochre.pr_page_set_viewed(&target, &path, now_viewed).await;
+            let result = api.set_viewed(&target, &path, now_viewed).await;
             Incoming::Pr(Box::new(match result {
                 Ok(()) => Reply::Acted {
                     key: key_owned,
@@ -316,10 +316,10 @@ impl AppState {
             .clone()
             .or_else(|| view.detail.data.as_ref().and_then(|d| d.head_sha.clone()));
         view.composer.pending = true;
-        let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
+        let (api, key_owned) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
-            let result = ochre
-                .pr_page_review(&target, verdict.key(), &body, comments, head)
+            let result = api
+                .review(&target, verdict.key(), &body, comments, head)
                 .await;
             Incoming::Pr(Box::new(Reply::Acted {
                 key: key_owned,
@@ -361,18 +361,18 @@ impl AppState {
         }
         view.composer.pending = true;
         view.armed = None;
-        let (ochre, key_owned) = (self.ochre.clone(), key.to_owned());
+        let (api, key_owned) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
-            let mut result = ochre.pr_page_comment(&target, &body, None).await;
+            let mut result = api.comment(&target, &body, None).await;
             if result.is_ok()
                 && let Some(action) = then
             {
                 let page = if action == "close" {
-                    ochre_engine::pr_page_ops::PageAction::Close
+                    ochre_wire::pr_page_ops::PageAction::Close
                 } else {
-                    ochre_engine::pr_page_ops::PageAction::Reopen
+                    ochre_wire::pr_page_ops::PageAction::Reopen
                 };
-                result = ochre.pr_page_act(&target, page).await;
+                result = api.act(&target, page).await;
             }
             Incoming::Pr(Box::new(Reply::Acted {
                 key: key_owned,

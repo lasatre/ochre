@@ -4,7 +4,7 @@
 
 pub use ochre_wire::github::{
     CheckStatus, NO_CREDENTIAL, NOT_AUTHENTICATED, NewRepository, PrDetail, PrState, PullRequest,
-    RATE_LIMITED,
+    RATE_LIMITED, Remark, WatchCheck,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -431,17 +431,6 @@ impl Gh {
     }
 }
 
-/// A check as a pull request watch reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchCheck {
-    pub name: String,
-    pub status: CheckStatus,
-    pub url: Option<String>,
-    pub required: bool,
-    /// A commit status's own line (T3's `PullRequestCheck.description`).
-    pub description: Option<String>,
-}
-
 /// One check per workflow and name, the newest (an unfinished one outranks finished ones, as a
 /// re-run does); names two workflows share read `workflow / name` (T3's `dedupeChecks`).
 fn dedupe_checks(entries: Vec<(String, WatchCheck, String)>) -> Vec<WatchCheck> {
@@ -472,19 +461,6 @@ fn dedupe_checks(entries: Vec<(String, WatchCheck, String)>) -> Vec<WatchCheck> 
         .collect();
     out.sort_by_key(|c| !matches!(c.status, CheckStatus::Failure | CheckStatus::Cancelled));
     out
-}
-
-/// A comment or review on a pull request (T3's `PullRequestComment`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Remark {
-    pub id: String,
-    pub author: Option<String>,
-    pub body: String,
-    pub created_at: i64,
-    pub edited_at: Option<i64>,
-    pub path: Option<String>,
-    pub url: Option<String>,
-    pub review_state: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

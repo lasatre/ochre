@@ -1,12 +1,12 @@
 //! The detail's Summary and Timeline tabs (T3's `PullRequestSummaryTab.tsx` and
 //! `PullRequestTimelineTab.tsx`).
 
-use ochre_engine::github::Remark;
-use ochre_engine::github_page::{Activity, CommitRow, Detail};
-use ochre_engine::github_pr::ReviewThread;
 use ochre_i18n::{jsx, t};
 use ochre_wire::github::CheckStatus;
 use ochre_wire::github::PrState;
+use ochre_wire::github::Remark;
+use ochre_wire::github_page::{Activity, CommitRow, Detail};
+use ochre_wire::github_pr::ReviewThread;
 use ochre_wire::pr_page::{Actor, instant};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
@@ -641,11 +641,9 @@ impl AppState {
         let Some(target) = self.pr_target_pub(key) else {
             return;
         };
-        let (ochre, key_owned, thread) = (self.ochre.clone(), key.to_owned(), thread.to_owned());
+        let (api, key_owned, thread) = (self.pr_api(), key.to_owned(), thread.to_owned());
         self.spawn_message(async move {
-            let result = ochre
-                .pr_page_resolve_thread(&target, &thread, resolved)
-                .await;
+            let result = api.resolve_thread(&target, &thread, resolved).await;
             crate::app::Incoming::Pr(Box::new(crate::pr_page::Reply::Acted {
                 key: key_owned,
                 action: "thread",
@@ -668,9 +666,9 @@ impl AppState {
         if body.is_empty() {
             return;
         }
-        let (ochre, key_owned, thread) = (self.ochre.clone(), key.to_owned(), thread.to_owned());
+        let (api, key_owned, thread) = (self.pr_api(), key.to_owned(), thread.to_owned());
         self.spawn_message(async move {
-            let result = ochre.pr_page_comment(&target, &body, Some(&thread)).await;
+            let result = api.comment(&target, &body, Some(&thread)).await;
             crate::app::Incoming::Pr(Box::new(crate::pr_page::Reply::Acted {
                 key: key_owned,
                 action: "reply",

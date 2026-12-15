@@ -17,6 +17,10 @@ use crate::github_pr::{
 use crate::pr_watch::{Target, TargetInput, change_request_url, parse_change_request_url};
 use crate::source_control::{forget_pr_cache, lookup_pr};
 
+pub use ochre_wire::pull_requests::ReviewLine;
+
+use crate::pr_page_ops::PageRefUrl as _;
+
 use super::Ochre;
 
 /// A delegated child's report is how its parent learns the PR, so the create result asks for it
@@ -373,16 +377,6 @@ pub struct ReviewArgs {
     pub expected_head_sha: Option<String>,
     pub body: Option<String>,
     pub comments: Vec<ReviewLine>,
-}
-
-/// A line comment as the tool takes it: `side` is `new` (default) or `old`.
-#[derive(Clone, Debug, Default)]
-pub struct ReviewLine {
-    pub path: String,
-    pub line: u64,
-    pub start_line: Option<u64>,
-    pub side: Option<String>,
-    pub body: String,
 }
 
 /// What `pull_request_merge` does.

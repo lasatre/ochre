@@ -2,9 +2,9 @@
 //! editor, `PullRequestReviewerPicker`, `PullRequestLabelPicker` and the "Allow edits from
 //! maintainers" item): title, description, reviewers and labels.
 
-use ochre_engine::github_page::Detail;
 use ochre_i18n::{jsx, t};
 use ochre_wire::github::PrState;
+use ochre_wire::github_page::Detail;
 use ochre_wire::pr_page::Label;
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, TextArea, TextInput};
@@ -49,7 +49,7 @@ pub(crate) fn pencil(key: String, label: String, kit: &Kit) -> El {
 }
 
 impl AppState {
-    fn pr_edit_target(&self, key: &str) -> Option<ochre_engine::pr_page_ops::PageRef> {
+    fn pr_edit_target(&self, key: &str) -> Option<ochre_wire::pr_page_ops::PageRef> {
         self.pr_target_pub(key)
     }
 
@@ -82,12 +82,12 @@ impl AppState {
             return;
         }
         view.edit.title_saving = true;
-        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        let (api, k) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Edited {
                 key: k,
                 what: "title",
-                result: ochre.pr_page_edit(&target, Some(title), None).await,
+                result: api.edit(&target, Some(title), None).await,
             }))
         });
     }
@@ -123,12 +123,12 @@ impl AppState {
             return;
         };
         view.edit.body_saving = true;
-        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        let (api, k) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Edited {
                 key: k,
                 what: "body",
-                result: ochre.pr_page_edit(&target, None, Some(body)).await,
+                result: api.edit(&target, None, Some(body)).await,
             }))
         });
     }
@@ -148,12 +148,12 @@ impl AppState {
         }
         let body = edit.text.clone();
         view.edit.body_saving = true;
-        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        let (api, k) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Edited {
                 key: k,
                 what: "body",
-                result: ochre.pr_page_edit(&target, None, Some(body)).await,
+                result: api.edit(&target, None, Some(body)).await,
             }))
         });
     }
@@ -164,7 +164,7 @@ impl AppState {
             return;
         };
         self.pr.menu = menu;
-        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        let (api, k) = (self.pr_api(), key.to_owned());
         let Some(view) = self.pr_view_mut(key) else {
             return;
         };
@@ -183,14 +183,14 @@ impl AppState {
             self.spawn_message(async move {
                 Incoming::Pr(Box::new(Reply::RepoLabels {
                     key: k,
-                    result: ochre.pr_page_repo_labels(&target).await,
+                    result: api.repo_labels(&target).await,
                 }))
             });
         } else if people {
             self.spawn_message(async move {
                 Incoming::Pr(Box::new(Reply::People {
                     key: k,
-                    result: ochre.pr_page_reviewer_candidates(&target).await,
+                    result: api.reviewer_candidates(&target).await,
                 }))
             });
         }
@@ -200,7 +200,7 @@ impl AppState {
         let Some(target) = self.pr_edit_target(key) else {
             return;
         };
-        let (ochre, k, n) = (self.ochre.clone(), key.to_owned(), name.to_owned());
+        let (api, k, n) = (self.pr_api(), key.to_owned(), name.to_owned());
         self.pr.menu = Dropdown::None;
         self.spawn_message(async move {
             let (add, remove) = if on {
@@ -211,7 +211,7 @@ impl AppState {
             Incoming::Pr(Box::new(Reply::Edited {
                 key: k,
                 what: "labels",
-                result: ochre.pr_page_set_labels(&target, add, remove).await,
+                result: api.set_labels(&target, add, remove).await,
             }))
         });
     }
@@ -220,7 +220,7 @@ impl AppState {
         let Some(target) = self.pr_edit_target(key) else {
             return;
         };
-        let (ochre, k, l) = (self.ochre.clone(), key.to_owned(), login.to_owned());
+        let (api, k, l) = (self.pr_api(), key.to_owned(), login.to_owned());
         self.pr.menu = Dropdown::None;
         self.spawn_message(async move {
             let (add, remove) = if on {
@@ -231,7 +231,7 @@ impl AppState {
             Incoming::Pr(Box::new(Reply::Edited {
                 key: k,
                 what: "reviewers",
-                result: ochre.pr_page_set_reviewers(&target, add, remove).await,
+                result: api.set_reviewers(&target, add, remove).await,
             }))
         });
     }
@@ -240,12 +240,12 @@ impl AppState {
         let Some(target) = self.pr_edit_target(key) else {
             return;
         };
-        let (ochre, k) = (self.ochre.clone(), key.to_owned());
+        let (api, k) = (self.pr_api(), key.to_owned());
         self.spawn_message(async move {
             Incoming::Pr(Box::new(Reply::Edited {
                 key: k,
                 what: "maintainer-edits",
-                result: ochre.pr_page_set_maintainer_edits(&target, allow).await,
+                result: api.set_maintainer_edits(&target, allow).await,
             }))
         });
     }

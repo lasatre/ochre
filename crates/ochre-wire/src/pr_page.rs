@@ -83,14 +83,14 @@ impl Default for ListState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mergeability {
     Mergeable,
     Conflicting,
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewDecision {
     Approved,
     ChangesRequested,
@@ -115,7 +115,7 @@ impl ReviewDecision {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChecksState {
     Passing,
     Failing,
@@ -133,14 +133,14 @@ impl ChecksState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
     pub login: String,
     pub name: Option<String>,
     pub is_bot: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {
     pub name: String,
     /// Six hex digits, no `#`.
@@ -148,7 +148,7 @@ pub struct Label {
 }
 
 /// One row of the page's list (T3's `PullRequestListEntry`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ListEntry {
     pub project_id: String,
     pub project_title: String,
@@ -190,7 +190,7 @@ pub fn instant(iso: &str) -> Option<i64> {
 // ---- Filters and the typed search box (T3's `pullRequestQuery.ts`) ----
 
 /// T3's `PullRequestListFilters`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListFilters {
     pub draft: Option<DraftFilter>,
     pub review: Option<ReviewFilter>,
