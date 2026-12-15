@@ -1383,7 +1383,7 @@ The microphone and recording pill sit in the pull request comment box, the revie
 
 ## Remote control (Phase 7, branch `feat/remote`, stacked on `feat/workflows`, 2026-12-10)
 
-Done: the wasm spike (ADR-031), 7.1's first cut, 7.2, 7.5 and 7.3's foundations (S1-S7 below). Not started: 7.3 from S8, 7.4.
+Done: the wasm spike (ADR-031), 7.1's first cut, 7.2, 7.5 and 7.3's foundations (S1-S7 below). 7.3 S8-S9 (diagnostics, themes and keybindings). Not started: 7.3 from S10, 7.4.
 
 ### Design
 - **Crates.** `ochre-wire` is serde only (builds for wasm32; the spike crate depends on it) and holds the
@@ -1428,7 +1428,7 @@ Done: the wasm spike (ADR-031), 7.1's first cut, 7.2, 7.5 and 7.3's foundations 
 
 ### 7.3 `ochre-ui` talks to the engine through a `Client` (foundations done: S1-S7; ADR-033)
 The plan (36 steps, S1-S36; `plan-7_3.md` in the coordinator's scratchpad) orders the work; each step is one commit.
-Done so far, all with the window unchanged (`dev/ui-scripts/run-all.sh --check`: 23 scripts, trees equal to the baseline):
+Done so far (S1-S9), all with the window unchanged (`dev/ui-scripts/run-all.sh --check`: 23 scripts, trees equal to the baseline):
 - **S1** `dev/ui-scripts/run-all.sh --record|--check` (equivalence run, baseline git-ignored) and `cargo test -p ochre-ui --test boundary_ratchet`
   (`dev/boundary/ratchet.txt`: per file, facade calls and `ochre_engine::` paths; may only fall; `OCHRE_RATCHET_UPDATE=1` rewrites it).
 - **S2** `ochre_wire::method_table!` (`ochre-wire/src/methods.rs`): add a wire method by adding a row and a handler function of the same name in
@@ -1440,7 +1440,20 @@ Done so far, all with the window unchanged (`dev/ui-scripts/run-all.sh --check`:
 - **S6** the client keeps a `Replica` (`list_projects/list_threads/summary/thread/pending_requests`), `watch(thread) -> ThreadWatch`, `listen() -> ClientUpdate`,
   `synced()`. Read-your-writes: the host waits (2 s at most) until the socket's stream has sent every event up to the answer's seq before it sends the answer.
 - **S7** `AppState.client` / `AppState.platform` (`ochre-ui/src/platform.rs`: `Platform { data_dir, host_is_local }`, `NativePlatform`); nothing reads them yet.
-Next: S8 (diagnostics and system methods, first user of `Feeds`). Left on purpose: `ClientUpdate::Connection` (S30), a lag-then-resync client test (S28);
+- **S8** diagnostics and system (b44130d): `process_monitor`, `host_resources`, `port_scanner`, `reclaim`, `cleanup`, `trace_diagnostics` DTOs and `host_pressure` moved to `ochre-wire` (engine re-exports);
+  watched samplers are topics (`ochre-engine/src/feed_sources.rs` registers them with `Feeds::register_source`; the host pumps `Push::Topic` per socket,
+  `ochre-host` `Watch`); the client has `watch_topic` / `topic_as` / `topic_arrivals`, `slices()` (read by `bootstrap` at connect, again on `Reread` of a slice topic),
+  `call_blocking` and `refresh_blocking` (helper thread + `block_on`, scaffolding counted by the ratchet as a call; `local_window` bootstraps before the first frame).
+- **S9** themes and keybindings (7322672): `ochre_wire::themes` (data, parsing, palette, vscode; Open VSX network code stays in the engine) and `ochre_wire::keybindings`
+  (rules, parsing, matching; the file IO stays in the engine). Slices `keybindings` and `custom_themes`; `Client::{keybindings, custom_themes, theme, set_keybindings}`;
+  UI edits go through `AppState::{install_theme, update_theme, remove_themes, use_theme, upsert_keybinding, remove_keybinding}` (`ochre-ui/src/client_calls.rs`, blocking).
+  The engine polls `keybindings.json` every second so other clients hear of an edit.
+Next: **S10 (Settings closure) has not been started and is bigger than the plan says**: `Settings` reaches into `ochre-voice` (`VoiceSettings` holds `ochre_voice::{cloud::Provider, mic::Entry,
+shortcut::Mode, whisper::{Acceleration, Unload}, words::CustomWord}`), so those DTOs must be split from the native audio crate first (or `VoiceSettings` goes behind a wire shape);
+`usage::Window`/`day_of` use `chrono::Local` (wire has no time zone: take the offset from the caller, as `host_pressure::hide` now takes `tomorrow`), and many modules mix DTOs
+with IO in one file (use the line-range mover idea: moved ranges + `pub use ochre_wire::<mod>::{..}` in the engine). S11-S14 depend on it (S13 and S14 need `usage::Provider`,
+`ModelFilter`, `PriceOverride`). Plan: do S10 module by module in sub-commits (each compile-only), then S11.
+Left on purpose: `ClientUpdate::Connection` (S30), a lag-then-resync client test (S28);
 the S1 harness skips scripts that need other seeding and `diagnostics-host`/`sharing-access` (pids, timings, secrets).
 Remember: the "Could not read settings" toast reads `ochre.settings_recovered()` from the engine directly; it needs a `HostInfo` slice in S11.
 
