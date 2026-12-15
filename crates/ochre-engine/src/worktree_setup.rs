@@ -13,61 +13,9 @@ use ochre_core::{ProjectId, ThreadId};
 
 use super::Ochre;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetupStageId {
-    Fetch,
-    Checkout,
-    Submodules,
-    Script,
-    Agent,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetupStatus {
-    Pending,
-    Running,
-    Done,
-    Skipped,
-    /// Finished, with a note: the submodules did not all come.
-    Warning,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetupPhase {
-    Running,
-    Done,
-    Failed,
-    Cancelled,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SetupStage {
-    pub id: SetupStageId,
-    pub status: SetupStatus,
-    pub detail: Option<String>,
-    /// Unix milliseconds.
-    pub started_at: Option<i64>,
-    pub ended_at: Option<i64>,
-}
-
-/// The stages of the worktree being made for a new thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorktreeSetup {
-    pub stages: Vec<SetupStage>,
-    pub phase: SetupPhase,
-    pub started_at: i64,
-    pub ended_at: Option<i64>,
-    pub error: Option<String>,
-    pub branch: Option<String>,
-    pub base_ref: Option<String>,
-    pub path: Option<String>,
-    /// The setup action's name and command, when the project has one.
-    pub script: Option<(String, String)>,
-    pub thread: Option<ThreadId>,
-    /// Until the thread exists the launch can still be cancelled.
-    pub cancellable: bool,
-}
+pub use ochre_wire::worktree_setup::{
+    CANCELLED, SetupPhase, SetupStage, SetupStageId, SetupStatus, WorktreeSetup,
+};
 
 struct Live {
     setup: WorktreeSetup,
@@ -83,9 +31,6 @@ pub(crate) struct Registry {
 }
 
 const KEPT_FINISHED: usize = 64;
-
-/// What a launch the user cancelled says, so a surface can tell it from a failure.
-pub const CANCELLED: &str = "Worktree setup cancelled.";
 
 pub(crate) type Setups = Arc<Mutex<Registry>>;
 

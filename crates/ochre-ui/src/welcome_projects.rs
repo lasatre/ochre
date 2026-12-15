@@ -8,7 +8,7 @@ use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::{HashMap, HashSet};
 
 use ochre_core::{ProjectId, ProviderKind};
-use ochre_engine::agent_sessions::{AgentSessionCandidate, AgentSessionScan};
+use ochre_wire::agent_sessions::{AgentSessionCandidate, AgentSessionScan};
 use ochre_wire::usage::Provider;
 use rune::{El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit};
@@ -478,11 +478,14 @@ impl AppState {
         band.scan.pending = true;
         band.scan.seq += 1;
         let seq = band.scan.seq;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
             Incoming::WelcomeScan {
                 seq,
-                result: ochre.agent_sessions_scan().await.map_err(|e| e.to_string()),
+                result: client
+                    .call::<ochre_wire::method::AgentSessionsScan>(ochre_wire::Empty {})
+                    .await
+                    .map_err(|e| crate::client_calls::engine_text(&e)),
             }
         });
     }
@@ -646,7 +649,7 @@ impl AppState {
             .iter()
             .filter_map(|path| candidates.iter().find(|c| &c.path == path).cloned())
             .collect();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
             let mut outcome = Outcome::default();
             for candidate in jobs {
@@ -660,17 +663,27 @@ impl AppState {
                     Some(id) => Ok(id),
                     // An existing project of this folder is reused; a missing folder is not
                     // created.
-                    None => {
-                        ochre
-                            .create_project(&candidate.title, &candidate.path)
-                            .await
-                    }
+                    None => client
+                        .call::<ochre_wire::method::ProjectCreate>(
+                            ochre_wire::projects::CreateParams {
+                                name: candidate.title.clone(),
+                                root: candidate.path.clone(),
+                                create_folder: false,
+                            },
+                        )
+                        .await
+                        .map(|created| created.project_id),
                 };
                 match project {
                     Ok(id) => {
                         result.project = Some(id.clone());
-                        match ochre
-                            .agent_sessions_import(&id, Some(&candidate.path))
+                        match client
+                            .call::<ochre_wire::method::AgentSessionsImport>(
+                                ochre_wire::agent_sessions::ImportParams {
+                                    project_id: id.clone(),
+                                    expected_root: Some(candidate.path.clone()),
+                                },
+                            )
                             .await
                         {
                             Ok(done) => {
@@ -1460,7 +1473,7 @@ fn band_with_key(kit: &Kit, rows: Vec<El>) -> El {
 mod tests {
     #![expect(clippy::unwrap_used, reason = "tests")]
     use super::*;
-    use ochre_engine::agent_sessions::AgentSessionGit;
+    use ochre_wire::agent_sessions::AgentSessionGit;
 
     const NOW: i64 = 1_800_000_000_000;
 

@@ -8,26 +8,7 @@ use std::path::{Path, PathBuf};
 use ochre_core::{PROJECT_TRACKED_FOLDERS_MAX, TrackedFolder};
 use serde::{Deserialize, Serialize};
 
-/// What a folder is, as T3's `WorkspaceFolderState`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FolderState {
-    /// A repository with its own `.git`.
-    Git,
-    /// Only files.
-    Plain,
-    Missing,
-}
-
-/// One of a project's folders: a repository found inside the project folder, or one added.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectFolder {
-    pub name: String,
-    pub path: String,
-    pub state: FolderState,
-    /// Found inside the project folder, not added by someone.
-    pub discovered: bool,
-}
+pub use ochre_wire::workspace_folders::{FolderState, ProjectFolder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

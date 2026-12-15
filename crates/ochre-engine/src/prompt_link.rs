@@ -12,11 +12,7 @@ pub const MAX_PROMPT_LENGTH: usize = 8_000;
 pub const SCHEME: &str = "ochre";
 const HOSTED_ORIGIN: &str = "https://app.t3.codes";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Repository {
-    pub owner: String,
-    pub name: String,
-}
+pub use ochre_wire::prompt_link::Repository;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequest {

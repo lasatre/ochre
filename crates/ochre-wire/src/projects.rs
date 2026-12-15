@@ -58,3 +58,11 @@ pub struct ImportSummary {
     /// Rows T3 had that Ochre cannot represent (subagents, checkpoints, unsupported providers).
     pub skipped_in_source: u64,
 }
+
+/// `worktree_remove`: a worktree of the project's repository, with its uncommitted work (the
+/// answer to "Delete the worktree too?"). The branch is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveWorktree {
+    pub project_id: ProjectId,
+    pub path: String,
+}

@@ -1133,7 +1133,7 @@ fn repository_menu(
     kit: &Kit,
     overlays: &mut Vec<El>,
 ) -> Option<El> {
-    let repositories = state.ochre.thread_repositories(&panel.thread_id);
+    let repositories = state.thread_repositories(&panel.thread_id);
     if repositories.len() < 2 && panel.repository.is_none() {
         return None;
     }

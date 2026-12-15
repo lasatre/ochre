@@ -5,8 +5,11 @@
 //! Work locally and Cancel while the launch can still be taken back. A running stage shows a
 //! still mark: no spinner or shimmer, as nothing here repaints continuously.
 
-use ochre_engine::worktree_setup::{SetupPhase, SetupStageId, SetupStatus, WorktreeSetup};
+use ochre_core::ProjectId;
 use ochre_i18n::{jsx, t};
+use ochre_wire::worktree_setup::{
+    SetupParams, SetupPhase, SetupStageId, SetupStatus, WorktreeSetup,
+};
 use rune::{El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
@@ -18,36 +21,83 @@ impl AppState {
     /// Reads the setup of the launch under way (the draft's) or of the open thread's worktree,
     /// quickly while one runs. True when what shows changed.
     pub(crate) fn worktree_setup_tick(&mut self, clock: f64, tx: &mut rune::Tx) -> bool {
-        let found = match (&self.draft_project, &self.selected) {
-            (Some(project), _) if self.launching => self.ochre.worktree_setup(project),
-            (None, Some(thread)) => self
-                .ochre
-                .worktree_setup_of(thread)
-                // A finished launch is quiet; one that did not make it stays to say why.
-                .filter(|s| matches!(s.phase, SetupPhase::Running | SetupPhase::Failed)),
+        let subject = match (&self.draft_project, &self.selected) {
+            (Some(project), _) if self.launching => Some(SetupParams {
+                project_id: Some(project.clone()),
+                thread_id: None,
+            }),
+            (None, Some(thread)) => Some(SetupParams {
+                project_id: None,
+                thread_id: Some(thread.clone()),
+            }),
             _ => None,
         };
-        let running = found
-            .as_ref()
+        let mut changed = false;
+        let running = self
+            .setup_card
+            .as_deref()
             .is_some_and(|s| s.phase == SetupPhase::Running);
-        if running {
+        let mut ask = false;
+        if self.setup_asked != subject {
+            // What shows belonged to another subject.
+            changed = self.setup_card.take().is_some() || changed;
+            self.setup_asked.clone_from(&subject);
+            ask = subject.is_some();
+        } else if subject.is_some() && (running || self.launching) {
+            ask = clock >= self.setup_next;
             crate::app::wake_every(clock, &mut self.setup_next, 0.25, tx);
+        }
+        if ask && let Some(params) = subject {
+            let (client, sender, wake) =
+                (self.client.clone(), self.sender.clone(), self.wake.clone());
+            let _operation = self.rt.spawn(async move {
+                let found = client
+                    .call::<ochre_wire::method::WorktreeSetupRead>(params.clone())
+                    .await
+                    .ok()
+                    .and_then(|read| read.setup);
+                if sender
+                    .send(crate::app::Incoming::SetupRead(params, found.map(Box::new)))
+                    .is_ok()
+                {
+                    wake();
+                }
+            });
         }
         // The elapsed times tick by the second while the setup runs.
         let second = if running { now_millis() / 1000 } else { 0 };
-        let found = found.map(Box::new);
-        if found == self.setup_card && second == self.setup_second {
+        if second != self.setup_second {
+            self.setup_second = second;
+            changed = true;
+        }
+        changed
+    }
+
+    /// The host's answer to the setup read: a finished launch is quiet; one that did not make it
+    /// stays to say why.
+    pub(crate) fn setup_read(
+        &mut self,
+        subject: SetupParams,
+        found: Option<Box<WorktreeSetup>>,
+    ) -> bool {
+        if self.setup_asked.as_ref() != Some(&subject) {
+            return false;
+        }
+        let found = found.filter(|s| {
+            subject.thread_id.is_none()
+                || matches!(s.phase, SetupPhase::Running | SetupPhase::Failed)
+        });
+        if found == self.setup_card {
             return false;
         }
         self.setup_card = found;
-        self.setup_second = second;
         true
     }
 
     /// Cancel on the card: the launch stops at its next stage boundary and its worktree goes.
     pub(crate) fn cancel_worktree_setup(&mut self) {
         if let Some(project) = self.draft_project.clone() {
-            self.ochre.cancel_worktree_setup(&project);
+            self.cancel_setup_of(project);
         }
     }
 
@@ -61,7 +111,16 @@ impl AppState {
     fn ochre_cancel_for_local(&mut self) -> bool {
         self.draft_project
             .clone()
-            .is_some_and(|project| self.ochre.cancel_worktree_setup(&project))
+            .is_some_and(|project| self.cancel_setup_of(project))
+    }
+
+    fn cancel_setup_of(&self, project: ProjectId) -> bool {
+        self.call_text::<ochre_wire::method::WorktreeSetupCancel>(
+            ochre_wire::projects::ProjectParams {
+                project_id: project,
+            },
+        )
+        .is_ok_and(|answer| answer.cancelled)
     }
 }
 

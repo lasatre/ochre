@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use ochre_core::{ProjectId, ProjectScript, ScriptIcon};
 use ochre_engine::Update;
-use ochre_engine::project_file::{FileScript, ProjectFile};
+use ochre_wire::project_file::{FileScript, ProjectFile};
 use rune::{Color, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Placement, Switch, TextInput, popover};
 
@@ -242,7 +242,11 @@ impl AppState {
         let Some(project_id) = self.thread_project().map(|p| p.id.clone()) else {
             return;
         };
-        if let Ok(file) = self.ochre.project_file(&project_id) {
+        if let Ok(file) = self.call_text::<ochre_wire::method::ProjectFileRead>(
+            ochre_wire::projects::ProjectParams {
+                project_id: project_id.clone(),
+            },
+        ) {
             self.actions.files.insert(project_id, file);
         }
     }
@@ -288,21 +292,21 @@ impl AppState {
         }) {
             self.open_in_browser_tab(&url, tx);
         }
-        let (ochre, script) = (self.ochre.clone(), script_id.to_owned());
+        let (client, script) = (self.client.clone(), script_id.to_owned());
         self.spawn_message(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                ochre
-                    .run_project_script(&thread_id, &script, &terminal_id)
-                    .map(|()| (thread_id, terminal_id))
-            })
-            .await;
+            let result = client
+                .call::<ochre_wire::method::ProjectScriptRun>(ochre_wire::project_file::RunScript {
+                    thread_id: thread_id.clone(),
+                    script_id: script,
+                    terminal_id: terminal_id.clone(),
+                })
+                .await;
             match result {
-                Ok(Ok((thread_id, terminal_id))) => Incoming::Update(Update::Terminal {
+                Ok(_) => Incoming::Update(Update::Terminal {
                     thread_id,
                     terminal_id,
                 }),
-                Ok(Err(error)) => Incoming::Failed(error.to_string()),
-                Err(error) => Incoming::Failed(error.to_string()),
+                Err(error) => Incoming::Failed(crate::client_calls::engine_text(&error)),
             }
         });
     }
@@ -391,12 +395,18 @@ impl AppState {
             editor.saving = true;
             editor.error = None;
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .set_project_scripts(&project_id, scripts)
+            let result = client
+                .call::<ochre_wire::method::ProjectScriptsSet>(
+                    ochre_wire::project_file::SetScripts {
+                        project_id,
+                        scripts,
+                    },
+                )
                 .await
-                .map_err(|e| e.to_string());
+                .map(|_| ())
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::ActionsSaved { result, close }
         });
     }

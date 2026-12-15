@@ -4,11 +4,10 @@
 
 use ochre_core::{ProjectId, ProviderKind};
 use ochre_engine::pr_page_ops::{Checkout, CheckoutMode, PageRef};
-use ochre_engine::prompt_link::{
-    self, LinkedPrompt, NewThreadLink, PullRequest, Repository, pull_request_url,
-};
+use ochre_engine::prompt_link::{self, LinkedPrompt, NewThreadLink, PullRequest, pull_request_url};
 use ochre_engine::source_control::Cta;
 use ochre_i18n::{jsx, t};
+use ochre_wire::prompt_link::Repository;
 use rune::Tx;
 
 use crate::app::{AppState, Incoming};
@@ -89,15 +88,13 @@ impl AppState {
             }
         };
         let project = match &repository {
-            Some(repository) => {
-                match cloned.or_else(|| self.ochre.project_for_repository(repository)) {
-                    Some(project) => project,
-                    None => {
-                        self.missing_repository(repository, url);
-                        return;
-                    }
+            Some(repository) => match cloned.or_else(|| self.project_for_repository(repository)) {
+                Some(project) => project,
+                None => {
+                    self.missing_repository(repository, url);
+                    return;
                 }
-            }
+            },
             None => match self.link_project() {
                 Some(project) => project,
                 None => {
@@ -135,8 +132,7 @@ impl AppState {
             }
             return;
         }
-        let Some(project) = cloned.or_else(|| self.ochre.project_for_repository(&repository))
-        else {
+        let Some(project) = cloned.or_else(|| self.project_for_repository(&repository)) else {
             self.missing_repository(&repository, url);
             return;
         };
@@ -459,7 +455,7 @@ impl AppState {
         }
         let repository = self
             .composer_project()
-            .and_then(|project| self.ochre.project_repository(&project))?;
+            .and_then(|project| self.project_repository(&project))?;
         let (provider, model) = match &self.thread {
             Some(thread) => (
                 thread.summary.thread.provider,

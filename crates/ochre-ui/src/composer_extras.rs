@@ -173,7 +173,7 @@ impl AppState {
             .view()
             .map(|t| t.summary.thread.project_id.clone())
             .or_else(|| self.draft_project.clone());
-        let readable = project.is_some_and(|p| self.ochre.project_repository(&p).is_some());
+        let readable = project.is_some_and(|p| self.project_repository(&p).is_some());
         match self.cs().pr_search.as_ref().filter(|(q, _)| q == query) {
             _ if !readable => t!("Pull requests are not available for this project."),
             None => t!("Finding pull request..."),

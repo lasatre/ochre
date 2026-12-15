@@ -46,14 +46,19 @@ pub(crate) fn dashed_message() -> &'static Icon {
 impl AppState {
     /// Asks whether this home allows threads without a project (once; runs git).
     pub(crate) fn probe_scratch(&mut self) {
-        self.scratch.available = self.ochre.scratch_root().is_some();
-        self.sync_scratch_id();
+        let state = self
+            .call_text::<ochre_wire::method::ScratchStateRead>(ochre_wire::Empty {})
+            .unwrap_or_default();
+        self.scratch.available = state.available;
+        self.scratch.id = state.project_id;
     }
 
     /// Finds the project in the list; call after `projects` changes.
     pub(crate) fn sync_scratch_id(&mut self) {
         self.scratch.id = if self.scratch.available {
-            self.ochre.scratch_project().map(|p| p.id)
+            self.call_text::<ochre_wire::method::ScratchStateRead>(ochre_wire::Empty {})
+                .ok()
+                .and_then(|state| state.project_id)
         } else {
             None
         };
@@ -82,13 +87,14 @@ impl AppState {
             return true;
         }
         self.scratch.starting = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
             Incoming::ScratchStarted(
-                ochre
-                    .ensure_scratch_project()
+                client
+                    .call::<ochre_wire::method::ScratchEnsure>(ochre_wire::Empty {})
                     .await
-                    .map_err(|error| error.to_string()),
+                    .map(|created| created.project_id)
+                    .map_err(|error| crate::client_calls::engine_text(&error)),
             )
         });
         true
@@ -135,15 +141,17 @@ impl AppState {
             return;
         };
         self.scratch.turning = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
             Incoming::ProjectTurned {
                 title,
-                result: ochre
-                    .create_project_from_thread(&thread_id)
+                result: client
+                    .call::<ochre_wire::method::ProjectFromThread>(ochre_wire::ThreadParams {
+                        thread_id,
+                    })
                     .await
                     .map(|_| ())
-                    .map_err(|error| error.to_string()),
+                    .map_err(|error| crate::client_calls::engine_text(&error)),
             }
         });
     }

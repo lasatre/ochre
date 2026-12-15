@@ -231,12 +231,122 @@ impl RootsCache {
     }
 }
 
+/// How long a thread's repositories read from the host stay good for the render path.
+const THREAD_REPOSITORIES_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+
+type ThreadRepositories = (
+    std::time::Instant,
+    std::sync::Arc<Vec<ochre_wire::multi_repo::ThreadFolder>>,
+);
+
+/// What the render path asked the host about repositories: a thread's reviewable repositories
+/// (a few seconds, they come from disk) and the GitHub repository of a project (kept until the
+/// project changes).
+#[derive(Default)]
+pub(crate) struct RepositoryCache {
+    threads: std::sync::Mutex<std::collections::HashMap<ochre_core::ThreadId, ThreadRepositories>>,
+    projects: std::sync::Mutex<
+        std::collections::HashMap<
+            ochre_core::ProjectId,
+            Option<ochre_wire::prompt_link::Repository>,
+        >,
+    >,
+}
+
+impl RepositoryCache {
+    pub(crate) fn clear(&self) {
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.clear_projects();
+    }
+
+    pub(crate) fn clear_projects(&self) {
+        self.projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+}
+
 impl AppState {
     /// Forgets what the host told the render path (tools, folders): a commit, a settings
     /// change or a catalog change may have changed it.
     pub(crate) fn clear_host_reads(&self) {
         self.tools_cache.clear();
         self.roots_cache.clear();
+        self.repository_cache.clear();
+    }
+
+    /// The repositories of a thread whose changes can be reviewed one at a time.
+    pub(crate) fn thread_repositories(
+        &self,
+        thread: &ochre_core::ThreadId,
+    ) -> std::sync::Arc<Vec<ochre_wire::multi_repo::ThreadFolder>> {
+        if let Some((at, found)) = self
+            .repository_cache
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            && at.elapsed() < THREAD_REPOSITORIES_FRESH
+        {
+            return found.clone();
+        }
+        let found = std::sync::Arc::new(
+            self.call_text::<ochre_wire::method::ThreadRepositories>(ochre_wire::ThreadParams {
+                thread_id: thread.clone(),
+            })
+            .map(|found| found.folders)
+            .unwrap_or_default(),
+        );
+        self.repository_cache
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(thread.clone(), (std::time::Instant::now(), found.clone()));
+        found
+    }
+
+    /// The GitHub repository a project's primary remote points at.
+    pub(crate) fn project_repository(
+        &self,
+        project: &ochre_core::ProjectId,
+    ) -> Option<ochre_wire::prompt_link::Repository> {
+        if let Some(found) = self
+            .repository_cache
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(project)
+        {
+            return found.clone();
+        }
+        let found = self
+            .call_text::<ochre_wire::method::ProjectRepositoryRead>(
+                ochre_wire::projects::ProjectParams {
+                    project_id: project.clone(),
+                },
+            )
+            .ok()
+            .and_then(|found| found.repository);
+        self.repository_cache
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(project.clone(), found.clone());
+        found
+    }
+
+    /// The project whose primary remote is this GitHub repository.
+    pub(crate) fn project_for_repository(
+        &self,
+        repository: &ochre_wire::prompt_link::Repository,
+    ) -> Option<ochre_core::ProjectId> {
+        self.call_text::<ochre_wire::method::ProjectForRepository>(repository.clone())
+            .ok()
+            .and_then(|found| found.project_id)
     }
 
     /// The folder a thread works in (else a project's root), as the host names it.

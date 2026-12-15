@@ -189,11 +189,9 @@ impl AppState {
         // reads its first repository; the picker changes it.
         let repository = (!in_git_folder(std::path::Path::new(&cwd)))
             .then(|| {
-                self.ochre
-                    .thread_repositories(&thread_id)
-                    .into_iter()
-                    .next()
-                    .map(|r| r.path)
+                self.thread_repositories(&thread_id)
+                    .first()
+                    .map(|r| r.path.clone())
             })
             .flatten();
         let git = in_git_folder(std::path::Path::new(repository.as_deref().unwrap_or(&cwd)));

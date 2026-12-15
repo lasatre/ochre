@@ -20,9 +20,7 @@ use crate::workspace_folders::{
     clean, is_repository, is_within, parse_gitmodules_paths, real_path, resolve,
 };
 
-/// T3's `TASK_FOLDER_DEFAULT_REPOSITORIES_MAX`: a new worktree thread isolates every tracked
-/// repository by default only up to this many.
-pub const DEFAULT_REPOSITORIES_MAX: usize = 8;
+pub use ochre_wire::task_folders::{DEFAULT_REPOSITORIES_MAX, LayoutKind, relative};
 /// A layout command has ten minutes.
 pub const LAYOUT_COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 const BRANCH_NAME_ATTEMPTS: usize = 50;
@@ -57,23 +55,6 @@ pub struct Removal {
     pub removed: Vec<PathBuf>,
     /// What stayed, with why.
     pub kept: Vec<(PathBuf, String)>,
-}
-
-/// The project's `create` and `remove` commands, as `t3.json` holds them now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LayoutKind {
-    Create,
-    Remove,
-}
-
-impl LayoutKind {
-    pub fn name(self) -> &'static str {
-        match self {
-            LayoutKind::Create => "create",
-            LayoutKind::Remove => "remove",
-        }
-    }
 }
 
 /// Who is asking for a worktree, as far as the project's own commands go: whether a person
@@ -238,28 +219,6 @@ pub fn layout_anchor(project_root: &Path, repositories: &[PathBuf]) -> (PathBuf,
         }
     }
     (anchor, unreachable)
-}
-
-/// `path` below `base`, case-insensitively on Windows.
-pub fn relative(base: &Path, path: &Path) -> PathBuf {
-    let (b, p): (Vec<_>, Vec<_>) = (base.components().collect(), path.components().collect());
-    let same = |x: &std::path::Component, y: &std::path::Component| {
-        if cfg!(windows) {
-            x.as_os_str().to_string_lossy().to_lowercase()
-                == y.as_os_str().to_string_lossy().to_lowercase()
-        } else {
-            x == y
-        }
-    };
-    let common = b.iter().zip(&p).take_while(|(x, y)| same(x, y)).count();
-    let mut out = PathBuf::new();
-    for _ in common..b.len() {
-        out.push("..");
-    }
-    for c in &p[common..] {
-        out.push(c.as_os_str());
-    }
-    out
 }
 
 fn mapped(root: &Path, anchor: &Path, source: &Path) -> PathBuf {

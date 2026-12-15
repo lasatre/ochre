@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use ochre_engine::editors::{FILE_MANAGER, Position};
+use ochre_engine::editors::FILE_MANAGER;
 use ochre_engine::terminal_links;
 use ochre_i18n::t;
+use ochre_wire::editors::Position;
 use rune::{PopupItem, PopupMenu, Tx};
 
 use crate::app::AppState;

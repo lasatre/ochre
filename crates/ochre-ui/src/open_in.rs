@@ -5,9 +5,10 @@
 
 use std::path::PathBuf;
 
-use ochre_engine::editors::{self, FILE_MANAGER, OpenRequest, Position};
+use ochre_engine::editors::{self, FILE_MANAGER};
 use ochre_engine::source_control::Cta;
 use ochre_i18n::{jsx, t};
+use ochre_wire::editors::{OpenRequest, Position};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -63,23 +64,27 @@ impl AppState {
                 .map(|p| p.to_string_lossy().into_owned()),
             reveal: editor == FILE_MANAGER && is_file,
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let opened =
-                tokio::task::spawn_blocking(move || ochre.open_in_editor(Some(editor), &request))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| e.to_string()));
+            let opened = client
+                .call::<ochre_wire::method::EditorOpen>(ochre_wire::editors::OpenParams {
+                    editor: Some(editor.to_owned()),
+                    request,
+                })
+                .await
+                .map(|opened| opened.editor)
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::EditorOpened(opened)
         });
     }
 
-    pub(crate) fn editor_opened(&mut self, result: Result<&'static str, String>) {
+    pub(crate) fn editor_opened(&mut self, result: Result<String, String>) {
         match result {
             Ok(id) => {
-                self.settings.last_editor = Some(id.to_owned());
+                let name = label(&id);
+                self.settings.last_editor = Some(id);
                 self.toast(
-                    t!("Opened in {editor}", editor = label(id)),
+                    t!("Opened in {editor}", editor = name),
                     None,
                     false,
                     Cta::None,

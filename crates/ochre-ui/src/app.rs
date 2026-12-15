@@ -63,7 +63,11 @@ pub(crate) enum Incoming {
         results: Vec<(ProviderKind, Result<(), String>)>,
     },
     /// An "Open in" launch finished: the editor used, or why not.
-    EditorOpened(Result<&'static str, String>),
+    EditorOpened(Result<String, String>),
+    SetupRead(
+        ochre_wire::worktree_setup::SetupParams,
+        Option<Box<ochre_wire::worktree_setup::WorktreeSetup>>,
+    ),
     /// Open VSX answered a theme search (`seq` names the search).
     ThemeSearched {
         seq: u64,
@@ -77,7 +81,7 @@ pub(crate) enum Incoming {
     /// A Welcome project scan finished (`seq` drops an answer to an older one).
     WelcomeScan {
         seq: u64,
-        result: Result<ochre_engine::agent_sessions::AgentSessionScan, String>,
+        result: Result<ochre_wire::agent_sessions::AgentSessionScan, String>,
     },
     /// Start's project import finished.
     WelcomeImported(Box<crate::welcome_projects::Outcome>),
@@ -331,8 +335,8 @@ pub(crate) enum Incoming {
         result: Result<Vec<ochre_wire::pr_page::ListEntry>, String>,
     },
     ContentFound {
-        key: (String, ochre_engine::workspace::ContentOptions),
-        result: ochre_engine::workspace::ContentSearch,
+        key: (String, ochre_wire::workspace::ContentOptions),
+        result: ochre_wire::workspace::ContentSearch,
     },
     Failed(String),
     RefsLoaded {
@@ -575,8 +579,10 @@ pub(crate) struct AppState {
     pub(crate) browse: Option<Browse>,
     pub(crate) launching: bool,
     /// The setup stages of the worktree being made for the launch (T3's setup card).
-    pub(crate) setup_card: Option<Box<ochre_engine::worktree_setup::WorktreeSetup>>,
+    pub(crate) setup_card: Option<Box<ochre_wire::worktree_setup::WorktreeSetup>>,
     pub(crate) setup_next: f64,
+    /// What the card was last asked for, so an answer for another subject is dropped.
+    pub(crate) setup_asked: Option<ochre_wire::worktree_setup::SetupParams>,
     /// The second the card's elapsed times were last drawn at, and whether Details is open.
     pub(crate) setup_second: i64,
     pub(crate) setup_details: bool,
@@ -689,6 +695,7 @@ pub(crate) struct AppState {
     /// a thread's own switches may have changed.
     pub(crate) tools_cache: crate::client_calls::ToolsCache,
     pub(crate) roots_cache: crate::client_calls::RootsCache,
+    pub(crate) repository_cache: crate::client_calls::RepositoryCache,
     pub(crate) antigravity_edits: [TextEdit; 3],
     pub(crate) antigravity_remove_confirm: bool,
     /// The code a Google code sign-in waits for.
@@ -917,6 +924,7 @@ impl AppState {
             launching: false,
             setup_card: None,
             setup_next: 0.0,
+            setup_asked: None,
             setup_second: 0,
             setup_details: false,
             launch_locally_after_cancel: false,
@@ -1019,6 +1027,7 @@ impl AppState {
             antigravity_install: Default::default(),
             tools_cache: Default::default(),
             roots_cache: Default::default(),
+            repository_cache: Default::default(),
             antigravity_edits: Default::default(),
             antigravity_remove_confirm: false,
             auth_code_edit: TextEdit::default(),
@@ -1245,6 +1254,7 @@ impl AppState {
                         )
                     }) {
                         self.roots_cache.clear();
+                        self.repository_cache.clear_projects();
                     }
                 }
                 _ => {}
@@ -1692,7 +1702,7 @@ impl AppState {
                             if self.cs().edit.text.is_empty() {
                                 crate::commands::restore(&mut self.cs_mut().edit, &prompt);
                             }
-                            if error.ends_with(ochre_engine::worktree_setup::CANCELLED) {
+                            if error.ends_with(ochre_wire::worktree_setup::CANCELLED) {
                                 // A cancelled setup is not an error; Work locally sends again.
                                 self.error = None;
                                 if std::mem::take(&mut self.launch_locally_after_cancel) {
@@ -1813,6 +1823,9 @@ impl AppState {
                 Incoming::EditorOpened(result) => {
                     changed = true;
                     self.editor_opened(result);
+                }
+                Incoming::SetupRead(subject, found) => {
+                    changed |= self.setup_read(subject, found);
                 }
                 Incoming::ThemeSearched { seq, result } => {
                     changed = true;
@@ -4740,7 +4753,7 @@ impl AppState {
         thread_id: ThreadId,
         worktree: Option<(ProjectId, String)>,
     ) {
-        let ochre = self.ochre.clone();
+        let (ochre, client) = (self.ochre.clone(), self.client.clone());
         self.spawn_message(async move {
             if let Err(error) = ochre.delete_thread(&thread_id).await {
                 return Incoming::Failed(error.to_string());
@@ -4748,9 +4761,15 @@ impl AppState {
             let Some((project, path)) = worktree else {
                 return Incoming::ThreadDeleted(None);
             };
-            match ochre.remove_worktree(&project, path.clone()).await {
-                Ok(()) => Incoming::ThreadDeleted(None),
-                Err(message) => Incoming::ThreadDeleted(Some((path, message))),
+            match client
+                .call::<ochre_wire::method::WorktreeRemove>(ochre_wire::projects::RemoveWorktree {
+                    project_id: project,
+                    path: path.clone(),
+                })
+                .await
+            {
+                Ok(_) => Incoming::ThreadDeleted(None),
+                Err(error) => Incoming::ThreadDeleted(Some((path, error.message()))),
             }
         });
     }

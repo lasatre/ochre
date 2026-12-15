@@ -19,32 +19,7 @@ use crate::workspace_folders::{
     self, FolderState, ProjectFolder, Scan, clean, is_repository, is_within, real_path,
 };
 
-/// One of a project's `worktreeLayout` commands, as its `t3.json` holds it now.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LayoutCommandView {
-    pub kind: LayoutKind,
-    pub command: String,
-    /// A person approved this exact text for this project.
-    pub approved: bool,
-}
-
-/// A folder a thread works in besides its own folder (T3's `ThreadFolder`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThreadFolder {
-    pub name: String,
-    pub path: String,
-    pub is_git_repository: bool,
-    /// The folder `path` is a worktree of; absent when `path` is that folder.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repository_path: Option<String>,
-}
-
-/// The folders a thread reaches, and the ones outside its own that an agent needs granted.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThreadFolders {
-    pub folders: Vec<ThreadFolder>,
-    pub extra_roots: Vec<String>,
-}
+pub use ochre_wire::multi_repo::{LayoutCommandView, ThreadFolder, ThreadFolders};
 
 /// What a thread's rewind left as it was.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

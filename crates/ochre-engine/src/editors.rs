@@ -534,13 +534,7 @@ pub fn preferred(last: Option<&str>, available: &[&'static str]) -> Option<&'sta
         .or_else(|| available.first().copied())
 }
 
-/// Where in a file to open it (T3's `position`): `None` parses a `:line:col` suffix of the
-/// target; `Some` says the target is an exact path.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Position {
-    pub line: Option<u32>,
-    pub column: Option<u32>,
-}
+pub use ochre_wire::editors::Position;
 
 /// `path:line[:col]` split into its parts: the shortest path that leaves a numeric suffix.
 fn parse_suffix(target: &str) -> Option<(String, u32, Option<u32>)> {
@@ -644,15 +638,7 @@ pub fn editor_args(
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct OpenRequest {
-    pub target: String,
-    pub position: Option<Position>,
-    /// The workspace the target belongs to; JetBrains opens positioned files in it.
-    pub project_root: Option<String>,
-    /// File manager only: show the file in its folder instead of opening the folder.
-    pub reveal: bool,
-}
+pub use ochre_wire::editors::OpenRequest;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditorError {

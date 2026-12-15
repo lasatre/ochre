@@ -454,6 +454,266 @@ mod handlers {
         ctx.ochre.import_t3(None).await.map_err(error)
     }
 
+    /// Runs a blocking facade read (disk, git) off the async workers.
+    async fn on_facade<T: Send + 'static>(
+        ctx: &Ctx,
+        read: impl FnOnce(Ochre) -> T + Send + 'static,
+    ) -> Result<T, WireError> {
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || read(ochre))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
+    pub async fn project_file(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<ochre_wire::project_file::ProjectFile, WireError> {
+        on_facade(ctx, move |o| o.project_file(&p.project_id))
+            .await?
+            .map_err(error)
+    }
+
+    pub async fn project_scripts_set(
+        ctx: &Ctx,
+        p: ochre_wire::project_file::SetScripts,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_project_scripts(&p.project_id, p.scripts)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn project_script_run(
+        ctx: &Ctx,
+        p: ochre_wire::project_file::RunScript,
+    ) -> Result<Empty, WireError> {
+        on_facade(ctx, move |o| {
+            o.run_project_script(&p.thread_id, &p.script_id, &p.terminal_id)
+        })
+        .await?
+        .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn project_folders(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<ochre_wire::multi_repo::Folders, WireError> {
+        let folders = on_facade(ctx, move |o| o.project_folders(&p.project_id))
+            .await?
+            .map_err(error)?;
+        Ok(ochre_wire::multi_repo::Folders { folders })
+    }
+
+    pub async fn project_folders_suggested(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<ochre_wire::multi_repo::Tracked, WireError> {
+        let folders = on_facade(ctx, move |o| o.suggested_folders(&p.project_id))
+            .await?
+            .map_err(error)?;
+        Ok(ochre_wire::multi_repo::Tracked { folders })
+    }
+
+    pub async fn project_folders_track(
+        ctx: &Ctx,
+        p: ochre_wire::multi_repo::TrackParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .track_folders(&p.project_id, p.folders)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn project_folders_untrack(
+        ctx: &Ctx,
+        p: ochre_wire::multi_repo::UntrackParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .untrack_folders(&p.project_id, p.paths)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn worktree_repository_choices(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<ochre_wire::multi_repo::Tracked, WireError> {
+        let folders = on_facade(ctx, move |o| o.worktree_repository_choices(&p.project_id)).await?;
+        Ok(ochre_wire::multi_repo::Tracked { folders })
+    }
+
+    pub async fn thread_folders(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<ochre_wire::multi_repo::ThreadFolders, WireError> {
+        on_facade(ctx, move |o| o.thread_folders(&p.thread_id)).await
+    }
+
+    pub async fn thread_repositories(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<ochre_wire::multi_repo::Repositories, WireError> {
+        let folders = on_facade(ctx, move |o| o.thread_repositories(&p.thread_id)).await?;
+        Ok(ochre_wire::multi_repo::Repositories { folders })
+    }
+
+    pub async fn layout_commands(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<ochre_wire::multi_repo::LayoutCommands, WireError> {
+        let commands = on_facade(ctx, move |o| o.layout_commands(&p.project_id))
+            .await?
+            .map_err(error)?;
+        Ok(ochre_wire::multi_repo::LayoutCommands { commands })
+    }
+
+    pub async fn layout_approve(
+        ctx: &Ctx,
+        p: ochre_wire::multi_repo::ApproveParams,
+    ) -> Result<Empty, WireError> {
+        on_facade(ctx, move |o| {
+            o.approve_layout_commands(&p.project_id, p.approvals)
+        })
+        .await?
+        .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn task_folder_add_repository(
+        ctx: &Ctx,
+        p: ochre_wire::multi_repo::AddRepository,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .add_task_folder_repository(&p.thread_id, &p.path)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn project_repository(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<ochre_wire::prompt_link::ProjectRepository, WireError> {
+        let repository = on_facade(ctx, move |o| o.project_repository(&p.project_id)).await?;
+        Ok(ochre_wire::prompt_link::ProjectRepository { repository })
+    }
+
+    pub async fn project_for_repository(
+        ctx: &Ctx,
+        p: ochre_wire::prompt_link::Repository,
+    ) -> Result<ochre_wire::prompt_link::ProjectOf, WireError> {
+        let project_id = on_facade(ctx, move |o| o.project_for_repository(&p)).await?;
+        Ok(ochre_wire::prompt_link::ProjectOf { project_id })
+    }
+
+    pub async fn worktree_setup(
+        ctx: &Ctx,
+        p: ochre_wire::worktree_setup::SetupParams,
+    ) -> Result<ochre_wire::worktree_setup::SetupRead, WireError> {
+        let setup = match (&p.project_id, &p.thread_id) {
+            (Some(project), _) => ctx.ochre.worktree_setup(project),
+            (None, Some(thread)) => ctx.ochre.worktree_setup_of(thread),
+            (None, None) => None,
+        };
+        Ok(ochre_wire::worktree_setup::SetupRead { setup })
+    }
+
+    pub async fn worktree_setup_cancel(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<ochre_wire::worktree_setup::Cancelled, WireError> {
+        Ok(ochre_wire::worktree_setup::Cancelled {
+            cancelled: ctx.ochre.cancel_worktree_setup(&p.project_id),
+        })
+    }
+
+    pub async fn worktree_remove(
+        ctx: &Ctx,
+        p: ochre_wire::projects::RemoveWorktree,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .remove_worktree(&p.project_id, p.path)
+            .await
+            .map_err(|message| WireError::new("worktree", message))?;
+        Ok(Empty {})
+    }
+
+    pub async fn editor_open(
+        ctx: &Ctx,
+        p: ochre_wire::editors::OpenParams,
+    ) -> Result<ochre_wire::editors::Opened, WireError> {
+        let editor = on_facade(ctx, move |o| {
+            o.open_in_editor(p.editor.as_deref(), &p.request)
+        })
+        .await?
+        .map_err(error)?;
+        Ok(ochre_wire::editors::Opened {
+            editor: editor.to_owned(),
+        })
+    }
+
+    pub async fn scratch_state(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::scratch::ScratchState, WireError> {
+        on_facade(ctx, |o| {
+            let available = o.scratch_root().is_some();
+            ochre_wire::scratch::ScratchState {
+                available,
+                project_id: available
+                    .then(|| o.scratch_project().map(|p| p.id))
+                    .flatten(),
+            }
+        })
+        .await
+    }
+
+    pub async fn scratch_ensure(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::projects::Created, WireError> {
+        let project_id = ctx
+            .ochre
+            .ensure_scratch_project()
+            .await
+            .map_err(|e| WireError::new("scratch", e.to_string()))?;
+        Ok(ochre_wire::projects::Created { project_id })
+    }
+
+    pub async fn project_from_thread(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<ochre_wire::projects::Created, WireError> {
+        let project_id = ctx
+            .ochre
+            .create_project_from_thread(&p.thread_id)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::projects::Created { project_id })
+    }
+
+    pub async fn agent_sessions_scan(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::agent_sessions::AgentSessionScan, WireError> {
+        ctx.ochre.agent_sessions_scan().await.map_err(error)
+    }
+
+    pub async fn agent_sessions_import(
+        ctx: &Ctx,
+        p: ochre_wire::agent_sessions::ImportParams,
+    ) -> Result<ochre_wire::agent_sessions::AgentSessionImport, WireError> {
+        ctx.ochre
+            .agent_sessions_import(&p.project_id, p.expected_root.as_deref())
+            .await
+            .map_err(error)
+    }
+
     pub async fn asset_get(
         ctx: &Ctx,
         asset: ochre_wire::workspace::AssetRef,

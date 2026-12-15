@@ -7,11 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ochre_core::{ProjectId, ThreadId, TrackedFolder};
-use ochre_engine::multi_repo::{LayoutCommandView, ThreadFolder};
 use ochre_engine::source_control::VcsStatus;
-use ochre_engine::task_folders::LayoutKind;
-use ochre_engine::workspace_folders::{FolderState, ProjectFolder};
 use ochre_i18n::{jsx, t};
+use ochre_wire::multi_repo::{LayoutCommandView, ThreadFolder};
+use ochre_wire::task_folders::LayoutKind;
+use ochre_wire::workspace_folders::{FolderState, ProjectFolder};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, Placement, TextInput, popover,
@@ -22,7 +22,7 @@ use crate::icons;
 use crate::view::glyph;
 
 /// T3's `TASK_FOLDER_DEFAULT_REPOSITORIES_MAX`.
-pub(crate) const DEFAULT_MAX: usize = ochre_engine::task_folders::DEFAULT_REPOSITORIES_MAX;
+pub(crate) const DEFAULT_MAX: usize = ochre_wire::task_folders::DEFAULT_REPOSITORIES_MAX;
 /// T3's `THREAD_REPOSITORY_SECTIONS_VISIBLE`.
 const SECTIONS_VISIBLE: usize = 4;
 /// A checklist this long gets a filter.
@@ -89,7 +89,7 @@ pub(crate) fn resolve(choices: Option<&[Choice]>, chosen: Option<&[String]>) -> 
 }
 
 fn relative_label(root: &str, path: &str) -> Option<String> {
-    let rel = ochre_engine::task_folders::relative(Path::new(root), Path::new(path));
+    let rel = ochre_wire::task_folders::relative(Path::new(root), Path::new(path));
     let rel = rel.to_string_lossy().replace('\\', "/");
     (!rel.is_empty()).then_some(rel)
 }
@@ -292,8 +292,8 @@ impl AppState {
                     .is_some_and(|(p, _)| *p == project);
                 if !known && self.repos.choices_loading.as_ref() != Some(&project) {
                     self.repos.choices_loading = Some(project.clone());
-                    let (ochre, root) = (
-                        self.ochre.clone(),
+                    let (client, root) = (
+                        self.client.clone(),
                         self.projects
                             .iter()
                             .find(|p| p.id == project)
@@ -301,20 +301,21 @@ impl AppState {
                     );
                     self.spawn_message(async move {
                         let id = project.clone();
-                        let choices = tokio::task::spawn_blocking(move || {
-                            let root = root.unwrap_or_default();
-                            ochre
-                                .worktree_repository_choices(&id)
-                                .into_iter()
-                                .map(|f| Choice {
-                                    relative: relative_label(&root, &f.path),
-                                    name: f.name,
-                                    path: f.path,
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .await
-                        .unwrap_or_default();
+                        let root = root.unwrap_or_default();
+                        let choices = client
+                            .call::<ochre_wire::method::WorktreeRepositoryChoices>(
+                                ochre_wire::projects::ProjectParams { project_id: id },
+                            )
+                            .await
+                            .map(|found| found.folders)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|f| Choice {
+                                relative: relative_label(&root, &f.path),
+                                name: f.name,
+                                path: f.path,
+                            })
+                            .collect::<Vec<_>>();
                         Incoming::Repos(Loaded::Choices(project, choices))
                     });
                     changed = true;
@@ -332,16 +333,11 @@ impl AppState {
                 .is_none_or(|s| s.project != project || self.clock - s.loaded_at > RELOAD_SECS);
             if stale && !self.repos.settings_loading {
                 self.repos.settings_loading = true;
-                let ochre = self.ochre.clone();
+                let client = self.client.clone();
                 let policy = self.client.policy();
                 let clock = self.clock;
                 self.spawn_message(async move {
-                    let data = tokio::task::spawn_blocking(move || {
-                        settings_data(&ochre, &policy, &project, clock)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
+                    let data = settings_data(&client, &policy, &project, clock).await;
                     match data {
                         Some(data) => Incoming::Repos(Loaded::Settings(Box::new(data))),
                         None => Incoming::Repos(Loaded::Done(Ok(()))),
@@ -357,14 +353,16 @@ impl AppState {
             });
             if stale && !self.repos.thread_loading {
                 self.repos.thread_loading = true;
-                let (ochre, clock) = (self.ochre.clone(), self.clock);
+                let (client, clock) = (self.client.clone(), self.clock);
                 let thread_id = thread_id.clone();
                 self.spawn_message(async move {
-                    let id = thread_id.clone();
-                    let folders =
-                        tokio::task::spawn_blocking(move || ochre.thread_folders(&id).folders)
-                            .await
-                            .unwrap_or_default();
+                    let folders = client
+                        .call::<ochre_wire::method::ThreadFoldersRead>(ochre_wire::ThreadParams {
+                            thread_id: thread_id.clone(),
+                        })
+                        .await
+                        .map(|found| found.folders)
+                        .unwrap_or_default();
                     Incoming::Repos(Loaded::Thread(Box::new(ThreadData {
                         thread: thread_id,
                         folders,
@@ -536,7 +534,14 @@ impl AppState {
         if self.is_scratch(&project) || !(self.draft_worktree || self.multi_models().is_some()) {
             return false;
         }
-        let Ok(commands) = self.ochre.layout_commands(&project) else {
+        let Ok(commands) = self
+            .call_text::<ochre_wire::method::LayoutCommandsRead>(
+                ochre_wire::projects::ProjectParams {
+                    project_id: project.clone(),
+                },
+            )
+            .map(|found| found.commands)
+        else {
             return false;
         };
         if self
@@ -574,11 +579,13 @@ impl AppState {
             .iter()
             .map(|c| (c.kind, Some(c.command.clone())))
             .collect();
-        match self
-            .ochre
-            .approve_layout_commands(&approval.project, approvals)
-        {
-            Ok(()) => self.send_composer_as(false),
+        match self.call_engine::<ochre_wire::method::LayoutApprove>(
+            ochre_wire::multi_repo::ApproveParams {
+                project_id: approval.project.clone(),
+                approvals,
+            },
+        ) {
+            Ok(_) => self.send_composer_as(false),
             Err(error) => self.toast(
                 t!("Could not approve the command"),
                 Some(error.to_string()),
@@ -598,9 +605,12 @@ impl AppState {
             .iter()
             .find(|c| c.kind == kind)
             .map(|c| c.command.clone());
-        let result = self
-            .ochre
-            .approve_layout_commands(&project, vec![(kind, approve.then_some(text).flatten())]);
+        let result = self.call_engine::<ochre_wire::method::LayoutApprove>(
+            ochre_wire::multi_repo::ApproveParams {
+                project_id: project,
+                approvals: vec![(kind, approve.then_some(text).flatten())],
+            },
+        );
         if let Err(error) = result {
             self.toast(
                 if approve {
@@ -620,12 +630,18 @@ impl AppState {
 
     pub(crate) fn track_folder(&mut self, project: ProjectId, folder: TrackedFolder) {
         self.repos.saving = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .track_folders(&project, vec![folder])
+            let result = client
+                .call::<ochre_wire::method::ProjectFoldersTrack>(
+                    ochre_wire::multi_repo::TrackParams {
+                        project_id: project,
+                        folders: vec![folder],
+                    },
+                )
                 .await
-                .map_err(|e| e.to_string());
+                .map(|_| ())
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::Repos(Loaded::Done(
                 result.map_err(|e| format!("{}: {e}", t!("Failed to add folder"))),
             ))
@@ -634,12 +650,18 @@ impl AppState {
 
     pub(crate) fn untrack_folder(&mut self, project: ProjectId, path: String) {
         self.repos.saving = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .untrack_folders(&project, vec![path])
+            let result = client
+                .call::<ochre_wire::method::ProjectFoldersUntrack>(
+                    ochre_wire::multi_repo::UntrackParams {
+                        project_id: project,
+                        paths: vec![path],
+                    },
+                )
                 .await
-                .map_err(|e| e.to_string());
+                .map(|_| ())
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::Repos(Loaded::Done(
                 result.map_err(|e| format!("{}: {e}", t!("Failed to remove folder"))),
             ))
@@ -686,12 +708,18 @@ impl AppState {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         add.busy = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .track_folders(&project, vec![TrackedFolder { path, name }])
+            let result = client
+                .call::<ochre_wire::method::ProjectFoldersTrack>(
+                    ochre_wire::multi_repo::TrackParams {
+                        project_id: project,
+                        folders: vec![TrackedFolder { path, name }],
+                    },
+                )
                 .await
-                .map_err(|e| e.to_string());
+                .map(|_| ())
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::RepoAdded(result)
         });
     }
@@ -728,13 +756,25 @@ impl AppState {
         };
         self.repos.adding = Some(repository.name.clone());
         self.repos.add_menu = false;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let name = repository.name;
         self.spawn_message(async move {
-            let result = ochre
-                .add_task_folder_repository(&thread, &repository.path)
+            let result = client
+                .call::<ochre_wire::method::TaskFolderAddRepository>(
+                    ochre_wire::multi_repo::AddRepository {
+                        thread_id: thread,
+                        path: repository.path,
+                    },
+                )
                 .await
-                .map_err(|e| format!("{}: {e}", t!("Could not add {name}", name = name)));
+                .map(|_| ())
+                .map_err(|e| {
+                    format!(
+                        "{}: {}",
+                        t!("Could not add {name}", name = name),
+                        crate::client_calls::engine_text(&e)
+                    )
+                });
             Incoming::Repos(Loaded::Done(result))
         });
     }
@@ -775,13 +815,15 @@ impl AppState {
         else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let folders = tokio::task::spawn_blocking(move || {
-                ochre.project_folders(&project).unwrap_or_default()
-            })
-            .await
-            .unwrap_or_default();
+            let folders = client
+                .call::<ochre_wire::method::ProjectFolders>(ochre_wire::projects::ProjectParams {
+                    project_id: project,
+                })
+                .await
+                .map(|found| found.folders)
+                .unwrap_or_default();
             Incoming::Repos(Loaded::Other(folders))
         });
     }
@@ -807,17 +849,32 @@ fn load_remembered(home: &Path) -> Remembered {
     (file.chosen, file.base_branches)
 }
 
-fn settings_data(
-    ochre: &ochre_engine::Ochre,
+async fn settings_data(
+    client: &ochre_client::Client,
     policy: &ochre_wire::policy::ManagedPolicy,
     project: &ProjectId,
     clock: f64,
 ) -> Option<SettingsData> {
+    let params = || ochre_wire::projects::ProjectParams {
+        project_id: project.clone(),
+    };
     Some(SettingsData {
         project: project.clone(),
-        folders: ochre.project_folders(project).ok()?,
-        suggested: ochre.suggested_folders(project).unwrap_or_default(),
-        layout: ochre.layout_commands(project).unwrap_or_default(),
+        folders: client
+            .call::<ochre_wire::method::ProjectFolders>(params())
+            .await
+            .ok()?
+            .folders,
+        suggested: client
+            .call::<ochre_wire::method::ProjectFoldersSuggested>(params())
+            .await
+            .map(|found| found.folders)
+            .unwrap_or_default(),
+        layout: client
+            .call::<ochre_wire::method::LayoutCommandsRead>(params())
+            .await
+            .map(|found| found.commands)
+            .unwrap_or_default(),
         policy_denial: policy
             .capability_denial(ochre_wire::policy::Capability::WorktreeLayoutCommands),
         loaded_at: clock,

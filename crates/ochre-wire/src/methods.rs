@@ -6,23 +6,34 @@ use crate::acp_registry::{
     AddLocal, AddRegistry, AgentStatus, SearchParams, SearchResult, StatusParams as AcpStatusParams,
 };
 use crate::acp_sessions::{DeleteParams, ImportParams, Imported, ListParams, SessionPage};
+use crate::agent_sessions::{
+    AgentSessionImport, AgentSessionScan, ImportParams as AgentImportParams,
+};
 use crate::antigravity::{ApiKey, InstallState, ReleaseCheck};
 use crate::auth::{AnswerLink, AuthState, DiscoverParams, StartParams, SubmitCode, TargetParams};
 use crate::cleanup::CleanupReport;
+use crate::editors::{OpenParams, Opened};
 use crate::keybindings::{Keybindings, Rule, Upsert};
 use crate::models::LoadModels;
+use crate::multi_repo::{
+    AddRepository, ApproveParams, Folders, LayoutCommands, Repositories, ThreadFolders,
+    TrackParams, Tracked, UntrackParams,
+};
 use crate::port_scanner::StopParams;
 use crate::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
+use crate::project_file::{ProjectFile, RunScript, SetScripts};
 use crate::projects::{
     CloneParams as ProjectCloneParams, CreateParams as ProjectCreateParams,
     Created as ProjectCreated, Found as T3Found, ImportSummary as ProjectsImportSummary,
-    NewParams as ProjectNewParams, ProjectParams as ProjectIdParams,
+    NewParams as ProjectNewParams, ProjectParams as ProjectIdParams, RemoveWorktree,
     UpdateParams as ProjectUpdateParams,
 };
+use crate::prompt_link::{ProjectOf, ProjectRepository, Repository};
 use crate::providers::{ProviderStatus, StatusParams, UpdateCheck, UpdateFound, UpdateRun};
 use crate::reclaim::DatabaseStorage;
 use crate::scheduled::{Delivery, EnableParams, RunStarted, ScheduledTask, TaskInput};
 use crate::scope::Scope;
+use crate::scratch::ScratchState;
 use crate::settings::AcpAgent;
 use crate::text_generators::{ListModels, ModelIds, SaveGenerator};
 use crate::themes::openvsx::Extension;
@@ -37,6 +48,7 @@ use crate::workspace::{
     Asset, AssetRef, ContentParams, ContentSearch, Created, PathParams, Root, RootPath, Search,
     SearchParams as WorkspaceSearchParams, Tree, WriteParams,
 };
+use crate::worktree_setup::{Cancelled, SetupParams, SetupRead};
 use crate::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, EndpointInfo, FileDiff,
     FilePathParams, IdParams, ListThreadsParams, Present, RespondParams, SecretCopy, SecretName,
@@ -177,6 +189,30 @@ macro_rules! method_table {
             project_delete: ProjectDelete(ProjectIdParams) -> Empty, Operate;
             t3_database_found: T3DatabaseFound(Empty) -> T3Found, Read;
             t3_import: T3Import(Empty) -> ProjectsImportSummary, Admin;
+            project_file: ProjectFileRead(ProjectIdParams) -> ProjectFile, Read;
+            project_scripts_set: ProjectScriptsSet(SetScripts) -> Empty, Operate;
+            project_script_run: ProjectScriptRun(RunScript) -> Empty, Operate;
+            project_folders: ProjectFolders(ProjectIdParams) -> Folders, Read;
+            project_folders_suggested: ProjectFoldersSuggested(ProjectIdParams) -> Tracked, Read;
+            project_folders_track: ProjectFoldersTrack(TrackParams) -> Empty, Operate;
+            project_folders_untrack: ProjectFoldersUntrack(UntrackParams) -> Empty, Operate;
+            worktree_repository_choices: WorktreeRepositoryChoices(ProjectIdParams) -> Tracked, Read;
+            thread_folders: ThreadFoldersRead(ThreadParams) -> ThreadFolders, Read;
+            thread_repositories: ThreadRepositories(ThreadParams) -> Repositories, Read;
+            layout_commands: LayoutCommandsRead(ProjectIdParams) -> LayoutCommands, Read;
+            layout_approve: LayoutApprove(ApproveParams) -> Empty, Admin;
+            task_folder_add_repository: TaskFolderAddRepository(AddRepository) -> Empty, Operate;
+            project_repository: ProjectRepositoryRead(ProjectIdParams) -> ProjectRepository, Read;
+            project_for_repository: ProjectForRepository(Repository) -> ProjectOf, Read;
+            worktree_setup: WorktreeSetupRead(SetupParams) -> SetupRead, Read;
+            worktree_setup_cancel: WorktreeSetupCancel(ProjectIdParams) -> Cancelled, Operate;
+            worktree_remove: WorktreeRemove(RemoveWorktree) -> Empty, Operate;
+            editor_open: EditorOpen(OpenParams) -> Opened, Admin;
+            scratch_state: ScratchStateRead(Empty) -> ScratchState, Read;
+            scratch_ensure: ScratchEnsure(Empty) -> ProjectCreated, Operate;
+            project_from_thread: ProjectFromThread(ThreadParams) -> ProjectCreated, Operate;
+            agent_sessions_scan: AgentSessionsScan(Empty) -> AgentSessionScan, Admin;
+            agent_sessions_import: AgentSessionsImport(AgentImportParams) -> AgentSessionImport, Admin;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

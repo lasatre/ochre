@@ -1744,3 +1744,177 @@ async fn project_methods_create_rename_and_remove_on_the_host() {
     };
     assert_eq!(error.unwrap().code, "forbidden");
 }
+
+#[tokio::test]
+async fn project_file_scripts_folders_and_layout_commands_are_wire_methods() {
+    let (home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let root = home.path().join("shop");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("t3.json"),
+        r#"{"scripts":[{"name":"test","command":"echo hi"}],"worktreeLayout":{"create":"echo up"}}"#,
+    )
+    .unwrap();
+    let created = call(
+        &ctx,
+        "project_create",
+        json!({ "name": "shop", "root": root.to_string_lossy() }),
+    )
+    .await
+    .unwrap();
+    let id = created["project_id"].clone();
+
+    let file = call(&ctx, "project_file", json!({ "project_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(file["state"], "valid");
+    assert_eq!(file["scripts"][0]["name"], "test");
+    assert_eq!(file["worktree_layout"]["create"], "echo up");
+    call(
+        &ctx,
+        "project_scripts_set",
+        json!({ "project_id": id, "scripts": [{ "id": "s1", "name": "test", "command": "echo hi" }] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ochre.list_projects()[0].scripts.len(), 1);
+
+    let folders = call(&ctx, "project_folders", json!({ "project_id": id }))
+        .await
+        .unwrap();
+    assert!(folders["folders"].is_array());
+    assert!(
+        call(
+            &ctx,
+            "project_folders_suggested",
+            json!({ "project_id": id })
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        call(
+            &ctx,
+            "worktree_repository_choices",
+            json!({ "project_id": id })
+        )
+        .await
+        .is_ok()
+    );
+
+    let layout = call(&ctx, "layout_commands", json!({ "project_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(layout["commands"][0]["kind"], "create");
+    assert_eq!(layout["commands"][0]["approved"], false);
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read, Scope::Operate]));
+    guest
+        .client_message(request(
+            1,
+            "layout_approve",
+            json!({ "project_id": id, "approvals": [["create", "echo up"]] }),
+        ))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+    call(
+        &ctx,
+        "layout_approve",
+        json!({ "project_id": id, "approvals": [["create", "echo up"]] }),
+    )
+    .await
+    .unwrap();
+    let layout = call(&ctx, "layout_commands", json!({ "project_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(layout["commands"][0]["approved"], true);
+
+    let none = call(&ctx, "worktree_setup", json!({ "project_id": id }))
+        .await
+        .unwrap();
+    assert!(none["setup"].is_null());
+    let cancelled = call(&ctx, "worktree_setup_cancel", json!({ "project_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(cancelled["cancelled"], false);
+    let repository = call(&ctx, "project_repository", json!({ "project_id": id }))
+        .await
+        .unwrap();
+    assert!(repository["repository"].is_null());
+    let owner = call(
+        &ctx,
+        "project_for_repository",
+        json!({ "owner": "o", "name": "r" }),
+    )
+    .await
+    .unwrap();
+    assert!(owner["project_id"].is_null());
+}
+
+#[tokio::test]
+async fn scratch_worktree_editor_and_history_methods_answer_on_the_host() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let state = call(&ctx, "scratch_state", json!({})).await.unwrap();
+    assert_eq!(state["available"], true);
+    assert!(state["project_id"].is_null());
+    let made = call(&ctx, "scratch_ensure", json!({})).await.unwrap();
+    let state = call(&ctx, "scratch_state", json!({})).await.unwrap();
+    assert_eq!(state["project_id"], made["project_id"]);
+
+    let gone = call(
+        &ctx,
+        "worktree_remove",
+        json!({ "project_id": "01a27b01-27b3-70dd-9147-ad3a736a10c7", "path": "x" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(gone.code, "worktree");
+    let unknown = call(
+        &ctx,
+        "editor_open",
+        json!({ "editor": "no-such-editor", "request": { "target": "x" } }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unknown.code, "invalid");
+    let no_thread = call(
+        &ctx,
+        "project_from_thread",
+        json!({ "thread_id": "01a27b01-27b3-70dd-9147-ad3a736a10c7" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(no_thread.code, "internal");
+
+    // Opening editors and reading the machine's agent history are for the person who owns it.
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read, Scope::Operate]));
+    for (id, method, params) in [
+        (1, "editor_open", json!({ "request": { "target": "x" } })),
+        (2, "agent_sessions_scan", json!({})),
+        (
+            3,
+            "agent_sessions_import",
+            json!({ "project_id": "01a27b01-27b3-70dd-9147-ad3a736a10c7" }),
+        ),
+    ] {
+        guest.client_message(request(id, method, params)).await;
+        let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+            unreachable!()
+        };
+        assert_eq!(error.unwrap().code, "forbidden", "{method}");
+    }
+}

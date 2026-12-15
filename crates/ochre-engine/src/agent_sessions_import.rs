@@ -14,7 +14,7 @@ use ochre_core::{
     Command, CommandError, Item, ItemId, ItemKind, Millis, PermissionMode, ProjectId, ProviderKind,
     Shelf, Thread, ThreadId, Turn, TurnId, TurnStatus, WorktreeRef,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::agent_sessions::{
     DirectoryProject, ScanEnv, Transcript, candidate_directory, collect, comparable,
@@ -33,13 +33,7 @@ const SYNTHETIC_MODEL: &str = "<synthetic>";
 /// How far a transcript's file time may run past its last message before it counts as changed.
 const CHANGE_SLACK_MS: Millis = 5_000;
 
-/// What an import did (T3's `AgentSessionImportResult`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentSessionImport {
-    pub imported_count: usize,
-    /// Sessions that could not be imported: unreadable, changed while read, over a limit.
-    pub skipped_count: usize,
-}
+pub use ochre_wire::agent_sessions::AgentSessionImport;
 
 // -- records ---------------------------------------------------------------------------------
 
