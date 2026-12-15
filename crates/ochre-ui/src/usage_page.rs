@@ -7,7 +7,8 @@ use ochre_i18n::{Msg, jsx, msg, t};
 use std::collections::BTreeMap;
 
 use ochre_engine::usage::limits::{LimitWindow, Limits};
-use ochre_engine::usage::{ModelRow, Provider, Summary, View, Window};
+use ochre_engine::usage::{ModelRow, Summary, View, Window};
+use ochre_wire::usage::Provider;
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextInput,

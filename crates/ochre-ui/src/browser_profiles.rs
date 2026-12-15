@@ -8,10 +8,11 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ochre_engine::browser_profile::{self, BrowserProfile};
-use ochre_engine::preview::PreviewTab;
+use ochre_engine::browser_profile::{self};
 use ochre_i18n::{jsx, t};
 use ochre_webview::{View, ViewSpec};
+use ochre_wire::browser_profile::BrowserProfile;
+use ochre_wire::preview::PreviewTab;
 use rune::{El, PopupItem, PopupMenu, TextEdit, Tx, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
@@ -74,10 +75,7 @@ impl AppState {
         }
     }
 
-    fn change_profiles(
-        &mut self,
-        change: impl FnOnce(&mut ochre_engine::settings::BrowserSettings),
-    ) {
+    fn change_profiles(&mut self, change: impl FnOnce(&mut ochre_wire::settings::BrowserSettings)) {
         change(&mut self.settings.browser);
         self.save_settings();
         self.sync_profile_names();

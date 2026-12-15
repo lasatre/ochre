@@ -7,10 +7,11 @@ use ochre_i18n::{jsx, t};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use ochre_engine::github::{CheckStatus, PrDetail, PrState, PullRequest};
+use ochre_engine::github::{CheckStatus, PrDetail, PullRequest};
 use ochre_engine::source_control::{
     ActionError, ActionProgress, ActionResult, Cta, StackedAction, StackedRequest, VcsStatus,
 };
+use ochre_wire::github::PrState;
 use rune::{Color, El, Icon, Key, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Spinner, TextArea, popover,
@@ -514,7 +515,7 @@ pub(crate) struct Confirm {
 pub(crate) struct Publish {
     pub(crate) step: u8,
     /// Where the repository is created, and the namespaces that host offers (GitLab's).
-    pub(crate) kind: ochre_engine::forge::ForgeKind,
+    pub(crate) kind: ochre_wire::forge::ForgeKind,
     pub(crate) namespaces: Vec<String>,
     pub(crate) repo: TextEdit,
     pub(crate) private: bool,
@@ -1095,7 +1096,7 @@ impl AppState {
         remote.replace_text("origin");
         self.git.publish = Some(Publish {
             step: 0,
-            kind: ochre_engine::forge::ForgeKind::GitHub,
+            kind: ochre_wire::forge::ForgeKind::GitHub,
             namespaces: vec![],
             repo: TextEdit::default(),
             private: true,
@@ -1123,14 +1124,14 @@ impl AppState {
             let login = ochre.publish_login(cwd, kind).await;
             Incoming::GitLogin(login)
         });
-        if kind == ochre_engine::forge::ForgeKind::GitLab {
+        if kind == ochre_wire::forge::ForgeKind::GitLab {
             self.spawn_message(async move {
                 Incoming::GitNamespaces(ochre2.publish_namespaces(cwd2, kind).await)
             });
         }
     }
 
-    pub(crate) fn pick_publish_host(&mut self, kind: ochre_engine::forge::ForgeKind) {
+    pub(crate) fn pick_publish_host(&mut self, kind: ochre_wire::forge::ForgeKind) {
         if let Some(p) = &mut self.git.publish {
             if p.kind == kind {
                 return;
@@ -1232,7 +1233,7 @@ fn git_term(state: &AppState) -> ochre_i18n::wording::Term {
         .git
         .status
         .as_ref()
-        .is_some_and(|s| s.forge == Some(ochre_engine::forge::ForgeKind::GitLab))])
+        .is_some_and(|s| s.forge == Some(ochre_wire::forge::ForgeKind::GitLab))])
 }
 
 fn quick_icon(q: &QuickAction) -> &'static Icon {
@@ -2457,7 +2458,7 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         0 => {
             let radio = |key: &'static str,
                          label: &'static str,
-                         kind: ochre_engine::forge::ForgeKind,
+                         kind: ochre_wire::forge::ForgeKind,
                          icon: &'static Icon| {
                 row()
                     .key(key)
@@ -2489,13 +2490,13 @@ fn publish_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
                 .child(radio(
                     "git-publish-github",
                     "GitHub",
-                    ochre_engine::forge::ForgeKind::GitHub,
+                    ochre_wire::forge::ForgeKind::GitHub,
                     &icons::GITHUB,
                 ))
                 .child(radio(
                     "git-publish-gitlab",
                     "GitLab",
-                    ochre_engine::forge::ForgeKind::GitLab,
+                    ochre_wire::forge::ForgeKind::GitLab,
                     &icons::CLOUD_UPLOAD,
                 ))
         }
@@ -3049,7 +3050,7 @@ mod tests {
     fn status(f: impl FnOnce(&mut VcsStatus)) -> VcsStatus {
         let mut s = VcsStatus {
             is_repo: true,
-            forge: Some(ochre_engine::forge::ForgeKind::GitHub),
+            forge: Some(ochre_wire::forge::ForgeKind::GitHub),
             local: LocalStatus {
                 ref_name: Some("feature".into()),
                 has_primary_remote: true,

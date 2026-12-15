@@ -5,8 +5,8 @@
 use std::time::{Duration, Instant};
 
 use ochre_core::ThreadId;
-use ochre_engine::settings::ConfirmQuit;
 use ochre_i18n::{jsx, t};
+use ochre_wire::settings::ConfirmQuit;
 use rune::{El, KeyEvent, Tx, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 

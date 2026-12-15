@@ -1,8 +1,8 @@
 //! Settings → Tools: the MCP servers and skills every agent session gets (T3's `mcpServers` and
 //! `disabledSkills`, which T3 edits in `settings.json`; Ochre gives them a page).
 
-use ochre_engine::tools::{DefinedBy, McpTransport};
 use ochre_i18n::{jsx, t};
+use ochre_wire::tools::{DefinedBy, McpTransport};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextArea, TextInput,
@@ -39,7 +39,7 @@ fn edit(text: &str) -> TextEdit {
 
 impl ServerEditor {
     fn new(name: Option<&str>, transport: Option<&McpTransport>) -> Self {
-        let lines = |vars: &[ochre_engine::tools::McpVar], sep: &str| {
+        let lines = |vars: &[ochre_wire::tools::McpVar], sep: &str| {
             vars.iter()
                 .map(|v| {
                     let value = if v.sensitive {

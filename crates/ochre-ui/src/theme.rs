@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use ochre_engine::settings::{Appearance, ColorScheme};
+use ochre_wire::settings::{Appearance, ColorScheme};
 use rune::{Color, TextStyle, color::hex, oklch, oklcha};
 use rune_kit::{Kit, Radius, StateColors};
 
@@ -443,7 +443,7 @@ fn cjk_families(locale: &str) -> &'static str {
 }
 
 /// The sans and mono slots' families: the user's ahead of the defaults, then the locale's CJK font.
-pub(crate) fn families(t: &ochre_engine::settings::Typography, locale: &str) -> (String, String) {
+pub(crate) fn families(t: &ochre_wire::settings::Typography, locale: &str) -> (String, String) {
     let cjk = cjk_families(locale);
     let with = |custom: &str, default: &str| {
         let mut list = default.to_owned();
@@ -463,7 +463,7 @@ pub(crate) fn families(t: &ochre_engine::settings::Typography, locale: &str) -> 
 }
 
 /// The composer's text: the prompt font with separate fonts, else the interface font.
-pub(crate) fn prompt_kit(kit: &Kit, t: &ochre_engine::settings::Typography) -> Kit {
+pub(crate) fn prompt_kit(kit: &Kit, t: &ochre_wire::settings::Typography) -> Kit {
     let mut k = kit.clone();
     if t.separate_fonts {
         let size = f32::from(t.prompt_size.clamp(12, 20));
@@ -478,7 +478,7 @@ pub(crate) fn prompt_kit(kit: &Kit, t: &ochre_engine::settings::Typography) -> K
 }
 
 /// The terminal's text: its own font with separate fonts, else the code font.
-pub(crate) fn terminal_style(kit: &Kit, t: &ochre_engine::settings::Typography) -> TextStyle {
+pub(crate) fn terminal_style(kit: &Kit, t: &ochre_wire::settings::Typography) -> TextStyle {
     if !t.separate_fonts {
         return kit.ty.mono;
     }
@@ -491,7 +491,7 @@ pub(crate) fn terminal_style(kit: &Kit, t: &ochre_engine::settings::Typography) 
     }
 }
 
-fn typography(kit: &mut Kit, t: &ochre_engine::settings::Typography) {
+fn typography(kit: &mut Kit, t: &ochre_wire::settings::Typography) {
     // T3 sizes everything from the root (16 by default); Ochre's scale is that at 16.
     let s = f32::from(t.interface_size.clamp(12, 20)) / 16.0;
     let sz = |size: f32, lh: f32| TextStyle::new((size * s).round(), 400.0).lh((lh * s).round());
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn cjk_locales_get_their_font_behind_the_ui_font() {
-        let t = ochre_engine::settings::Typography::default();
+        let t = ochre_wire::settings::Typography::default();
         let (sans, mono) = families(&t, "ja");
         let (en_sans, en_mono) = families(&t, "en");
         assert_eq!(
@@ -580,11 +580,11 @@ mod tests {
 
 thread_local! {
     /// T3's `diffColorScheme`, set whenever the settings change.
-    static DIFF_SCHEME: std::cell::Cell<ochre_engine::settings::DiffColorScheme> =
-        const { std::cell::Cell::new(ochre_engine::settings::DiffColorScheme::RedGreen) };
+    static DIFF_SCHEME: std::cell::Cell<ochre_wire::settings::DiffColorScheme> =
+        const { std::cell::Cell::new(ochre_wire::settings::DiffColorScheme::RedGreen) };
 }
 
-pub(crate) fn set_diff_scheme(scheme: ochre_engine::settings::DiffColorScheme) {
+pub(crate) fn set_diff_scheme(scheme: ochre_wire::settings::DiffColorScheme) {
     DIFF_SCHEME.set(scheme);
 }
 
@@ -600,7 +600,7 @@ fn blue_orange(dark: bool) -> (Color, Color) {
 
 /// The color of added lines and counts, and of deleted ones.
 pub(crate) fn diff_colors(kit: &Kit) -> (Color, Color) {
-    use ochre_engine::settings::DiffColorScheme;
+    use ochre_wire::settings::DiffColorScheme;
     match DIFF_SCHEME.get() {
         DiffColorScheme::RedGreen => (kit.c.success.fg, kit.c.danger.fg),
         DiffColorScheme::BlueOrange => blue_orange(kit.dark),
@@ -610,7 +610,7 @@ pub(crate) fn diff_colors(kit: &Kit) -> (Color, Color) {
 /// The kit a diff view draws with: under blue-orange, its success and danger colors are the
 /// scheme's, so added and deleted lines follow.
 pub(crate) fn diff_kit(kit: &Kit) -> std::borrow::Cow<'_, Kit> {
-    use ochre_engine::settings::DiffColorScheme;
+    use ochre_wire::settings::DiffColorScheme;
     if DIFF_SCHEME.get() == DiffColorScheme::RedGreen {
         return std::borrow::Cow::Borrowed(kit);
     }

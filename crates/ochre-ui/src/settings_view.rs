@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ochre_core::ProviderKind;
-use ochre_engine::settings::{ChatWidth, ColorScheme};
+use ochre_wire::settings::{ChatWidth, ColorScheme};
 use rune::{Color, El, Icon, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Select, SelectAppearance, Slider, Switch, TextInput,
@@ -13,8 +13,8 @@ use rune_kit::{
 use crate::app::AppState;
 use crate::labels::{permission_label, supported_modes};
 use crate::{icons, theme};
-use ochre_engine::settings::IdleCompactionMode;
 use ochre_i18n::{jsx, t};
+use ochre_wire::settings::IdleCompactionMode;
 
 const PAGE_WIDTH: f32 = 640.0;
 
@@ -742,14 +742,14 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
         }),
     );
     let workspace_reset = (!project
-        && state.settings.default_thread_env_mode != ochre_engine::settings::ThreadEnvMode::Local)
+        && state.settings.default_thread_env_mode != ochre_wire::settings::ThreadEnvMode::Local)
         .then(|| {
             reset_button(
                 kit,
                 &t!("Reset default workspace to default"),
                 |state: &mut AppState| {
                     state.settings.default_thread_env_mode =
-                        ochre_engine::settings::ThreadEnvMode::Local;
+                        ochre_wire::settings::ThreadEnvMode::Local;
                     state.save_settings();
                 },
             )
@@ -767,11 +767,11 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 ("worktree", &t!("New worktree")),
             ],
             match scoped.default_thread_env_mode {
-                ochre_engine::settings::ThreadEnvMode::Local => "local",
-                ochre_engine::settings::ThreadEnvMode::Worktree => "worktree",
+                ochre_wire::settings::ThreadEnvMode::Local => "local",
+                ochre_wire::settings::ThreadEnvMode::Worktree => "worktree",
             },
             |state, id| {
-                let mode = ochre_engine::settings::ThreadEnvMode::parse(id).unwrap_or_default();
+                let mode = ochre_wire::settings::ThreadEnvMode::parse(id).unwrap_or_default();
                 state.edit_scoped(|s| s.default_thread_env_mode = mode);
             },
         ));
@@ -804,7 +804,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
                 generators: false,
                 set: |state, selection| {
                     state.settings.fallback_model =
-                        selection.map(|pick| ochre_engine::settings::ModelChoice {
+                        selection.map(|pick| ochre_wire::settings::ModelChoice {
                             generator: pick.generator,
                             provider: pick.provider,
                             model: pick.model.unwrap_or_default(),
@@ -929,7 +929,7 @@ fn new_threads_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> E
 // ---- Thread notifications (T3's NotificationSettings and the in-app switch) ----
 
 fn notifications_section(state: &AppState, kit: &Kit) -> El {
-    use ochre_engine::thread_notify::NotificationMode as Mode;
+    use ochre_wire::thread_notify::NotificationMode as Mode;
     let mode = state.settings.notification_mode;
     let current = match mode {
         Mode::Off => "off",
@@ -1787,7 +1787,7 @@ pub(crate) fn owned_select(
 
 /// Which kinds of tool call the hiding modes hide; shown while one of them is on.
 fn hidden_tool_rows(state: &AppState, kit: &Kit) -> Vec<El> {
-    use ochre_engine::settings::{HiddenTools, ToolCalls};
+    use ochre_wire::settings::{HiddenTools, ToolCalls};
     if !matches!(
         state.settings.tool_calls,
         ToolCalls::HideSuccessful | ToolCalls::HideAll
@@ -1970,7 +1970,7 @@ fn display_section(state: &AppState, kit: &Kit) -> El {
 
 /// T3's "Subagents and side chats" section: where a click opens a side chat.
 fn side_threads_section(state: &AppState, kit: &Kit) -> El {
-    use ochre_engine::settings::SideThreadOpenTarget;
+    use ochre_wire::settings::SideThreadOpenTarget;
     let current = state.settings.side_thread_open_target;
     let modifier = if cfg!(target_os = "macos") {
         "\u{2318}"
@@ -2031,7 +2031,7 @@ fn side_threads_section(state: &AppState, kit: &Kit) -> El {
 }
 
 fn chat_section(state: &AppState, kit: &Kit) -> El {
-    use ochre_engine::settings::{SendShortcut, ToolCalls};
+    use ochre_wire::settings::{SendShortcut, ToolCalls};
     let current = match state.settings.tool_calls {
         ToolCalls::ShowAll => "show-all",
         ToolCalls::HideSuccessful => "hide-successful",
@@ -2114,14 +2114,14 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
                     &t!("Follow-up behavior"),
                     &[("steer", &t!("Steer")), ("queue", &t!("Queue"))],
                     match state.settings.follow_up {
-                        ochre_engine::settings::FollowUp::Steer => "steer",
-                        ochre_engine::settings::FollowUp::Queue => "queue",
+                        ochre_wire::settings::FollowUp::Steer => "steer",
+                        ochre_wire::settings::FollowUp::Queue => "queue",
                     },
                     |state, id| {
                         state.settings.follow_up = if id == "queue" {
-                            ochre_engine::settings::FollowUp::Queue
+                            ochre_wire::settings::FollowUp::Queue
                         } else {
-                            ochre_engine::settings::FollowUp::Steer
+                            ochre_wire::settings::FollowUp::Steer
                         };
                         state.save_settings();
                     },
@@ -2198,7 +2198,7 @@ fn chat_section(state: &AppState, kit: &Kit) -> El {
 /// T3's "Commits & pull requests": how commit messages and pull request text are written,
 /// whether pull request templates are followed, and the model that writes them.
 fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
-    use ochre_engine::scm_text::WritingStyle;
+    use ochre_wire::scm_text::WritingStyle;
     let scoped = state.scoped();
     let sc = &scoped.source_control;
     let (current, description) = match sc.writing_style {
@@ -2264,7 +2264,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
     }
     // A self-hosted host whose name gives it away to nobody is told to Ochre per project.
     if let Some(project) = state.settings_project.clone() {
-        use ochre_engine::forge::ForgeKind;
+        use ochre_wire::forge::ForgeKind;
         let current = state
             .settings
             .project_overrides
@@ -2273,7 +2273,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             .map_or("detect", ForgeKind::key);
         let detect = t!("Detect automatically");
         let hosts: Vec<(&str, String)> = std::iter::once(("detect", detect))
-            .chain(ochre_engine::forge::ALL_KINDS.into_iter().filter_map(|k| {
+            .chain(ochre_wire::forge::ALL_KINDS.into_iter().filter_map(|k| {
                 // TanStack Source is a private beta, offered only with its feature flag.
                 if k == ForgeKind::TanStack
                     && !ochre_engine::forge::creds::feature_flag("tanstack_source")
@@ -2972,8 +2972,8 @@ fn start_from_remote_row(state: &AppState, kit: &Kit) -> El {
 
 /// The rules being edited: every project's, or the shown project's own (`None` unless it has
 /// custom rules).
-fn shown_rules(state: &AppState) -> Option<&ochre_engine::settings::WorktreeCleanup> {
-    use ochre_engine::settings::ProjectCleanup;
+fn shown_rules(state: &AppState) -> Option<&ochre_wire::settings::WorktreeCleanup> {
+    use ochre_wire::settings::ProjectCleanup;
     match &state.settings_project {
         None => Some(&state.settings.worktree_cleanup),
         Some(p) => match state
@@ -2988,8 +2988,8 @@ fn shown_rules(state: &AppState) -> Option<&ochre_engine::settings::WorktreeClea
     }
 }
 
-fn edit_rules(state: &mut AppState, f: impl FnOnce(&mut ochre_engine::settings::WorktreeCleanup)) {
-    use ochre_engine::settings::ProjectCleanup;
+fn edit_rules(state: &mut AppState, f: impl FnOnce(&mut ochre_wire::settings::WorktreeCleanup)) {
+    use ochre_wire::settings::ProjectCleanup;
     let rules = match state.settings_project.clone() {
         None => Some(&mut state.settings.worktree_cleanup),
         Some(p) => match state
@@ -3032,7 +3032,7 @@ pub(crate) fn step_button(
         )
 }
 
-type DaysField = fn(&mut ochre_engine::settings::WorktreeCleanup) -> &mut Option<u32>;
+type DaysField = fn(&mut ochre_wire::settings::WorktreeCleanup) -> &mut Option<u32>;
 
 /// T3's `RetentionControl`: a switch, and while on, the age in days with steppers.
 fn retention(
@@ -3216,7 +3216,7 @@ fn fold_row(
 
 /// T3's worktree "Cleanup" section: the rules for every project, or one project's override.
 fn cleanup_rules_section(state: &AppState, kit: &Kit) -> El {
-    use ochre_engine::settings::ProjectCleanup;
+    use ochre_wire::settings::ProjectCleanup;
     let mut rows = vec![];
     if let Some(project) = &state.settings_project {
         let (mode, description) = match state
@@ -3592,7 +3592,7 @@ fn cleanup_run_section(state: &AppState, kit: &Kit) -> El {
 /// T3's Diffs settings (`DiffsSettingsPanel`): the layout and whether whitespace-only edits
 /// start hidden.
 fn diffs_section(state: &AppState, kit: &Kit) -> El {
-    use ochre_engine::settings::DiffLayout;
+    use ochre_wire::settings::DiffLayout;
     let (more, pull_requests) = crate::settings_rows::diff_rows(state, kit);
     let diffs = section(
         kit,

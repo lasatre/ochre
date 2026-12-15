@@ -11,10 +11,10 @@ use ochre_core::{
     Event, ItemId, PermissionMode, Project, ProjectId, ProviderKind, RequestDecision, RequestId,
     ThreadActivity, ThreadId, TurnId,
 };
-use ochre_engine::settings::{Settings, Webhook};
 use ochre_engine::terminal::{Key, Modifiers, encode_key};
 use ochre_engine::{LaunchThread, Ochre, ThreadSummary, ThreadView, Update};
 use ochre_i18n::t;
+use ochre_wire::settings::{Settings, Webhook};
 use rune::{Key as RuneKey, KeyEvent, TextEdit, Tx, Waker};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
@@ -50,7 +50,7 @@ pub(crate) enum Incoming {
     ),
     Update(Update),
     /// The machine's power and lock state was read.
-    HostPower(ochre_engine::background::Host),
+    HostPower(ochre_wire::background::Host),
     /// A look for a newer provider version finished.
     ProviderUpdate {
         kind: ProviderKind,
@@ -110,7 +110,7 @@ pub(crate) enum Incoming {
     /// A registry agent was installed and added, or why not.
     AcpAdded {
         agent_id: String,
-        result: Result<ochre_engine::settings::AcpAgent, String>,
+        result: Result<ochre_wire::settings::AcpAgent, String>,
     },
     AcpRemoved,
     /// `/usage-limits` read the limits it shows.
@@ -328,7 +328,7 @@ pub(crate) enum Incoming {
     PullRequestsFound {
         pane: crate::composer::Pane,
         query: String,
-        result: Result<Vec<ochre_engine::pr_page::ListEntry>, String>,
+        result: Result<Vec<ochre_wire::pr_page::ListEntry>, String>,
     },
     ContentFound {
         key: (String, ochre_engine::workspace::ContentOptions),
@@ -2286,7 +2286,7 @@ impl AppState {
                         .for_project(p.as_str())
                         .default_thread_env_mode
                 })
-                == ochre_engine::settings::ThreadEnvMode::Worktree;
+                == ochre_wire::settings::ThreadEnvMode::Worktree;
         self.draft_worktree_path = None;
         self.branch_picker = None;
         self.workspace_menu_open = false;
@@ -2903,7 +2903,7 @@ impl AppState {
             .map_or(70 * 60_000, |ms| ms as ochre_core::Millis);
         let idle = now_ms() - context.at >= ttl;
         let off = self.settings.idle_compaction_for(t.provider)
-            == ochre_engine::settings::IdleCompactionMode::Off;
+            == ochre_wire::settings::IdleCompactionMode::Off;
         (t.provider == ProviderKind::ClaudeCode
             && !off
             && !self.is_running()
@@ -2967,7 +2967,7 @@ impl AppState {
 
     /// Whether a send while the turn runs steers (else queues); `opposite` is Ctrl+Enter.
     pub(crate) fn steers(&self, opposite: bool) -> bool {
-        let steer = self.settings.follow_up == ochre_engine::settings::FollowUp::Steer;
+        let steer = self.settings.follow_up == ochre_wire::settings::FollowUp::Steer;
         let capable = self
             .view()
             .is_some_and(|t| ochre_engine::provider::capabilities(t.summary.thread.provider).steer);
@@ -3930,7 +3930,7 @@ impl AppState {
     }
 
     /// The settings as the settings pages show them: the picked project's, or every project's.
-    pub(crate) fn scoped(&self) -> ochre_engine::settings::Settings {
+    pub(crate) fn scoped(&self) -> ochre_wire::settings::Settings {
         match &self.settings_project {
             Some(p) => self.settings.for_project(p.as_str()),
             None => self.settings.clone(),
@@ -3939,7 +3939,7 @@ impl AppState {
 
     /// Changes settings as the settings pages show them. With a project picked, what changes
     /// becomes that project's overrides (T3's project scope); the rest stays as it is.
-    pub(crate) fn apply_scoped(&mut self, f: impl FnOnce(&mut ochre_engine::settings::Settings)) {
+    pub(crate) fn apply_scoped(&mut self, f: impl FnOnce(&mut ochre_wire::settings::Settings)) {
         let Some(p) = self.settings_project.clone() else {
             f(&mut self.settings);
             return;
@@ -4042,7 +4042,7 @@ impl AppState {
         }
     }
 
-    pub(crate) fn edit_scoped(&mut self, f: impl FnOnce(&mut ochre_engine::settings::Settings)) {
+    pub(crate) fn edit_scoped(&mut self, f: impl FnOnce(&mut ochre_wire::settings::Settings)) {
         self.apply_scoped(f);
         self.save_settings();
     }
@@ -4152,7 +4152,7 @@ impl AppState {
             let mut p = self.settings.provider(*kind);
             p.binary = non_empty(binary.text.trim()).map(std::path::PathBuf::from);
             p.args = args.text.split_whitespace().map(str::to_owned).collect();
-            if p == ochre_engine::settings::ProviderSettings::default_for(*kind) {
+            if p == ochre_wire::settings::ProviderSettings::default_for(*kind) {
                 self.settings.providers.remove(kind);
             } else {
                 self.settings.providers.insert(*kind, p);
@@ -4180,7 +4180,7 @@ impl AppState {
     pub(crate) fn set_appearance(
         &mut self,
         save: bool,
-        change: impl FnOnce(&mut ochre_engine::settings::Appearance),
+        change: impl FnOnce(&mut ochre_wire::settings::Appearance),
     ) {
         change(&mut self.settings.appearance);
         if save {
@@ -5403,7 +5403,7 @@ impl AppState {
 
     /// T3's appearance.cycle: System, Light, Dark.
     pub(crate) fn cycle_appearance(&mut self) {
-        use ochre_engine::settings::ColorScheme;
+        use ochre_wire::settings::ColorScheme;
         self.set_appearance(true, |a| {
             a.color_scheme = match a.color_scheme {
                 ColorScheme::System => ColorScheme::Light,

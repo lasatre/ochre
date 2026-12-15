@@ -3,10 +3,10 @@
 //! first; rows here keep the order they were typed in.
 
 use chrono::Local;
-use ochre_engine::settings::{
+use ochre_i18n::{jsx, t};
+use ochre_wire::settings::{
     MAX_SNOOZE_PRESET_MINUTES, MAX_SNOOZE_PRESETS, SnoozePreset, default_snooze_presets,
 };
-use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 

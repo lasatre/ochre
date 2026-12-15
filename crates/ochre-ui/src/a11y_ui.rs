@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use ochre_core::{ItemId, ItemKind, ThreadActivity, ThreadId, TurnStatus};
-use ochre_engine::settings::ScreenReaderAnnouncements as Level;
 use ochre_i18n::t;
+use ochre_wire::settings::ScreenReaderAnnouncements as Level;
 use rune::{LiveRegion, Tx};
 
 use crate::app::AppState;

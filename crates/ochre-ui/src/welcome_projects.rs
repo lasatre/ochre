@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use ochre_core::{ProjectId, ProviderKind};
 use ochre_engine::agent_sessions::{AgentSessionCandidate, AgentSessionScan};
-use ochre_engine::usage::Provider;
+use ochre_wire::usage::Provider;
 use rune::{El, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit};
 use serde::{Deserialize, Serialize};

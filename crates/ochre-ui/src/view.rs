@@ -751,9 +751,9 @@ fn rollback_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 /// T3's chat width setting (`--chat-content-max-width`).
 pub(crate) fn chat_width(state: &AppState) -> f32 {
     match state.settings.appearance.chat_width {
-        ochre_engine::settings::ChatWidth::Comfortable => 736.0,
-        ochre_engine::settings::ChatWidth::Wide => 1152.0,
-        ochre_engine::settings::ChatWidth::Full => f32::MAX,
+        ochre_wire::settings::ChatWidth::Comfortable => 736.0,
+        ochre_wire::settings::ChatWidth::Wide => 1152.0,
+        ochre_wire::settings::ChatWidth::Full => f32::MAX,
     }
 }
 
@@ -1522,7 +1522,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
                 }
             }
         }
-        if mode == ochre_engine::settings::ToolCalls::Zen {
+        if mode == ochre_wire::settings::ToolCalls::Zen {
             inner.retain(|e| match e {
                 TimelineEntry::Item(item) => sent_message_of(item).is_some(),
                 _ => true,
@@ -1545,7 +1545,7 @@ fn timeline_rows_with(thread: &ThreadView, state: &AppState, unfold: bool) -> Ve
             inner_rows = rest;
             pages
         };
-        if !open && !inner_rows.is_empty() && mode != ochre_engine::settings::ToolCalls::Zen {
+        if !open && !inner_rows.is_empty() && mode != ochre_wire::settings::ToolCalls::Zen {
             let started = turn.started_at.unwrap_or(turn.created_at);
             let elapsed = format_duration(turn.ended_at.unwrap_or(now).saturating_sub(started));
             let label = if turn.status == ochre_core::TurnStatus::Interrupted {

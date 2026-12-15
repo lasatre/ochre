@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use ochre_core::ThreadId;
 use ochre_engine::automation::{BoxFut, CdpEvent, PageLink, PreviewHost};
-use ochre_engine::preview::{NavStatus, TabReport, Viewport};
+use ochre_wire::preview::{NavStatus, TabReport, Viewport};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
@@ -331,9 +331,7 @@ impl AppState {
                     .preview_adjust(&thread, &tab, |t| t.appearance = appearance.clone());
                 if let Some(page) = self.browser.pages.get(&tab) {
                     page.view()
-                        .set_color_scheme(ochre_engine::preview::emulated_color_scheme(
-                            &appearance,
-                        ));
+                        .set_color_scheme(ochre_wire::preview::emulated_color_scheme(&appearance));
                 }
                 self.browser_refresh_tabs();
                 let _ = reply.send(());

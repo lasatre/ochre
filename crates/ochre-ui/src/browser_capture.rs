@@ -6,9 +6,9 @@
 use std::collections::HashSet;
 
 use ochre_core::ThreadId;
-use ochre_engine::preview::{NavStatus, PreviewTab};
 use ochre_engine::recording::Artifact;
 use ochre_i18n::t;
+use ochre_wire::preview::{NavStatus, PreviewTab};
 use rune::{El, Tx, el};
 use rune_kit::Kit;
 

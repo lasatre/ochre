@@ -58,7 +58,7 @@ pub(crate) struct ComposerState {
     pub(crate) multi: Option<Vec<crate::fanout::ModelPick>>,
     /// `/usage-limits`'s panel: the provider, when it was read and its windows.
     pub(crate) limits: Option<(
-        ochre_engine::usage::Provider,
+        ochre_wire::usage::Provider,
         i64,
         ochre_engine::usage::limits::Limits,
     )>,
@@ -68,10 +68,7 @@ pub(crate) struct ComposerState {
     /// next message carries.
     pub(crate) reply_to: Option<(String, String)>,
     /// The `#` menu: the query searched and the pull requests found (or why not).
-    pub(crate) pr_search: Option<(
-        String,
-        Result<Vec<ochre_engine::pr_page::ListEntry>, String>,
-    )>,
+    pub(crate) pr_search: Option<(String, Result<Vec<ochre_wire::pr_page::ListEntry>, String>)>,
     /// The prompt is this many characters over the provider's limit (T3's alert under the editor).
     pub(crate) length_error: Option<usize>,
     /// T3's "Editing in the composer": the queued turn being edited and the draft it replaced.
@@ -415,7 +412,7 @@ mod tests {
         let pane = Some(side.clone());
         state.as_pane(&pane, |state| {
             state.cs_mut().limits =
-                Some((ochre_engine::usage::Provider::Claude, 0, Default::default()));
+                Some((ochre_wire::usage::Provider::Claude, 0, Default::default()));
         });
         // The pane's `/usage-limits` panel is not the main composer's.
         assert!(state.cs().limits.is_none());

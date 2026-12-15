@@ -7,12 +7,11 @@
 use std::collections::BTreeMap;
 
 use ochre_core::ProjectId;
-use ochre_engine::issues::prefs::{
-    self, ListPrefs, SavedView, VIEW_NAME_MAX, ViewNameError, entry_key,
-};
 use ochre_engine::issues::service::{IssueError, ListEntry, ListInput, ListResult, Ref};
-use ochre_engine::issues::{Category, Involvement, ListState, Sort, State as IssueState};
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::issues::prefs::{self};
+use ochre_wire::issues::prefs::{ListPrefs, SavedView, VIEW_NAME_MAX, ViewNameError, entry_key};
+use ochre_wire::issues::{Category, Involvement, ListState, Sort, State as IssueState};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuEntry, MenuItem, ScrollBar as _,
@@ -65,11 +64,11 @@ pub(crate) enum Reply {
     },
     Detail {
         key: String,
-        result: Result<Box<ochre_engine::issues::Detail>, IssueError>,
+        result: Result<Box<ochre_wire::issues::Detail>, IssueError>,
     },
     Comments {
         key: String,
-        result: Result<ochre_engine::issues::CommentsPage, IssueError>,
+        result: Result<ochre_wire::issues::CommentsPage, IssueError>,
     },
     Acted {
         key: String,
@@ -78,18 +77,18 @@ pub(crate) enum Reply {
     },
     Candidates {
         key: String,
-        result: Result<ochre_engine::issues::Candidates, IssueError>,
+        result: Result<ochre_wire::issues::Candidates, IssueError>,
     },
     /// The people a search of the assignee picker found.
     People {
         key: String,
         seq: u64,
-        result: Result<ochre_engine::issues::Candidates, IssueError>,
+        result: Result<ochre_wire::issues::Candidates, IssueError>,
     },
     /// A linked issue's state, read for a thread's row.
     Linked {
         identity: String,
-        result: Result<Box<ochre_engine::issues::Detail>, IssueError>,
+        result: Result<Box<ochre_wire::issues::Detail>, IssueError>,
     },
     /// A link opened from elsewhere resolved to its detail.
     Trackers(Box<ochre_engine::issues::connections::ConnectionList>),
@@ -1528,7 +1527,7 @@ fn row_view(entry: &ListEntry, selected: bool, show_project: bool, now: i64, kit
     }
     for label in s.labels.iter().take(3) {
         meta = meta.child(crate::pr_page::label_chip(
-            &ochre_engine::pr_page::Label {
+            &ochre_wire::pr_page::Label {
                 name: label.name.clone(),
                 color: label
                     .color

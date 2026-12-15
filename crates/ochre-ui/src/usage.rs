@@ -153,9 +153,9 @@ pub(crate) fn details_card(state: &AppState, thread: &Thread, kit: &Kit) -> Opti
 /// T3's Usage limits block: the thread's provider's windows, compact.
 fn limits_block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
     let provider = match thread.provider {
-        ochre_core::ProviderKind::ClaudeCode => ochre_engine::usage::Provider::Claude,
-        ochre_core::ProviderKind::OpenCode => ochre_engine::usage::Provider::Opencode,
-        ochre_core::ProviderKind::Grok => ochre_engine::usage::Provider::Grok,
+        ochre_core::ProviderKind::ClaudeCode => ochre_wire::usage::Provider::Claude,
+        ochre_core::ProviderKind::OpenCode => ochre_wire::usage::Provider::Opencode,
+        ochre_core::ProviderKind::Grok => ochre_wire::usage::Provider::Grok,
         _ => return None,
     };
     let limits = state.ochre.usage_limits().remove(&provider)?;

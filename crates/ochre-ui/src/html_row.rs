@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use ochre_core::{Item, ItemId, ItemKind};
 use ochre_engine::html_render::snapshot::SnapshotKey;
 use ochre_engine::html_render::{COLUMN_WIDTH, Reference, frame_height, reference_from_tool_call};
-use ochre_engine::settings::HtmlPreviewWidth;
 use ochre_i18n::{jsx, t};
+use ochre_wire::settings::HtmlPreviewWidth;
 use rune::{El, Pixels, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
@@ -424,9 +424,9 @@ impl AppState {
         self.html_rows.debug_flipped = true;
         let dark = crate::theme::is_dark(&self.settings.appearance, self.system_dark.get());
         let to = if dark {
-            ochre_engine::settings::ColorScheme::Light
+            ochre_wire::settings::ColorScheme::Light
         } else {
-            ochre_engine::settings::ColorScheme::Dark
+            ochre_wire::settings::ColorScheme::Dark
         };
         self.set_appearance(true, |a| a.color_scheme = to);
     }

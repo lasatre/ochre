@@ -1,11 +1,12 @@
 //! The detail's Summary and Timeline tabs (T3's `PullRequestSummaryTab.tsx` and
 //! `PullRequestTimelineTab.tsx`).
 
-use ochre_engine::github::{CheckStatus, PrState, Remark};
+use ochre_engine::github::{CheckStatus, Remark};
 use ochre_engine::github_page::{Activity, CommitRow, Detail};
 use ochre_engine::github_pr::ReviewThread;
-use ochre_engine::pr_page::{Actor, instant};
 use ochre_i18n::{jsx, t};
+use ochre_wire::github::PrState;
+use ochre_wire::pr_page::{Actor, instant};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Markdown, Menu, MenuItem, ScrollBar as _, TextInput,

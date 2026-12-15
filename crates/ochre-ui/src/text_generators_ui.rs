@@ -2,8 +2,8 @@
 //! compatible or Anthropic endpoint with its own key, added, edited, listed by model and
 //! removed. The text generation model picker offers the models of the ones that are on.
 
-use ochre_engine::text_generators::{GeneratorKind, SERVICES, TextGenerator};
 use ochre_i18n::{jsx, t};
+use ochre_wire::text_generators::{GeneratorKind, SERVICES, TextGenerator};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInput};
 
@@ -105,7 +105,7 @@ impl AppState {
             .iter()
             .find(|s| s.0 == editor.service)
             .map_or(GeneratorKind::OpenaiCompatible, |s| s.2);
-        let base_url = match ochre_engine::text_generators::check_base_url(&editor.base_url.text) {
+        let base_url = match ochre_wire::text_generators::check_base_url(&editor.base_url.text) {
             Ok(url) => url,
             Err(error) => {
                 editor.error = Some(error);

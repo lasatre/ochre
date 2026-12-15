@@ -2,11 +2,11 @@
 //! "Merge stack", "Auto-merge stack", "Cancel stack auto-merge" and "Rebase stack", each
 //! confirmed in a dialog that lists the layers it touches.
 
-use ochre_engine::github::PrState;
 use ochre_engine::github_page::Detail;
 use ochre_engine::github_pr::StackLayer;
 use ochre_engine::pr_page_ops::{PageAction, PageRef};
 use ochre_i18n::{jsx, t};
+use ochre_wire::github::PrState;
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuItem, ScrollBar as _};
 

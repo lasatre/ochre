@@ -2,9 +2,9 @@
 //! in force by group, a recorder for each shortcut, `when` clauses, conflicts, Reset, Unassign,
 //! Remove, and new bindings. Edits go to `keybindings.json` through the engine.
 
-use ochre_engine::settings::SendShortcut;
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::keybindings::{self, Rule};
+use ochre_wire::settings::SendShortcut;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 

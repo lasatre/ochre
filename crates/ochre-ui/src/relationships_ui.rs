@@ -4,8 +4,8 @@
 
 use ochre_core::{Millis, Thread, ThreadActivity, ThreadId, TurnStatus};
 use ochre_engine::ThreadSummary;
-use ochre_engine::settings::SideThreadOpenTarget;
 use ochre_i18n::{jsx, t};
+use ochre_wire::settings::SideThreadOpenTarget;
 use rune::{El, PointerPress, PopupItem, PopupMenu, Tx, col, el, row, text};
 use rune_kit::Kit;
 

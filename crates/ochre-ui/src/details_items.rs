@@ -2,8 +2,8 @@
 //! `threadDetailsOrder`): a checklist in Settings and on the card's right-click, and a grip on
 //! each block to drag it elsewhere.
 
-use ochre_engine::settings::Appearance;
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::settings::Appearance;
 use rune::{El, Phase, Tx, col, el, row, text};
 use rune_kit::Kit;
 

@@ -2,11 +2,11 @@
 //! (`PreviewEmptyState.tsx`) and the pages that stand in for a page that cannot be shown
 //! (`PreviewUnreachable.tsx`).
 
-use ochre_engine::preview::{
+use ochre_i18n::{jsx, t};
+use ochre_wire::preview::{
     Download, HistoryEntry, NavStatus, PreviewTab, PreviewableServer, RECENT_URL_LIMIT,
     history_label, url_host,
 };
-use ochre_i18n::{jsx, t};
 use rune::{Align, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
@@ -587,7 +587,7 @@ fn server_row(state: &AppState, entry: &PreviewableServer, tab_id: &str, kit: &K
         .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_muted)
         .hover(kit.c.text_base.alpha(0.06))
         .on_press(move |state: &mut AppState| {
-            if let Ok(url) = ochre_engine::preview::normalize_preview_url(&url) {
+            if let Ok(url) = ochre_wire::preview::normalize_preview_url(&url) {
                 state.browser_load(&id, &url);
             }
         })

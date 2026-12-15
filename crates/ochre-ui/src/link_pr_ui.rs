@@ -2,8 +2,9 @@
 //! number in the thread's own repository, attached to the open thread.
 
 use ochre_core::ThreadId;
-use ochre_engine::pr_watch::{TargetInput, parse_pull_request_url};
+use ochre_engine::pr_watch::TargetInput;
 use ochre_i18n::{jsx, t};
+use ochre_wire::pr_watch::parse_pull_request_url;
 use rune::{Key, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
 

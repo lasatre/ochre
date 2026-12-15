@@ -2,11 +2,11 @@
 //! (`CloudVoiceConfiguration.tsx`): download a model once and pick a microphone; or choose a
 //! cloud provider, its model (OpenRouter) and its API key.
 
-use ochre_engine::voice::Destination;
 use ochre_i18n::{jsx, t};
 use ochre_voice::cloud::{self, Provider};
 use ochre_voice::mic::{self, Entry};
 use ochre_voice::models::{self, Model};
+use ochre_wire::voice::Destination;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
@@ -363,7 +363,7 @@ pub(crate) struct CloudDialog {
 
 impl AppState {
     pub(crate) fn open_cloud_dialog(&mut self, provider: Provider) {
-        let name = ochre_engine::voice::key_name(provider);
+        let name = ochre_wire::voice::key_name(provider);
         let saved = self
             .ochre
             .secrets()
@@ -404,7 +404,7 @@ impl AppState {
             return;
         };
         let provider = dialog.provider;
-        let name = ochre_engine::voice::key_name(provider);
+        let name = ochre_wire::voice::key_name(provider);
         let store = self.ochre.secrets();
         let typed = dialog.key.text.trim().to_owned();
         let routed = provider == Provider::OpenRouter;

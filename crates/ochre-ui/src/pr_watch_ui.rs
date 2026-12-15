@@ -2,8 +2,8 @@
 //! the monitor work row a wake shows as).
 
 use ochre_core::{Notification, PullRequestLink};
-use ochre_engine::pr_watch::{Target, parse_pull_request_url};
 use ochre_i18n::{jsx, t};
+use ochre_wire::pr_watch::{Target, parse_pull_request_url};
 use rune::{El, Tx, col, row, text};
 use rune_kit::Kit;
 

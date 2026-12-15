@@ -6,8 +6,9 @@
 
 use std::sync::Arc;
 
-use ochre_engine::snapshot::{Captured, Modifier, Skipped, Sound, Source};
+use ochre_engine::snapshot::{Captured, Skipped, Source};
 use ochre_i18n::{jsx, msg, t};
+use ochre_wire::snapshot::{Modifier, Sound};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
@@ -164,7 +165,7 @@ impl AppState {
         }
     }
 
-    fn snap_save(&mut self, change: impl FnOnce(&mut ochre_engine::snapshot::SnapShotSettings)) {
+    fn snap_save(&mut self, change: impl FnOnce(&mut ochre_wire::snapshot::SnapShotSettings)) {
         change(&mut self.settings.snap_shot);
         self.save_settings();
     }

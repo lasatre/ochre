@@ -223,7 +223,7 @@ pub(crate) fn controls(
     controls
 }
 
-fn generator_name(g: &ochre_engine::text_generators::TextGenerator) -> String {
+fn generator_name(g: &ochre_wire::text_generators::TextGenerator) -> String {
     if g.name.trim().is_empty() {
         g.base_url.clone()
     } else {

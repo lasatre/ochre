@@ -362,8 +362,8 @@ impl AppState {
     }
 
     /// Whether the toolbar button can start an annotation: the page is there and rendered.
-    pub(crate) fn annotate_available(&self, tab: &ochre_engine::preview::PreviewTab) -> bool {
-        use ochre_engine::preview::NavStatus;
+    pub(crate) fn annotate_available(&self, tab: &ochre_wire::preview::PreviewTab) -> bool {
+        use ochre_wire::preview::NavStatus;
         !matches!(tab.nav, NavStatus::Idle | NavStatus::LoadFailed { .. })
             && self.browser.pages.contains_key(&tab.tab_id)
     }
@@ -384,7 +384,7 @@ pub(crate) struct DebugScript {
 impl AppState {
     /// The debug hook starts the annotation of the first page that loads.
     pub(crate) fn debug_annotate_tick(&mut self, tab: &str, tx: &mut Tx) {
-        use ochre_engine::preview::NavStatus;
+        use ochre_wire::preview::NavStatus;
         if self.browser.tools.debug_annotate.is_none()
             && std::env::var_os("OCHRE_DEBUG_ANNOTATE").is_some()
             && !self.browser.tools.debug_annotate_started

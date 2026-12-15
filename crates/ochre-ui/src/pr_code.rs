@@ -3,11 +3,11 @@
 //! pull request's diff with line comments kept as a local draft until the review is submitted,
 //! GitHub's per-file viewed marks, and the verdict.
 
-use ochre_engine::github::PrState;
 use ochre_engine::github_page::Detail;
 use ochre_engine::pr_page_ops::PageRef;
 use ochre_engine::pull_requests::ReviewLine;
 use ochre_i18n::{jsx, t};
+use ochre_wire::github::PrState;
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::diff::{self, Annotation, DiffMode, DiffState, DiffView, LineRange, LineRef, Side};
 use rune_kit::{
@@ -84,8 +84,8 @@ pub(crate) struct Composer {
 
 fn layout_mode(state: &AppState) -> DiffMode {
     match state.settings.diffs.layout {
-        ochre_engine::settings::DiffLayout::Stacked => DiffMode::Unified,
-        ochre_engine::settings::DiffLayout::Split => DiffMode::Split,
+        ochre_wire::settings::DiffLayout::Stacked => DiffMode::Unified,
+        ochre_wire::settings::DiffLayout::Split => DiffMode::Split,
     }
 }
 
@@ -423,9 +423,9 @@ pub(crate) fn tab_bar_extras(
     .fit()
     .on_pick(|state: &mut AppState, i, _| {
         state.set_diff_layout(if i == 0 {
-            ochre_engine::settings::DiffLayout::Stacked
+            ochre_wire::settings::DiffLayout::Stacked
         } else {
-            ochre_engine::settings::DiffLayout::Split
+            ochre_wire::settings::DiffLayout::Split
         });
         let mode = layout_mode(state);
         for v in state.pr.details.values_mut() {

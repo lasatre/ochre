@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use ochre_core::TurnId;
 use ochre_engine::git::{FileDiff, FileStatus};
-use ochre_engine::settings::DiffLayout;
+use ochre_wire::settings::DiffLayout;
 use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::diff::DiffView;
 use rune_kit::{Kit, Menu, MenuEntry, MenuItem, ScrollBar as _};

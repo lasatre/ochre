@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 
 use ochre_core::ThreadId;
+use ochre_engine::issues::Update;
 use ochre_engine::issues::service::{IssueError, Ref};
-use ochre_engine::issues::{Candidates, Category, Comment, Detail, Event, Update};
 use ochre_engine::issues_ops::LinkedThread;
 use ochre_i18n::{jsx, t};
+use ochre_wire::issues::{Candidates, Category, Comment, Detail, Event};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuItem, ScrollBar as _, TextArea,
@@ -39,7 +40,7 @@ pub(crate) enum DetailMenu {
 #[derive(Default)]
 pub(crate) struct AssigneeSearch {
     pub(crate) query: TextEdit,
-    pub(crate) results: Vec<ochre_engine::issues::AssigneeCandidate>,
+    pub(crate) results: Vec<ochre_wire::issues::AssigneeCandidate>,
     pub(crate) loading: bool,
     pub(crate) searched: bool,
     pub(crate) error: Option<String>,
@@ -719,7 +720,7 @@ pub(crate) struct Access {
     pub(crate) edit: bool,
     pub(crate) labels: bool,
     pub(crate) assignees: bool,
-    pub(crate) states: Vec<ochre_engine::issues::State>,
+    pub(crate) states: Vec<ochre_wire::issues::State>,
 }
 
 pub(crate) fn write_access(d: &Detail) -> Access {
@@ -1485,7 +1486,7 @@ fn labels_row(
     }
     for label in &d.summary.labels {
         chips = chips.child(crate::pr_page::label_chip(
-            &ochre_engine::pr_page::Label {
+            &ochre_wire::pr_page::Label {
                 name: label.name.clone(),
                 color: label
                     .color
@@ -1740,7 +1741,7 @@ fn reaction_bar(
     view: &DetailView,
     d: &Detail,
     subject: &str,
-    shown: Option<&[ochre_engine::github_pr::Reaction]>,
+    shown: Option<&[ochre_wire::github_pr::Reaction]>,
     kit: &Kit,
     overlays: &mut Vec<El>,
 ) -> Option<El> {

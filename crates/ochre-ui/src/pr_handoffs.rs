@@ -94,8 +94,7 @@ pub(crate) fn add_items(
         .head_repository
         .as_deref()
         .is_some_and(|h| !h.eq_ignore_ascii_case(repository));
-    if detail.state == ochre_engine::github::PrState::Open && detail.permissions.author && from_fork
-    {
+    if detail.state == ochre_wire::github::PrState::Open && detail.permissions.author && from_fork {
         let (k, on) = (key.to_owned(), detail.maintainer_can_modify);
         menu = menu
             .item(

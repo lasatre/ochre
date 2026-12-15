@@ -2,7 +2,7 @@
 //! button, and the sections they make up (Sidebar, Confirmations, Composer extras, Screen
 //! reader, Pull requests). The model selection control lives in `settings_models.rs`.
 
-use ochre_engine::settings::{
+use ochre_wire::settings::{
     ConfirmQuit, DiffColorScheme, ProjectSortOrder, ScreenReaderAnnouncements, Settings,
 };
 use rune::{El, row};
@@ -392,9 +392,9 @@ pub(crate) fn repositories_section(state: &AppState, kit: &Kit) -> El {
     let project = state.settings_project.is_some();
     let method = match scoped.merge_method {
         None => "last",
-        Some(ochre_engine::settings::MergeMethod::Merge) => "merge",
-        Some(ochre_engine::settings::MergeMethod::Squash) => "squash",
-        Some(ochre_engine::settings::MergeMethod::Rebase) => "rebase",
+        Some(ochre_wire::settings::MergeMethod::Merge) => "merge",
+        Some(ochre_wire::settings::MergeMethod::Squash) => "squash",
+        Some(ochre_wire::settings::MergeMethod::Rebase) => "rebase",
     };
     section(
         kit,
@@ -457,7 +457,7 @@ pub(crate) fn repositories_section(state: &AppState, kit: &Kit) -> El {
                 ],
                 method,
                 "last",
-                |s, id| s.merge_method = ochre_engine::settings::MergeMethod::parse(id),
+                |s, id| s.merge_method = ochre_wire::settings::MergeMethod::parse(id),
             ),
         ],
     )
@@ -466,7 +466,7 @@ pub(crate) fn repositories_section(state: &AppState, kit: &Kit) -> El {
 /// T3's Threads > Text generation section: the model, and how a reply streams in.
 pub(crate) fn text_generation_section(state: &AppState, kit: &Kit, _overlays: &mut Vec<El>) -> El {
     use crate::settings_models::{Binding, Selection, controls};
-    use ochre_engine::settings::{ModelChoice, ResponseStreaming};
+    use ochre_wire::settings::{ModelChoice, ResponseStreaming};
     let scoped = state.scoped();
     let project = state.settings_project.is_some();
     let picker = controls(

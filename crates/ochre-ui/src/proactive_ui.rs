@@ -61,13 +61,13 @@ impl AppState {
                     .as_ref()
                     .map(|t| t.summary.thread.project_id.to_string())
                     .unwrap_or_default();
-                self.open_pull_request_target(&ochre_engine::pr_page::LinkTarget {
+                self.open_pull_request_target(&ochre_wire::pr_page::LinkTarget {
                     project_id: project,
                     host: link.host,
                     repository: link.repository,
                     number: link.number,
                     reveal: None,
-                    tab: ochre_engine::pr_page::LinkTab::Summary,
+                    tab: ochre_wire::pr_page::LinkTab::Summary,
                 });
                 next.waiting = None;
                 changed = true;

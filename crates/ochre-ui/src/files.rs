@@ -1420,13 +1420,13 @@ impl AppState {
             return;
         };
         let project = thread.summary.thread.project_id.to_string();
-        self.open_pull_request_target(&ochre_engine::pr_page::LinkTarget {
+        self.open_pull_request_target(&ochre_wire::pr_page::LinkTarget {
             project_id: project,
             host: link.host,
             repository: link.repository,
             number: link.number,
             reveal: None,
-            tab: ochre_engine::pr_page::LinkTab::Summary,
+            tab: ochre_wire::pr_page::LinkTab::Summary,
         });
     }
 }

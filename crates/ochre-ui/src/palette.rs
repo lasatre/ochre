@@ -90,7 +90,7 @@ pub(crate) enum Target {
     Open(View),
     LocalFolder,
     Theme(String),
-    Scheme(ochre_engine::settings::ColorScheme),
+    Scheme(ochre_wire::settings::ColorScheme),
     CreateNamed(String),
     CloneUrl(String),
     /// A workspace file to open beside the chat.
@@ -787,7 +787,7 @@ fn theme_choices(state: &AppState) -> Vec<Row> {
 
 /// T3's "Change appearance" list: System, Light, Dark.
 fn appearance_choices(state: &AppState) -> Vec<Row> {
-    use ochre_engine::settings::ColorScheme;
+    use ochre_wire::settings::ColorScheme;
     let current = state.settings.appearance.color_scheme;
     [
         (ColorScheme::System, t!("System")),

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use ochre_core::ProjectId;
-use ochre_engine::settings::ResponseStreaming;
+use ochre_wire::settings::ResponseStreaming;
 use rune::Tx;
 
 use crate::app::{AppState, StreamingText};

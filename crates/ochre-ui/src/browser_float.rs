@@ -6,8 +6,8 @@
 //! the way of the composer and the details card, and can be dragged by its header or resized from
 //! any edge or corner. The chat column does not reflow around it as T3's canvas does.
 
-use ochre_engine::preview::ResizeDirection;
 use ochre_i18n::t;
+use ochre_wire::preview::ResizeDirection;
 use rune::{Cursor, Drag, El, Phase, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -483,7 +483,7 @@ impl AppState {
             && self
                 .browser
                 .tab(&id)
-                .is_some_and(|t| !matches!(t.nav, ochre_engine::preview::NavStatus::Idle))
+                .is_some_and(|t| !matches!(t.nav, ochre_wire::preview::NavStatus::Idle))
         {
             self.browser_float(&id);
         }

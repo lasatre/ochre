@@ -4,8 +4,9 @@
 use ochre_i18n::{jsx, t};
 use std::collections::BTreeMap;
 
-use ochre_engine::acp_registry::{DistKind, SearchResult};
-use ochre_engine::settings::{AcpAgent, AcpSource};
+use ochre_engine::acp_registry::SearchResult;
+use ochre_wire::acp_registry::DistKind;
+use ochre_wire::settings::{AcpAgent, AcpSource};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInput};
 

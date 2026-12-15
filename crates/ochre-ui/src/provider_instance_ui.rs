@@ -6,8 +6,9 @@
 use std::collections::BTreeMap;
 
 use ochre_core::ProviderKind;
-use ochre_engine::settings::{SensitiveVar, provider_env_secret};
+use ochre_engine::settings::provider_env_secret;
 use ochre_i18n::{jsx, t};
+use ochre_wire::settings::SensitiveVar;
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
@@ -162,7 +163,7 @@ impl AppState {
         }
         p.env = env;
         p.sensitive_env = sensitive;
-        if p == ochre_engine::settings::ProviderSettings::default_for(kind) {
+        if p == ochre_wire::settings::ProviderSettings::default_for(kind) {
             self.settings.providers.remove(&kind);
         } else {
             self.settings.providers.insert(kind, p);
@@ -293,8 +294,8 @@ pub(crate) fn rows(state: &AppState, kit: &Kit, kind: ProviderKind) -> Vec<El> {
     out
 }
 
-fn usage_provider(kind: ProviderKind) -> Option<ochre_engine::usage::Provider> {
-    use ochre_engine::usage::Provider;
+fn usage_provider(kind: ProviderKind) -> Option<ochre_wire::usage::Provider> {
+    use ochre_wire::usage::Provider;
     Some(match kind {
         ProviderKind::ClaudeCode => Provider::Claude,
         ProviderKind::Codex => Provider::Codex,

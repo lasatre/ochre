@@ -317,7 +317,7 @@ impl AppState {
     /// T3's `sidebarProjectSortOrder`: pinned projects first, then by the time of the last user
     /// message (or thread creation), or as the projects were added with "Manual".
     pub(crate) fn sort_projects(&self, projects: &mut [&Project]) {
-        use ochre_engine::settings::ProjectSortOrder;
+        use ochre_wire::settings::ProjectSortOrder;
         let order = self.settings.project_sort_order;
         if order == ProjectSortOrder::Manual {
             projects.sort_by_key(|p| p.pinned_at.is_none());

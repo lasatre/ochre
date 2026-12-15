@@ -107,7 +107,7 @@ fn title(kind: Kind, need: Option<Need>) -> String {
 
 impl AppState {
     fn notifications_on(&self) -> bool {
-        self.settings.notification_mode != ochre_engine::thread_notify::NotificationMode::Off
+        self.settings.notification_mode != ochre_wire::thread_notify::NotificationMode::Off
             || self.settings.in_app_notifications
     }
 
@@ -484,8 +484,8 @@ const WHOOSH_SOUND: &[u8] = include_bytes!("../assets/sounds/snap-shot-whoosh.mp
 const CLICK_SOUND: &[u8] = include_bytes!("../assets/sounds/snap-shot-click.mp3");
 
 /// A SnapShot's sound, T3's own files (`apps/web/src/assets/snap-shot-*.mp3`, MIT).
-pub(crate) fn play_snap_shot_sound(sound: ochre_engine::snapshot::Sound) {
-    use ochre_engine::snapshot::Sound;
+pub(crate) fn play_snap_shot_sound(sound: ochre_wire::snapshot::Sound) {
+    use ochre_wire::snapshot::Sound;
     match sound {
         Sound::SoftPop => sound::play_snap(WHOOSH_SOUND, 0),
         Sound::CameraShutter => sound::play_snap(CLICK_SOUND, 1),
@@ -493,8 +493,8 @@ pub(crate) fn play_snap_shot_sound(sound: ochre_engine::snapshot::Sound) {
 }
 
 /// The settings page's labels (T3's `NOTIFICATION_MODE_LABELS`).
-pub(crate) fn mode_label(mode: ochre_engine::thread_notify::NotificationMode) -> String {
-    use ochre_engine::thread_notify::NotificationMode as M;
+pub(crate) fn mode_label(mode: ochre_wire::thread_notify::NotificationMode) -> String {
+    use ochre_wire::thread_notify::NotificationMode as M;
     match mode {
         M::Off => msg!(
             "Off",

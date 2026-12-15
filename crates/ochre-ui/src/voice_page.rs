@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ochre_engine::voice::{CleanupPrompt, Destination};
 use ochre_i18n::{jsx, msg, t};
 use ochre_voice::capture::Microphones;
 use ochre_voice::cloud::Provider;
@@ -19,6 +18,7 @@ use ochre_voice::models::{self, DownloadError, Model, Progress};
 use ochre_voice::shortcut::Mode;
 use ochre_voice::whisper::{Acceleration, Unload};
 use ochre_voice::words::{self, CustomWord};
+use ochre_wire::voice::{CleanupPrompt, Destination};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Slider, TextArea, TextInput};
 

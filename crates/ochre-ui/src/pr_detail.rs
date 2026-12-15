@@ -4,11 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use ochre_engine::github::{PrState, WatchCheck};
+use ochre_engine::github::WatchCheck;
 use ochre_engine::github_page::{Activity, Detail};
-use ochre_engine::pr_page::Mergeability;
 use ochre_engine::pr_page_ops::{Checkout, CheckoutMode, PageAction, PageDiff, PageRef};
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::github::PrState;
+use ochre_wire::pr_page::Mergeability;
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, Menu, MenuEntry, MenuItem, SegmentedControl,
@@ -696,7 +697,7 @@ impl AppState {
                 .view
                 .files()
                 .iter()
-                .position(|f| ochre_engine::pr_page::anchor_names_file(&url, f.path()));
+                .position(|f| ochre_wire::pr_page::anchor_names_file(&url, f.path()));
             view.reveal = None;
             if let Some(i) = found {
                 view.code.selected_file = Some(i);
@@ -1027,7 +1028,7 @@ pub(crate) fn detail_body(state: &AppState, key: &str, kit: &Kit, overlays: &mut
         .get(key)
         .and_then(|v| v.detail.data.as_deref())
         .map_or(ochre_i18n::wording::term(), |d| {
-            ochre_i18n::wording::Term::of_hosts([d.forge == ochre_engine::forge::ForgeKind::GitLab])
+            ochre_i18n::wording::Term::of_hosts([d.forge == ochre_wire::forge::ForgeKind::GitLab])
         });
     ochre_i18n::wording::scoped(term, || detail_body_scoped(state, key, kit, overlays))
 }
@@ -1937,7 +1938,7 @@ fn actions_menu(
                         .on_select(move |state: &mut AppState| {
                             state.pr.menu = Dropdown::None;
                             state.settings.last_merge_method =
-                                ochre_engine::settings::MergeMethod::parse(&m);
+                                ochre_wire::settings::MergeMethod::parse(&m);
                             state.save_settings();
                             if let Some(v) = state.pr_view_mut(&k) {
                                 v.merge_method = Some(m.clone());

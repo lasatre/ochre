@@ -4,12 +4,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ochre_engine::preview::{
+use ochre_i18n::{jsx, t};
+use ochre_webview::Bounds;
+use ochre_wire::preview::{
     NavStatus, PreviewTab, ResizeDirection, VIEWPORT_RESIZE_RAIL, Viewport, emulated_color_scheme,
     next_zoom_level, resize_freeform_viewport, resize_viewport_from_rail, viewport_layout,
 };
-use ochre_i18n::{jsx, t};
-use ochre_webview::Bounds;
 use rune::{Drag, Key, KeyEvent, Phase, PopupItem, PopupMenu, TextEdit, Tx};
 
 use crate::app::AppState;
@@ -45,7 +45,7 @@ pub(crate) struct BrowserTools {
     /// Tabs whose viewport keeps this width-to-height ratio (T3's "Lock aspect ratio").
     pub(crate) aspect: HashMap<String, f64>,
     /// The appearance the recording colours were last taken from.
-    pub(crate) theme_for: Option<Box<(ochre_engine::settings::Appearance, bool)>>,
+    pub(crate) theme_for: Option<Box<(ochre_wire::settings::Appearance, bool)>>,
     /// The viewport rail being dragged.
     pub(crate) rail: Option<Box<RailDrag>>,
     /// Tabs whose page waits for an HTTP sign-in.
@@ -479,7 +479,7 @@ impl AppState {
     /// A digit typed in a size field: with the ratio locked, the other field follows at once
     /// (T3 updates its draft per keystroke; the page changes on Enter or blur).
     pub(crate) fn device_field_typed(&mut self, tab: &str, width: bool) {
-        use ochre_engine::preview::{VIEWPORT_MAX_DIMENSION, VIEWPORT_MIN_DIMENSION};
+        use ochre_wire::preview::{VIEWPORT_MAX_DIMENSION, VIEWPORT_MIN_DIMENSION};
         let Some(ratio) = self.browser.tools.aspect.get(tab).copied() else {
             return;
         };

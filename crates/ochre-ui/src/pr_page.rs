@@ -6,13 +6,13 @@
 
 use std::collections::BTreeMap;
 
-use ochre_engine::github::PrState;
-use ochre_engine::pr_page::{
-    self, GroupKey, Involvement, ListEntry, ListFilters, ListPrefs, ListState, Mergeability,
-    ReviewDecision, Sort, parse_query,
-};
+use ochre_engine::pr_page::{self, Involvement, ListState, Sort};
 use ochre_engine::pr_page_ops::{PAGE_SIZE, PageList, PageListInput, PageProject, PageRef};
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::github::PrState;
+use ochre_wire::pr_page::{
+    GroupKey, ListEntry, ListFilters, ListPrefs, Mergeability, ReviewDecision, parse_query,
+};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, ScrollBar as _, TextInput};
 
@@ -573,7 +573,7 @@ pub(crate) fn page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> El {
             ochre_i18n::wording::Term::of_hosts(
                 l.kinds
                     .values()
-                    .map(|k| *k == ochre_engine::forge::ForgeKind::GitLab),
+                    .map(|k| *k == ochre_wire::forge::ForgeKind::GitLab),
             )
         });
     ochre_i18n::wording::scoped(term, || page_scoped(state, kit, overlays))

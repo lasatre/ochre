@@ -1,7 +1,7 @@
 //! The find bar and the device toolbar of the Browser tab.
 
-use ochre_engine::preview::{PreviewTab, VIEWPORT_PRESETS, Viewport, viewport_preset};
 use ochre_i18n::{jsx, t};
+use ochre_wire::preview::{PreviewTab, VIEWPORT_PRESETS, Viewport, viewport_preset};
 use rune::{El, Tx, el, row, text};
 use rune_kit::{Kit, Select, SelectAppearance, TextInput};
 
@@ -149,7 +149,7 @@ pub(crate) fn find_bar(state: &AppState, tab_id: &str, kit: &Kit) -> Option<El> 
     )
 }
 
-fn preset_label(preset: &ochre_engine::preview::ViewportPreset) -> String {
+fn preset_label(preset: &ochre_wire::preview::ViewportPreset) -> String {
     format!(
         "{} ({} \u{d7} {})",
         preset.label, preset.width, preset.height
@@ -221,7 +221,7 @@ pub(crate) fn viewport_rails(state: &AppState, tab: &PreviewTab, kit: &Kit) -> V
         return Vec::new();
     }
     let (bounds, _) = crate::browser_tools::page_bounds(area, &tab.viewport, tab.zoom);
-    let rail = ochre_engine::preview::VIEWPORT_RESIZE_RAIL;
+    let rail = ochre_wire::preview::VIEWPORT_RESIZE_RAIL;
     let (left, top) = (bounds.x - area[0], bounds.y - area[1]);
     let (right, bottom) = (left + bounds.width, top + bounds.height);
     let active = state
@@ -230,7 +230,7 @@ pub(crate) fn viewport_rails(state: &AppState, tab: &PreviewTab, kit: &Kit) -> V
         .rail
         .as_ref()
         .is_some_and(|r| r.is_for(&tab.tab_id));
-    use ochre_engine::preview::ResizeDirection as D;
+    use ochre_wire::preview::ResizeDirection as D;
     let handles = [
         (
             D::West,

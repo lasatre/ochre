@@ -1,11 +1,11 @@
 //! T3's Settings page for the browser (`IntegrationsSettings.tsx`, `BrowserSettingsPanel`):
 //! "Agent access", "Browsing" (with the browser profiles) and "Recordings".
 
-use ochre_engine::preview::{
+use ochre_i18n::t;
+use ochre_wire::preview::{
     SEARCH_ENGINES, VIEWPORT_PRESETS, Viewport, ZOOM_LEVELS, is_valid_search_url_template,
     viewport_preset,
 };
-use ochre_i18n::t;
 use rune::{El, col};
 use rune_kit::{Kit, Select, SelectAppearance, TextInput};
 
@@ -96,7 +96,7 @@ fn picker<T: Clone + 'static>(
 impl AppState {
     fn change_browser_settings(
         &mut self,
-        change: impl FnOnce(&mut ochre_engine::settings::BrowserSettings),
+        change: impl FnOnce(&mut ochre_wire::settings::BrowserSettings),
     ) {
         change(&mut self.settings.browser);
         self.save_settings();

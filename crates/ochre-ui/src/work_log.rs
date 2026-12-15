@@ -3,8 +3,8 @@
 //! calls a visibility setting hides.
 
 use ochre_core::{Item, ItemKind};
-use ochre_engine::settings::{HiddenTools, ToolCalls};
 use ochre_i18n::t;
+use ochre_wire::settings::{HiddenTools, ToolCalls};
 use serde_json::Value;
 
 use crate::icons;

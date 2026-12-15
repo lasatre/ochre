@@ -2,8 +2,8 @@
 //! glass opacity, effort display, and the Advanced fold with panel animations and composer
 //! context; each row's reset button shows only while its value differs from the default.
 
-use ochre_engine::settings::{Appearance, EffortDisplay, HtmlPreviewWidth};
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::settings::{Appearance, EffortDisplay, HtmlPreviewWidth};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::{Kit, Slider, Switch};
 
@@ -515,7 +515,7 @@ const TERMINAL: FontRow = FontRow {
     default: 12,
 };
 
-fn family_of(t: &ochre_engine::settings::Typography, slot: usize) -> &str {
+fn family_of(t: &ochre_wire::settings::Typography, slot: usize) -> &str {
     match slot {
         0 => &t.interface_font,
         1 => &t.prompt_font,
@@ -524,7 +524,7 @@ fn family_of(t: &ochre_engine::settings::Typography, slot: usize) -> &str {
     }
 }
 
-fn size_of(t: &mut ochre_engine::settings::Typography, slot: usize) -> &mut u8 {
+fn size_of(t: &mut ochre_wire::settings::Typography, slot: usize) -> &mut u8 {
     match slot {
         0 => &mut t.interface_size,
         1 => &mut t.prompt_size,

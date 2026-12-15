@@ -133,7 +133,7 @@ fn next_level<'a>(
 
 /// A favorite as settings keep it: provider, instance and model.
 fn favorite_key(kind: ProviderKind, instance: Option<&str>, slug: &str) -> String {
-    ochre_engine::settings::favorite_model_key(kind, instance, slug)
+    ochre_wire::settings::favorite_model_key(kind, instance, slug)
 }
 
 impl AppState {
@@ -338,7 +338,7 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit, pane: &Pane) -> El {
             .map(|c| c.label.clone())?;
         // T3's effort display: bars where the levels allow, else the word.
         let bars = (state.settings.appearance.effort_display
-            == ochre_engine::settings::EffortDisplay::Bars)
+            == ochre_wire::settings::EffortDisplay::Bars)
             .then(|| {
                 let levels: Vec<String> = o.choices.iter().map(|c| c.id.clone()).collect();
                 crate::appearance_ui::effort_bars(&levels, &id, kit.c.text_muted)

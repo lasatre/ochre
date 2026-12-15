@@ -208,7 +208,7 @@ fn host_row(state: &AppState, kit: &Kit, host: &HostStatus) -> El {
         _ if host.accounts.iter().any(|a| a.failed) => t!(
             "Could not verify {label}. {detail}",
             label = label(&host.host),
-            detail = ochre_engine::github::NOT_AUTHENTICATED
+            detail = ochre_wire::github::NOT_AUTHENTICATED
         ),
         _ => t!(
             "{label} is not authenticated on this computer. Sign in with the gh tool, or save a token, to enable pull request features.",

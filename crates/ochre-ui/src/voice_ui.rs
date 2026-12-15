@@ -6,7 +6,6 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use ochre_engine::voice::Destination;
 use ochre_i18n::{msg, t};
 use ochre_voice::capture::{Microphones, list_microphones};
 use ochre_voice::cleanup::{self, Draft};
@@ -21,6 +20,7 @@ use ochre_voice::options::TranscriptionOptions;
 use ochre_voice::shortcut::{self, Mode};
 use ochre_voice::whisper::{Engine, Local};
 use ochre_voice::words;
+use ochre_wire::voice::Destination;
 use rune::{KeyEvent, Tx};
 
 use crate::app::{AppState, Incoming};
@@ -424,7 +424,7 @@ impl AppState {
             }
             Destination::Cloud { provider, model } => {
                 let secrets = self.ochre.secrets();
-                let name = ochre_engine::voice::key_name(*provider);
+                let name = ochre_wire::voice::key_name(*provider);
                 Ok(Arc::new(CloudBackend {
                     cloud: self.voice.cloud.clone(),
                     provider: *provider,
@@ -1005,7 +1005,7 @@ impl AppState {
 
     pub(crate) fn voice_save(
         &mut self,
-        change: impl FnOnce(&mut ochre_engine::voice::VoiceSettings),
+        change: impl FnOnce(&mut ochre_wire::voice::VoiceSettings),
     ) {
         change(&mut self.settings.voice);
         self.voice.engine.set_unload(self.settings.voice.unload);

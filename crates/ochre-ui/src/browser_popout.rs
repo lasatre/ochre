@@ -192,7 +192,7 @@ impl AppState {
         match STARTED.get() {
             None => {
                 let loaded = self.browser.tab(tab).is_some_and(|t| {
-                    matches!(t.nav, ochre_engine::preview::NavStatus::Success { .. })
+                    matches!(t.nav, ochre_wire::preview::NavStatus::Success { .. })
                 });
                 if loaded && self.browser.pages.get(tab).is_some_and(|p| p.visible.get()) {
                     STARTED.set(Some(now));
@@ -224,7 +224,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ochre_engine::preview::TabReport;
+    use ochre_wire::preview::TabReport;
 
     fn open_tab(state: &mut AppState) -> String {
         let thread = state.selected.clone().expect("thread");
@@ -238,7 +238,7 @@ mod tests {
             &thread,
             &tab.tab_id,
             TabReport {
-                nav: ochre_engine::preview::NavStatus::Success {
+                nav: ochre_wire::preview::NavStatus::Success {
                     url: "https://example.com/".into(),
                     title: "Example".into(),
                 },

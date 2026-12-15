@@ -2,10 +2,10 @@
 //! editor, `PullRequestReviewerPicker`, `PullRequestLabelPicker` and the "Allow edits from
 //! maintainers" item): title, description, reviewers and labels.
 
-use ochre_engine::github::PrState;
 use ochre_engine::github_page::Detail;
-use ochre_engine::pr_page::Label;
 use ochre_i18n::{jsx, t};
+use ochre_wire::github::PrState;
+use ochre_wire::pr_page::Label;
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, TextArea, TextInput};
 

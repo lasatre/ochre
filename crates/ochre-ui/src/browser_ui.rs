@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use ochre_client::TopicWatch;
 use ochre_core::ThreadId;
-use ochre_engine::preview::{
-    Download, HistoryEntry, NavStatus, PreviewTab, TabReport, resolve_address_bar_input,
-};
 use ochre_i18n::t;
 use ochre_webview::{Bounds, EventSink, View, ViewEvent, ViewFactory, ViewSpec};
+use ochre_wire::preview::{
+    Download, HistoryEntry, NavStatus, PreviewTab, TabReport, resolve_address_bar_input,
+};
 use rune::{TextEdit, Tx};
 
 use crate::app::{AppState, Incoming};
@@ -211,7 +211,7 @@ pub(crate) struct Browser {
     pub(crate) recent: Vec<HistoryEntry>,
     guard: Option<TopicWatch>,
     servers_seq: u64,
-    pub(crate) servers: Vec<ochre_engine::preview::PreviewableServer>,
+    pub(crate) servers: Vec<ochre_wire::preview::PreviewableServer>,
     next_check: f64,
     /// Icons by origin, saved to disk, and the origins being fetched.
     favicons: HashMap<String, std::path::PathBuf>,
@@ -528,7 +528,7 @@ impl AppState {
             zoom: registered.as_ref().map_or(1.0, |t| t.zoom),
             color_scheme: registered
                 .as_ref()
-                .map(|t| ochre_engine::preview::emulated_color_scheme(&t.appearance).to_owned())
+                .map(|t| ochre_wire::preview::emulated_color_scheme(&t.appearance).to_owned())
                 .unwrap_or_default(),
             device: None,
             data_dir: profile.data_dir,
@@ -657,7 +657,7 @@ impl AppState {
     }
 
     /// T3's "Could not open this address".
-    fn address_toast(&mut self, error: &ochre_engine::preview::UrlError) {
+    fn address_toast(&mut self, error: &ochre_wire::preview::UrlError) {
         let _ = error;
         self.toast(
             t!("Could not open this address"),
@@ -1120,17 +1120,13 @@ impl AppState {
             },
             ViewEvent::Favicon(href) => {
                 self.ochre.preview_set_favicon(&thread, tab, &href);
-                if let Some(origin) = current
-                    .nav
-                    .url()
-                    .and_then(ochre_engine::preview::url_origin)
-                {
+                if let Some(origin) = current.nav.url().and_then(ochre_wire::preview::url_origin) {
                     self.fetch_favicon(origin, href);
                 }
                 return None;
             }
             ViewEvent::NewWindow(url) => {
-                if let Ok(url) = ochre_engine::preview::normalize_preview_url(&url) {
+                if let Ok(url) = ochre_wire::preview::normalize_preview_url(&url) {
                     self.browser_load(tab, &url);
                 }
                 None
@@ -1256,7 +1252,7 @@ impl AppState {
         let path = self
             .browser
             .favicons
-            .get(&ochre_engine::preview::url_origin(url)?)?;
+            .get(&ochre_wire::preview::url_origin(url)?)?;
         let pixels = self.thumbs.get(path, 64);
         (pixels.size().0 > 0).then(|| {
             rune::el()
@@ -1354,10 +1350,10 @@ impl AppState {
                     self.browser_refresh_tabs();
                 }
                 Some(("device", id)) => {
-                    if let Some(p) = ochre_engine::preview::viewport_preset(id) {
+                    if let Some(p) = ochre_wire::preview::viewport_preset(id) {
                         self.browser_set_viewport(
                             tab,
-                            ochre_engine::preview::Viewport::Preset {
+                            ochre_wire::preview::Viewport::Preset {
                                 id: p.id.to_owned(),
                                 width: p.width,
                                 height: p.height,
@@ -1473,7 +1469,7 @@ impl AppState {
                 .topic_as::<ochre_wire::port_scanner::Feed>(ochre_wire::port_scanner::TOPIC)
                 .map(|(_, feed)| feed.servers)
                 .unwrap_or_default();
-            let list = ochre_engine::preview::merge_servers(&latest, &configured);
+            let list = ochre_wire::preview::merge_servers(&latest, &configured);
             if list != self.browser.servers {
                 self.browser.servers = list;
                 changed = true;
@@ -1488,7 +1484,7 @@ impl AppState {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ochre_engine::preview::NavStatus;
+    use ochre_wire::preview::NavStatus;
 
     #[test]
     fn a_page_is_on_screen_only_in_clear_airspace() {
@@ -1802,7 +1798,7 @@ pub(crate) mod tests {
     #[test]
     fn zoom_appearance_and_size_reach_the_page() {
         use crate::browser_tools::ZoomChange;
-        use ochre_engine::preview::Viewport;
+        use ochre_wire::preview::Viewport;
         let mut state = state();
         let (id, _) = state
             .open_tab_core(Some("https://example.com/"))
@@ -1932,7 +1928,7 @@ pub(crate) mod tests {
 
     #[test]
     fn viewport_rails_resize_the_page_and_a_locked_ratio_holds() {
-        use ochre_engine::preview::{ResizeDirection, Viewport};
+        use ochre_wire::preview::{ResizeDirection, Viewport};
         let mut state = state();
         let (id, _) = state
             .open_tab_core(Some("https://example.com/"))

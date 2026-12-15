@@ -32,11 +32,11 @@ fn short_time(at: &DateTime<Local>) -> String {
 
 thread_local! {
     /// T3's `snoozePresets`, set whenever the settings change.
-    static PRESETS: std::cell::RefCell<Vec<ochre_engine::settings::SnoozePreset>> =
-        std::cell::RefCell::new(ochre_engine::settings::default_snooze_presets());
+    static PRESETS: std::cell::RefCell<Vec<ochre_wire::settings::SnoozePreset>> =
+        std::cell::RefCell::new(ochre_wire::settings::default_snooze_presets());
 }
 
-pub(crate) fn set_snooze_presets(presets: &[ochre_engine::settings::SnoozePreset]) {
+pub(crate) fn set_snooze_presets(presets: &[ochre_wire::settings::SnoozePreset]) {
     PRESETS.with(|p| p.borrow_mut().clone_from(&presets.to_vec()));
 }
 
@@ -108,10 +108,10 @@ fn days_ahead(day: &str, now: &DateTime<Local>) -> u32 {
 
 /// One preset as T3's `resolveSnoozePreset` does: `None` for a time today that has passed.
 pub(crate) fn resolve_preset(
-    setting: &ochre_engine::settings::SnoozePreset,
+    setting: &ochre_wire::settings::SnoozePreset,
     now: &DateTime<Local>,
 ) -> Option<Preset> {
-    use ochre_engine::settings::SnoozePreset;
+    use ochre_wire::settings::SnoozePreset;
     let today = now.date_naive();
     match setting {
         SnoozePreset::After { minutes } => {

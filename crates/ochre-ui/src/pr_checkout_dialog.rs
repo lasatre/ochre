@@ -29,7 +29,7 @@ pub(crate) struct Reference {
 pub(crate) fn parse_reference(input: &str) -> Option<Reference> {
     let input = input.trim();
     let token = input.split_whitespace().next_back()?;
-    if let Some(target) = ochre_engine::pr_watch::parse_pull_request_url(token) {
+    if let Some(target) = ochre_wire::pr_watch::parse_pull_request_url(token) {
         return Some(Reference {
             number: target.number,
             repository: Some((target.host, target.repository)),

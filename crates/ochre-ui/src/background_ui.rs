@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ochre_core::ProviderKind;
-use ochre_engine::background::{self, BackgroundActivity, Host, Profile, Resolved, Timer, Window};
+use ochre_engine::background::{self};
 use ochre_engine::provider_updates::Update;
 use ochre_i18n::{jsx, t};
+use ochre_wire::background::{BackgroundActivity, Host, Profile, Resolved, Timer, Window};
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 

@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use ochre_core::ProviderKind;
-use ochre_engine::settings::{CustomModel, ModelPrefs};
 use ochre_i18n::{jsx, t};
+use ochre_wire::settings::{CustomModel, ModelPrefs};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextInput};
 
@@ -99,7 +99,7 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
         .get(&kind)
         .cloned()
         .unwrap_or_default();
-    let favorite_prefix = ochre_engine::settings::favorite_model_key(kind, None, "");
+    let favorite_prefix = ochre_wire::settings::favorite_model_key(kind, None, "");
     let favorites: Vec<String> = state
         .settings
         .favorite_models
@@ -405,7 +405,7 @@ fn model_row(
             move |state: &mut AppState| {
                 let prefs = state.model_prefs_mut(kind);
                 prefs.custom.retain(|c| c.slug != slug);
-                let key = ochre_engine::settings::favorite_model_key(kind, None, &slug);
+                let key = ochre_wire::settings::favorite_model_key(kind, None, &slug);
                 state.settings.favorite_models.retain(|k| *k != key);
                 state.save_model_prefs(kind);
             }

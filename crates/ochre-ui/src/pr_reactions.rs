@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ochre_engine::github_pr::Reaction;
 use ochre_i18n::t;
+use ochre_wire::github_pr::Reaction;
 use rune::{Color, El, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem};
 
@@ -341,7 +341,7 @@ pub(crate) fn pills(p: &Pills<'_>, picker: Option<&mut Vec<El>>, kit: &Kit) -> O
             .open(p.open)
             .on_close(move |state: &mut AppState| close(state))
             .min_width(120.0);
-        for content in ochre_engine::github_pr::REACTION_ORDER {
+        for content in ochre_wire::github_pr::REACTION_ORDER {
             let on = shown
                 .iter()
                 .any(|x| x.content == content && x.mine.is_some());
