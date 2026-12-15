@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub type Millis = i64;
+pub use ochre_wire::workflows::Run;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -18,52 +19,6 @@ pub enum DbError {
 }
 
 type Result<T> = std::result::Result<T, DbError>;
-
-/// A run of a workflow.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Run {
-    pub id: String,
-    pub workflow: String,
-    pub version: u32,
-    pub key: Option<String>,
-    /// running, waiting, paused, completed, stopped, skipped or cancelled.
-    pub status: String,
-    pub detail: Option<String>,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub subject: Option<Value>,
-    pub payload: Value,
-    pub parent_run: Option<String>,
-    pub parent_step: Option<String>,
-    pub trigger: Option<String>,
-    pub created_at: Millis,
-    pub ended_at: Option<Millis>,
-    pub end_reason: Option<String>,
-    pub result: Option<Value>,
-    pub error: Option<String>,
-    /// Paused for a person: `resumeAfter` does not resume it.
-    pub held: bool,
-    pub resume_attempt: i64,
-    pub resume_at: Option<Millis>,
-    pub needs_drive: bool,
-    /// `pending`, `done` or `failed` once the run ended and has a cleanup hook.
-    pub end_state: Option<String>,
-    pub end_attempts: i64,
-    pub end_at: Option<Millis>,
-    pub updated_at: Millis,
-    /// Waiting for a place under the workflow's `concurrency`.
-    pub queued: bool,
-}
-
-impl Run {
-    pub fn is_ended(&self) -> bool {
-        matches!(
-            self.status.as_str(),
-            "completed" | "stopped" | "skipped" | "cancelled"
-        )
-    }
-}
 
 /// One journaled step of a run.
 #[derive(Clone, Debug, Serialize)]

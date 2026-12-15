@@ -14,6 +14,9 @@ use crate::db::{Db, Entry, EntryPatch, Millis, Run, Signal};
 use crate::js::{self, DefMeta, DriveInput, Host};
 use crate::platform::{AgentStart, AgentStatus, Platform, StartError};
 use crate::schedule;
+pub use ochre_wire::workflows::{
+    DefinitionFile, DefinitionInfo, Question, RunFilter, RunView, StepView,
+};
 
 /// T3's `Workflows.off` message, with Ochre's names.
 pub const OFF_MESSAGE: &str = "Workflows are off. Turn them on in Settings → Labs → Workflows, or without a desktop, set \"workflowsEnabled\": true in settings.json in Ochre's home folder.";
@@ -95,72 +98,6 @@ pub struct Started {
     pub existed: bool,
 }
 
-/// An open question for a person.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Question {
-    pub run_id: String,
-    pub run_title: String,
-    pub workflow: String,
-    pub name: String,
-    pub title: String,
-    pub choices: Vec<Value>,
-    pub kind: Option<String>,
-    pub kind_label: Option<String>,
-    pub data: Option<Value>,
-    pub links: Vec<Value>,
-    pub details: Vec<Value>,
-    pub asked_at: Millis,
-    pub timeout_at: Option<Millis>,
-}
-
-/// One step of a run as a person reads it.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StepView {
-    pub name: String,
-    pub kind: String,
-    /// running, waiting, done or failed.
-    pub status: String,
-    pub detail: Option<String>,
-    pub thread: Option<String>,
-    pub started_at: Millis,
-    pub ended_at: Option<Millis>,
-    pub attempts: i64,
-    pub result: Option<Value>,
-    pub error: Option<String>,
-    pub wakes_at: Option<Millis>,
-    pub request: Option<Value>,
-    pub brief: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunView {
-    #[serde(flatten)]
-    pub run: Run,
-    pub steps: Vec<StepView>,
-    /// Its version is no longer defined: the run cannot move until it is restored.
-    pub retired: bool,
-    pub asks: Value,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct DefinitionFile {
-    pub file: String,
-    pub source: String,
-    pub error: Option<String>,
-    pub workflows: Vec<DefinitionInfo>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DefinitionInfo {
-    pub name: String,
-    pub version: u32,
-    pub triggers: Vec<Value>,
-}
-
 #[derive(Clone, Debug, Serialize)]
 pub struct Hook {
     pub workflow: String,
@@ -182,19 +119,6 @@ pub struct HookAnswer {
     pub status: u16,
     pub body: Value,
     pub outcome: &'static str,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct RunFilter {
-    pub workflow: Option<String>,
-    pub status: Option<String>,
-    pub key_prefix: Option<String>,
-    pub kind: Option<String>,
-    pub tag: Option<String>,
-    pub subject: Option<String>,
-    pub include_skipped: bool,
-    pub top_level_only: bool,
-    pub limit: Option<usize>,
 }
 
 pub struct Core {

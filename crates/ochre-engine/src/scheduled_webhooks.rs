@@ -16,155 +16,20 @@ use sha2::Digest as _;
 use crate::scheduled_tasks::{Schedule, Trigger};
 use crate::{Ochre, OchreError};
 use ochre_core::CommandError;
+pub use ochre_wire::scheduled::{
+    DEFAULT_PROMPT, Dedupe, Delivery, Filter, FilterOp, Signature, SignatureEncoding, WebhookConfig,
+};
 
 const MAX_BODY: usize = 1024 * 1024;
 const LOGGED_TEXT: usize = 64 * 1024;
 const PER_MINUTE: usize = 60;
 const QUEUE_CAP: usize = 20;
-const MAX_FILTERS: usize = 16;
 const REPLAY_TTL_MS: Millis = 7 * 24 * 3_600_000;
 const DEFAULT_COALESCE_S: u32 = 120;
 const LOG_ROWS: usize = 50;
 const LOG_ROWS_QUIET: usize = 20;
-pub const DEFAULT_PROMPT: &str = "Handle this webhook:\n{{body}}";
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WebhookConfig {
-    #[serde(default)]
-    pub signature: Option<Signature>,
-    /// Requests older than this many minutes (1 to 1440) are refused.
-    #[serde(default)]
-    pub max_delivery_age_minutes: Option<u32>,
-    #[serde(default)]
-    pub dedupe: Option<Dedupe>,
-    #[serde(default)]
-    pub filters: Vec<Filter>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Signature {
-    /// The request header with the HMAC-SHA256 of the body.
-    pub header: String,
-    pub encoding: SignatureEncoding,
-    /// e.g. `sha256=`.
-    #[serde(default)]
-    pub prefix: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SignatureEncoding {
-    Hex,
-    Base64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Dedupe {
-    /// A request whose key ran in the last 7 days does not run again.
-    #[serde(default)]
-    pub replay_key: Option<String>,
-    /// Requests with one key within the window run once, with the latest payload.
-    #[serde(default)]
-    pub coalesce_key: Option<String>,
-    #[serde(default)]
-    pub coalesce_window_seconds: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Filter {
-    /// `body.x`, `headers.x` or `query.x`; `[]` fans out over a list.
-    pub path: String,
-    pub op: FilterOp,
-    #[serde(default)]
-    pub value: Option<Value>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FilterOp {
-    Equals,
-    NotEquals,
-    StartsWith,
-    In,
-    Exists,
-}
-
 fn invalid(m: &str) -> OchreError {
     CommandError::Invalid(m.into()).into()
-}
-
-/// A template of nothing but `{{body.x}}`, `{{headers.x}}`, `{{query.x}}` or `{{request}}`.
-fn dedupe_template(text: &str) -> bool {
-    let mut rest = text;
-    let mut any = false;
-    while let Some(open) = rest.find("{{") {
-        let Some(close) = rest[open..].find("}}") else {
-            return false;
-        };
-        let expr = rest[open + 2..open + close].trim();
-        let root = expr.split(['.', '[']).next().unwrap_or_default();
-        if !matches!(root, "body" | "headers" | "query" | "request") {
-            return false;
-        }
-        any = true;
-        rest = &rest[open + close + 2..];
-    }
-    any && !rest.contains("}}")
-}
-
-impl WebhookConfig {
-    pub(crate) fn validate(&self) -> Result<(), OchreError> {
-        if let Some(m) = self.max_delivery_age_minutes
-            && !(1..=1440).contains(&m)
-        {
-            return Err(invalid("`max_delivery_age_minutes` is 1 to 1440."));
-        }
-        if let Some(d) = &self.dedupe {
-            for key in [&d.replay_key, &d.coalesce_key].into_iter().flatten() {
-                if !dedupe_template(key) {
-                    return Err(invalid(
-                        "A dedupe key is a template of {{body.x}}, {{headers.x}}, {{query.x}} or {{request}}.",
-                    ));
-                }
-            }
-            if let Some(w) = d.coalesce_window_seconds
-                && !(10..=3600).contains(&w)
-            {
-                return Err(invalid("The coalesce window is 10 to 3600 seconds."));
-            }
-        }
-        if self.filters.len() > MAX_FILTERS {
-            return Err(invalid("At most 16 filters."));
-        }
-        for f in &self.filters {
-            let root = f.path.split(['.', '[']).next().unwrap_or_default();
-            if !matches!(root, "body" | "headers" | "query") {
-                return Err(invalid(
-                    "A filter's path starts with body, headers or query.",
-                ));
-            }
-            let ok = match f.op {
-                FilterOp::Exists => true,
-                FilterOp::In => f.value.as_ref().and_then(Value::as_array).is_some_and(|a| {
-                    !a.is_empty()
-                        && a.iter().all(|v| {
-                            v.as_str()
-                                .is_some_and(|s| !s.contains(',') && s.trim() == s)
-                        })
-                }),
-                _ => f.value.as_ref().is_some_and(Value::is_string),
-            };
-            if !ok {
-                return Err(invalid("Invalid filter"));
-            }
-        }
-        if let Some(s) = &self.signature
-            && s.header.trim().is_empty()
-        {
-            return Err(invalid("Enter the signature header and secret."));
-        }
-        Ok(())
-    }
 }
 
 pub fn new_token() -> String {
@@ -519,27 +384,6 @@ fn verify(sig: &Signature, secret: &str, req: &WebhookRequest) -> bool {
     mac.verify_slice(&decoded).is_ok()
 }
 
-/// One logged request (T3's delivery log).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Delivery {
-    pub id: String,
-    pub task_id: String,
-    pub received_at: Millis,
-    pub method: String,
-    pub query: Value,
-    pub headers: Value,
-    pub body: String,
-    pub body_size: usize,
-    pub truncated: bool,
-    /// accepted, dispatch_failed, duplicate, coalesced, rejected_signature, disabled,
-    /// rate_limited, expired, filtered.
-    pub outcome: String,
-    pub signature_verified: bool,
-    pub missing_fields: Vec<String>,
-    pub prompt: Option<String>,
-    pub error: Option<String>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Pending {
     task_id: String,
@@ -693,6 +537,8 @@ impl Ochre {
                 kept.iter_mut().for_each(|k| *k -= 1);
             }
         });
+        // A client showing the delivery list reads it again.
+        let _ = self.inner.updates.send(crate::Update::ScheduledTasks);
     }
 
     /// One request to a task's webhook (T3's `triggerWebhook`), in T3's order of checks.
@@ -1068,7 +914,11 @@ mod tests {
         };
         assert!(verify(&sig, "k", &signed));
         assert!(!verify(&sig, "other", &signed));
-        assert!(dedupe_template("{{headers.delivery-id}}"));
-        assert!(!dedupe_template("x-{{body.id}}-{{nope}}"));
+        assert!(ochre_wire::scheduled::dedupe_template(
+            "{{headers.delivery-id}}"
+        ));
+        assert!(!ochre_wire::scheduled::dedupe_template(
+            "x-{{body.id}}-{{nope}}"
+        ));
     }
 }

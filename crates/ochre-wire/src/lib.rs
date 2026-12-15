@@ -30,6 +30,7 @@ pub mod preview;
 pub mod process_monitor;
 pub mod reclaim;
 mod replica;
+pub mod scheduled;
 pub mod scm_text;
 mod scope;
 pub mod secret_providers;
@@ -43,6 +44,7 @@ pub mod tools;
 pub mod trace_diagnostics;
 pub mod usage;
 pub mod voice;
+pub mod workflows;
 
 pub use access::*;
 pub use dto::*;

@@ -8,13 +8,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::{Datelike, TimeZone};
-use ochre_core::{
-    Command, CommandError, Event, Millis, PermissionMode, ProjectId, ProviderKind, ThreadId,
-    TurnStatus,
-};
-use serde::{Deserialize, Serialize};
+use ochre_core::{Command, CommandError, Event, Millis, ProjectId, ThreadId, TurnStatus};
 
 use crate::{LaunchThread, NewWorktree, Ochre, OchreError, Update};
+pub use ochre_wire::scheduled::{
+    RunStatus, Schedule, ScheduledTask, TaskInput, ThreadMode, Workspace, parse_time_of_day,
+};
 
 pub const MIN_INTERVAL_MS: u64 = 60_000;
 const TICK: Duration = Duration::from_secs(5);
@@ -24,130 +23,6 @@ pub const HELD_OCCURRENCE_ERROR: &str = "A previous occurrence is held in the th
 const MISSED_ERROR: &str =
     "Missed a scheduled run because the server was not running at that time.";
 const RESTART_ERROR: &str = "Run was interrupted by a server restart.";
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Schedule {
-    Interval {
-        every_ms: u64,
-    },
-    /// `HH:MM` in this machine's time zone; weekdays 0 (Sunday) to 6, none for every day.
-    FixedTime {
-        time_of_day: String,
-        #[serde(default)]
-        weekdays: Vec<u8>,
-    },
-    /// An RFC 3339 time.
-    Once {
-        run_at: String,
-    },
-    Webhook(crate::scheduled_webhooks::WebhookConfig),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThreadMode {
-    /// Each run starts a new thread.
-    #[default]
-    NewThread,
-    /// Runs post in one thread, continuing its conversation.
-    Continue,
-    /// Runs post in one thread, each in a fresh session.
-    FreshSession,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Workspace {
-    /// The project checkout.
-    #[default]
-    Root,
-    /// A new worktree per thread.
-    Worktree {
-        #[serde(default)]
-        base_ref: Option<String>,
-        #[serde(default)]
-        start_from_origin: bool,
-    },
-    /// A checkout that already exists.
-    ExistingWorktree { path: String },
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunStatus {
-    #[default]
-    Never,
-    Running,
-    Succeeded,
-    Failed,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ScheduledTask {
-    pub id: String,
-    pub title: String,
-    pub prompt: String,
-    pub enabled: bool,
-    pub schedule: Schedule,
-    pub project_id: ProjectId,
-    /// The thread runs post in (`continue` and `fresh_session`, once the first run made it).
-    #[serde(default)]
-    pub thread_id: Option<ThreadId>,
-    #[serde(default)]
-    pub thread_mode: ThreadMode,
-    #[serde(default)]
-    pub workspace: Workspace,
-    pub provider: ProviderKind,
-    /// With an added ACP agent: which one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_instance: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub model_options: BTreeMap<String, String>,
-    pub permission_mode: PermissionMode,
-    /// `user` or `agent`.
-    pub created_by: String,
-    pub created_at: Millis,
-    pub updated_at: Millis,
-    #[serde(default)]
-    pub next_run_at: Option<Millis>,
-    #[serde(default)]
-    pub last_run_at: Option<Millis>,
-    #[serde(default)]
-    pub last_run_status: RunStatus,
-    #[serde(default)]
-    pub last_run_error: Option<String>,
-    #[serde(default)]
-    pub run_count: u64,
-    /// A webhook task's URL secret.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webhook_token: Option<String>,
-}
-
-/// What a client may set; the rest is Ochre's.
-#[derive(Clone, Debug, Default)]
-pub struct TaskInput {
-    pub id: Option<String>,
-    pub title: Option<String>,
-    pub prompt: Option<String>,
-    pub enabled: Option<bool>,
-    pub schedule: Option<Schedule>,
-    pub project_id: Option<ProjectId>,
-    /// `Some(None)` unbinds.
-    pub thread_id: Option<Option<ThreadId>>,
-    pub thread_mode: Option<ThreadMode>,
-    pub workspace: Option<Workspace>,
-    pub provider: Option<ProviderKind>,
-    pub provider_instance: Option<Option<String>>,
-    pub model: Option<Option<String>>,
-    pub model_options: Option<BTreeMap<String, String>>,
-    pub permission_mode: Option<PermissionMode>,
-    pub created_by: Option<String>,
-    /// A webhook signing secret to store (never returned).
-    pub webhook_secret: Option<String>,
-}
 
 #[derive(Clone, Debug)]
 pub enum Trigger {
@@ -173,16 +48,6 @@ fn invalid(m: &str) -> OchreError {
 
 fn now_ms() -> Millis {
     crate::provider::now_ms()
-}
-
-/// `HH:MM`, hours 0-23.
-pub fn parse_time_of_day(text: &str) -> Option<(u32, u32)> {
-    let (h, m) = text.trim().split_once(':')?;
-    if h.is_empty() || h.len() > 2 || m.len() != 2 {
-        return None;
-    }
-    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
-    (h < 24 && m < 60).then_some((h, m))
 }
 
 /// T3's `nextScheduledRunAt`: the first run after `from`; none for a paused task, a webhook
@@ -246,7 +111,7 @@ fn validate(schedule: &Schedule, enabled: bool, now: Millis) -> Result<(), Ochre
             }
             Ok(())
         }
-        Schedule::Webhook(config) => config.validate(),
+        Schedule::Webhook(config) => config.validate().map_err(|m| invalid(&m)),
         Schedule::Interval { .. } => Ok(()),
     }
 }
