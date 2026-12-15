@@ -1392,12 +1392,16 @@ pub(crate) fn path(home: &Path) -> PathBuf {
 
 /// Missing or unreadable settings fall back to defaults; a broken file is kept aside, not lost.
 /// The policy's unlocked defaults fill what the file leaves out.
-pub(crate) fn load_with(home: &Path, policy: &crate::policy::ManagedPolicy) -> Settings {
+/// The stored settings, and the path a broken `settings.json` was moved to, when it was.
+pub(crate) fn load_checked(
+    home: &Path,
+    policy: &crate::policy::ManagedPolicy,
+) -> (Settings, Option<PathBuf>) {
     let p = path(home);
     let from_value =
         |value: serde_json::Value| serde_json::from_value::<Settings>(policy.with_defaults(value));
     let Ok(bytes) = std::fs::read(&p) else {
-        return from_value(serde_json::json!({})).unwrap_or_default();
+        return (from_value(serde_json::json!({})).unwrap_or_default(), None);
     };
     let value = serde_json::from_slice::<serde_json::Value>(&bytes);
     match value
@@ -1417,12 +1421,13 @@ pub(crate) fn load_with(home: &Path, policy: &crate::policy::ManagedPolicy) -> S
                     .background_activity
                     .with_overrides(|r| r.git_fetch_secs = secs);
             }
-            s
+            (s, None)
         }
         Err(e) => {
             tracing::warn!(error = %e, "settings.json does not parse; using defaults");
-            let _ = std::fs::rename(&p, home.join("settings.invalid.json"));
-            Settings::default()
+            let aside = home.join("settings.invalid.json");
+            let moved = std::fs::rename(&p, &aside).is_ok();
+            (Settings::default(), Some(if moved { aside } else { p }))
         }
     }
 }
@@ -1484,7 +1489,20 @@ mod background_tests {
     use super::*;
 
     fn load(home: &Path) -> Settings {
-        load_with(home, &crate::policy::ManagedPolicy::unmanaged())
+        load_checked(home, &crate::policy::ManagedPolicy::unmanaged()).0
+    }
+
+    #[test]
+    fn a_broken_settings_file_is_set_aside_and_reported() {
+        let home = tempfile::tempdir().expect("home");
+        std::fs::write(path(home.path()), "{ nope").expect("write");
+        let policy = crate::policy::ManagedPolicy::unmanaged();
+        let (settings, aside) = load_checked(home.path(), &policy);
+        let aside = aside.expect("reported");
+        assert_eq!(aside, home.path().join("settings.invalid.json"));
+        assert!(aside.exists() && !path(home.path()).exists());
+        assert_eq!(settings, Settings::default());
+        assert!(load_checked(home.path(), &policy).1.is_none());
     }
 
     #[test]

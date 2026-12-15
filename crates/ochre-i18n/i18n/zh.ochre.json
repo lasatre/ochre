@@ -558,6 +558,7 @@
   "e7ce2278102a2437": "移除“{name}”?",
   "e8648ba4dca6da52": "切换终端",
   "e89e47b3dbcee6f5": "导入失败：{error}",
+  "e9535c4832f0c556": "文件已移至 {path};Ochre 已使用默认设置启动。",
   "e9d69bd661f6b1d9": "撤回",
   "ea18b7444486e47e": "此电脑上的模型映射不能形成循环。",
   "ea555236c9501ea2": "Tailscale 需要在你的 tailnet 中启用 HTTPS 证书（login.tailscale.com/admin/dns）。",

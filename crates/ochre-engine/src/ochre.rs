@@ -433,6 +433,8 @@ struct Inner {
     settings: RwLock<crate::settings::Settings>,
     /// The user's own settings, as stored in `settings.json`.
     stored_settings: RwLock<crate::settings::Settings>,
+    /// Where a `settings.json` that did not parse was moved at start-up.
+    settings_recovered: Option<std::path::PathBuf>,
     policy: crate::policy::ManagedPolicy,
     /// Claude Code's commands and skills, from a probe or the latest session's `init`.
     catalog: Mutex<Option<provider::Catalog>>,
@@ -553,7 +555,8 @@ impl Ochre {
         store.clear_outbox()?;
         store.compact()?;
         let state = store.load()?;
-        let mut settings = crate::settings::load_with(&config.home, &policy);
+        let (mut settings, settings_recovered) =
+            crate::settings::load_checked(&config.home, &policy);
         if crate::secrets::forget_missing(
             &mut settings,
             &crate::secrets::SecretStore::new(&config.home),
@@ -592,6 +595,7 @@ impl Ochre {
                 milestones: Arc::new(crate::milestones::Hub::new(provider::now_ms())),
                 settings: RwLock::new(policy.effective(&settings)),
                 stored_settings: RwLock::new(settings),
+                settings_recovered,
                 policy,
                 state: RwLock::new(state),
                 store: tokio::sync::Mutex::new(store),
@@ -6181,6 +6185,11 @@ impl Ochre {
 
     pub fn secrets(&self) -> crate::secrets::SecretStore {
         crate::secrets::SecretStore::new(&self.inner.config.home)
+    }
+
+    /// The file a broken `settings.json` was set aside as when this run started.
+    pub fn settings_recovered(&self) -> Option<&std::path::Path> {
+        self.inner.settings_recovered.as_deref()
     }
 
     pub fn settings(&self) -> crate::settings::Settings {

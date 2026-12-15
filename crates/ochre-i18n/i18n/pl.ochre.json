@@ -558,6 +558,7 @@
   "e7ce2278102a2437": "Usunąć „{name}”?",
   "e8648ba4dca6da52": "Przełącz terminal",
   "e89e47b3dbcee6f5": "Import nie powiódł się: {error}",
+  "e9535c4832f0c556": "Plik został przeniesiony do {path}; Ochre uruchomiono z ustawieniami domyślnymi.",
   "e9d69bd661f6b1d9": "Wycofaj",
   "ea18b7444486e47e": "Mapowania modeli nie mogą tworzyć cyklu na tym komputerze.",
   "ea555236c9501ea2": "Tailscale wymaga włączonych certyfikatów HTTPS dla Twojego tailnetu (login.tailscale.com/admin/dns).",

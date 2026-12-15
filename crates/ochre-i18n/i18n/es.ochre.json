@@ -558,6 +558,7 @@
   "e7ce2278102a2437": "¿Eliminar «{name}»?",
   "e8648ba4dca6da52": "Mostrar/ocultar terminal",
   "e89e47b3dbcee6f5": "Falló la importación: {error}",
+  "e9535c4832f0c556": "El archivo se movió a {path}; Ochre se inició con la configuración predeterminada.",
   "e9d69bd661f6b1d9": "Retirar",
   "ea18b7444486e47e": "Las asignaciones de modelos no pueden formar un ciclo en este equipo.",
   "ea555236c9501ea2": "Tailscale necesita certificados HTTPS activados en tu tailnet (login.tailscale.com/admin/dns).",

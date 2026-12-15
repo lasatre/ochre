@@ -1033,6 +1033,30 @@ impl AppState {
 
     /// T3's `KeybindingsUpdateToast`: a warning when the file holds rules that cannot be used,
     /// once for each distinct problem.
+    /// T3's "Could not read settings" gate, as a toast: Ochre starts on defaults and says
+    /// where the unreadable file went.
+    pub(crate) fn warn_settings_recovered(&mut self) {
+        let Some(path) = self.ochre.settings_recovered().map(|p| p.to_owned()) else {
+            return;
+        };
+        let moved = t!(
+            "The file was moved to {path}; Ochre started with default settings.",
+            path = path.display().to_string()
+        );
+        self.toast_with(
+            t!("Could not read settings"),
+            Some(format!(
+                "{}\n{moved}",
+                t!("Your saved settings could not be loaded.")
+            )),
+            true,
+            vec![(
+                crate::browser_capture::reveal_label(),
+                crate::fanout::ToastAction::RevealSettings(path),
+            )],
+        );
+    }
+
     pub(crate) fn keybindings_warning_tick(&mut self) {
         let kb = self.ochre.keybindings();
         let signature = kb

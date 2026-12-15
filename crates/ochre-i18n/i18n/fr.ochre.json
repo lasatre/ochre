@@ -558,6 +558,7 @@
   "e7ce2278102a2437": "Supprimer « {name} » ?",
   "e8648ba4dca6da52": "Afficher/masquer le terminal",
   "e89e47b3dbcee6f5": "Échec de l’importation : {error}",
+  "e9535c4832f0c556": "Le fichier a été déplacé vers {path} ; Ochre a démarré avec les paramètres par défaut.",
   "e9d69bd661f6b1d9": "Retirer",
   "ea18b7444486e47e": "Les correspondances de modèles ne peuvent pas former de cycle sur cet ordinateur.",
   "ea555236c9501ea2": "Tailscale a besoin des certificats HTTPS activés pour votre tailnet (login.tailscale.com/admin/dns).",

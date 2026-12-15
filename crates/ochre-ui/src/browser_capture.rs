@@ -199,7 +199,7 @@ impl AppState {
         });
     }
 
-    fn capture_toast_error(&mut self, title: String, error: String) {
+    pub(crate) fn capture_toast_error(&mut self, title: String, error: String) {
         self.toast(
             title,
             why(error),

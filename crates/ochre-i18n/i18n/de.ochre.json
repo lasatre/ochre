@@ -558,6 +558,7 @@
   "e7ce2278102a2437": "„{name}“ entfernen?",
   "e8648ba4dca6da52": "Terminal ein-/ausblenden",
   "e89e47b3dbcee6f5": "Import fehlgeschlagen: {error}",
+  "e9535c4832f0c556": "Die Datei wurde nach {path} verschoben; Ochre wurde mit Standardeinstellungen gestartet.",
   "e9d69bd661f6b1d9": "Zurückziehen",
   "ea18b7444486e47e": "Modellzuordnungen dürfen auf diesem Computer keinen Zyklus bilden.",
   "ea555236c9501ea2": "Tailscale braucht aktivierte HTTPS-Zertifikate für dein Tailnet (login.tailscale.com/admin/dns).",

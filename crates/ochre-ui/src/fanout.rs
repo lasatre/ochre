@@ -220,6 +220,8 @@ pub(crate) enum ToastAction {
     RestorePrompt {
         run: u64,
     },
+    /// A broken `settings.json` that was set aside: show where it went.
+    RevealSettings(std::path::PathBuf),
     /// A saved screenshot or recording (T3's toast after the camera button): show it, copy
     /// its path (`true` for a screenshot's), copy the image.
     Reveal(std::path::PathBuf),
@@ -736,6 +738,11 @@ impl AppState {
                 });
             }
             ToastAction::RestorePrompt { run } => self.restore_prompt(*run, toast),
+            ToastAction::RevealSettings(path) => {
+                if let Err(error) = tx.reveal_path(path) {
+                    self.capture_toast_error(t!("Unable to reveal file"), error.to_string());
+                }
+            }
             ToastAction::Reveal(_) | ToastAction::CopyPath(..) | ToastAction::CopyImage(_) => {
                 self.run_capture_action(action, toast, tx)
             }

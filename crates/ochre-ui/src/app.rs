@@ -1088,6 +1088,7 @@ impl AppState {
         self.sync_snap_shot_hook();
         self.register_agent_browser(wake.clone());
         self.register_html_host(wake.clone());
+        self.warn_settings_recovered();
         let mut updates = self.ochre.subscribe();
         let sender = self.sender.clone();
         let _subscription = self.rt.spawn(async move {

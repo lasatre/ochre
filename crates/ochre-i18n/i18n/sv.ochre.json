@@ -558,6 +558,7 @@
   "e7ce2278102a2437": "Ta bort ”{name}”?",
   "e8648ba4dca6da52": "Växla terminal",
   "e89e47b3dbcee6f5": "Importen misslyckades: {error}",
+  "e9535c4832f0c556": "Filen flyttades till {path}; Ochre startade med standardinställningar.",
   "e9d69bd661f6b1d9": "Dra tillbaka",
   "ea18b7444486e47e": "Modellmappningar kan inte bilda en cykel på den här datorn.",
   "ea555236c9501ea2": "Tailscale kräver att HTTPS-certifikat är aktiverade för ditt tailnet (login.tailscale.com/admin/dns).",

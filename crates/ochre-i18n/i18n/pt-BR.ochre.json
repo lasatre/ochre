@@ -558,6 +558,7 @@
   "e7ce2278102a2437": "Remover “{name}”?",
   "e8648ba4dca6da52": "Alternar terminal",
   "e89e47b3dbcee6f5": "Falha na importação: {error}",
+  "e9535c4832f0c556": "O arquivo foi movido para {path}; o Ochre iniciou com as configurações padrão.",
   "e9d69bd661f6b1d9": "Retirar",
   "ea18b7444486e47e": "Os mapeamentos de modelos não podem formar um ciclo neste computador.",
   "ea555236c9501ea2": "O Tailscale precisa de certificados HTTPS ativados na sua tailnet (login.tailscale.com/admin/dns).",
