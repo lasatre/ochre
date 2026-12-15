@@ -683,6 +683,36 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn provider_status(
+        ctx: &Ctx,
+        p: ochre_wire::providers::StatusParams,
+    ) -> Result<ochre_wire::providers::ProviderStatus, WireError> {
+        Ok(ctx.ochre.provider_status(p.kind, p.refresh).await)
+    }
+
+    pub async fn provider_update_check(
+        ctx: &Ctx,
+        p: ochre_wire::providers::UpdateCheck,
+    ) -> Result<ochre_wire::providers::UpdateFound, WireError> {
+        let update = ctx
+            .ochre
+            .provider_update(p.kind, p.force)
+            .await
+            .map_err(|e| WireError::new("invalid", e))?;
+        Ok(ochre_wire::providers::UpdateFound { update })
+    }
+
+    pub async fn provider_update_run(
+        ctx: &Ctx,
+        p: ochre_wire::providers::UpdateRun,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .update_provider(p.kind)
+            .await
+            .map_err(|e| WireError::new("invalid", e))?;
+        Ok(Empty {})
+    }
+
     pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {
         Ok(ctx.ochre.access().list(now_ms()))
     }

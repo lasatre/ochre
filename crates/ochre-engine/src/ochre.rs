@@ -247,24 +247,6 @@ struct LaunchSpec {
     env_remove: Vec<String>,
 }
 
-/// A provider CLI's health, from [`Ochre::provider_status`].
-#[derive(Clone, Debug, Serialize)]
-pub struct ProviderStatus {
-    pub provider: ProviderKind,
-    pub enabled: bool,
-    /// Ochre has an adapter for it.
-    pub supported: bool,
-    pub installed: bool,
-    pub version: Option<String>,
-    /// The executable that would be launched.
-    pub binary: String,
-    /// Why it is not ready, when it is not.
-    pub message: Option<String>,
-    /// Installed, but its CLI is signed out (T3's "Not authenticated").
-    pub needs_sign_in: bool,
-    pub checked_at: Millis,
-}
-
 /// Where branch actions run for a thread or draft.
 struct RefScope {
     root: std::path::PathBuf,
@@ -408,6 +390,7 @@ pub struct ImportSummary {
     pub skipped_in_source: u64,
 }
 
+pub use ochre_wire::providers::ProviderStatus;
 pub use ochre_wire::{ThreadSummary, ThreadView};
 
 /// The service facade. Cheap to clone. Every user capability is a method here (ADR-007).

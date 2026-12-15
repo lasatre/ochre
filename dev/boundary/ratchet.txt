@@ -4,11 +4,11 @@ acp_ui.rs	11	13
 actions.rs	4	2
 annotation_card.rs	1	1
 antigravity_ui.rs	10	9
-app.rs	60	78
+app.rs	58	75
 archive_page.rs	0	1
 attachments.rs	3	3
 auth_ui.rs	9	5
-background_ui.rs	6	5
+background_ui.rs	2	4
 boring_sidebar.rs	0	1
 branch_banner.rs	1	0
 branches.rs	2	3
@@ -71,7 +71,6 @@ process_monitor_ui.rs	1	1
 projects.rs	6	4
 prompt_link_ui.rs	7	3
 prompt_suggestion.rs	2	0
-provider_banner.rs	0	1
 provider_instance_ui.rs	0	1
 provider_switch.rs	0	1
 relationships_ui.rs	9	1

@@ -11,7 +11,10 @@ use crate::icons;
 use crate::view::glyph;
 
 /// What the banner needs of a provider's status.
-fn banner_key(kind: ProviderKind, status: &ochre_engine::ProviderStatus) -> Option<String> {
+fn banner_key(
+    kind: ProviderKind,
+    status: &ochre_wire::providers::ProviderStatus,
+) -> Option<String> {
     if !status.enabled || !status.supported {
         return None;
     }

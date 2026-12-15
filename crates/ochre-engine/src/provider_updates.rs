@@ -337,14 +337,7 @@ fn mise_latest(tool: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// A newer version of a provider CLI.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Update {
-    pub current: String,
-    pub latest: String,
-    /// What running the update does, as typed.
-    pub command: String,
-}
+pub use ochre_wire::providers::ProviderUpdate as Update;
 
 #[cfg(test)]
 mod tests {

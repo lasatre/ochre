@@ -1287,3 +1287,30 @@ async fn model_lists_come_with_bootstrap_without_starting_any_probe() {
     assert_eq!(opencode["known"], false);
     assert!(lists.iter().all(|l| l["kind"] != "acp"));
 }
+
+#[tokio::test]
+async fn provider_updates_are_checked_and_run_by_method_for_the_providers_that_have_them() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let found = call(
+        &ctx,
+        "provider_update_check",
+        json!({ "kind": "pi", "force": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found["update"], Value::Null);
+    let refused = call(&ctx, "provider_update_run", json!({ "kind": "pi" }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    assert_eq!(
+        refused.message,
+        "Only Claude Code, Codex and Muse Code can be updated from here."
+    );
+}

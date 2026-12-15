@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ochre_core::ProviderKind;
 use ochre_engine::background::{self};
-use ochre_engine::provider_updates::Update;
 use ochre_i18n::{jsx, t};
 use ochre_wire::background::{BackgroundActivity, Host, Profile, Resolved, Timer, Window};
+use ochre_wire::providers::ProviderUpdate as Update;
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
@@ -167,14 +167,23 @@ impl AppState {
             return;
         }
         self.bg.checking = true;
-        let (ochre, sender, wake) = (self.ochre.clone(), self.sender.clone(), self.wake.clone());
+        let (client, sender, wake) = (self.client.clone(), self.sender.clone(), self.wake.clone());
         let _check = self.rt.spawn(async move {
             for kind in [
                 ProviderKind::ClaudeCode,
                 ProviderKind::Codex,
                 ProviderKind::Muse,
             ] {
-                let result = ochre.provider_update(kind, manual).await;
+                let result = client
+                    .call::<ochre_wire::method::ProviderUpdateCheck>(
+                        ochre_wire::providers::UpdateCheck {
+                            kind,
+                            force: manual,
+                        },
+                    )
+                    .await
+                    .map(|found| found.update)
+                    .map_err(|e| e.message());
                 if sender
                     .send(Incoming::ProviderUpdate {
                         kind,
@@ -227,11 +236,18 @@ impl AppState {
         }
         let total = kinds.len();
         self.bg.updating.extend(kinds.iter().copied());
-        let (ochre, sender, wake) = (self.ochre.clone(), self.sender.clone(), self.wake.clone());
+        let (client, sender, wake) = (self.client.clone(), self.sender.clone(), self.wake.clone());
         let _update = self.rt.spawn(async move {
             let mut results = Vec::new();
             for kind in kinds {
-                results.push((kind, ochre.update_provider(kind).await));
+                let result = client
+                    .call::<ochre_wire::method::ProviderUpdateRun>(
+                        ochre_wire::providers::UpdateRun { kind },
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.message());
+                results.push((kind, result));
             }
             if sender
                 .send(Incoming::ProviderUpdated { total, results })

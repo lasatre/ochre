@@ -7,6 +7,7 @@ use crate::keybindings::{Keybindings, Rule, Upsert};
 use crate::models::LoadModels;
 use crate::port_scanner::StopParams;
 use crate::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
+use crate::providers::{ProviderStatus, StatusParams, UpdateCheck, UpdateFound, UpdateRun};
 use crate::reclaim::DatabaseStorage;
 use crate::scheduled::{Delivery, EnableParams, RunStarted, ScheduledTask, TaskInput};
 use crate::scope::Scope;
@@ -112,6 +113,9 @@ macro_rules! method_table {
             workflow_signal: WorkflowSignal(Signal) -> Empty, Operate;
             workflow_withdraw: WorkflowWithdraw(Withdraw) -> Empty, Operate;
             models_load: ModelsLoad(LoadModels) -> Empty, Operate;
+            provider_status: ProviderStatusMethod(StatusParams) -> ProviderStatus, Operate;
+            provider_update_check: ProviderUpdateCheck(UpdateCheck) -> UpdateFound, Operate;
+            provider_update_run: ProviderUpdateRun(UpdateRun) -> Empty, Admin;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

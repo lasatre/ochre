@@ -55,7 +55,7 @@ pub(crate) enum Incoming {
     ProviderUpdate {
         kind: ProviderKind,
         manual: bool,
-        result: Result<Option<ochre_engine::provider_updates::Update>, String>,
+        result: Result<Option<ochre_wire::providers::ProviderUpdate>, String>,
     },
     /// "Update now" finished for these providers.
     ProviderUpdated {
@@ -202,7 +202,7 @@ pub(crate) enum Incoming {
         title: String,
         description: Option<String>,
     },
-    ProviderStatus(ochre_engine::ProviderStatus),
+    ProviderStatus(ochre_wire::providers::ProviderStatus),
     /// Welcome's setup shell opened and had its command typed, or failed to.
     SetupTerminal {
         id: String,
@@ -610,7 +610,7 @@ pub(crate) struct AppState {
     pub(crate) settings_open: bool,
     /// The settings sub-page shown (index into `settings_view::PAGES`).
     pub(crate) settings_page: usize,
-    pub(crate) provider_status: BTreeMap<ProviderKind, ochre_engine::ProviderStatus>,
+    pub(crate) provider_status: BTreeMap<ProviderKind, ochre_wire::providers::ProviderStatus>,
     /// The first-run Welcome page, while it is open.
     pub(crate) welcome: Option<Box<crate::welcome::WelcomePage>>,
     pub(crate) settings: Settings,
@@ -3853,9 +3853,16 @@ impl AppState {
 
     /// One provider's status, fetched off the UI thread.
     pub(crate) fn check_provider(&mut self, kind: ProviderKind, refresh: bool) {
-        let (ochre, sender, wake) = (self.ochre.clone(), self.sender.clone(), self.wake.clone());
+        let (client, sender, wake) = (self.client.clone(), self.sender.clone(), self.wake.clone());
         let _operation = self.rt.spawn(async move {
-            let status = ochre.provider_status(kind, refresh).await;
+            let Ok(status) = client
+                .call::<ochre_wire::method::ProviderStatusMethod>(
+                    ochre_wire::providers::StatusParams { kind, refresh },
+                )
+                .await
+            else {
+                return;
+            };
             if sender.send(Incoming::ProviderStatus(status)).is_ok() {
                 wake();
             }
