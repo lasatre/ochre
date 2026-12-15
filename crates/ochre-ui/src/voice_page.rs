@@ -479,6 +479,7 @@ impl AppState {
 
     pub(crate) fn mic_test_start(&mut self) {
         self.mic_test_stop_all();
+        let fake = self.platform.voice_fake().is_some();
         let order = mic::order(&self.settings.voice.microphones);
         let device = mic::preferred_id(&order, &self.voice.page.microphones);
         let test = &mut self.voice.page.mic_test;
@@ -500,8 +501,7 @@ impl AppState {
             }
         };
         std::thread::spawn(move || {
-            let mut source: Box<dyn AudioSource> = if std::env::var_os("OCHRE_VOICE_FAKE").is_some()
-            {
+            let mut source: Box<dyn AudioSource> = if fake {
                 Box::new(ochre_voice::fake::FakeSource::default())
             } else {
                 Box::new(Microphones::default())

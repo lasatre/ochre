@@ -18,7 +18,6 @@ pub mod github;
 pub mod github_page;
 pub mod github_pr;
 mod github_stack;
-pub mod host_power;
 pub use ochre_wire::host_pressure;
 pub mod host_resources;
 pub mod html_render;
@@ -68,6 +67,7 @@ pub mod trace_diagnostics;
 pub mod triage;
 pub mod usage;
 pub mod voice;
+mod voice_host;
 pub mod workspace;
 pub mod workspace_folders;
 

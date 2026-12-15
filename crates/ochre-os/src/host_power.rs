@@ -1,12 +1,12 @@
-//! The machine's power and lock state for [`crate::background`] (T3's `HostPowerSnapshot`).
+//! The machine's power and lock state for [`ochre_wire::background`] (T3's `HostPowerSnapshot`).
 //!
 //! Windows runs one short PowerShell query (`GetSystemPowerStatus`, `GetLastInputInfo`,
-//! `OpenInputDesktop`) instead of native calls, the way [`crate::keep_awake`] does: the workspace
+//! `OpenInputDesktop`) instead of native calls, the way the engine's keep-awake does: the workspace
 //! forbids `unsafe` outside `ochre-webview` and `ochre-video`. It runs at most every few seconds
 //! on the profile's host power intervals, so its compile cost is small. Other platforms report
 //! nothing known, which pauses nothing.
 
-use crate::background::Host;
+use ochre_wire::background::Host;
 
 /// Prints `ac=<0|1|255>;saver=<0|1>;locked=<0|1>;idle=<seconds>;speed=<percent>` (`speed` is the
 /// processors' power limit against their maximum, empty when Windows will not say). A locked session has no

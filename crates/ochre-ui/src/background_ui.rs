@@ -89,8 +89,9 @@ impl AppState {
             self.bg.host_at = Some(self.clock);
             let sender = self.sender.clone();
             let wake = self.wake.clone();
+            let platform = self.platform.clone();
             let _read = self.rt.spawn_blocking(move || {
-                let host = ochre_engine::host_power::read();
+                let host = platform.power();
                 if sender.send(Incoming::HostPower(host)).is_ok() {
                     wake();
                 }

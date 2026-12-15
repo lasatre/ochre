@@ -293,3 +293,66 @@ impl Default for VoiceSettings {
 pub fn key_name(provider: CloudProvider) -> String {
     format!("cloud-speech-{}", provider.id())
 }
+
+// ---- host-side transcription (ADR-033: a cloud key never leaves the host) ----
+
+/// What steers a transcription (the fields of `ochre_voice::options::TranscriptionOptions`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscribeOptions {
+    pub language: String,
+    pub translate_to_english: bool,
+    pub custom_words: Vec<CustomWord>,
+    pub hints: Vec<String>,
+    pub remove_filler_words: bool,
+    pub correction_word: Option<String>,
+    pub silence_filtering: bool,
+}
+
+/// `voice_cloud_ready`: is the provider usable (a key is saved, an OpenRouter model chosen)?
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudReady {
+    pub provider: CloudProvider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// `voice_transcribe`: a recording (16 kHz mono 16-bit WAV, base64) goes to the provider with
+/// the key the host holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transcribe {
+    pub provider: CloudProvider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub audio: String,
+    pub options: TranscribeOptions,
+}
+
+/// The words that came back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transcribed {
+    pub text: String,
+}
+
+/// A voice failure travels as code [`VOICE_ERROR`] with this as `WireError.data`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceFailure {
+    /// The message to show.
+    pub message: String,
+    /// The fix is in Settings, not a retry.
+    pub settings: bool,
+}
+
+/// The error code of a failed transcription or readiness check.
+pub const VOICE_ERROR: &str = "voice";
+
+/// `clean_transcript`: the prompt for the cleanup model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanTranscript {
+    pub prompt: String,
+}
+
+/// The cleaned transcript.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cleaned {
+    pub text: String,
+}

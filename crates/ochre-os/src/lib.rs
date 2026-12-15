@@ -5,9 +5,8 @@
 //! and the rest of Ochre sees the safe API below. Off Windows the functions answer "nothing".
 
 pub mod chord;
+pub mod host_power;
 pub mod keys;
-
-use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 mod win;
@@ -88,14 +87,7 @@ pub fn show_toast(
     }
 }
 
-/// A rectangle in screen pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
+pub use ochre_wire::snapshot::{AccessibilityNode, AccessibilityState, Rect};
 
 /// A top-level window and the program that owns it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,37 +128,6 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-}
-
-/// One element of a window's accessibility tree, in T3's `SnapShotAccessibilityNode` shape.
-/// Bounds are pixels of the captured image.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccessibilityNode {
-    pub role: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub bounds: Option<Rect>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<AccessibilityState>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub actions: Vec<String>,
-    pub children: Vec<AccessibilityNode>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccessibilityState {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checked: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub focused: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub visible: Option<bool>,
 }
 
 /// Limits of an accessibility read.

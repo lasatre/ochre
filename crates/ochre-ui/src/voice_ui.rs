@@ -9,7 +9,7 @@ use std::time::Instant;
 use ochre_i18n::{msg, t};
 use ochre_voice::capture::{Microphones, list_microphones};
 use ochre_voice::cleanup::{self, Draft};
-use ochre_voice::cloud::{Cloud, CloudBackend};
+use ochre_voice::cloud::Cloud;
 use ochre_voice::dictation::{
     self, Backend, Cleanup, Commit, DraftSnapshot, ErrorAction, Event, Handle, Lock, LockGuard,
     Phase, Start, State,
@@ -422,16 +422,12 @@ impl AppState {
                     acceleration: v.acceleration,
                 }))
             }
-            Destination::Cloud { provider, model } => {
-                let secrets = self.ochre.secrets();
-                let name = ochre_wire::voice::key_name(*provider);
-                Ok(Arc::new(CloudBackend {
-                    cloud: self.voice.cloud.clone(),
-                    provider: *provider,
-                    model: model.clone(),
-                    read_key: Arc::new(move || secrets.get(&name).map_err(|_| ())),
-                }))
-            }
+            // The host holds the key and makes the request (ADR-033).
+            Destination::Cloud { provider, model } => Ok(Arc::new(HostCloud {
+                client: self.client.clone(),
+                provider: *provider,
+                model: model.clone(),
+            })),
         }
     }
 
@@ -503,7 +499,7 @@ impl AppState {
         let instructions = v.cleanup_prompt.instructions();
         let cue = options.correction_word.clone().unwrap_or_default();
         let aliases = options.custom_words.clone();
-        let (ochre, rt) = (self.ochre.clone(), self.rt.clone());
+        let client = self.client.clone();
         let draft = self.voice_read(target)?;
         let chars = |bytes: usize| draft.text[..bytes.min(draft.text.len())].chars().count();
         let context = cleanup::context(&Draft {
@@ -513,7 +509,12 @@ impl AppState {
         });
         Some(Arc::new(move |transcript, _skip| {
             let prompt = cleanup::prompt(&instructions, transcript, &context, &cue);
-            let cleaned = rt.block_on(ochre.clean_transcript(&prompt))?;
+            let cleaned = client
+                .call_blocking::<ochre_wire::method::CleanTranscript>(
+                    ochre_wire::voice::CleanTranscript { prompt },
+                )
+                .map_err(|e| e.message())?
+                .text;
             Ok(words::apply_aliases(&cleaned, &aliases))
         }))
     }
@@ -530,8 +531,9 @@ impl AppState {
             }
             return;
         }
-        let fake = std::env::var_os("OCHRE_VOICE_FAKE").is_some();
-        if !fake
+        let fake = self.platform.voice_fake();
+        let fake = fake.as_ref();
+        if fake.is_none()
             && matches!(self.voice_destination(), Destination::Local)
             && !self.voice.store.is_ready(&self.voice_model())
         {
@@ -562,17 +564,13 @@ impl AppState {
         };
         let backend = match self.voice_backend() {
             // Headless checks of the interface: a scripted waveform and a fixed sentence.
-            Ok(_) if fake => Arc::new(ochre_voice::fake::FakeBackend {
-                text: std::env::var("OCHRE_VOICE_FAKE_TEXT")
-                    .unwrap_or_else(|_| "hello from the fake microphone".into()),
-                delay: std::time::Duration::from_millis(
-                    std::env::var("OCHRE_VOICE_FAKE_DELAY_MS")
-                        .ok()
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(0),
-                ),
-            }) as Arc<dyn Backend>,
-            Ok(backend) => backend,
+            Ok(backend) => match fake {
+                Some(fake) => Arc::new(ochre_voice::fake::FakeBackend {
+                    text: fake.text.clone(),
+                    delay: fake.delay,
+                }) as Arc<dyn Backend>,
+                None => backend,
+            },
             Err(message) => {
                 self.voice_fail(
                     &target,
@@ -588,7 +586,7 @@ impl AppState {
             .take()
             .filter(|(owner, _)| *owner == captured.owner)
             .map(|(_, samples)| samples);
-        let device = if retry.is_some() || fake {
+        let device = if retry.is_some() || fake.is_some() {
             None
         } else {
             self.voice_microphone()
@@ -597,7 +595,7 @@ impl AppState {
         self.voice.next_id += 1;
         let id = self.voice.next_id;
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        let source: Box<dyn dictation::AudioSource> = if fake {
+        let source: Box<dyn dictation::AudioSource> = if fake.is_some() {
             Box::new(ochre_voice::fake::FakeSource::default())
         } else {
             Box::new(Microphones::default())
@@ -1039,8 +1037,9 @@ impl AppState {
         }
         self.voice.page.listing = true;
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let fake = self.platform.voice_fake().is_some();
         std::thread::spawn(move || {
-            let result = if std::env::var_os("OCHRE_VOICE_FAKE").is_some() {
+            let result = if fake {
                 Ok(ochre_voice::fake::microphones())
             } else {
                 list_microphones()
@@ -1052,5 +1051,111 @@ impl AppState {
                 wake();
             }
         });
+    }
+}
+
+/// Cloud transcription through the host, which holds the provider's key and makes the request,
+/// so the key never reaches this window (ADR-033). Its calls block the dictation thread.
+struct HostCloud {
+    client: ochre_client::Client,
+    provider: ochre_voice::cloud::Provider,
+    model: Option<String>,
+}
+
+/// A failed call as the dictation reports it: the host's message, and "open Settings" when the
+/// fix is there.
+fn host_failure(
+    error: &ochre_client::ClientError,
+    code: dictation::ErrorCode,
+) -> dictation::Failure {
+    let settings = match error {
+        ochre_client::ClientError::Wire(wire) if wire.code == ochre_wire::voice::VOICE_ERROR => {
+            wire.data
+                .clone()
+                .and_then(|data| {
+                    serde_json::from_value::<ochre_wire::voice::VoiceFailure>(data).ok()
+                })
+                .is_some_and(|failure| failure.settings)
+        }
+        _ => false,
+    };
+    let failure = dictation::Failure::new(error.message()).with_code(code);
+    if settings {
+        failure.settings()
+    } else {
+        failure
+    }
+}
+
+impl Backend for HostCloud {
+    fn locale(&self, options: &TranscriptionOptions) -> String {
+        ochre_voice::language::effective(&ochre_voice::language::cloud(), &options.language)
+    }
+
+    fn prepare(&self, _: &std::sync::atomic::AtomicBool) -> Result<(), dictation::Failure> {
+        self.client
+            .call_blocking::<ochre_wire::method::VoiceCloudReady>(ochre_wire::voice::CloudReady {
+                provider: self.provider,
+                model: self.model.clone(),
+            })
+            .map(|_| ())
+            .map_err(|e| host_failure(&e, dictation::ErrorCode::Unavailable))
+    }
+
+    fn transcribe(
+        &self,
+        samples: &[f32],
+        options: &TranscriptionOptions,
+        _: &std::sync::atomic::AtomicBool,
+    ) -> Result<String, dictation::Failure> {
+        let audio = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            ochre_voice::wav::encode(samples),
+        );
+        self.client
+            .call_blocking::<ochre_wire::method::VoiceTranscribe>(ochre_wire::voice::Transcribe {
+                provider: self.provider,
+                model: self.model.clone(),
+                audio,
+                options: ochre_wire::voice::TranscribeOptions {
+                    language: options.language.clone(),
+                    translate_to_english: options.translate_to_english,
+                    custom_words: options.custom_words.clone(),
+                    hints: options.hints.clone(),
+                    remove_filler_words: options.remove_filler_words,
+                    correction_word: options.correction_word.clone(),
+                    silence_filtering: options.silence_filtering,
+                },
+            })
+            .map(|answer| answer.text)
+            .map_err(|e| host_failure(&e, dictation::ErrorCode::TranscriptionFailed))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn cloud_dictation_asks_the_host_and_a_missing_key_points_at_settings() {
+        let state = crate::browser_ui::tests::state();
+        let backend = HostCloud {
+            client: state.client.clone(),
+            provider: ochre_voice::cloud::Provider::OpenAi,
+            model: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let refused = backend.prepare(&cancel).unwrap_err();
+        assert_eq!(refused.code, Some(dictation::ErrorCode::Unavailable));
+        assert_eq!(refused.action, Some(dictation::ErrorAction::Settings));
+        assert!(refused.message.contains("API key"), "{}", refused.message);
+        let options = TranscriptionOptions::default();
+        let failed = backend
+            .transcribe(&[0.0; 1_600], &options, &cancel)
+            .unwrap_err();
+        assert_eq!(failed.code, Some(dictation::ErrorCode::TranscriptionFailed));
+        assert_eq!(failed.action, Some(dictation::ErrorAction::Settings));
     }
 }

@@ -1691,6 +1691,158 @@ async fn assets_are_read_by_reference_and_a_repo_root_must_belong_to_the_thread(
 }
 
 #[tokio::test]
+async fn attachments_are_put_with_a_snap_shot_sidecar_and_read_back_as_assets() {
+    use base64::Engine as _;
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let source = json!({
+        "kind": "snap-shot", "capturedAt": "2026-12-15T00:00:00.000Z",
+        "appName": "App", "windowTitle": "Title",
+    });
+    let saved = call(
+        &ctx,
+        "attachment_put",
+        json!({ "name": "window.png", "data": b64(&[1, 2, 3]), "snap_shot": source }),
+    )
+    .await
+    .unwrap();
+    let file = saved["file"].as_str().unwrap().to_owned();
+    assert!(file.ends_with(".png"));
+    assert_eq!(
+        std::fs::read(ochre.attachments_dir().join(&file)).unwrap(),
+        [1, 2, 3]
+    );
+
+    // The sidecar is an attachment too: the client reads it through `asset_get`.
+    let sidecar = call(
+        &ctx,
+        "asset_get",
+        json!({ "kind": "attachment", "file": ochre_wire::snapshot::sidecar_name(&file) }),
+    )
+    .await
+    .unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(sidecar["data"].as_str().unwrap())
+        .unwrap();
+    let read = ochre_wire::snapshot::parse_source(&bytes).unwrap();
+    assert_eq!(
+        (read.app_name.as_str(), read.window_title.as_str()),
+        ("App", "Title")
+    );
+    assert_eq!(
+        Some(read),
+        ochre_engine::snapshot::read_source(&ochre.attachments_dir(), &file)
+    );
+
+    // A plain attachment has no sidecar; bad base64 is refused; reading is not enough to put.
+    let plain = call(
+        &ctx,
+        "attachment_put",
+        json!({ "name": "n.txt", "data": b64(b"x") }),
+    )
+    .await
+    .unwrap();
+    let plain = plain["file"].as_str().unwrap();
+    assert!(ochre_engine::snapshot::read_source(&ochre.attachments_dir(), plain).is_none());
+    let bad = call(
+        &ctx,
+        "attachment_put",
+        json!({ "name": "n.txt", "data": "***" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.code, "invalid");
+    let (mut reader, mut rx) = session(&ochre, Scopes::only([Scope::Read, Scope::Files]));
+    reader
+        .client_message(request(
+            1,
+            "attachment_put",
+            json!({ "name": "n.txt", "data": b64(b"x") }),
+        ))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+}
+
+#[tokio::test]
+async fn cloud_transcription_needs_a_key_the_host_holds_and_never_reveals_it() {
+    use base64::Engine as _;
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let wav =
+        base64::engine::general_purpose::STANDARD.encode(ochre_voice::wav::encode(&[0.0; 1_600]));
+    let options = json!({
+        "language": "auto", "translate_to_english": false, "custom_words": [], "hints": [],
+        "remove_filler_words": true, "correction_word": null, "silence_filtering": true,
+    });
+    // No key: the answer is a voice failure that points at Settings.
+    let missing = call(&ctx, "voice_cloud_ready", json!({ "provider": "openai" }))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "voice");
+    assert_eq!(missing.data.unwrap()["settings"], true);
+    let transcribe = json!({ "provider": "openai", "audio": wav, "options": options });
+    let missing = call(&ctx, "voice_transcribe", transcribe.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (missing.code.as_str(), missing.message.contains("API key")),
+        ("voice", true)
+    );
+    // OpenRouter also needs a model.
+    let model = call(
+        &ctx,
+        "voice_cloud_ready",
+        json!({ "provider": "openrouter" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(model.message.contains("model"));
+
+    // With a key saved the check passes, and audio that is not a recording is refused before
+    // anything is sent.
+    ochre
+        .secrets()
+        .set(
+            &ochre_wire::voice::key_name(ochre_wire::voice::CloudProvider::OpenAi),
+            "sk-test",
+        )
+        .unwrap();
+    call(&ctx, "voice_cloud_ready", json!({ "provider": "openai" }))
+        .await
+        .unwrap();
+    let garbage = call(
+        &ctx,
+        "voice_transcribe",
+        json!({ "provider": "openai", "audio": "AAAA", "options": options }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(garbage.code, "voice");
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read]));
+    guest
+        .client_message(request(1, "voice_transcribe", transcribe))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+}
+
+#[tokio::test]
 async fn project_methods_create_rename_and_remove_on_the_host() {
     let (home, ochre) = engine().await;
     let ctx = Ctx::new(

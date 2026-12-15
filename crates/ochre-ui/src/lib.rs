@@ -75,6 +75,7 @@ mod md;
 mod md_marks;
 mod message_actions;
 mod model_picker;
+mod native_notify;
 mod network_ui;
 mod notify_ui;
 mod open_in;

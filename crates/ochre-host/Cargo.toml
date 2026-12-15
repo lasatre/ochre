@@ -21,6 +21,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+ochre-voice = { path = "../ochre-voice" }
 tempfile.workspace = true
 tokio-tungstenite = "0.28"
 ureq = "3"

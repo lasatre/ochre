@@ -143,6 +143,14 @@ pub fn error(e: OchreError) -> WireError {
     }
 }
 
+fn voice_error(failure: ochre_wire::voice::VoiceFailure) -> WireError {
+    WireError {
+        code: ochre_wire::voice::VOICE_ERROR.to_owned(),
+        message: failure.message.clone(),
+        data: serde_json::to_value(&failure).ok(),
+    }
+}
+
 /// The method handlers, one function per row of [`ochre_wire::method_table!`], named as the
 /// method is on the wire.
 mod handlers {
@@ -1485,6 +1493,69 @@ mod handlers {
             name,
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         })
+    }
+
+    pub async fn attachment_put(
+        ctx: &Ctx,
+        p: ochre_wire::workspace::AttachmentPut,
+    ) -> Result<ochre_wire::workspace::AttachmentSaved, WireError> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(p.data.as_bytes())
+            .map_err(|_| WireError::new("invalid", "The file is not valid base64."))?;
+        if bytes.len() as u64 > ochre_wire::workspace::ASSET_MAX_BYTES {
+            return Err(WireError::new("invalid", "The file is too large."));
+        }
+        let ochre = ctx.ochre.clone();
+        let file = tokio::task::spawn_blocking(move || match &p.snap_shot {
+            Some(source) => ochre.save_snap_shot(&p.name, &bytes, source),
+            None => ochre.save_attachment(&p.name, &bytes),
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))?
+        .map_err(error)?;
+        Ok(ochre_wire::workspace::AttachmentSaved { file })
+    }
+
+    pub async fn voice_cloud_ready(
+        ctx: &Ctx,
+        p: ochre_wire::voice::CloudReady,
+    ) -> Result<Empty, WireError> {
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || ochre.voice_cloud_ready(p.provider, p.model))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))?
+            .map_err(voice_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn voice_transcribe(
+        ctx: &Ctx,
+        p: ochre_wire::voice::Transcribe,
+    ) -> Result<ochre_wire::voice::Transcribed, WireError> {
+        use base64::Engine as _;
+        let audio = base64::engine::general_purpose::STANDARD
+            .decode(p.audio.as_bytes())
+            .map_err(|_| WireError::new("invalid", "The recording is not valid base64."))?;
+        let ochre = ctx.ochre.clone();
+        let text = tokio::task::spawn_blocking(move || {
+            ochre.voice_transcribe(p.provider, p.model, &audio, p.options)
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))?
+        .map_err(voice_error)?;
+        Ok(ochre_wire::voice::Transcribed { text })
+    }
+
+    pub async fn clean_transcript(
+        ctx: &Ctx,
+        p: ochre_wire::voice::CleanTranscript,
+    ) -> Result<ochre_wire::voice::Cleaned, WireError> {
+        ctx.ochre
+            .clean_transcript(&p.prompt)
+            .await
+            .map(|text| ochre_wire::voice::Cleaned { text })
+            .map_err(|message| WireError::new("voice-cleanup", message))
     }
 
     pub async fn trace_diagnostics(ctx: &Ctx, _: Empty) -> Result<TraceDiagnostics, WireError> {

@@ -41,7 +41,7 @@ pub(crate) enum Incoming {
     /// The SnapShot shortcut was pressed.
     SnapShotPressed,
     /// A capture finished.
-    SnapShotTaken(Box<Result<ochre_engine::snapshot::Captured, ochre_engine::snapshot::Skipped>>),
+    SnapShotTaken(Box<Result<crate::snap_shot_ui::Saved, ochre_wire::snapshot::Skipped>>),
     /// Files saved as attachments, or why not.
     Attached(
         crate::composer::Pane,
@@ -858,7 +858,7 @@ impl AppState {
             git: Default::default(),
             repos: Default::default(),
             toasts: Vec::new(),
-            notifier: Box::new(crate::notify_ui::Notifier::new()),
+            notifier: Box::new(crate::notify_ui::Notifier::new(platform.clone())),
             window_focused: true,
             toast_seq: 0,
             links_attached: false,

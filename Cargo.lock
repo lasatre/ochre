@@ -4113,6 +4113,7 @@ dependencies = [
  "ochre-client",
  "ochre-core",
  "ochre-engine",
+ "ochre-voice",
  "ochre-wire",
  "serde",
  "serde_json",
@@ -4181,7 +4182,8 @@ dependencies = [
 name = "ochre-os"
 version = "0.1.0"
 dependencies = [
- "serde",
+ "base64 0.22.1",
+ "ochre-wire",
  "windows",
 ]
 
@@ -4285,6 +4287,7 @@ dependencies = [
 name = "ochre-wire"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "ochre-core",
  "serde",

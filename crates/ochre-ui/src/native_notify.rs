@@ -1,0 +1,122 @@
+//! The native outputs of a notice (ADR-033: they sit behind `Platform`): the sounds, T3's own
+//! files (`apps/web/src/assets/*.mp3`, MIT), and the Windows system toast.
+
+#[cfg(windows)]
+use crate::notify_ui::Activation;
+use crate::notify_ui::SystemToast;
+use crate::platform::Cue;
+use ochre_wire::snapshot::Sound;
+
+const COMPLETION_SOUND: &[u8] = include_bytes!("../assets/sounds/notification-completion.mp3");
+const INPUT_SOUND: &[u8] = include_bytes!("../assets/sounds/notification-input.mp3");
+const WHOOSH_SOUND: &[u8] = include_bytes!("../assets/sounds/snap-shot-whoosh.mp3");
+const CLICK_SOUND: &[u8] = include_bytes!("../assets/sounds/snap-shot-click.mp3");
+
+pub(crate) fn play(cue: Cue) {
+    sound::play(cue);
+}
+
+pub(crate) fn toast(toast: SystemToast, activate: crate::notify_ui::Activation) {
+    #[cfg(windows)]
+    windows_toast(toast, activate);
+    #[cfg(not(windows))]
+    let _ = (toast, activate);
+}
+
+/// The identity a toast comes from: Ochre's Start menu shortcut when the installer made it (it
+/// carries the app's AppUserModelID), else PowerShell's, which Windows always knows.
+#[cfg(windows)]
+fn toast_app_id() -> &'static str {
+    const AUMID: &str = "lasatre.Ochre";
+    const POWERSHELL: &str =
+        "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+    let installed = std::env::var_os("APPDATA").is_some_and(|appdata| {
+        std::path::Path::new(&appdata)
+            .join(r"Microsoft\Windows\Start Menu\Programs\Ochre.lnk")
+            .exists()
+    });
+    if installed { AUMID } else { POWERSHELL }
+}
+
+/// Shown from its own thread: WinRT does its work there and the click comes back on a thread of
+/// its own, which only sends a message to the UI loop. A thread's toasts share a tag, so a newer
+/// one replaces the older in Notification Center instead of piling up (T3's `tag`).
+#[cfg(windows)]
+fn windows_toast(toast: SystemToast, activate: Activation) {
+    let _ = std::thread::Builder::new()
+        .name("ochre-toast".into())
+        .spawn(move || {
+            let shown = ochre_os::show_toast(
+                &ochre_os::Toast {
+                    app_id: toast_app_id().to_owned(),
+                    title: toast.title,
+                    body: toast.body,
+                    tag: toast.tag,
+                    group: "ochre-threads".to_owned(),
+                    long: toast.long,
+                },
+                move || activate.fire(),
+            );
+            if let Err(error) = shown {
+                eprintln!("could not show a notification: {error}");
+            }
+        });
+}
+
+mod sound {
+    use super::{CLICK_SOUND, COMPLETION_SOUND, Cue, INPUT_SOUND, Sound, WHOOSH_SOUND};
+    use std::io::Cursor;
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{Sender, channel};
+    use std::time::{Duration, Instant};
+
+    /// A sound and the slot that coalesces bursts of it.
+    type Slot = (&'static [u8], usize);
+
+    /// Plays on a thread of its own: it owns the output device for the life of the app. Every
+    /// cue keeps its own slot, so a burst of one coalesces without silencing another.
+    pub(super) fn play(cue: Cue) {
+        play_cue(match cue {
+            Cue::Completion => (COMPLETION_SOUND, 0),
+            Cue::Input => (INPUT_SOUND, 1),
+            // A SnapShot's capture sound (T3's Whoosh or Click).
+            Cue::SnapShot(Sound::SoftPop) => (WHOOSH_SOUND, 2),
+            Cue::SnapShot(Sound::CameraShutter) => (CLICK_SOUND, 3),
+        });
+    }
+
+    fn play_cue(cue: Slot) {
+        static PLAYER: OnceLock<Sender<Slot>> = OnceLock::new();
+        let sender = PLAYER.get_or_init(|| {
+            let (sender, receiver) = channel::<Slot>();
+            let _ = std::thread::Builder::new()
+                .name("ochre-sound".into())
+                .spawn(move || run(receiver));
+            sender
+        });
+        let _ = sender.send(cue);
+    }
+
+    fn run(receiver: std::sync::mpsc::Receiver<Slot>) {
+        let Ok(device) = rodio::DeviceSinkBuilder::open_default_sink() else {
+            return;
+        };
+        let mut playing_until: [Option<Instant>; 4] = [None; 4];
+        let mut players: Vec<rodio::Player> = Vec::new();
+        while let Ok((bytes, slot)) = receiver.recv() {
+            players.retain(|p| !p.empty());
+            // Same-sound bursts coalesce; every sound keeps its own slot.
+            if playing_until[slot].is_some_and(|until| Instant::now() < until) {
+                continue;
+            }
+            let Ok(source) = rodio::Decoder::new(Cursor::new(bytes)) else {
+                continue;
+            };
+            let length = rodio::Source::total_duration(&source).unwrap_or(Duration::from_secs(1));
+            let player = rodio::Player::connect_new(device.mixer());
+            player.append(source);
+            playing_until[slot] = Some(Instant::now() + length);
+            players.push(player);
+        }
+    }
+}

@@ -99,6 +99,23 @@ pub struct Asset {
 /// The most `asset_get` reads: a bigger file is refused rather than sent whole.
 pub const ASSET_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
+/// `attachment_put`: stores a file as a message attachment on the host, named after `name`'s
+/// extension. A Snap Shot sends the captured-window data too, which lands beside the image.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentPut {
+    pub name: String,
+    /// Base64 of the file's bytes (at most [`ASSET_MAX_BYTES`]).
+    pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap_shot: Option<crate::snapshot::Source>,
+}
+
+/// `attachment_put`'s answer: the stored file's name, for an [`AssetRef::Attachment`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentSaved {
+    pub file: String,
+}
+
 /// `workspace_search`: files and folders matching `query`, best first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchParams {

@@ -3,7 +3,7 @@
 //!
 //! Ochre has one client, its own window, so T3's per-client leases collapse into one
 //! [`Window`] and T3's host power monitor into one [`Host`] sample. Everything here is pure and
-//! takes the time as an argument, so tests use a fake clock; `host_power` in the engine reads the host.
+//! takes the time as an argument, so tests use a fake clock; `ochre_os::host_power` reads the host.
 
 use serde::{Deserialize, Serialize};
 

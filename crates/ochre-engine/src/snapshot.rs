@@ -4,9 +4,13 @@
 //! attachment's `source` is a sidecar file beside it (`<file>.snapshot.json`), which the message
 //! text expands into the agent's prompt exactly as T3's `attachmentPrompt.ts` does.
 
-use ochre_os::{AccessibilityNode, Rect, TreeLimits};
-pub use ochre_wire::snapshot::{Modifier, SnapShotSettings, Sound};
-use serde::{Deserialize, Serialize};
+use ochre_os::TreeLimits;
+use ochre_wire::snapshot::Rect;
+pub use ochre_wire::snapshot::{
+    Accessibility, AccessibilityNode, Captured, ImageSize, Modifier, Skipped, SnapShotSettings,
+    Sound, Source,
+};
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 /// T3's limits (`chatAttachment.ts`).
@@ -15,48 +19,6 @@ pub const ACCESSIBILITY_MAX_NODES: usize = 10_000;
 pub const ACCESSIBILITY_MAX_SERIALIZED_CHARS: usize = 32_000;
 /// How long a capture waits on an app's accessibility answers before it goes without them.
 const ACCESSIBILITY_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_500);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ImageSize {
-    pub width: u32,
-    pub height: u32,
-}
-
-/// T3's `SnapShotAccessibility`: flat text, or an element tree in captured-image pixels.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "format", rename_all = "kebab-case")]
-#[allow(clippy::large_enum_variant, reason = "a snapshot holds one")]
-pub enum Accessibility {
-    FlatText {
-        text: String,
-        truncated: bool,
-    },
-    #[serde(rename_all = "camelCase")]
-    ElementTree {
-        coordinate_space: String,
-        image_size: ImageSize,
-        truncated: bool,
-        root: AccessibilityNode,
-    },
-}
-
-/// T3's `SnapShotSource`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Source {
-    pub kind: String,
-    pub captured_at: String,
-    pub app_name: String,
-    pub window_title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accessible_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accessibility: Option<Accessibility>,
-    /// The captured app's icon as a `data:image/png;base64,` URL, 64 pixels square (T3's
-    /// `appIconDataUrl`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub app_icon_data_url: Option<String>,
-}
 
 /// The icon size T3 stores.
 const ICON_EDGE: u32 = 64;
@@ -79,50 +41,10 @@ fn icon_data_url(icon: &ochre_os::Image) -> Option<String> {
     ))
 }
 
-impl Source {
-    /// The app icon's PNG bytes.
-    pub fn app_icon_png(&self) -> Option<Vec<u8>> {
-        use base64::Engine as _;
-        let data = self
-            .app_icon_data_url
-            .as_deref()?
-            .strip_prefix("data:image/png;base64,")?;
-        base64::engine::general_purpose::STANDARD.decode(data).ok()
-    }
-
-    /// T3's `snapShotAccessibilityDetails`: what the contents button shows, as JSON for a tree and
-    /// as text otherwise.
-    pub fn details(&self) -> Option<(String, bool)> {
-        match &self.accessibility {
-            Some(tree @ Accessibility::ElementTree { .. }) => {
-                serde_json::to_string_pretty(tree).ok().map(|s| (s, true))
-            }
-            Some(Accessibility::FlatText { text, .. }) => Some(text.trim().to_owned())
-                .filter(|t| !t.is_empty())
-                .map(|t| (t, false)),
-            None => self
-                .accessible_text
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(|t| (t.to_owned(), false)),
-        }
-    }
-
-    /// Whether any accessibility data came with it (T3's `snapShotIncludesAccessibility`).
-    pub fn includes_accessibility(&self) -> bool {
-        self.accessibility.is_some()
-            || self
-                .accessible_text
-                .as_deref()
-                .is_some_and(|t| !t.trim().is_empty())
-    }
-}
-
 // ---- the sidecar ----
 
 pub fn sidecar(dir: &Path, file: &str) -> PathBuf {
-    dir.join(format!("{file}.snapshot.json"))
+    dir.join(ochre_wire::snapshot::sidecar_name(file))
 }
 
 pub fn write_source(dir: &Path, file: &str, source: &Source) -> std::io::Result<()> {
@@ -130,8 +52,7 @@ pub fn write_source(dir: &Path, file: &str, source: &Source) -> std::io::Result<
 }
 
 pub fn read_source(dir: &Path, file: &str) -> Option<Source> {
-    let source: Source = serde_json::from_slice(&std::fs::read(sidecar(dir, file)).ok()?).ok()?;
-    (source.kind == "snap-shot").then_some(source)
+    ochre_wire::snapshot::parse_source(&std::fs::read(sidecar(dir, file)).ok()?)
 }
 
 // ---- the prompt (T3's attachmentPrompt.ts) ----
@@ -359,25 +280,6 @@ pub fn prompt_context(source: &Source) -> String {
 }
 
 // ---- capturing ----
-
-/// A snapshot taken: the PNG, its file name for the attachment, and what was captured.
-pub struct Captured {
-    pub name: String,
-    pub png: Vec<u8>,
-    pub source: Source,
-    /// Where the window was, for the flash.
-    pub bounds: Rect,
-}
-
-/// Why nothing was captured.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Skipped {
-    /// No window has focus.
-    NoWindow,
-    /// The window is Ochre's own.
-    OwnWindow,
-    Failed(String),
-}
 
 fn flatten(node: &AccessibilityNode, out: &mut Vec<String>) {
     for text in [node.name.as_deref(), node.value.as_deref()]

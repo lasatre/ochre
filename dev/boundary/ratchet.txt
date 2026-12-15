@@ -2,11 +2,11 @@
 access_ui.rs	5	1
 actions.rs	1	1
 annotation_card.rs	0	1
-app.rs	50	37
+app.rs	50	35
 archive_page.rs	0	1
 attachments.rs	2	3
 auth_ui.rs	1	0
-background_ui.rs	2	2
+background_ui.rs	2	1
 boring_sidebar.rs	0	1
 branches.rs	0	2
 browser_agent.rs	4	1
@@ -44,7 +44,7 @@ network_ui.rs	5	1
 notify_ui.rs	3	1
 open_in.rs	0	1
 palette.rs	0	1
-platform.rs	2	1
+platform.rs	2	2
 pr_checkout_dialog.rs	0	1
 process_monitor_ui.rs	1	0
 projects.rs	1	1
@@ -62,7 +62,7 @@ settings_view.rs	0	2
 shelf.rs	0	1
 side_chat_ui.rs	16	1
 sidebar.rs	0	7
-snap_shot_ui.rs	4	3
+snap_shot_ui.rs	4	0
 source_hosts_ui.rs	0	1
 stream_filter.rs	0	1
 terminal_view.rs	0	2

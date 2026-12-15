@@ -6,9 +6,8 @@
 
 use std::sync::Arc;
 
-use ochre_engine::snapshot::{Captured, Skipped, Source};
 use ochre_i18n::{jsx, msg, t};
-use ochre_wire::snapshot::{Modifier, Sound};
+use ochre_wire::snapshot::{Captured, Modifier, Skipped, Sound, Source};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
 
@@ -62,6 +61,36 @@ pub(crate) struct Setup {
     pub(crate) was_enabled: bool,
 }
 
+/// A capture the host stored as an attachment.
+pub(crate) struct Saved {
+    pub(crate) file: String,
+    pub(crate) name: String,
+    pub(crate) size: u64,
+}
+
+/// Stores a capture on the host: the image as an attachment with the captured-window data beside
+/// it. Blocks for the transfer; run it off the UI thread.
+fn save_capture(client: &ochre_client::Client, captured: Captured) -> Result<Saved, Skipped> {
+    let size = captured.png.len() as u64;
+    let saved = client
+        .call_blocking::<ochre_wire::method::AttachmentPutMethod>(
+            ochre_wire::workspace::AttachmentPut {
+                name: captured.name.clone(),
+                data: base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &captured.png,
+                ),
+                snap_shot: Some(captured.source),
+            },
+        )
+        .map_err(|e| Skipped::Failed(e.message()))?;
+    Ok(Saved {
+        file: saved.file,
+        name: captured.name,
+        size,
+    })
+}
+
 /// What the app keeps for SnapShots.
 #[derive(Default)]
 pub(crate) struct SnapShots {
@@ -77,7 +106,8 @@ pub(crate) struct SnapShots {
 }
 
 impl AppState {
-    /// The captured-window data of an attachment, when it is a SnapShot.
+    /// The captured-window data of an attachment, when it is a SnapShot: the sidecar the host
+    /// keeps beside the image, read once.
     pub(crate) fn snap_source(&self, file: &str) -> Option<Arc<Source>> {
         if !file.ends_with(".png") {
             return None;
@@ -86,11 +116,22 @@ impl AppState {
             .sources
             .borrow_mut()
             .entry(file.to_owned())
-            .or_insert_with(|| {
-                ochre_engine::snapshot::read_source(&self.ochre.attachments_dir(), file)
-                    .map(Arc::new)
-            })
+            .or_insert_with(|| self.read_snap_source(file).map(Arc::new))
             .clone()
+    }
+
+    fn read_snap_source(&self, file: &str) -> Option<Source> {
+        let asset = self
+            .client
+            .call_blocking::<ochre_wire::method::AssetGet>(
+                ochre_wire::workspace::AssetRef::Attachment {
+                    file: ochre_wire::snapshot::sidecar_name(file),
+                },
+            )
+            .ok()?;
+        let bytes =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, asset.data).ok()?;
+        ochre_wire::snapshot::parse_source(&bytes)
     }
 
     /// Starts or stops the keyboard watch to match the settings.
@@ -121,16 +162,15 @@ impl AppState {
         }
         self.snaps.busy = true;
         if s.play_sound {
-            crate::notify_ui::play_snap_shot_sound(s.sound);
+            self.platform
+                .notify_sound(crate::platform::Cue::SnapShot(s.sound));
         }
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
+        let (platform, client) = (self.platform.clone(), self.client.clone());
         let _capture = self.rt.spawn_blocking(move || {
-            let result = ochre_engine::snapshot::capture_foreground(s.include_accessibility);
-            if s.flash
-                && let Ok(captured) = &result
-            {
-                ochre_os::flash(captured.bounds);
-            }
+            let result = platform
+                .capture_foreground(s.include_accessibility, s.flash)
+                .and_then(|captured| save_capture(&client, captured));
             if sender
                 .send(Incoming::SnapShotTaken(Box::new(result)))
                 .is_ok()
@@ -140,24 +180,16 @@ impl AppState {
         });
     }
 
-    /// A capture finished: it joins the draft and Ochre comes to the front.
-    pub(crate) fn snap_shot_taken(&mut self, result: Result<Captured, Skipped>) {
+    /// A capture finished and is stored: it joins the draft and Ochre comes to the front.
+    pub(crate) fn snap_shot_taken(&mut self, result: Result<Saved, Skipped>) {
         self.snaps.busy = false;
         match result {
-            Ok(captured) => {
-                let ochre = self.ochre.clone();
-                let name = captured.name.clone();
-                match ochre.save_snap_shot(&captured) {
-                    Ok(file) => {
-                        let size = captured.png.len() as u64;
-                        self.attached(
-                            None,
-                            Ok(vec![crate::attachments::Pending { file, name, size }]),
-                        );
-                        ochre_os::focus_own_window();
-                    }
-                    Err(error) => self.say(error.to_string()),
-                }
+            Ok(Saved { file, name, size }) => {
+                self.attached(
+                    None,
+                    Ok(vec![crate::attachments::Pending { file, name, size }]),
+                );
+                self.platform.focus_own_window();
             }
             // Pressing the shortcut over Ochre itself, or with nothing focused, captures nothing.
             Err(Skipped::NoWindow | Skipped::OwnWindow) => {}
@@ -321,7 +353,7 @@ pub(crate) fn details_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>
         .wrap(),
     };
     let copy_file = file.clone();
-    let png = state.ochre.attachments_dir().join(file);
+    let png = copy_file.clone();
     let copy_text = source
         .details()
         .map(|(c, _)| c)
@@ -329,9 +361,17 @@ pub(crate) fn details_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>
     let copy = Button::new(t!("Copy snapshot"))
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Small)
-        .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-            let image = std::fs::read(&png)
+        .on_press_tx(move |state: &mut AppState, tx: &mut Tx| {
+            let image = state
+                .client
+                .call_blocking::<ochre_wire::method::AssetGet>(
+                    ochre_wire::workspace::AssetRef::Attachment { file: png.clone() },
+                )
                 .ok()
+                .and_then(|asset| {
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, asset.data)
+                        .ok()
+                })
                 .and_then(rune::ClipboardImage::from_png);
             let mut content = rune::ClipboardContent::new(copy_text.clone());
             if let Some(image) = image {
@@ -484,7 +524,9 @@ pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
                         }
                     });
                     if state.settings.snap_shot.play_sound {
-                        crate::notify_ui::play_snap_shot_sound(state.settings.snap_shot.sound);
+                        state.platform.notify_sound(crate::platform::Cue::SnapShot(
+                            state.settings.snap_shot.sound,
+                        ));
                     }
                 },
             ),
@@ -620,4 +662,40 @@ fn step_label(label: String, active: bool, kit: &Kit) -> El {
     } else {
         kit.c.text_muted
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests")]
+mod tests {
+    use super::*;
+
+    fn source() -> Source {
+        Source {
+            kind: "snap-shot".into(),
+            captured_at: "2026-12-15T00:00:00.000Z".into(),
+            app_name: "App".into(),
+            window_title: "Title".into(),
+            accessible_text: None,
+            accessibility: None,
+            app_icon_data_url: None,
+        }
+    }
+
+    #[test]
+    fn a_capture_is_stored_by_the_host_and_its_data_read_back_through_the_client() {
+        let state = crate::browser_ui::tests::state();
+        let captured = Captured {
+            name: "window.png".into(),
+            png: vec![1, 2, 3],
+            source: source(),
+            bounds: Default::default(),
+        };
+        let saved = save_capture(&state.client, captured).unwrap();
+        assert_eq!((saved.name.as_str(), saved.size), ("window.png", 3));
+        // The image is an ordinary attachment; its sidecar answers with the captured data.
+        assert_eq!(state.snap_source(&saved.file).as_deref(), Some(&source()));
+        let plain = state.ochre.save_attachment("shot.png", &[9]).unwrap();
+        assert!(state.snap_source(&plain).is_none());
+        assert!(state.snap_source("missing.png").is_none());
+    }
 }

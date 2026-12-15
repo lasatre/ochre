@@ -617,3 +617,10 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Model picker with a real OpenCode (and another ACP agent): open the picker in the window; the agent's models should appear within a few seconds after the first open (the client asks the host to probe, then the catalog slice is read again). Expect the same list as before this change; a provider that is not installed stays empty and does not retry in a loop.
 - Provider sign-in through the Client with a real account (Claude Code or Codex): Settings > Providers > Sign in, finish it in the browser, and sign out; the status line should change on the end of the flow.
 - Workspace project search, the project favicon picker and "Save plan to workspace" now go through `workspace_content_search`, `workspace_search` and `workspace_create`; no headless script covers them. Try: Ctrl+Shift+F finds a word in a project; Settings > Project > favicon lists images and filters by typing; saving a plan writes the file and a toast names its path. Expect the same as before the change.
+
+## Phase 7.3 S20 (voice, Snap Shot, notifications through Platform)
+- Cloud dictation with a real OpenAI, xAI or OpenRouter key: save the key in Settings > Voice, dictate into the composer. Expect the same words as before and no key in the window process (the host makes the request).
+- Transcript cleanup (Settings > Voice > Cleanup on) with a real text-generation provider: expect the cleaned text through the host's `clean_transcript`.
+- Snap Shot with the real both-Shift shortcut: capture, the image attaches, "Accessibility data" and "Copy snapshot" still work (they now read the sidecar and the image through the host's attachments).
+- Real toast and sound on Windows after the move to `Platform`: finish a thread in the background, expect the toast, click opens the thread.
+

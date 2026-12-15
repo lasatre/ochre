@@ -59,8 +59,8 @@ use crate::workflows::{
     DefinitionFile, DeleteDefinition, SaveDefinition, Signal, ViewParams, Withdraw, WorkflowsView,
 };
 use crate::workspace::{
-    Asset, AssetRef, ContentParams, ContentSearch, Created, PathParams, Root, RootPath, Search,
-    SearchParams as WorkspaceSearchParams, Tree, WriteParams,
+    Asset, AssetRef, AttachmentPut, AttachmentSaved, ContentParams, ContentSearch, Created,
+    PathParams, Root, RootPath, Search, SearchParams as WorkspaceSearchParams, Tree, WriteParams,
 };
 use crate::worktree_setup::{Cancelled, SetupParams, SetupRead};
 use crate::{
@@ -196,6 +196,10 @@ macro_rules! method_table {
             workspace_write: WorkspaceWrite(WriteParams) -> Empty, Operate;
             workspace_create: WorkspaceCreate(WriteParams) -> Created, Operate;
             asset_get: AssetGet(AssetRef) -> Asset, Files;
+            attachment_put: AttachmentPutMethod(AttachmentPut) -> AttachmentSaved, Operate;
+            voice_cloud_ready: VoiceCloudReady($crate::voice::CloudReady) -> Empty, Operate;
+            voice_transcribe: VoiceTranscribe($crate::voice::Transcribe) -> $crate::voice::Transcribed, Operate;
+            clean_transcript: CleanTranscript($crate::voice::CleanTranscript) -> $crate::voice::Cleaned, Operate;
             project_create: ProjectCreate(ProjectCreateParams) -> ProjectCreated, Operate;
             project_new: ProjectNew(ProjectNewParams) -> ProjectCreated, Operate;
             project_clone: ProjectClone(ProjectCloneParams) -> ProjectCreated, Operate;

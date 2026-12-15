@@ -5220,10 +5220,12 @@ impl Ochre {
     /// returns the attachment's file name.
     pub fn save_snap_shot(
         &self,
-        captured: &crate::snapshot::Captured,
+        name: &str,
+        png: &[u8],
+        source: &crate::snapshot::Source,
     ) -> Result<String, OchreError> {
-        let file = self.save_attachment(&captured.name, &captured.png)?;
-        crate::snapshot::write_source(&self.attachments_dir(), &file, &captured.source)?;
+        let file = self.save_attachment(name, png)?;
+        crate::snapshot::write_source(&self.attachments_dir(), &file, source)?;
         Ok(file)
     }
 
