@@ -47,33 +47,54 @@ field() { grep -oE "\"$1\": *\"[0-9a-f-]{36}\"" | head -1 | grep -oE '[0-9a-f-]{
 project="$(env "${iso[@]}" "$exe" project create "$(winpath "$run/repo")" 2>/dev/null | field project_id)"
 thread="$(env "${iso[@]}" "$exe" thread launch --project "$project" --wait "hello" 2>/dev/null | field thread_id)"
 # The background owner those commands started keeps the home; stop exactly that process.
-endpoint="$run/home/endpoint.json"
-if [ -f "$endpoint" ]; then
-  pid="$(grep -oE '"pid" *: *[0-9]+' "$endpoint" | grep -oE '[0-9]+')"
-  # Only a process that is this run's own copy of the binary.
-  path="$(powershell -NoProfile -Command "(Get-Process -Id ${pid:-0} -ErrorAction SilentlyContinue).Path" 2>/dev/null | tr -d '\r')"
-  [ -n "$pid" ] && [ "$path" = "$(winpath "$exe")" ] && taskkill //PID "$pid" //F >/dev/null 2>&1
-  sleep 1; rm -f "$endpoint"
-fi
+stop_owner() {
+  local endpoint="$1/endpoint.json" pid path
+  if [ -f "$endpoint" ]; then
+    pid="$(grep -oE '"pid" *: *[0-9]+' "$endpoint" | grep -oE '[0-9]+')"
+    # Only a process that is this run's own copy of the binary.
+    path="$(powershell -NoProfile -Command "(Get-Process -Id ${pid:-0} -ErrorAction SilentlyContinue).Path" 2>/dev/null | tr -d '\r')"
+    [ -n "$pid" ] && [ "$path" = "$(winpath "$exe")" ] && taskkill //PID "$pid" //F >/dev/null 2>&1
+    sleep 1; rm -f "$endpoint"
+  fi
+}
+stop_owner "$run/home"
+
+# A second home for the pages that need scheduled tasks and workflow runs: Workflows on, one
+# definition, one run that asks a question, and three tasks with fixed ids, times and token.
+home2="$run/home2"
+mkdir -p "$home2/workflows"
+printf '{"workflows_enabled":true}' > "$home2/settings.json"
+cp "$here/seed/greet.ts" "$home2/workflows/greet.ts"
+project2="$(OCHRE_HOME="$(winpath "$home2")" env "${iso[@]}" "$exe" project create "$(winpath "$run/repo")" 2>/dev/null | field project_id)"
+thread2="$(OCHRE_HOME="$(winpath "$home2")" env "${iso[@]}" "$exe" thread launch --project "$project2" --wait "hello" 2>/dev/null | field thread_id)"
+two() { OCHRE_HOME="$(winpath "$home2")" env "${iso[@]}" "$exe" "$@" >/dev/null 2>&1; }
+two workflow start my-workflow --key demo --input '{"name":"Ada"}'
+two schedule add --project "$project2" --title "Daily review" --at 09:00 "Review the open pull requests"
+two schedule add --project "$project2" --title "Hook" --webhook "Handle it"
+two schedule add --project "$project2" --title "Later" --once 2030-01-01T09:00:00Z "Plan the year"
+sleep 3
+stop_owner "$home2"
+python3 -I "$here/seed/fix_tasks.py" "$(winpath "$home2/scheduled-tasks.json")"
+run_key="$(OCHRE_HOME="$(winpath "$home2")" python3 -I -c "
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+print(c.execute('select id from runs order by created_at limit 1').fetchone()[0])" "$(winpath "$home2/workflows.sqlite")")"
 
 fail=0
-for script in "$here"/*.json; do
-  name="$(basename "$script" .json)"
-  # The ones that name an element of the seeded thread are filled in; those that need more
-  # seeding than this home has are listed in the README and skipped here.
-  # Process ids, timings and fresh pairing secrets make these two differ on every run.
-  case "$name" in diagnostics-host|sharing-access) continue ;; esac
-  if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
-  sed "s/THREAD_KEY/thread-$thread/g" "$script" > "$run/out/$name.json"
-  env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$name.tree.json")" \
-    --size 1280x800 >/dev/null 2>"$run/out/$name.err"
-  if [ ! -f "$run/out/$name.tree.json" ]; then
-    echo "SKIP  $name ($(tail -1 "$run/out/$name.err"))"
-    continue
+# run_script <script file> <home> <project> <thread>
+run_script() {
+  local script="$1" home="$2" project="$3" thread="$4" mark="${5:-}" name tag
+  name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}"
+  sed "s/THREAD_KEY/thread-$thread/g; s/RUN_KEY/workflow-run-$run_key/g" "$script" > "$run/out/$name.json"
+  OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
+    ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
+  if [ ! -f "$run/out/$tag.tree.json" ]; then
+    echo "SKIP  $tag ($(tail -1 "$run/out/$tag.err"))"
+    return
   fi
   # Ids, clock times and sub-point layout jitter differ between runs.
-  sed -E "s/$thread/THREAD/g; s/$project/PROJECT/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
-    "$run/out/$name.tree.json" | python3 -c '
+  sed -E "s/$thread/THREAD/g; s/$project/PROJECT/g; s/wfr_[0-9a-f]+/RUN/g; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/UUID/g; s/[0-9]{13}/MILLIS/g; s/[0-9]{1,2}:[0-9]{2}( [AP]M)?/CLOCK/g" \
+    "$run/out/$tag.tree.json" | python3 -c '
 import re, sys
 # Fractional layout values, memory sizes and relative times differ between runs; the tree:
 # structure, keys, text and whole-point sizes are what is compared.
@@ -84,17 +105,34 @@ text = re.sub(r"\b[0-9a-f]{32}\b", "HEX", text)
 text = re.sub(r"[0-9.]+ ms\b|\bN ms\b", "AMOUNT", text)
 text = re.sub(r"\"name\": \"[0-9]+\"", "\"name\": \"NUM\"", text)
 sys.stdout.write(re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.]+[smhd]\b|\bnow\b", "AMOUNT", text)))
-' > "$run/out/$name.norm.json"
-  base="$here/baseline/$name.tree.json"
+' > "$run/out/$tag.norm.json"
+  base="$here/baseline/$tag.tree.json"
   if [ "$mode" = "--record" ]; then
-    cp "$run/out/$name.norm.json" "$base"; echo "RECORD $name"
+    cp "$run/out/$tag.norm.json" "$base"; echo "RECORD $tag"
   elif [ ! -f "$base" ]; then
-    echo "NEW   $name (no baseline; run with --record)"
-  elif diff -q "$base" "$run/out/$name.norm.json" >/dev/null; then
-    echo "SAME  $name"
+    echo "NEW   $tag (no baseline; run with --record)"
+  elif diff -q "$base" "$run/out/$tag.norm.json" >/dev/null; then
+    echo "SAME  $tag"
   else
-    echo "DIFF  $name"; fail=1
+    echo "DIFF  $tag"; fail=1
   fi
+}
+for script in "$here"/*.json; do
+  name="$(basename "$script" .json)"
+  # The ones that name an element of the seeded thread are filled in; those that need more
+  # seeding than this home has are listed in the README and skipped here.
+  # Process ids, timings and fresh pairing secrets make these two differ on every run.
+  case "$name" in diagnostics-host|sharing-access) continue ;; esac
+  # These two run against the second home, below.
+  case "$name" in schedules|workflows) continue ;; esac
+  if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
+  run_script "$script" "$run/home" "$project" "$thread"
+done
+# One tree per mark: a script's state at its end says little about the dialogs it opened.
+for name in schedules workflows; do
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    run_script "$here/$name.json" "$home2" "$project2" "$thread2" "$mark"
+  done
 done
 [ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"
 exit $fail

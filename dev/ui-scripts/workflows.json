@@ -1,0 +1,14 @@
+{"events":[
+{"t":0.3,"type":"key","cmd":true,"name":"k"},
+{"t":0.6,"type":"type","text":"Open workflows"},
+{"t":1.0,"type":"key","name":"Enter"},
+{"t":1.8,"type":"mark","name":"needs-you"},
+{"t":2.0,"type":"tap","key":"RUN_KEY"},
+{"t":2.8,"type":"mark","name":"run"},
+{"t":3.6,"type":"tap","key":"workflows-definitions"},
+{"t":4.4,"type":"mark","name":"definitions"},
+{"t":4.6,"type":"tap","key":"workflow-file-greet.ts"},
+{"t":5.4,"type":"mark","name":"file"},
+{"t":5.6,"type":"tap","key":"workflow-new-file"},
+{"t":6.4,"type":"mark","name":"new-file"}
+]}

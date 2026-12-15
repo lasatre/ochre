@@ -49,6 +49,7 @@ runs the file's list of `{"name", "arguments"}` tool calls (and `{"sleep_ms"}`) 
 every answer to `<file>.out.json`. An argument written `aria-ref=@text` becomes the ref of the line of the last
 `preview_snapshot` tree that contains `text`.
 `clear-compact.json` picks `/clear`, sends a message, then sends `/compact` (open a thread first).
+`schedules.json` and `workflows.json` run in `run-all.sh` against a second home (`seed/`: Workflows on, `greet.ts`, a run that asks a question, three scheduled tasks with fixed ids); the harness takes one tree per mark (`name@mark`).
 `settings-scroll.json` needs a short window (`--size 1280x500`) so the Providers page overflows.
 Synthetic Win32 input (SetCursorPos, mouse_event) once made a scrolling page look broken;
 prefer this over driving a real window: it needs no focus, no cursor and is repeatable.
