@@ -34,6 +34,8 @@ export OCHRE_GT_BIN="$(fake gt)" OCHRE_AZ_BIN="$(fake az)" OCHRE_FAKE_WEBVIEW=ok
 # fake ACP agent. Every ochre call below runs through `env "${iso[@]}"`.
 mkdir -p "$run/iso/home" "$run/iso/appdata" "$run/iso/localappdata" "$run/iso/xdg/data" "$run/iso/xdg/config" "$run/iso/xdg/cache" "$run/iso/xdg/state"
 export OCHRE_OPENCODE_BIN="$(fake acp)"
+# The About page offers "Add to PATH" depending on this machine's PATH and registry.
+export OCHRE_NO_CLI_PATH_ROW=1
 iso=(USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
   APPDATA="$(winpath "$run/iso/appdata")" LOCALAPPDATA="$(winpath "$run/iso/localappdata")"
   XDG_DATA_HOME="$(winpath "$run/iso/xdg/data")" XDG_CONFIG_HOME="$(winpath "$run/iso/xdg/config")"

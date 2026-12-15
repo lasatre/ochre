@@ -75,7 +75,9 @@ fn expand(entry: &str) -> String {
 }
 
 fn detect() -> Option<PathBuf> {
-    if !cfg!(windows) {
+    if !cfg!(windows)
+        || (cfg!(debug_assertions) && std::env::var_os("OCHRE_NO_CLI_PATH_ROW").is_some())
+    {
         return None;
     }
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
