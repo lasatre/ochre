@@ -58,6 +58,9 @@ pub(crate) struct Extra {
     pub(crate) theme_variants: std::collections::HashMap<String, (Option<String>, Option<String>)>,
     /// The themes ticked in the remove-from-collection dialog.
     pub(crate) theme_remove_sel: std::collections::BTreeSet<String>,
+    pub(crate) settings_search: crate::settings_search::SettingsSearch,
+    /// A setting to scroll to once its Settings page shows.
+    pub(crate) setting_scroll: Option<String>,
     pub(crate) mcp_use: crate::mcp_use_ui::McpUse,
 }
 

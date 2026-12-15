@@ -220,8 +220,7 @@ notice (no telemetry); the Codex setup card and the Codex / Pi history sources (
 unsupported); the "Still connecting" / settings-read recovery screen (settings are local and
 synchronous); the route-leave blocker (the buttons are disabled while importing instead);
 managed-policy filtering; "Start without a project" in the empty home (built in 4.7);
-Settings search terms (Ochre's settings have no search); the CLI "Add to PATH" row (not evaluated;
-packaging is 4.9); the broken-CLI "Update" action (no compatibility advisory in Ochre);
+Settings search terms (built later, see "Misc audit fixes"); the CLI "Add to PATH" row (built later, see "Misc audit fixes"); the broken-CLI "Update" action (no compatibility advisory in Ochre);
 Antigravity's "Installed · Sign-in not checked" (Ochre's check is definitive); "This connection
 cannot control terminals / manage agents" (Ochre is local only). Known differences: the setup
 terminal refreshes the agent after 2 s of quiet output instead of on process exit (Ochre cannot
@@ -1946,3 +1945,45 @@ token because `glab` has none Ochre can drive), Azure DevOps from `az account sh
 (Bitbucket access token, Atlassian email and API token, GitCafe, TanStack Source behind its flag) and a Rescan button. The "offer when
 publishing" switch of github.com or gitlab.com keeps "Publish repository..." in the git menu. Not in the section: Forgejo/Gitea (`fj`/`gt`
 keep their own login; no row) and Cursor Origin.
+
+## Misc audit fixes (audit-misc batches 1 to 6)
+New modules: `settings_search.rs`, `theme_collections.rs`, `mcp_use_ui.rs`, `cli_path.rs`; `ochre-os` gained `user_path` / `set_user_path`.
+Done:
+- Palette rows: Find on page in browser (only while a Browser tab is the active right-panel tab), Copy PR link / Copy thread (the detail line
+  shows what is copied), Project settings, Focus Next / Previous Workspace Area, "Use Ochre in another app (MCP)" (dialog with the command
+  or URL per client: Claude Code, Codex, Cursor, By URL; T3's hosted-app handoffs need T3 Connect). Matched words in a row's title are
+  bold (T3's `HighlightedSearchText`); a thread row found through its branch says "Branch:".
+- Settings search: the index is built from the pages themselves. `settings_row` / `plain_row` report their title and description while
+  `settings_search::index` renders each page once (cached per language), and `section()` gives the rows their section. Every row also
+  carries the key `setting:<title>`, so a pick scrolls to it. A box tops the Settings sidebar ("Search settings"; `/` focuses it while
+  nothing has focus, Esc clears, Up/Down/Enter walk the results, "No settings found", a clear button); the palette lists each setting as
+  "Settings · Page · Section" while a query is typed. Matching is every word as a substring of title, description, section or page, title
+  hits first (the palette's fuzzy match was too loose for descriptions). Not covered: rows a page builds without `settings_row` /
+  `plain_row` (cards such as provider instances, Keybindings rows, the Archive list), and rows a page hides in the state it is indexed in.
+- Toasts: error toasts with a description get a Copy error icon (check mark and "Copied error" after), and a description of 180 characters
+  or more is clamped to about four lines with Show details / Hide details (full text in a 160 pt scroll panel). Timed toasts stop their
+  clock while the window is unfocused (`toasts_focus_changed` pushes `until` back by the time away). `ToastItem.thread` scopes a toast to
+  a thread (git action, pull and init errors use it). Not done: the stacked/peeking toast pile and swipe to dismiss.
+- Regenerate title (thread menu, bulk menu, `thread.regenerateTitle`) now toasts "Title kept" / "Titles kept" / "Kept n of m titles" or
+  "Failed to regenerate thread title" (`AppState::regenerate_titles`). An invalid keybindings.json raises "Invalid keybindings
+  configuration" with an Open keybindings.json action, once per distinct problem.
+- Scheduled tasks: Destination can name an existing thread (searchable list of every thread; picking one also sets the project; "Start a
+  thread on the first run" clears it). An empty Name is refused. Verified: the weekday group already refuses to unpick the last day.
+- Themes: a VS Code extension's themes show as one card ("Light and dark theme variants": a picker under each preview circle, the card
+  tooltip "Use the first variants for light and dark") and its trash button opens "Remove themes from “{collection}”?" with a grid of
+  variants to tick and "Remove selected (n)". The import dialog's dashed zone takes dropped .json files ("That is not a theme file." for
+  anything else).
+- "No active thread" / "Pick a thread to continue" / "Select an existing thread or create a new one to get started." in the empty main pane.
+- "Add to PATH": a row on Welcome (Agents band) and in Settings > About, shown only when the running app's folder holds `ochre.exe` and is on
+  neither the process PATH nor the user's PATH (the MSI already adds it). The button appends the folder to the user's registry PATH
+  (`REG_EXPAND_SZ` kept) and broadcasts the change.
+Skipped, with reasons:
+- Item 37 "Couldn't start a new thread" retry page, and T3's auto-started draft on the home route: Ochre's draft is local synchronous state
+  and cannot fail; Ochre keeps showing the empty "No active thread" pane instead of opening a draft by itself.
+- Item 39 "Could not read settings" gate: Ochre moves an unreadable settings.json aside as `settings.invalid.json` and starts with defaults,
+  which does not block the app (Ochre's way is better); it does not tell the user, which is a known gap.
+- Item 14 "Create private repository" while adding a project, and item 15 "Open WSL folder": publishing is in the Git panel after creation
+  (more than T3's one toggle, same result); WSL needs agents spawned inside WSL (far more complex than its value here).
+- Item 34 reset credits and pooled accounts: Codex/ChatGPT, deferred. Items 24, 29, 30: updater and star prompt are T3 services; the
+  eyedropper was already recorded; per-theme custom CSS cannot apply to a native renderer. Items 13, 23, 40, 41: not applicable.
+- Verified present, no change: item 12 was missing (done above); item 35 (per-agent usage access lines, `Provider::reads`); item 32.

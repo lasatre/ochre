@@ -603,3 +603,12 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Restart agent session on a thread with a live real Claude Code session: the session ends, and the next message starts a fresh one with the conversation kept.
 - Mark unread from the thread menu on a finished thread: the row shows "Done" again.
 - Settings > Source control > Source control hosts with a real `glab` login (gitlab.com and a self-managed host) and `az login`: the GitLab and Azure DevOps rows read "Authenticated as ..."; sign out and Scan again: they read the "not signed in" hint. A host with an expired token shows "Could not verify". The `glab auth status` text was written from memory of glab 1.4x; check it against the real output.
+
+## Misc audit fixes
+- Add to PATH on a real machine: run `ochre-app.exe` from a folder that is not on the PATH (a zip, not the MSI install); Welcome and Settings > About show the row; press it, open a new terminal from Explorer or Start, and `ochre --version` works. Remove the folder from the user PATH afterwards (System Properties > Environment Variables).
+- Toast timers: leave a timed toast (for example "PR link copied") on screen, switch to another window for 10 seconds, come back: the toast is still there and then goes after its remaining time.
+- Copy error on a real failure (for example a push rejected by a real remote): the toast shows Copy error; the long hook output is clamped with Show details.
+- Use Ochre in another app (MCP): run the Claude Code and Codex commands shown on a machine with those CLIs; `ochre` appears in `claude mcp list` / `codex mcp list`.
+- Dropping a real .json theme file on the Add theme dialog's dashed zone (needs a real drag from Explorer).
+- A real VS Code theme extension from Open VSX (several variants): its card shows the variant pickers, and Remove themes asks which to remove.
+- A scheduled task bound to an existing thread: run it now with a real agent; the run continues that conversation.

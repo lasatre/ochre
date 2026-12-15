@@ -63,6 +63,8 @@ pub(crate) enum PaletteAction {
     RestartSession,
     /// A Settings page, found by searching its name.
     OpenSettingsPage(usize),
+    /// One setting, found by searching its title.
+    OpenSetting(usize),
     /// T3's "Find on page in browser".
     FindInBrowser,
     /// T3's "Copy PR link" / "Copy thread".
@@ -531,14 +533,54 @@ fn thread_rows(state: &AppState) -> Vec<Row> {
                     Target::Thread(summary.thread.id.clone()),
                 )
                 .detail(project.name.clone())
-                .keywords(project.name.clone()),
+                .keywords(format!(
+                    "{} {}",
+                    project.name,
+                    summary
+                        .thread
+                        .worktree
+                        .as_ref()
+                        .map_or("", |w| w.branch.as_str())
+                )),
             )
         })
         .collect()
 }
 
 /// A row for each Settings page, offered while searching (T3 lists every setting).
-fn settings_rows() -> Vec<Row> {
+fn settings_rows(state: &AppState, query: &str) -> Vec<Row> {
+    let mut rows = page_rows();
+    let index = crate::settings_search::index(state);
+    let words: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    rows.extend(
+        index
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let hay = format!("{} {}", e.title, e.description).to_lowercase();
+                !words.is_empty() && words.iter().all(|w| hay.contains(w.as_str()))
+            })
+            .map(|(i, e)| {
+                row_of(
+                    e.title.clone(),
+                    Glyph::Icon(&icons::SETTINGS),
+                    Target::Action(PaletteAction::OpenSetting(i)),
+                )
+                .detail(t!(
+                    "Settings · {section}",
+                    section = crate::settings_search::where_label(e)
+                ))
+                .keywords(format!("{} settings preferences", e.description))
+            }),
+    );
+    rows
+}
+
+fn page_rows() -> Vec<Row> {
     crate::settings_view::PAGES
         .iter()
         .enumerate()
@@ -812,7 +854,7 @@ pub(crate) fn groups(state: &AppState) -> Vec<Group> {
         }
         None => {
             let mut found = actions(state);
-            found.extend(settings_rows());
+            found.extend(settings_rows(state, &query));
             push(&mut groups, msg!("Actions"), ranked(&query, found));
             push(
                 &mut groups,
@@ -1130,6 +1172,24 @@ fn command_panel(state: &AppState, kit: &Kit) -> El {
     )
 }
 
+/// T3's `SearchMatchHintLine`: a thread row whose title shows no match says which other field
+/// holds the words (its branch).
+fn match_hint(state: &AppState, r: &Row) -> Option<(String, String)> {
+    let Target::Thread(id) = &r.target else {
+        return None;
+    };
+    let query = state.palette_query.text.trim().to_lowercase();
+    if query.is_empty() || r.title.to_lowercase().contains(&query) {
+        return None;
+    }
+    let summary = state.threads.iter().find(|s| &s.thread.id == id)?;
+    let branch = summary.thread.worktree.as_ref()?.branch.clone();
+    branch
+        .to_lowercase()
+        .contains(&query)
+        .then(|| (t!("Branch"), branch))
+}
+
 fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool) -> El {
     let leading = match &r.glyph {
         Glyph::Icon(icon) => rune::icon(icon, 16.0).color(kit.c.icon_muted),
@@ -1150,12 +1210,24 @@ fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool)
         ),
         _ => None,
     };
-    let mut body = col().grow(1.0).shrink().min_w(0.0).gap(1.0).child(
+    let found = crate::thread_find::highlights(&r.title, &state.palette_query.text);
+    let title = if found.is_empty() {
         text(r.title.clone())
             .font(kit.ty.ui_medium)
             .color(kit.c.text_base)
-            .truncate(),
-    );
+            .truncate()
+    } else {
+        // T3's `HighlightedSearchText`: the found words stand out from the rest of the title.
+        let spans = found
+            .into_iter()
+            .map(|(a, b)| rune::Span::new(a, b).color(kit.c.text_base).bold());
+        rune::rich(r.title.clone(), spans.collect::<Vec<_>>())
+            .font(kit.ty.ui)
+            .color(kit.c.text_muted)
+            .max_lines(1)
+            .w_full()
+    };
+    let mut body = col().grow(1.0).shrink().min_w(0.0).gap(1.0).child(title);
     if let Some((source, snippet)) = &r.found
         && let Some((label, color)) = crate::thread_find::source_label(*source, kit)
     {
@@ -1163,6 +1235,16 @@ fn palette_row(state: &AppState, kit: &Kit, r: &Row, index: usize, active: bool)
             label,
             color,
             snippet,
+            &state.palette_query.text,
+            kit,
+            kit.c.text_muted.alpha(0.85 * kit.c.text_muted.a),
+            kit.c.text_base,
+        ));
+    } else if let Some((label, text)) = match_hint(state, r) {
+        body = body.child(crate::thread_find::excerpt(
+            format!("{label}:"),
+            kit.c.text_muted,
+            &text,
             &state.palette_query.text,
             kit,
             kit.c.text_muted.alpha(0.85 * kit.c.text_muted.a),

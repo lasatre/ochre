@@ -118,6 +118,7 @@ mod servers_ui;
 mod settings_dialogs;
 mod settings_models;
 mod settings_rows;
+mod settings_search;
 mod settings_view;
 mod setup_card;
 mod shelf;

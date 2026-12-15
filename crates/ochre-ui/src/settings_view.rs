@@ -58,79 +58,9 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
     let page = PAGES.get(state.settings_page).copied().unwrap_or(PAGES[0]);
     let scoped_page = SCOPED_PAGES.contains(&page);
     PROJECT_SCOPE.set(scoped_page && state.settings_project.is_some() && page != "Projects");
-    let section = match page {
-        "General" => col()
-            .w_full()
-            .gap(24.0)
-            .child(new_threads_section(state, kit, overlays))
-            .child(crate::settings_rows::sidebar_section(state, kit))
-            .child(crate::settings_rows::confirmations_section(state, kit))
-            .child(chat_section(state, kit))
-            .child(side_threads_section(state, kit))
-            .child(display_section(state, kit)),
-        "Threads" => threads_page(state, kit, overlays),
-        "Appearance" => appearance_section(state, kit, overlays),
-        "Keybindings" => crate::keybindings_ui::page(state, kit),
-        "Voice" => crate::voice_page::page(state, kit),
-        "SnapShots" => crate::snap_shot_ui::page(state, kit),
-        "Diffs" => diffs_section(state, kit),
-        "Source control" => col()
-            .w_full()
-            .gap(24.0)
-            .child(source_control_section(state, kit, overlays))
-            .child(crate::scm_hosts_ui::section_of(state, kit))
-            .child(crate::settings_rows::repositories_section(state, kit))
-            .children(crate::issue_settings::issue_trackers_section(
-                state, kit, overlays,
-            )),
-        "Worktrees" => worktrees_page(state, kit),
-        "Tools" => crate::tools_ui::tools_page(state, kit, section, plain_row),
-        "Browser" => crate::browser_settings::page(state, kit, overlays),
-        "Scheduled tasks" => crate::schedules_ui::schedules_page(state, kit, section),
-        "Projects" => col()
-            .w_full()
-            .gap(24.0)
-            .child(projects_import_row(kit))
-            .child(crate::projects::projects_page(
-                state,
-                kit,
-                section,
-                settings_row,
-            )),
-        "Maintenance" if diagnostics_shown => crate::diagnostics_ui::page(state, kit),
-        "Maintenance" => col()
-            .w_full()
-            .gap(24.0)
-            .child(maintenance_section(state, kit))
-            .child(artifacts_section(state, kit))
-            .child(cleanup_run_section(state, kit))
-            .children(crate::database_notice_ui::section_if_recommended(
-                state, kit, overlays,
-            ))
-            .child(crate::diagnostics_ui::entry_section(kit)),
-        "Notifications" => col()
-            .w_full()
-            .gap(24.0)
-            .child(notifications_section(state, kit))
-            .child(webhook_section(state, kit)),
-        "Labs" => labs_page(state, kit),
-        "Archive" => crate::archive_page::page(state, kit),
-        "Providers" => col()
-            .w_full()
-            .gap(24.0)
-            .child(providers_section(state, kit))
-            .child(crate::text_generators_ui::section_of(state, kit))
-            .child(crate::background_ui::updates_section(state, kit))
-            .child(advanced_providers_section(state, kit)),
-        "Secrets" => crate::secrets_ui::page(state, kit),
-        "Connections" => connect_section(state, kit),
-        "Sharing & access" => crate::access_ui::page(state, kit),
-        "About" if state.extra.licenses.open => crate::licenses_ui::page(state, kit),
-        "About" => about_section(state, kit),
-        _ => import_section(state, kit),
-    };
+    let section = page_content(state, kit, overlays, page, diagnostics_shown);
     crate::background_ui::advanced_dialog(state, kit, overlays);
-    let mut nav = col().w(180.0).gap(2.0).pt(20.0).px(10.0);
+    let mut nav = col().w_full().gap(2.0);
     for (index, name) in PAGES.iter().enumerate() {
         // T3 shows Secrets only where its feature flag is on.
         if *name == "Secrets" && !ochre_engine::secret_providers::feature_enabled() {
@@ -155,20 +85,7 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                     Color::TRANSPARENT
                 })
                 .hover(kit.c.hover)
-                .on_press(move |state: &mut AppState| {
-                    state.settings_page = index;
-                    state.close_diagnostics();
-                    state.close_licenses();
-                    if PAGES.get(index) == Some(&"Source control") && state.extra.scm.list.is_none()
-                    {
-                        state.scan_scm_hosts();
-                    }
-                    state.refresh_database_storage();
-                    if PAGES.get(index) == Some(&"Voice") {
-                        state.voice_page_opened();
-                        state.refresh_voice_microphones();
-                    }
-                })
+                .on_press(move |state: &mut AppState| state.select_settings_page(index))
                 .child(
                     text(page_label(name))
                         .font(kit.ty.ui)
@@ -184,6 +101,18 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                 ),
         );
     }
+    let searching = !state.extra.settings_search.edit.text.trim().is_empty();
+    let sidebar = col()
+        .w(180.0)
+        .gap(8.0)
+        .pt(12.0)
+        .px(10.0)
+        .child(crate::settings_search::input(state, kit))
+        .child(if searching {
+            crate::settings_search::results(state, kit)
+        } else {
+            nav
+        });
     let body = col()
         .key("settings-body")
         .grow(1.0)
@@ -224,7 +153,40 @@ pub(crate) fn settings_page(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .min_h(0.0)
         .fill(kit.c.bg_base)
         .child(header)
-        .child(row().w_full().grow(1.0).min_h(0.0).child(nav).child(body))
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(sidebar)
+                .child(body),
+        )
+}
+
+impl AppState {
+    /// Shows Settings page `index`, with what opening it starts (the hosts scan, the voice
+    /// microphones).
+    pub(crate) fn select_settings_page(&mut self, index: usize) {
+        self.settings_page = index;
+        self.close_diagnostics();
+        self.close_licenses();
+        if PAGES.get(index) == Some(&"Source control") && self.extra.scm.list.is_none() {
+            self.scan_scm_hosts();
+        }
+        self.refresh_database_storage();
+        if PAGES.get(index) == Some(&"Voice") {
+            self.voice_page_opened();
+            self.refresh_voice_microphones();
+        }
+    }
+}
+
+/// The index's page list: every page whose rows come from `settings_row` / `plain_row`.
+pub(crate) fn build_page_rows(state: &AppState, kit: &Kit, page: &str) {
+    PROJECT_SCOPE.set(false);
+    MANAGED.with(|m| *m.borrow_mut() = Some(state.ochre.managed_policy().clone()));
+    let mut overlays = Vec::new();
+    let _ = page_content(state, kit, &mut overlays, page, false);
 }
 
 /// Settings sub-pages, in T3's order where they overlap (General, Notifications, Connections).
@@ -306,7 +268,89 @@ fn error_banner(error: &str, kit: &Kit) -> El {
         )
 }
 
+/// One Settings page's rows (the body of `settings_page`, also built to index every setting).
+fn page_content(
+    state: &AppState,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+    page: &str,
+    diagnostics_shown: bool,
+) -> El {
+    match page {
+        "General" => col()
+            .w_full()
+            .gap(24.0)
+            .child(new_threads_section(state, kit, overlays))
+            .child(crate::settings_rows::sidebar_section(state, kit))
+            .child(crate::settings_rows::confirmations_section(state, kit))
+            .child(chat_section(state, kit))
+            .child(side_threads_section(state, kit))
+            .child(display_section(state, kit)),
+        "Threads" => threads_page(state, kit, overlays),
+        "Appearance" => appearance_section(state, kit, overlays),
+        "Keybindings" => crate::keybindings_ui::page(state, kit),
+        "Voice" => crate::voice_page::page(state, kit),
+        "SnapShots" => crate::snap_shot_ui::page(state, kit),
+        "Diffs" => diffs_section(state, kit),
+        "Source control" => col()
+            .w_full()
+            .gap(24.0)
+            .child(source_control_section(state, kit, overlays))
+            .child(crate::scm_hosts_ui::section_of(state, kit))
+            .child(crate::settings_rows::repositories_section(state, kit))
+            .children(crate::issue_settings::issue_trackers_section(
+                state, kit, overlays,
+            )),
+        "Worktrees" => worktrees_page(state, kit),
+        "Tools" => crate::tools_ui::tools_page(state, kit, section, plain_row),
+        "Browser" => crate::browser_settings::page(state, kit, overlays),
+        "Scheduled tasks" => crate::schedules_ui::schedules_page(state, kit, section),
+        "Projects" => col()
+            .w_full()
+            .gap(24.0)
+            .child(projects_import_row(kit))
+            .child(crate::projects::projects_page(
+                state,
+                kit,
+                section,
+                settings_row,
+            )),
+        "Maintenance" if diagnostics_shown => crate::diagnostics_ui::page(state, kit),
+        "Maintenance" => col()
+            .w_full()
+            .gap(24.0)
+            .child(maintenance_section(state, kit))
+            .child(artifacts_section(state, kit))
+            .child(cleanup_run_section(state, kit))
+            .children(crate::database_notice_ui::section_if_recommended(
+                state, kit, overlays,
+            ))
+            .child(crate::diagnostics_ui::entry_section(kit)),
+        "Notifications" => col()
+            .w_full()
+            .gap(24.0)
+            .child(notifications_section(state, kit))
+            .child(webhook_section(state, kit)),
+        "Labs" => labs_page(state, kit),
+        "Archive" => crate::archive_page::page(state, kit),
+        "Providers" => col()
+            .w_full()
+            .gap(24.0)
+            .child(providers_section(state, kit))
+            .child(crate::text_generators_ui::section_of(state, kit))
+            .child(crate::background_ui::updates_section(state, kit))
+            .child(advanced_providers_section(state, kit)),
+        "Secrets" => crate::secrets_ui::page(state, kit),
+        "Connections" => connect_section(state, kit),
+        "Sharing & access" => crate::access_ui::page(state, kit),
+        "About" if state.extra.licenses.open => crate::licenses_ui::page(state, kit),
+        "About" => about_section(state, kit),
+        _ => import_section(state, kit),
+    }
+}
+
 pub(crate) fn section(kit: &Kit, title: &str, description: &str, rows: Vec<El>) -> El {
+    crate::settings_search::claim(title);
     col()
         .w_full()
         .gap(8.0)
@@ -581,7 +625,9 @@ pub(crate) fn settings_row(kit: &Kit, title: &str, description: Option<&str>, co
 
 /// A settings row that stays usable in project scope (a project's own rules).
 pub(crate) fn plain_row(kit: &Kit, title: &str, description: Option<&str>, control: El) -> El {
+    crate::settings_search::record(title, description);
     row()
+        .key(crate::settings_search::row_key(title))
         .w_full()
         .px(16.0)
         .py(12.0)

@@ -1163,6 +1163,7 @@ impl AppState {
             tx.wake_at(at);
         }
         self.keybindings_warning_tick();
+        changed |= self.setting_scroll_tick(tx);
         let before = self.toasts.len();
         if let Some(at) = self.toast_tick() {
             tx.wake_at(at);
@@ -3712,6 +3713,16 @@ impl AppState {
         event: &KeyEvent,
         tx: &mut Tx,
     ) -> bool {
+        // T3: `/` jumps to the Settings search while nothing has focus.
+        if self.settings_open
+            && !self.palette_open
+            && tx.focused().is_none()
+            && !(event.mods.ctrl || event.mods.cmd || event.mods.alt)
+            && matches!(&event.key, RuneKey::Text(text) if text == "/")
+        {
+            tx.focus("settings-search", false);
+            return true;
+        }
         let backtick = matches!(&event.key, RuneKey::Text(text) if text == "`")
             || matches!(&event.key, RuneKey::Command('`'));
         if backtick && (event.mods.ctrl || event.mods.cmd) {
@@ -4912,6 +4923,13 @@ impl AppState {
                 });
                 if let Some(id) = project.or_else(|| self.projects.first().map(|p| p.id.clone())) {
                     self.open_project_settings(id);
+                }
+            }
+            PaletteAction::OpenSetting(index) => {
+                self.close_palette(tx);
+                let entry = crate::settings_search::index(self).get(index).cloned();
+                if let Some(entry) = entry {
+                    self.open_setting(&entry);
                 }
             }
             PaletteAction::UseInAnotherApp => {
