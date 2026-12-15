@@ -28,13 +28,24 @@ fake() { local f="$run/bin/ochre-fake-$1"; [ -f "$f.exe" ] && f="$f.exe"; winpat
 export OCHRE_HOME="$(winpath "$run/home")"
 export OCHRE_CLAUDE_BIN="$(fake claude)" OCHRE_GH_BIN="$(fake gh)" OCHRE_GLAB_BIN="$(fake glab)"
 export OCHRE_GT_BIN="$(fake gt)" OCHRE_AZ_BIN="$(fake az)" OCHRE_FAKE_WEBVIEW=ok
+# Isolation: a headless run never reads this machine's agent data or finds its real CLIs
+# (the OpenCode model catalog comes from the real `opencode` on PATH). Every home and config
+# directory is a scratch one, PATH holds only the fakes and the system tools, and OpenCode is a
+# fake ACP agent. Every ochre call below runs through `env "${iso[@]}"`.
+mkdir -p "$run/iso/home" "$run/iso/appdata" "$run/iso/localappdata" "$run/iso/xdg/data" "$run/iso/xdg/config" "$run/iso/xdg/cache" "$run/iso/xdg/state"
+export OCHRE_OPENCODE_BIN="$(fake acp)"
+iso=(USERPROFILE="$(winpath "$run/iso/home")" HOME="$(winpath "$run/iso/home")"
+  APPDATA="$(winpath "$run/iso/appdata")" LOCALAPPDATA="$(winpath "$run/iso/localappdata")"
+  XDG_DATA_HOME="$(winpath "$run/iso/xdg/data")" XDG_CONFIG_HOME="$(winpath "$run/iso/xdg/config")"
+  XDG_CACHE_HOME="$(winpath "$run/iso/xdg/cache")" XDG_STATE_HOME="$(winpath "$run/iso/xdg/state")"
+  PATH="$run/bin:/mingw64/bin:/usr/bin:/c/Windows/system32:/c/Windows:/c/Windows/System32/WindowsPowerShell/v1.0")
 
 # One git project with two files and one thread, so every page has something to show.
 (cd "$run/repo" && git init -q . && printf 'fn main() {}\n' > main.rs && printf '# todo\n' > todo.md &&
   git add . && git -c user.name=t -c user.email=t@t commit -qm init)
 field() { grep -oE "\"$1\": *\"[0-9a-f-]{36}\"" | head -1 | grep -oE '[0-9a-f-]{36}'; }
-project="$("$exe" project create "$(winpath "$run/repo")" 2>/dev/null | field project_id)"
-thread="$("$exe" thread launch --project "$project" --wait "hello" 2>/dev/null | field thread_id)"
+project="$(env "${iso[@]}" "$exe" project create "$(winpath "$run/repo")" 2>/dev/null | field project_id)"
+thread="$(env "${iso[@]}" "$exe" thread launch --project "$project" --wait "hello" 2>/dev/null | field thread_id)"
 # The background owner those commands started keeps the home; stop exactly that process.
 endpoint="$run/home/endpoint.json"
 if [ -f "$endpoint" ]; then
@@ -54,13 +65,7 @@ for script in "$here"/*.json; do
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   sed "s/THREAD_KEY/thread-$thread/g" "$script" > "$run/out/$name.json"
-  # The usage page reads agent folders under the user's home: point it at an empty one.
-  extra=()
-  if [ "$name" = usage-page ]; then
-    mkdir -p "$run/usage-home"
-    extra=(USERPROFILE="$(winpath "$run/usage-home")" HOME="$(winpath "$run/usage-home")")
-  fi
-  env "${extra[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$name.tree.json")" \
+  env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$name.tree.json")" \
     --size 1280x800 >/dev/null 2>"$run/out/$name.err"
   if [ ! -f "$run/out/$name.tree.json" ]; then
     echo "SKIP  $name ($(tail -1 "$run/out/$name.err"))"
