@@ -139,13 +139,6 @@ pub(crate) fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     {
         let from = overlays.len();
-        crate::thread_menu::archive_dialog(state, &kit, &mut overlays);
-        state
-            .browser
-            .track(&mut overlays, from, "archive_dialog", true);
-    }
-    {
-        let from = overlays.len();
         delete_dialog(state, &kit, &mut overlays);
         state
             .browser

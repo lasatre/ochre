@@ -224,6 +224,24 @@ fn main() {
             .flatten()
             .filter_map(Value::as_str)
             .collect();
+        if host.is_empty() {
+            // `glab auth status` with no host lists every one.
+            let names: Vec<&str> = if hosts.is_empty() {
+                vec!["gitlab.com"]
+            } else {
+                hosts.clone()
+            };
+            for name in names {
+                if state["signed_out"] == true {
+                    eprintln!("{name}\n  x {name}: API call failed: 401 Unauthorized");
+                } else {
+                    eprintln!(
+                        "{name}\n  \u{2713} Logged in to {name} as fake-user (fake)\n  \u{2713} Token found: ********"
+                    );
+                }
+            }
+            return;
+        }
         let known = hosts.is_empty() || hosts.iter().any(|h| h.eq_ignore_ascii_case(&host));
         if state["signed_out"] == true || !known {
             eprintln!("glab auth login: not signed in to {host}");

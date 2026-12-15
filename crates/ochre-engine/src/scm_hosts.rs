@@ -1,6 +1,7 @@
 //! T3's Source control page (`SourceControlSettings.tsx`, `SourceControlAccountSettings.tsx`,
 //! `SourceControlTokenSettings.tsx`): the hosts `gh` is signed in to, which login is active, a
-//! token to use instead, and a rescan. GitHub is the one host Ochre can work with.
+//! token to use instead, and a rescan. The same list carries the hosts `glab` and `az` are signed
+//! in to; only GitHub's accounts can be switched and given a token here.
 
 use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
@@ -19,9 +20,20 @@ pub struct Account {
     pub failed: bool,
 }
 
+/// The command line tool a host's login belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Provider {
+    #[default]
+    GitHub,
+    GitLab,
+    Azure,
+}
+
 /// A host `gh` is signed in to, or the default one it is not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostStatus {
+    #[serde(default)]
+    pub provider: Provider,
     pub host: String,
     pub accounts: Vec<Account>,
     /// A token saved here is used instead of `gh`'s own login.
@@ -41,6 +53,76 @@ impl HostStatus {
 /// The secret a host's token is kept under.
 pub fn token_secret(host: &str) -> String {
     format!("scm-token-{}", crate::secrets::encode(&host.to_lowercase()))
+}
+
+/// What `glab auth status` prints (to either stream): a host's name alone on a line, then
+/// `Logged in to HOST as USER` or a failure line such as `x HOST: API call failed`.
+pub fn parse_glab_status(text: &str) -> Vec<HostStatus> {
+    let mut hosts: Vec<HostStatus> = Vec::new();
+    let mut host: Option<String> = None;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        if line.trim().is_empty() {
+            continue;
+        }
+        let new = |host: &str| HostStatus {
+            provider: Provider::GitLab,
+            host: host.to_owned(),
+            accounts: vec![],
+            token_saved: false,
+        };
+        if !line.starts_with([' ', '\t']) {
+            if !line.contains(' ') && line.contains('.') {
+                host = Some(line.to_owned());
+                if !hosts.iter().any(|h| h.host == line) {
+                    hosts.push(new(line));
+                }
+            }
+            continue;
+        }
+        let trimmed = line
+            .trim()
+            .trim_start_matches(['\u{2713}', '\u{2717}', 'x', 'X', '-'])
+            .trim();
+        let push = |hosts: &mut Vec<HostStatus>, name: &str, login: String, failed: bool| {
+            let at = hosts
+                .iter()
+                .position(|h| h.host == name)
+                .unwrap_or_else(|| {
+                    hosts.push(new(name));
+                    hosts.len() - 1
+                });
+            if !hosts[at].accounts.iter().any(|a| a.login == login) {
+                hosts[at].accounts.push(Account {
+                    login,
+                    active: true,
+                    failed,
+                });
+            }
+        };
+        if let Some(rest) = trimmed.strip_prefix("Logged in to ")
+            && let Some((name, after)) = rest.split_once(" as ")
+        {
+            let login = after.split_whitespace().next().unwrap_or("").to_owned();
+            host = Some(name.to_owned());
+            push(&mut hosts, name, login, false);
+        } else if let Some((name, why)) = trimmed.split_once(": ")
+            && name.contains('.')
+            && !name.contains(' ')
+            && (why.contains("failed") || why.contains("401") || why.contains("invalid"))
+        {
+            host = Some(name.to_owned());
+            push(&mut hosts, name, String::new(), true);
+        } else if trimmed.starts_with("Token found")
+            && let Some(name) = host.clone()
+            && !hosts
+                .iter()
+                .any(|h| h.host == name && !h.accounts.is_empty())
+        {
+            push(&mut hosts, &name, String::new(), false);
+        }
+    }
+    hosts
 }
 
 /// What `gh auth status` prints, as hosts and their logins.
@@ -89,6 +171,7 @@ pub fn parse_status(text: &str) -> Vec<HostStatus> {
         .into_iter()
         .filter(|(_, accounts)| !accounts.is_empty())
         .map(|(host, accounts)| HostStatus {
+            provider: Provider::GitHub,
             host,
             accounts,
             token_saved: false,
@@ -140,6 +223,7 @@ impl Ochre {
             hosts.insert(
                 0,
                 HostStatus {
+                    provider: Provider::GitHub,
                     host: "github.com".into(),
                     accounts: vec![],
                     token_saved: false,
@@ -154,7 +238,89 @@ impl Ochre {
                 .is_some_and(|t| !t.trim().is_empty());
         }
         hosts.sort_by_key(|h| h.host != "github.com");
+        hosts.extend(self.gitlab_hosts());
+        hosts.push(self.azure_host());
         hosts
+    }
+
+    fn cli_output(binary: &std::path::Path, args: &[&str]) -> Option<(bool, String)> {
+        let mut command = Command::new(binary);
+        command
+            .args(args)
+            .env("GLAB_NO_PROMPT", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let out = command.output().ok()?;
+        Some((
+            out.status.success(),
+            format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        ))
+    }
+
+    /// The hosts `glab` is signed in to; gitlab.com is listed even when it is not.
+    fn gitlab_hosts(&self) -> Vec<HostStatus> {
+        let mut hosts = self
+            .forge_env_base()
+            .glab
+            .and_then(|b| Self::cli_output(&b, &["auth", "status"]))
+            .map(|(_, text)| parse_glab_status(&text))
+            .unwrap_or_default();
+        if !hosts.iter().any(|h| h.host == "gitlab.com") {
+            hosts.insert(
+                0,
+                HostStatus {
+                    provider: Provider::GitLab,
+                    host: "gitlab.com".into(),
+                    accounts: vec![],
+                    token_saved: false,
+                },
+            );
+        }
+        hosts.sort_by_key(|h| h.host != "gitlab.com");
+        hosts
+    }
+
+    /// Whether `az` is signed in (`az account show`), as one account of Azure DevOps.
+    fn azure_host(&self) -> HostStatus {
+        let user = self
+            .forge_env_base()
+            .az
+            .and_then(|b| {
+                Self::cli_output(
+                    &b,
+                    &["account", "show", "--query", "user.name", "--output", "tsv"],
+                )
+            })
+            .filter(|(ok, _)| *ok)
+            .and_then(|(_, text)| {
+                text.lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map(str::to_owned)
+            });
+        HostStatus {
+            provider: Provider::Azure,
+            host: "dev.azure.com".into(),
+            accounts: user
+                .map(|login| Account {
+                    login,
+                    active: true,
+                    failed: false,
+                })
+                .into_iter()
+                .collect(),
+            token_saved: false,
+        }
     }
 
     /// Makes `login` the active account on `host` (T3's account picker).
@@ -218,6 +384,18 @@ impl Ochre {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glab_auth_status_reads_hosts_and_logins() {
+        let text = "gitlab.com\n  \u{2713} Logged in to gitlab.com as octo (/home/o/.config/glab-cli/config.yml)\n  \u{2713} Git operations for gitlab.com configured to use ssh protocol.\n  \u{2713} Token found: **********\n\ngl.example.com\n  x gl.example.com: API call failed: 401 Unauthorized\n";
+        let hosts = parse_glab_status(text);
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].host, "gitlab.com");
+        assert_eq!(hosts[0].accounts.len(), 1);
+        assert_eq!(hosts[0].active().map(|a| a.login.as_str()), Some("octo"));
+        assert!(hosts[0].authenticated());
+        assert!(hosts[1].accounts[0].failed && !hosts[1].authenticated());
+    }
 
     #[test]
     fn gh_auth_status_reads_hosts_and_logins() {

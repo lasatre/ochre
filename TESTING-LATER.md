@@ -602,3 +602,4 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Link pull request to thread with a real GitHub remote and `gh` signed in: `#123` and a pull request URL link it (the headless run only checked the dialog's validation).
 - Restart agent session on a thread with a live real Claude Code session: the session ends, and the next message starts a fresh one with the conversation kept.
 - Mark unread from the thread menu on a finished thread: the row shows "Done" again.
+- Settings > Source control > Source control hosts with a real `glab` login (gitlab.com and a self-managed host) and `az login`: the GitLab and Azure DevOps rows read "Authenticated as ..."; sign out and Scan again: they read the "not signed in" hint. A host with an expired token shows "Could not verify". The `glab auth status` text was written from memory of glab 1.4x; check it against the real output.

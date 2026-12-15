@@ -1,11 +1,12 @@
 //! T3's Source control providers (`SourceControlSettings.tsx`, `SourceControlAccountSettings.tsx`,
 //! `SourceControlTokenSettings.tsx`): the hosts `gh` is signed in to, the account in use, a token
 //! to use instead, whether the host is offered when adding or publishing a project, and a rescan.
-//! GitHub is the one host Ochre works with; the others T3 lists are marked as coming soon.
+//! One section lists every host: `gh`, `glab` and `az` logins, then the tokens of the hosts Ochre
+//! reads over REST (`source_hosts_ui`).
 
-use ochre_engine::scm_hosts::HostStatus;
+use ochre_engine::scm_hosts::{HostStatus, Provider};
 use ochre_i18n::{jsx, t};
-use rune::{El, TextEdit, col, el, row, text};
+use rune::{El, TextEdit, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch, TextInput};
 
 use crate::app::{AppState, Incoming};
@@ -79,6 +80,15 @@ fn label(host: &str) -> String {
     }
 }
 
+fn host_label(host: &HostStatus) -> String {
+    match host.provider {
+        Provider::GitHub => label(&host.host),
+        Provider::GitLab if host.host == "gitlab.com" => "GitLab".to_owned(),
+        Provider::GitLab => format!("GitLab ({})", host.host),
+        Provider::Azure => "Azure DevOps".to_owned(),
+    }
+}
+
 /// The section for the Source control page.
 pub(crate) fn section_of(state: &AppState, kit: &Kit) -> El {
     let ui = &state.extra.scm;
@@ -96,20 +106,14 @@ pub(crate) fn section_of(state: &AppState, kit: &Kit) -> El {
         )),
         Some(hosts) => {
             for host in hosts {
-                rows.push(host_row(state, kit, host));
+                rows.push(match host.provider {
+                    Provider::GitHub => host_row(state, kit, host),
+                    _ => cli_row(state, kit, host),
+                });
             }
         }
     }
-    for coming in ["GitLab", "Bitbucket", "Azure DevOps"] {
-        rows.push(plain_row(
-            kit,
-            coming,
-            Some(&t!("Support for {label} is coming soon.", label = coming)),
-            text(t!("Coming Soon"))
-                .font(kit.ty.small)
-                .color(kit.c.warning.fg),
-        ));
-    }
+    rows.extend(crate::source_hosts_ui::rows(state, kit));
     rows.push(plain_row(
         kit,
         &jsx!("Rescan Git and hosting integrations"),
@@ -122,7 +126,68 @@ pub(crate) fn section_of(state: &AppState, kit: &Kit) -> El {
             .build(kit)
             .key("scm-rescan"),
     ));
-    section(kit, &t!("Source control providers"), "", rows)
+    section(
+        kit,
+        &t!("Source control hosts"),
+        &t!(
+            "Tokens for hosts Ochre reads without a command line tool. They are stored on this computer."
+        ),
+        rows,
+    )
+}
+
+/// A host whose login belongs to `glab` or `az`: its state, and for GitLab whether it is offered.
+fn cli_row(state: &AppState, kit: &Kit, host: &HostStatus) -> El {
+    let name = host_label(host);
+    let summary = match host.active() {
+        Some(account) if host.authenticated() && !account.login.is_empty() => {
+            t!(
+                "Authenticated as {account}",
+                account = account.login.as_str()
+            )
+        }
+        _ if host.authenticated() => t!("Authenticated"),
+        _ if host.accounts.iter().any(|a| a.failed) => t!(
+            "Could not verify {label}. {detail}",
+            label = name.as_str(),
+            detail = ""
+        ),
+        _ if host.provider == Provider::Azure => {
+            t!("Azure DevOps is not signed in. Run az login to enable pull request features.")
+        }
+        _ => t!("GitLab is not signed in. Run glab auth login to enable merge request features."),
+    };
+    let mut controls = row().gap(8.0).center_y().wrap().justify_end();
+    if host.provider == Provider::GitLab {
+        let key = host.host.clone();
+        let offered = state
+            .settings
+            .offered_scm
+            .get(&key)
+            .copied()
+            .unwrap_or(true);
+        controls = controls.child(
+            Switch::new(offered)
+                .web()
+                .label(t!(
+                    "Offer {label} when adding or publishing a project",
+                    label = name.as_str()
+                ))
+                .hide_label()
+                .on_toggle(move |state: &mut AppState| {
+                    let on = state
+                        .settings
+                        .offered_scm
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(true);
+                    state.settings.offered_scm.insert(key.clone(), !on);
+                    state.save_settings();
+                })
+                .build(kit),
+        );
+    }
+    plain_row(kit, &name, Some(&summary), controls)
 }
 
 fn host_row(state: &AppState, kit: &Kit, host: &HostStatus) -> El {

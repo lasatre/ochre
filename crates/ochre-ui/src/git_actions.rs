@@ -1620,12 +1620,14 @@ fn menu_scoped(state: &AppState, kit: &Kit) -> El {
         );
     }
     // T3's "Offer when adding or publishing a project": a host turned off is not offered.
-    let offered = state
-        .settings
-        .offered_scm
-        .get("github.com")
-        .copied()
-        .unwrap_or(true);
+    let offered = ["github.com", "gitlab.com"].iter().any(|host| {
+        state
+            .settings
+            .offered_scm
+            .get(*host)
+            .copied()
+            .unwrap_or(true)
+    });
     if offered && st.is_some_and(|s| !s.local.has_primary_remote) {
         list = list.child(
             row()

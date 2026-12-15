@@ -1,14 +1,12 @@
 //! The thread menu's actions that belong to no other page: Mark unread, New thread on a
-//! thread's branch, Copy > Thread, Project settings and T3's archive confirmation.
+//! thread's branch, Copy > Thread, and Project settings.
 
 use ochre_core::{ProjectId, ThreadId};
 use ochre_engine::source_control::Cta;
-use ochre_i18n::{jsx, t};
-use rune::{Tx, row};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use ochre_i18n::t;
+use rune::Tx;
 
 use crate::app::AppState;
-use crate::view::non_empty_title;
 
 impl AppState {
     /// The project a thread belongs to.
@@ -129,59 +127,4 @@ impl AppState {
             Cta::None,
         );
     }
-
-    /// Archives a thread, asking first when "Archive confirmation" is on.
-    pub(crate) fn request_archive(&mut self, thread: ThreadId) {
-        if self.settings.confirm_thread_archive {
-            self.header_menu_open = false;
-            self.archive_confirm = Some(thread);
-        } else {
-            self.archive_thread(thread);
-        }
-    }
-
-    pub(crate) fn confirm_archive(&mut self) {
-        if let Some(thread) = self.archive_confirm.take() {
-            self.archive_thread(thread);
-        }
-    }
-}
-
-pub(crate) fn archive_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<rune::El>) {
-    let Some(thread_id) = &state.archive_confirm else {
-        return;
-    };
-    let title = state
-        .threads
-        .iter()
-        .find(|s| &s.thread.id == thread_id)
-        .map(non_empty_title)
-        .unwrap_or_default();
-    let actions = row()
-        .w_full()
-        .padding(16.0)
-        .gap(8.0)
-        .justify_end()
-        .child(
-            Button::new(jsx!("Cancel"))
-                .variant(ButtonVariant::Outline)
-                .on_press(|state: &mut AppState| state.archive_confirm = None)
-                .build(kit),
-        )
-        .child(
-            Button::new(t!("Archive thread"))
-                .on_press(|state: &mut AppState| state.confirm_archive())
-                .build(kit)
-                .key("archive-thread-confirm"),
-        );
-    Dialog::new(
-        "archive-thread",
-        t!("Archive thread \"{title}\"?", title = title.as_str()),
-    )
-    .width(440.0)
-    .fit()
-    .open(true)
-    .on_close(|state: &mut AppState| state.archive_confirm = None)
-    .child(actions)
-    .build(kit, overlays);
 }

@@ -1,4 +1,4 @@
-//! Settings > Source control > the tokens of hosts Ochre reads over REST (T3's per-host
+//! Settings > Source control hosts > the tokens of hosts Ochre reads over REST (T3's per-host
 //! `settings` rows): Bitbucket's access token, Atlassian email and API token, GitCafe's token,
 //! and TanStack Source's token while its feature flag is on. Tokens go to the secret store;
 //! only the email is a plain setting. A saved token reads as dots and is never shown again.
@@ -12,7 +12,7 @@ use rune_kit::{Button, ControlSize, Kit, TextInput};
 
 use crate::app::AppState;
 use crate::icons;
-use crate::settings_view::{section, settings_row};
+use crate::settings_view::settings_row;
 
 const FIELDS: [SourceSecret; 4] = [
     SourceSecret::BitbucketAccessToken,
@@ -144,8 +144,8 @@ fn token_row(state: &AppState, kit: &Kit, i: usize, title: &str, description: &s
     settings_row(kit, title, Some(description), control)
 }
 
-/// The rows, or none when there is nothing to set.
-pub(crate) fn source_hosts_section(state: &AppState, kit: &Kit) -> El {
+/// The token rows, appended to the hosts section.
+pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
     let mut rows = vec![
         token_row(
             state,
@@ -198,14 +198,7 @@ pub(crate) fn source_hosts_section(state: &AppState, kit: &Kit) -> El {
             &t!("Give it read and write access to repositories, issues and pull requests."),
         ));
     }
-    section(
-        kit,
-        &t!("Source control hosts"),
-        &t!(
-            "Tokens for hosts Ochre reads without a command line tool. They are stored on this computer."
-        ),
-        rows,
-    )
+    rows
 }
 
 fn input_width() -> f32 {

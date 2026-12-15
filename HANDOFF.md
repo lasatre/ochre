@@ -1813,7 +1813,7 @@ Not done, with reasons:
 - Privacy policy row: T3 links its own hosted policy; Ochre has no telemetry and no policy page.
 - Devices page: iOS/Android simulator control only.
 - Multi-instance providers (add provider instance wizard, delete instance): the engine keys providers by agent kind; use the config-dir
-  variable for a second account. Model "move up/down" ordering: favorites cover it. GitLab/Bitbucket/Azure hosts: shown as Coming Soon.
+  variable for a second account. Model "move up/down" ordering: favorites cover it. GitLab/Bitbucket/Azure hosts: no longer Coming Soon (see the next paragraph).
 - Guest links, agent feedback, fast worktree checkout: sharing/telemetry/macOS only.
 - Per-project override of the model effort is stored beside the model; `fallback_model` is global as in T3.
 
@@ -1938,3 +1938,11 @@ Not done, with reasons:
   sideways (the strip scrolls with Shift+wheel and the arrows), Device surface (no simulators), "Retry loading folder" and truncated
   index notes in the breadcrumb menu (the tree is already in memory), terminal copy and clipboard toasts (those calls cannot fail in
   rune), the status-error line in the git menu (Ochre's status never fails), password prompts for encrypted files (27: no viewers).
+
+## Source control hosts, one section (merge of the settings audit and `feat/forges2`)
+Settings > Source control > "Source control hosts" is one section: GitHub logins from `gh auth status` (account switch, saved token,
+"offer when publishing"), GitLab logins from `glab auth status` (`scm_hosts::parse_glab_status`, the status only; no account switch or
+token because `glab` has none Ochre can drive), Azure DevOps from `az account show` (signed in or not), then the REST hosts' token rows
+(Bitbucket access token, Atlassian email and API token, GitCafe, TanStack Source behind its flag) and a Rescan button. The "offer when
+publishing" switch of github.com or gitlab.com keeps "Publish repository..." in the git menu. Not in the section: Forgejo/Gitea (`fj`/`gt`
+keep their own login; no row) and Cursor Origin.

@@ -643,8 +643,6 @@ pub(crate) struct AppState {
     /// State of the settings parity features (dialogs, editors).
     pub(crate) extra: Box<crate::settings_dialogs::Extra>,
 
-    /// T3's `confirmThreadArchive`: the thread the archive dialog asks about.
-    pub(crate) archive_confirm: Option<ThreadId>,
     /// The sidebar draft row under the pointer.
     pub(crate) hovered_draft: Option<ProjectId>,
     /// The "Link pull request" dialog, while open.
@@ -983,7 +981,6 @@ impl AppState {
             delete_confirm: None,
             extra: Default::default(),
 
-            archive_confirm: None,
             hovered_draft: None,
             link_pr: None,
             sidebar_drop: false,
@@ -4858,7 +4855,7 @@ impl AppState {
             PaletteAction::ToggleThemeEditor => self.toggle_theme_editor(),
             PaletteAction::ArchiveCurrent => {
                 if let Some(thread_id) = self.selected.clone() {
-                    self.request_archive(thread_id);
+                    self.archive_thread(thread_id);
                 }
             }
             PaletteAction::UnarchiveCurrent => {
@@ -5326,7 +5323,7 @@ impl AppState {
     ) {
         match picked {
             Some("rename") => self.start_rename(thread_id, tx),
-            Some("archive") => self.request_archive(thread_id),
+            Some("archive") => self.archive_thread(thread_id),
             Some("mark-unread") => self.mark_thread_unread(thread_id),
             Some("new-thread-on-branch") => self.new_thread_on_branch(thread_id),
             Some("copy-thread") => self.copy_thread_link(thread_id, tx),
