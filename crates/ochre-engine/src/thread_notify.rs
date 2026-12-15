@@ -7,39 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use ochre_core::{Millis, RequestKind, Shelf, State, ThreadId, TurnStatus};
-use serde::{Deserialize, Serialize};
+pub use ochre_wire::thread_notify::NotificationMode;
 
 /// A final wake can start right after a progress wake, so a wake's completion waits this long
 /// for one (matches the push relay's completion confirmation in T3).
 pub const RELEASED_COMPLETION_GRACE_MS: u64 = 5_000;
-
-/// T3's `notificationMode`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NotificationMode {
-    #[default]
-    Off,
-    Notifications,
-    Sound,
-    NotificationsAndSound,
-}
-
-impl NotificationMode {
-    pub const ALL: [Self; 4] = [
-        Self::Off,
-        Self::Notifications,
-        Self::Sound,
-        Self::NotificationsAndSound,
-    ];
-
-    pub fn has_sound(self) -> bool {
-        matches!(self, Self::Sound | Self::NotificationsAndSound)
-    }
-
-    pub fn has_desktop_notifications(self) -> bool {
-        matches!(self, Self::Notifications | Self::NotificationsAndSound)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
