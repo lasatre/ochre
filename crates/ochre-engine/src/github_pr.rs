@@ -2,6 +2,7 @@
 //! review threads, edits, reviews, merges, stacks and CI logs. REST and GraphQL both go through
 //! `gh api`, so `gh` keeps the sign-in.
 
+pub use ochre_wire::github_pr::{REACTION_ORDER, Reaction};
 use serde_json::{Value, json};
 
 use crate::github::{
@@ -1847,22 +1848,6 @@ impl Gh {
         )?;
         parse_pr(&v).ok_or_else(|| "GitHub returned no pull request.".to_owned())
     }
-}
-
-/// GitHub's reaction kinds in the order its picker lists them.
-pub const REACTION_ORDER: [&str; 8] = [
-    "+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes",
-];
-
-/// One kind of reaction on a subject.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Reaction {
-    pub content: String,
-    pub count: u64,
-    /// Logins of who reacted, in the order the host listed them (the tooltip's names).
-    pub actors: Vec<String>,
-    /// The id of the viewer's own, when they reacted.
-    pub mine: Option<u64>,
 }
 
 const REVIEW_REACTIONS_QUERY: &str = "query ReviewReactions($id: ID!) {

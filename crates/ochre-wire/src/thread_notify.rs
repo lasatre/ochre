@@ -1,4 +1,4 @@
-//!! The notification mode setting.
+//! The notification mode setting.
 
 use serde::{Deserialize, Serialize};
 

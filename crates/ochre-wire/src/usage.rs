@@ -1,4 +1,4 @@
-//!! Usage data the settings and the Usage page share (T3's provider list, model filter and prices).
+//! Usage data the settings and the Usage page share (T3's provider list, model filter and prices).
 
 use serde::{Deserialize, Serialize};
 

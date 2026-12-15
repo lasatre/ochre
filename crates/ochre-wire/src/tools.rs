@@ -1,4 +1,4 @@
-//!! The MCP server shapes the settings and the Tools page share.
+//! The MCP server shapes the settings and the Tools page share.
 
 use serde::{Deserialize, Serialize};
 

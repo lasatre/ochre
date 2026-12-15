@@ -1,4 +1,4 @@
-//!! The Snap Shot settings and the types they use.
+//! The Snap Shot settings and the types they use.
 
 use serde::{Deserialize, Serialize};
 

@@ -1,4 +1,4 @@
-//!! A configured secret provider (T3's SecretProviderConfig).
+//! A configured secret provider (T3's SecretProviderConfig).
 
 use serde::{Deserialize, Serialize};
 
