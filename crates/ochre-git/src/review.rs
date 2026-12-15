@@ -6,56 +6,15 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::capture::ensure_cone_sparse;
-use crate::diff::{FileDiff, diff_trees, working_tree_tree};
+use crate::diff::{diff_trees, working_tree_tree};
 use crate::error::CheckpointError;
 use crate::process::{RepoInfo, git, os_args};
+pub use ochre_wire::git::{ReviewCommit, ReviewCommits, ReviewDiff, ReviewSource};
 
 /// T3's `REVIEW_BRANCH_COMMIT_LIMIT`.
 pub const REVIEW_COMMIT_LIMIT: usize = 100;
 const SUBJECT_LIMIT: usize = 300;
 const DEFAULT_BASE_CANDIDATES: [&str; 2] = ["main", "master"];
-
-/// What the diff panel compares.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum ReviewSource {
-    /// The working tree against its merge base with `base` (or the automatic base branch).
-    Changes {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        base: Option<String>,
-    },
-    /// The working tree against HEAD, untracked files included.
-    Uncommitted,
-    /// One commit against its first parent.
-    Commit { sha: String },
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ReviewDiff {
-    pub files: Vec<FileDiff>,
-    /// The branch "Changes" compared against; `None` when there was none (then it is HEAD).
-    pub base: Option<String>,
-    /// The checked-out branch "Changes" compared from; `None` when HEAD is detached.
-    pub head: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct ReviewCommit {
-    pub sha: String,
-    pub subject: String,
-    /// Committer date, ISO 8601.
-    pub committed_at: String,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct ReviewCommits {
-    /// Newest first, at most [REVIEW_COMMIT_LIMIT].
-    pub commits: Vec<ReviewCommit>,
-    pub truncated: bool,
-    pub base: Option<String>,
-    /// `https://host/owner/name/commit/`, when origin is a GitHub repository (T3's commit link).
-    pub commit_url_base: Option<String>,
-}
 
 fn commit_url_base(cwd: &Path) -> Option<String> {
     let (host, repo) = crate::vcs::github_repo(cwd, "origin").ok().flatten()?;

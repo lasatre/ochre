@@ -2238,7 +2238,7 @@ impl AppState {
                 t!("Only folders can be added as projects"),
                 Some(t!("Drop files on a thread to attach them.")),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }

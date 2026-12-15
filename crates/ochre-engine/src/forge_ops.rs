@@ -8,11 +8,9 @@ use crate::forge::{Forge, ForgeEnv, ForgeTarget};
 
 use super::Ochre;
 
-/// Where Settings keeps each host token (the secret store, never `settings.json`).
-pub const SECRET_BITBUCKET_ACCESS: &str = "source-control.bitbucket.access-token";
-pub const SECRET_BITBUCKET_API: &str = "source-control.bitbucket.api-token";
-pub const SECRET_GITCAFE: &str = "source-control.gitcafe.token";
-pub const SECRET_TANSTACK: &str = "source-control.tanstack-source.token";
+pub use ochre_wire::forge::{
+    SECRET_BITBUCKET_ACCESS, SECRET_BITBUCKET_API, SECRET_GITCAFE, SECRET_TANSTACK,
+};
 
 /// A token Settings keeps in the secret store for a host without a command line tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -340,7 +340,7 @@ impl AppState {
                 t!("Couldn\u{2019}t remove theme"),
                 Some(e),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }

@@ -7,9 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ochre_core::{ProjectId, ThreadId, TrackedFolder};
-use ochre_engine::source_control::VcsStatus;
 use ochre_i18n::{jsx, t};
 use ochre_wire::multi_repo::{LayoutCommandView, ThreadFolder};
+use ochre_wire::source_control::VcsStatus;
 use ochre_wire::task_folders::LayoutKind;
 use ochre_wire::workspace_folders::{FolderState, ProjectFolder};
 use rune::{Color, El, TextEdit, Tx, col, el, row, text};
@@ -396,9 +396,22 @@ impl AppState {
                     .get(&path)
                     .is_none_or(|(at, _)| self.clock - at > RELOAD_SECS);
                 if due && self.repos.summary_pending.insert(path.clone()) {
-                    let ochre = self.ochre.clone();
+                    let client = self.client.clone();
+                    let root = ochre_wire::workspace::Root {
+                        thread: self.selected.clone(),
+                        project: None,
+                        repo: Some(path.clone()),
+                    };
                     self.spawn_message(async move {
-                        let status = ochre.vcs_status(PathBuf::from(&path), false).await;
+                        let status = client
+                            .call::<ochre_wire::method::VcsStatusRead>(
+                                ochre_wire::source_control::StatusParams {
+                                    root,
+                                    remote: false,
+                                },
+                            )
+                            .await
+                            .unwrap_or_default();
                         Incoming::Repos(Loaded::Summary(path, Summary::of(&status)))
                     });
                 }
@@ -462,14 +475,14 @@ impl AppState {
                     count = names.len()
                 )),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
             Loaded::Done(result) => {
                 self.repos.settings_loading = false;
                 self.repos.saving = false;
                 self.repos.adding = None;
                 if let Err(error) = result {
-                    self.toast(error, None, true, ochre_engine::source_control::Cta::None);
+                    self.toast(error, None, true, ochre_wire::source_control::Cta::None);
                 }
                 // What changed shows at once.
                 self.repos.settings = None;
@@ -590,7 +603,7 @@ impl AppState {
                 t!("Could not approve the command"),
                 Some(error.to_string()),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
     }
@@ -620,7 +633,7 @@ impl AppState {
                 },
                 Some(error.to_string()),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
         self.repos.settings = None;

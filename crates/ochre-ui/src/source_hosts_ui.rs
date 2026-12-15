@@ -5,7 +5,6 @@
 
 use std::collections::BTreeSet;
 
-use ochre_engine::forge_ops::SourceSecret;
 use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, row};
 use rune_kit::{Button, ControlSize, Kit, TextInput};
@@ -14,11 +13,12 @@ use crate::app::AppState;
 use crate::icons;
 use crate::settings_view::settings_row;
 
-const FIELDS: [SourceSecret; 4] = [
-    SourceSecret::BitbucketAccessToken,
-    SourceSecret::BitbucketApiToken,
-    SourceSecret::GitCafeToken,
-    SourceSecret::TanStackToken,
+/// The secrets the rows hold, in row order.
+const FIELDS: [&str; 4] = [
+    ochre_wire::forge::SECRET_BITBUCKET_ACCESS,
+    ochre_wire::forge::SECRET_BITBUCKET_API,
+    ochre_wire::forge::SECRET_GITCAFE,
+    ochre_wire::forge::SECRET_TANSTACK,
 ];
 
 /// What the rows hold.
@@ -30,8 +30,8 @@ pub(crate) struct SourceHostsUi {
 }
 
 impl SourceHostsUi {
-    pub(crate) fn new(ochre: &ochre_engine::Ochre) -> Self {
-        let email = ochre
+    pub(crate) fn new(client: &ochre_client::Client) -> Self {
+        let email = client
             .settings()
             .source_hosts
             .get("bitbucket")
@@ -40,7 +40,7 @@ impl SourceHostsUi {
         Self {
             token: Default::default(),
             email: crate::app::seeded_edit(Some(&email)),
-            saved: FIELDS.map(|f| ochre.source_secret_saved(f)),
+            saved: FIELDS.map(|f| crate::client_calls::secret_present(client, f)),
             reveal: BTreeSet::new(),
         }
     }
@@ -52,19 +52,19 @@ impl AppState {
         if value.is_empty() {
             return;
         }
-        match self.ochre.set_source_secret(FIELDS[i], &value) {
+        match self.secret_set(FIELDS[i], &value) {
             Ok(()) => {
                 self.source_hosts.token[i] = TextEdit::default();
                 self.source_hosts.saved[i] = true;
                 self.settings_error = None;
             }
-            Err(e) => self.settings_error = Some(e.to_string()),
+            Err(e) => self.settings_error = Some(e),
         }
     }
 
     fn forget_source_secret(&mut self, i: usize) {
-        if let Err(e) = self.ochre.set_source_secret(FIELDS[i], "") {
-            self.settings_error = Some(e.to_string());
+        if let Err(e) = self.secret_remove(FIELDS[i]) {
+            self.settings_error = Some(e);
         } else {
             self.source_hosts.saved[i] = false;
         }

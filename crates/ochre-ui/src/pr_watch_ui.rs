@@ -262,10 +262,15 @@ impl AppState {
         let Some(thread) = self.thread.as_ref().map(|t| t.summary.thread.id.clone()) else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre
-                .watch_pull_request(&thread, &target, watching, None)
+            match client
+                .call::<ochre_wire::method::PullRequestWatch>(ochre_wire::pr_watch::WatchParams {
+                    thread_id: thread,
+                    target: target.clone(),
+                    watching,
+                    until_merged: None,
+                })
                 .await
             {
                 Ok(o) if o.state.is_some() => crate::app::Incoming::Toast {
@@ -279,7 +284,7 @@ impl AppState {
                 Ok(_) => crate::app::Incoming::Done,
                 Err(e) => crate::app::Incoming::Toast {
                     title: t!("Could not update the watch"),
-                    description: Some(e.to_string()),
+                    description: Some(crate::client_calls::engine_text(&e)),
                 },
             }
         });
@@ -293,7 +298,7 @@ impl AppState {
                     t!("PR link copied"),
                     None,
                     false,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
             Some("open") => {
@@ -305,16 +310,21 @@ impl AppState {
                 let Some(thread) = self.thread.as_ref().map(|t| t.summary.thread.id.clone()) else {
                     return;
                 };
-                let (ochre, target) = (self.ochre.clone(), target.clone());
+                let (client, target) = (self.client.clone(), target.clone());
                 self.spawn_message(async move {
-                    match ochre
-                        .unlink_pull_requests(&thread, std::slice::from_ref(&target))
+                    match client
+                        .call::<ochre_wire::method::PullRequestUnlink>(
+                            ochre_wire::pr_watch::LinkParams {
+                                thread_id: thread,
+                                targets: vec![target],
+                            },
+                        )
                         .await
                     {
                         Ok(_) => crate::app::Incoming::Done,
                         Err(e) => crate::app::Incoming::Toast {
                             title: t!("Could not unlink the pull request"),
-                            description: Some(e.to_string()),
+                            description: Some(crate::client_calls::engine_text(&e)),
                         },
                     }
                 });
@@ -403,13 +413,18 @@ impl AppState {
         let Some(thread) = self.thread.as_ref().map(|t| t.summary.thread.id.clone()) else {
             return;
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.end_pull_request_watches(&thread).await {
-                Ok(()) => crate::app::Incoming::Done,
+            match client
+                .call::<ochre_wire::method::PullRequestWatchesEnd>(ochre_wire::ThreadParams {
+                    thread_id: thread,
+                })
+                .await
+            {
+                Ok(_) => crate::app::Incoming::Done,
                 Err(e) => crate::app::Incoming::Toast {
                     title: t!("Could not stop watching"),
-                    description: Some(e.to_string()),
+                    description: Some(crate::client_calls::engine_text(&e)),
                 },
             }
         });

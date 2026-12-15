@@ -531,7 +531,7 @@ impl AppState {
                 t!("Could not save usage access"),
                 Some(error.to_string()),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
     }
@@ -723,7 +723,7 @@ impl AppState {
                 t!("Could not finish setup"),
                 Some(t!("Your settings could not be saved. Try again.")),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             return;
         }
@@ -745,7 +745,7 @@ impl AppState {
                 t!("Some history was not imported"),
                 Some(warning),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         } else if imported > 0 {
             self.toast(
@@ -755,7 +755,7 @@ impl AppState {
                 ),
                 None,
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }

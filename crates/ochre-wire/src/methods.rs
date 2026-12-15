@@ -13,6 +13,11 @@ use crate::antigravity::{ApiKey, InstallState, ReleaseCheck};
 use crate::auth::{AnswerLink, AuthState, DiscoverParams, StartParams, SubmitCode, TargetParams};
 use crate::cleanup::CleanupReport;
 use crate::editors::{OpenParams, Opened};
+use crate::git::{
+    CommitsParams, DiffParams, Diffs, PullOutcome, RefSelection, Refs, RefsParams, ReviewCommits,
+    ReviewDiff, ReviewParams, SwitchParams,
+};
+use crate::github::PrDetail;
 use crate::keybindings::{Keybindings, Rule, Upsert};
 use crate::models::LoadModels;
 use crate::multi_repo::{
@@ -20,6 +25,10 @@ use crate::multi_repo::{
     TrackParams, Tracked, UntrackParams,
 };
 use crate::port_scanner::StopParams;
+use crate::pr_watch::{
+    LinkParams, LinkedParams, LinkedThread, ResolveParams, Target, Unlinked, WatchOutcome,
+    WatchParams,
+};
 use crate::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
 use crate::project_file::{ProjectFile, RunScript, SetScripts};
 use crate::projects::{
@@ -32,9 +41,14 @@ use crate::prompt_link::{ProjectOf, ProjectRepository, Repository};
 use crate::providers::{ProviderStatus, StatusParams, UpdateCheck, UpdateFound, UpdateRun};
 use crate::reclaim::DatabaseStorage;
 use crate::scheduled::{Delivery, EnableParams, RunStarted, ScheduledTask, TaskInput};
+use crate::scm_hosts::{Hosts, SaveToken, UseAccount};
 use crate::scope::Scope;
 use crate::scratch::ScratchState;
 use crate::settings::AcpAgent;
+use crate::source_control::{
+    ActionResult, ActionRunParams, DetailParams, Login, Namespaces, PublishHostParams,
+    PublishParams, Published, StatusParams as VcsStatusParams, VcsStatus,
+};
 use crate::text_generators::{ListModels, ModelIds, SaveGenerator};
 use crate::themes::openvsx::Extension;
 use crate::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
@@ -213,6 +227,29 @@ macro_rules! method_table {
             project_from_thread: ProjectFromThread(ThreadParams) -> ProjectCreated, Operate;
             agent_sessions_scan: AgentSessionsScan(Empty) -> AgentSessionScan, Admin;
             agent_sessions_import: AgentSessionsImport(AgentImportParams) -> AgentSessionImport, Admin;
+            git_refs: GitRefs(RefsParams) -> Refs, Read;
+            git_ref_switch: GitRefSwitch(SwitchParams) -> RefSelection, Operate;
+            thread_diff_in: ThreadDiffIn(DiffParams) -> Diffs, Read;
+            thread_diff_all: ThreadDiffAll(DiffParams) -> Diffs, Read;
+            review_diff_in: ReviewDiffIn(ReviewParams) -> ReviewDiff, Read;
+            review_commits_in: ReviewCommitsIn(CommitsParams) -> ReviewCommits, Read;
+            git_action_run: GitActionRun(ActionRunParams) -> ActionResult, Operate;
+            vcs_status: VcsStatusRead(VcsStatusParams) -> VcsStatus, Read;
+            vcs_init: VcsInit(Root) -> Empty, Operate;
+            vcs_pull: VcsPull(Root) -> PullOutcome, Operate;
+            vcs_publish: VcsPublish(PublishParams) -> Published, Operate;
+            publish_login: PublishLogin(PublishHostParams) -> Login, Operate;
+            publish_namespaces: PublishNamespaces(PublishHostParams) -> Namespaces, Operate;
+            pr_detail: PrDetailRead(DetailParams) -> PrDetail, Read;
+            scm_hosts: ScmHostsRead(Empty) -> Hosts, Admin;
+            scm_use_account: ScmUseAccount(UseAccount) -> Empty, Admin;
+            scm_save_token: ScmSaveToken(SaveToken) -> Empty, Admin;
+            pull_request_resolve: PullRequestResolve(ResolveParams) -> Target, Read;
+            pull_request_link: PullRequestLink(LinkParams) -> Empty, Operate;
+            pull_request_unlink: PullRequestUnlink(LinkParams) -> Unlinked, Operate;
+            pull_request_watch: PullRequestWatch(WatchParams) -> WatchOutcome, Operate;
+            pull_request_watches_end: PullRequestWatchesEnd(ThreadParams) -> Empty, Operate;
+            thread_linked_to_pull_request: ThreadLinkedToPullRequest(LinkedParams) -> LinkedThread, Read;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

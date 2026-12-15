@@ -208,7 +208,7 @@ fn toolbar(state: &AppState, tab: &PreviewTab, kit: &Kit) -> El {
                     t!("Unable to open in browser"),
                     Some(error.to_string()),
                     true,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
         },

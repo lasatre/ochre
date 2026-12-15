@@ -163,6 +163,8 @@ pub enum Push {
     Topic { topic: String, data: Value },
     /// Something outside the event log changed; read it again with its own request.
     Reread { topic: Reread },
+    /// A step of the request `request` that is still running (the answer comes after the last).
+    Progress { request: u64, data: Value },
 }
 
 /// The engine's "read it again" pings (`Update` variants that carry no data).
@@ -186,6 +188,9 @@ pub struct WireError {
     /// `forbidden`, `unknown-method`, `invalid`, `not-found`, `conflict` or `internal`.
     pub code: String,
     pub message: String,
+    /// What a method adds to its failure (a failed git action names the step it failed in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl WireError {
@@ -193,6 +198,7 @@ impl WireError {
         Self {
             code: code.to_owned(),
             message: message.into(),
+            data: None,
         }
     }
 }

@@ -1362,7 +1362,7 @@ impl AppState {
         result: Result<(), String>,
     ) {
         self.pr.quick_pending = None;
-        let none = ochre_engine::source_control::Cta::None;
+        let none = ochre_wire::source_control::Cta::None;
         match result {
             Ok(()) => self.toast(crate::pr_detail::success_label(action), None, false, none),
             Err(error) => self.toast(

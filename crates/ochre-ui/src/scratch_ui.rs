@@ -117,7 +117,7 @@ impl AppState {
                     error
                 }),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
     }
@@ -163,7 +163,7 @@ impl AppState {
                 t!("Project created"),
                 Some(title),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
             Err(error) => self.toast(
                 t!("Could not turn thread into a project"),
@@ -173,7 +173,7 @@ impl AppState {
                     error
                 }),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
     }

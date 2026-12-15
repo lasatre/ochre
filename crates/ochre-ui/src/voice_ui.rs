@@ -751,7 +751,7 @@ impl AppState {
                     t!("Transcript cleanup failed"),
                     Some(format!("{detail} {added}")),
                     false,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
             Event::Done { text, locale } => self.voice_done(text, &locale, tx),

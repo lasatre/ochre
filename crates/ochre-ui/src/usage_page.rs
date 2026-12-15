@@ -2277,7 +2277,7 @@ impl AppState {
                 t!("Usage limits are unavailable for this provider"),
                 None,
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
     }
@@ -2451,7 +2451,7 @@ impl AppState {
                 t!("Could not save usage access"),
                 Some(e.to_string()),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
     }

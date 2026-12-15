@@ -6,7 +6,8 @@ use ochre_i18n::t;
 use std::sync::Arc;
 
 use ochre_core::{ItemId, Millis, ThreadId, Turn, TurnId};
-use ochre_engine::git::{FileDiff, ReviewCommits, ReviewSource};
+use ochre_engine::git::FileDiff;
+use ochre_wire::git::{ReviewCommits, ReviewSource};
 use ochre_wire::settings::DiffLayout;
 use rune::Tx;
 use rune_kit::diff::{self, DiffMode, DiffState};
@@ -644,38 +645,41 @@ impl AppState {
             );
             return;
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
             let result = match (&scope.kind, scope.git()) {
-                (ScopeKind::Turn(turn), _) => match scope.repository.as_deref() {
-                    Some(repository) => {
-                        ochre
-                            .diff_in(
-                                &scope.thread_id,
-                                Some(turn),
-                                scope.ignore_whitespace,
-                                Some(repository),
-                            )
-                            .await
+                (ScopeKind::Turn(turn), _) => {
+                    let params = ochre_wire::git::DiffParams {
+                        thread_id: scope.thread_id.clone(),
+                        turn_id: Some(turn.clone()),
+                        ignore_whitespace: scope.ignore_whitespace,
+                        repository: scope.repository.clone(),
+                    };
+                    match scope.repository {
+                        Some(_) => {
+                            client
+                                .call::<ochre_wire::method::ThreadDiffIn>(params)
+                                .await
+                        }
+                        None => {
+                            client
+                                .call::<ochre_wire::method::ThreadDiffAll>(params)
+                                .await
+                        }
                     }
-                    None => {
-                        ochre
-                            .diff_all(&scope.thread_id, Some(turn), scope.ignore_whitespace)
-                            .await
-                    }
+                    .map(|found| LoadedDiff {
+                        files: found.files,
+                        base: None,
+                        head: None,
+                    })
                 }
-                .map(|files| LoadedDiff {
-                    files,
-                    base: None,
-                    head: None,
-                }),
-                (_, Some(source)) => ochre
-                    .review_diff_in(
-                        &scope.thread_id,
+                (_, Some(source)) => client
+                    .call::<ochre_wire::method::ReviewDiffIn>(ochre_wire::git::ReviewParams {
+                        thread_id: scope.thread_id.clone(),
                         source,
-                        scope.ignore_whitespace,
-                        scope.repository.as_deref(),
-                    )
+                        ignore_whitespace: scope.ignore_whitespace,
+                        repository: scope.repository.clone(),
+                    })
                     .await
                     .map(|diff| LoadedDiff {
                         files: diff.files,
@@ -688,7 +692,7 @@ impl AppState {
                     head: None,
                 }),
             }
-            .map_err(|error| error.to_string());
+            .map_err(|error| crate::client_calls::engine_text(&error));
             Incoming::DiffLoaded {
                 scope,
                 signature,
@@ -774,12 +778,16 @@ impl AppState {
             Some(DiffSource::Changes { base }) => base.clone(),
             _ => None,
         };
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .review_commits_in(&thread_id, base, repository.as_deref())
+            let result = client
+                .call::<ochre_wire::method::ReviewCommitsIn>(ochre_wire::git::CommitsParams {
+                    thread_id: thread_id.clone(),
+                    base,
+                    repository,
+                })
                 .await
-                .map_err(|error| error.to_string());
+                .map_err(|error| crate::client_calls::engine_text(&error));
             Incoming::CommitsLoaded { thread_id, result }
         });
     }

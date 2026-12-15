@@ -144,7 +144,7 @@ impl AppState {
                     t!("Checkout ready"),
                     Some(done.branch),
                     false,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
         }

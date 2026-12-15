@@ -415,7 +415,7 @@ impl AppState {
                 t!("Side chat not started"),
                 Some(reason.text()),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             return;
         }
@@ -709,7 +709,7 @@ impl AppState {
                     t!("Could not delete the side chat"),
                     (!error.trim().is_empty()).then_some(error),
                     true,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
         }

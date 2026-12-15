@@ -12,6 +12,7 @@
 //!   both are validated the way the original does (`-` probed as `@{-1}`, `:/text` never probed).
 //! - Removal refuses uncommitted changes unless forced, and already-gone removals are no-ops.
 
+pub use ochre_wire::git::GitRef;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -819,20 +820,6 @@ fn parse_worktree_list(raw: &[u8]) -> Vec<WorktreeInfo> {
     }
     record.finish(&mut entries);
     entries
-}
-
-/// A ref T3's branch picker lists (`VcsRef`): a local or remote-tracking branch.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct GitRef {
-    /// `main`, or `origin/main` for a remote-tracking branch.
-    pub name: String,
-    pub remote: bool,
-    /// Checked out in the folder the refs were listed from.
-    pub current: bool,
-    /// The repository's default branch (or its remote-tracking twin).
-    pub default: bool,
-    /// Checked out in another worktree of the repository.
-    pub worktree_path: Option<String>,
 }
 
 /// The refs of the repository at `cwd`, most recently committed first, with the current branch

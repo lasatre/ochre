@@ -303,7 +303,7 @@ impl AppState {
                 t!("Provider setup failed. Try again."),
                 Some(e),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
         self.antigravity_install = self.antigravity_state();
@@ -349,7 +349,7 @@ impl AppState {
                         t!("Could not save the API key"),
                         Some(e),
                         true,
-                        ochre_engine::source_control::Cta::None,
+                        ochre_wire::source_control::Cta::None,
                     );
                 }
             }
@@ -376,7 +376,7 @@ impl AppState {
                 t!("Provider sign-in failed. Try again."),
                 Some(e),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
     }

@@ -7,11 +7,11 @@ use ochre_i18n::{jsx, t};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use ochre_engine::github::{CheckStatus, PrDetail, PullRequest};
-use ochre_engine::source_control::{
+use ochre_wire::github::PrState;
+use ochre_wire::github::{CheckStatus, PrDetail, PullRequest};
+use ochre_wire::source_control::{
     ActionError, ActionProgress, ActionResult, Cta, StackedAction, StackedRequest, VcsStatus,
 };
-use ochre_wire::github::PrState;
 use rune::{Color, El, Icon, Key, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Spinner, TextArea, popover,
@@ -674,9 +674,14 @@ impl AppState {
         if remote {
             self.git.remote_at = self.clock;
         }
-        let ochre = self.ochre.clone();
+        let (client, root) = (self.client.clone(), self.root_for_folder(&cwd));
         self.spawn_message(async move {
-            let status = ochre.vcs_status(cwd.clone(), remote).await;
+            let status = client
+                .call::<ochre_wire::method::VcsStatusRead>(
+                    ochre_wire::source_control::StatusParams { root, remote },
+                )
+                .await
+                .unwrap_or_default();
             Incoming::GitStatus { cwd, status }
         });
     }
@@ -778,13 +783,16 @@ impl AppState {
             .threads
             .iter()
             .filter(|t| !t.thread.archived)
-            .filter_map(|t| self.workspace_root_of(Some(&t.thread.id), None))
-            .find(|cwd| {
+            .filter_map(|t| {
+                self.workspace_root_of(Some(&t.thread.id), None)
+                    .map(|cwd| (t.thread.id.clone(), cwd))
+            })
+            .find(|(_, cwd)| {
                 self.folder_prs
                     .get(cwd)
                     .is_none_or(|(at, _)| self.clock - at >= interval)
             });
-        let Some(cwd) = stale else {
+        let Some((thread, cwd)) = stale else {
             return;
         };
         self.folder_pr_pending = true;
@@ -795,9 +803,17 @@ impl AppState {
                 self.folder_prs.get(&cwd).and_then(|p| p.1.clone()),
             ),
         );
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let status = ochre.vcs_status(cwd.clone(), true).await;
+            let status = client
+                .call::<ochre_wire::method::VcsStatusRead>(
+                    ochre_wire::source_control::StatusParams {
+                        root: ochre_wire::workspace::Root::thread(Some(thread), None),
+                        remote: true,
+                    },
+                )
+                .await
+                .unwrap_or_default();
             Incoming::FolderPr { cwd, pr: status.pr }
         });
     }
@@ -834,9 +850,14 @@ impl AppState {
             return;
         }
         self.git.pr_detail = Some((number, None));
-        let ochre = self.ochre.clone();
+        let (client, root) = (self.client.clone(), self.root_for_folder(&cwd));
         self.spawn_message(async move {
-            let detail = ochre.pr_detail(cwd, number).await.ok();
+            let detail = client
+                .call::<ochre_wire::method::PrDetailRead>(
+                    ochre_wire::source_control::DetailParams { root, number },
+                )
+                .await
+                .ok();
             Incoming::PrDetail { number, detail }
         });
     }
@@ -894,18 +915,42 @@ impl AppState {
             started: self.clock,
             hook_started: None,
         });
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let thread = self.selected.clone();
+        let root = self.root_for_folder(&cwd);
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         let message = request.commit_message.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .run_git_action(cwd, thread, action, request, move |p| {
-                    if sender.send(Incoming::GitProgress(p)).is_ok() {
-                        wake();
-                    }
-                })
-                .await;
+            let result = client
+                .call_with_progress::<ochre_wire::method::GitActionRun, ActionProgress>(
+                    ochre_wire::source_control::ActionRunParams {
+                        root,
+                        thread_id: thread,
+                        action,
+                        request,
+                    },
+                    move |p| {
+                        if sender.send(Incoming::GitProgress(p)).is_ok() {
+                            wake();
+                        }
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    ochre_client::ClientError::Wire(wire) if wire.code == "git-action" => wire
+                        .data
+                        .and_then(|data| serde_json::from_value::<ActionError>(data).ok())
+                        .unwrap_or(ActionError {
+                            phase: None,
+                            message: wire.message,
+                            created_branch: None,
+                        }),
+                    other => ActionError {
+                        phase: None,
+                        message: other.message(),
+                        created_branch: None,
+                    },
+                });
             Incoming::GitDone { result, message }
         });
     }
@@ -977,14 +1022,17 @@ impl AppState {
             started: self.clock,
             hook_started: None,
         });
-        let ochre = self.ochre.clone();
+        let (client, root) = (self.client.clone(), self.root_for_folder(&cwd));
         self.spawn_message(async move {
-            let result = ochre.vcs_pull(cwd).await.map_err(|e| e.to_string());
+            let result = client
+                .call::<ochre_wire::method::VcsPull>(root)
+                .await
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::GitPulled(result)
         });
     }
 
-    pub(crate) fn git_pulled(&mut self, result: Result<ochre_engine::git::PullOutcome, String>) {
+    pub(crate) fn git_pulled(&mut self, result: Result<ochre_wire::git::PullOutcome, String>) {
         self.git.running = None;
         match result {
             Ok(p) => {
@@ -1017,9 +1065,15 @@ impl AppState {
             return;
         };
         self.git.initializing = true;
-        let ochre = self.ochre.clone();
+        let (client, root) = (self.client.clone(), self.root_for_folder(&cwd));
         self.spawn_message(async move {
-            Incoming::GitInit(ochre.vcs_init(cwd).await.map_err(|e| e.to_string()))
+            Incoming::GitInit(
+                client
+                    .call::<ochre_wire::method::VcsInit>(root)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| crate::client_calls::engine_text(&e)),
+            )
         });
     }
 
@@ -1118,15 +1172,28 @@ impl AppState {
         let Some(kind) = self.git.publish.as_ref().map(|p| p.kind) else {
             return;
         };
-        let ochre = self.ochre.clone();
-        let (cwd2, ochre2) = (cwd.clone(), ochre.clone());
+        let params = ochre_wire::source_control::PublishHostParams {
+            root: self.root_for_folder(&cwd),
+            provider: kind,
+        };
+        let (client, client2, params2) = (self.client.clone(), self.client.clone(), params.clone());
         self.spawn_message(async move {
-            let login = ochre.publish_login(cwd, kind).await;
+            let login = client
+                .call::<ochre_wire::method::PublishLogin>(params)
+                .await
+                .ok()
+                .and_then(|answer| answer.login);
             Incoming::GitLogin(login)
         });
         if kind == ochre_wire::forge::ForgeKind::GitLab {
             self.spawn_message(async move {
-                Incoming::GitNamespaces(ochre2.publish_namespaces(cwd2, kind).await)
+                Incoming::GitNamespaces(
+                    client2
+                        .call::<ochre_wire::method::PublishNamespaces>(params2)
+                        .await
+                        .map(|answer| answer.namespaces)
+                        .unwrap_or_default(),
+                )
             });
         }
     }
@@ -1196,13 +1263,28 @@ impl AppState {
         let (private, ssh, kind) = (p.private, p.ssh, p.kind);
         p.running = true;
         p.error = None;
-        let ochre = self.ochre.clone();
+        let (client, root) = (self.client.clone(), self.root_for_folder(&cwd));
         self.spawn_message(async move {
-            let result = ochre
-                .vcs_publish(cwd, kind, owner, name, private, remote.clone(), ssh)
+            let result = client
+                .call::<ochre_wire::method::VcsPublish>(ochre_wire::source_control::PublishParams {
+                    root,
+                    provider: kind,
+                    owner,
+                    name,
+                    private,
+                    remote: remote.clone(),
+                    ssh,
+                })
                 .await
-                .map(|(repo, pushed)| (repo.name_with_owner, repo.url, pushed, remote))
-                .map_err(|e| e.to_string());
+                .map(|done| {
+                    (
+                        done.repository.name_with_owner,
+                        done.repository.url,
+                        done.pushed,
+                        remote,
+                    )
+                })
+                .map_err(|e| crate::client_calls::engine_text(&e));
             Incoming::GitPublished(result)
         });
     }

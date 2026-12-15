@@ -247,8 +247,8 @@ impl AppState {
                     .filter(|c| {
                         matches!(
                             c.status,
-                            ochre_engine::github::CheckStatus::Failure
-                                | ochre_engine::github::CheckStatus::Cancelled
+                            ochre_wire::github::CheckStatus::Failure
+                                | ochre_wire::github::CheckStatus::Cancelled
                         )
                     })
                     .map(|c| c.name.clone())

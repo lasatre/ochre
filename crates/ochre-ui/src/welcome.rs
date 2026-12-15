@@ -818,7 +818,7 @@ impl AppState {
                 t!("Could not turn on {agent}", agent = name),
                 Some(error),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             self.settings = self.read_settings();
             return;

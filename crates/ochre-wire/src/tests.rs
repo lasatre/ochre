@@ -239,6 +239,10 @@ fn the_new_pushes_round_trip() {
         Push::Reread {
             topic: Reread::Settings,
         },
+        Push::Progress {
+            request: 4,
+            data: serde_json::json!({ "kind": "phase" }),
+        },
     ] {
         let message = ServerMessage::Push { push };
         let text = serde_json::to_string(&message).unwrap();

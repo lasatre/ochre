@@ -1918,3 +1918,211 @@ async fn scratch_worktree_editor_and_history_methods_answer_on_the_host() {
         assert_eq!(error.unwrap().code, "forbidden", "{method}");
     }
 }
+
+#[tokio::test]
+async fn git_status_publishing_and_pull_request_links_are_keyed_by_root() {
+    let (home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let created = call(
+        &ctx,
+        "project_create",
+        json!({ "name": "repo", "root": repo.to_string_lossy() }),
+    )
+    .await
+    .unwrap();
+    let project = created["project_id"].clone();
+    let root = json!({ "project": project });
+
+    let plain = call(&ctx, "vcs_status", json!({ "root": root }))
+        .await
+        .unwrap();
+    assert_eq!(plain["is_repo"], false);
+    call(&ctx, "vcs_init", root.clone()).await.unwrap();
+    let after = call(&ctx, "vcs_status", json!({ "root": root, "remote": false }))
+        .await
+        .unwrap();
+    assert_eq!(after["is_repo"], true);
+    let pull = call(&ctx, "vcs_pull", root.clone()).await.unwrap_err();
+    assert!(!pull.message.is_empty());
+
+    let unknown = call(
+        &ctx,
+        "vcs_status",
+        json!({ "root": { "thread": "01a27b01-27b3-70dd-9147-ad3a736a10c7", "repo": "elsewhere" } }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unknown.code, "not-found");
+
+    let thread = thread(&ochre, &serde_json::from_value(project).unwrap()).await;
+    let target = call(
+        &ctx,
+        "pull_request_resolve",
+        json!({ "thread_id": thread, "input": { "url": "https://github.com/o/r/pull/7" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(target["number"], 7);
+    call(
+        &ctx,
+        "pull_request_link",
+        json!({ "thread_id": thread, "targets": [target] }),
+    )
+    .await
+    .unwrap();
+    let linked = call(
+        &ctx,
+        "thread_linked_to_pull_request",
+        json!({ "repository": "o/r", "number": 7 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(linked["thread_id"], json!(thread));
+    let removed = call(
+        &ctx,
+        "pull_request_unlink",
+        json!({ "thread_id": thread, "targets": [target] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["removed"], 1);
+
+    // Signing in to hosts and saving their tokens belongs to the person who owns the machine.
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read, Scope::Operate]));
+    for (id, method, params) in [
+        (1, "scm_hosts", json!({})),
+        (
+            2,
+            "scm_save_token",
+            json!({ "host": "github.com", "token": "x" }),
+        ),
+        (
+            3,
+            "scm_use_account",
+            json!({ "host": "github.com", "login": "a" }),
+        ),
+    ] {
+        guest.client_message(request(id, method, params)).await;
+        let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+            unreachable!()
+        };
+        assert_eq!(error.unwrap().code, "forbidden", "{method}");
+    }
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+}
+
+#[tokio::test]
+async fn branches_diffs_and_stacked_actions_run_on_the_host_and_report_steps_first() {
+    let (home, ochre) = engine().await;
+    let repo = home.path().join("work");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q", "-b", "main"]);
+    git_in(&repo, &["config", "user.name", "t"]);
+    git_in(&repo, &["config", "user.email", "t@t"]);
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "-qm", "init"]);
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let created = call(
+        &ctx,
+        "project_create",
+        json!({ "name": "work", "root": repo.to_string_lossy() }),
+    )
+    .await
+    .unwrap();
+    let project = created["project_id"].clone();
+    let refs = call(&ctx, "git_refs", json!({ "project_id": project }))
+        .await
+        .unwrap();
+    assert_eq!(refs["refs"][0]["name"], "main");
+    let switched = call(
+        &ctx,
+        "git_ref_switch",
+        json!({ "project_id": project, "name": "topic", "create": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(switched["branch"], "topic");
+
+    std::fs::write(repo.join("a.txt"), "a\nb\n").unwrap();
+    let thread = thread(&ochre, &serde_json::from_value(project.clone()).unwrap()).await;
+    let review = call(
+        &ctx,
+        "review_diff_in",
+        json!({ "thread_id": thread, "source": { "kind": "uncommitted" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(review["files"][0]["path"], "a.txt");
+
+    // The steps of an action arrive before its answer, named by the request.
+    let (mut owner, mut rx) = session(&ochre, Scopes::owner());
+    owner
+        .client_message(request(
+            7,
+            "git_action_run",
+            json!({
+                "root": { "thread": thread },
+                "action": "commit",
+                "request": { "commit_message": "second", "feature_branch": false },
+            }),
+        ))
+        .await;
+    let mut steps = 0;
+    loop {
+        match rx.recv().await.unwrap() {
+            ServerMessage::Push {
+                push: Push::Progress { request, .. },
+            } => {
+                assert_eq!(request, 7);
+                steps += 1;
+            }
+            ServerMessage::Response {
+                id: 7,
+                error,
+                result,
+                ..
+            } => {
+                assert!(error.is_none(), "{error:?}");
+                assert!(result.unwrap()["commit_sha"].is_string());
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(steps > 0, "no step came before the answer");
+    let failed = call(
+        &ctx,
+        "git_action_run",
+        json!({
+            "root": { "thread": thread },
+            "action": "push",
+            "request": { "feature_branch": false },
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failed.code, "git-action");
+    assert!(failed.data.is_some());
+}

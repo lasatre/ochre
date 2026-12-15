@@ -237,3 +237,40 @@ fn test_project() -> ochre_core::Project {
     }))
     .unwrap()
 }
+
+#[tokio::test]
+async fn the_steps_of_a_request_reach_its_listener_before_the_answer() {
+    let (client, mut host) = client().await;
+    let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
+    let call = tokio::spawn({
+        let (client, steps) = (client.clone(), steps.clone());
+        async move {
+            client
+                .call_with_progress::<method::Ping, u32>(Empty {}, move |n| {
+                    steps.lock().unwrap().push(n);
+                })
+                .await
+        }
+    });
+    let Some(ClientMessage::Request { id, .. }) = host.incoming.recv().await else {
+        panic!("a request");
+    };
+    for (request, n) in [(id, 1), (id + 99, 9), (id, 2)] {
+        host.outgoing
+            .send(ServerMessage::Push {
+                push: ochre_wire::Push::Progress {
+                    request,
+                    data: serde_json::json!(n),
+                },
+            })
+            .await
+            .unwrap();
+    }
+    host.outgoing
+        .send(ServerMessage::ok(id, serde_json::json!({})))
+        .await
+        .unwrap();
+    assert_eq!(call.await.unwrap(), Ok(Empty {}));
+    // Only this request's steps, in order.
+    assert_eq!(*steps.lock().unwrap(), vec![1, 2]);
+}

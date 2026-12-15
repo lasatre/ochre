@@ -8,7 +8,7 @@ use ochre_wire::settings::SendShortcut;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
-use ochre_engine::source_control::Cta;
+use ochre_wire::source_control::Cta;
 
 use crate::app::AppState;
 use crate::icons;

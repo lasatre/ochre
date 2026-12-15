@@ -158,7 +158,7 @@ pub(crate) enum ChecksSummary {
 }
 
 pub(crate) fn classify_checks(checks: &[WatchCheck]) -> ChecksSummary {
-    use ochre_engine::github::CheckStatus::*;
+    use ochre_wire::github::CheckStatus::*;
     if checks.is_empty() {
         ChecksSummary::None
     } else if checks
@@ -178,7 +178,7 @@ pub(crate) fn classify_checks(checks: &[WatchCheck]) -> ChecksSummary {
 
 /// T3's `describePullRequestChecks`.
 pub(crate) fn describe_checks(checks: &[WatchCheck]) -> String {
-    use ochre_engine::github::CheckStatus::*;
+    use ochre_wire::github::CheckStatus::*;
     if checks.is_empty() {
         return t!("No checks reported");
     }
@@ -517,7 +517,7 @@ impl AppState {
     }
 
     fn pr_acted(&mut self, key: &str, action: &'static str, result: Result<(), String>) {
-        let none = ochre_engine::source_control::Cta::None;
+        let none = ochre_wire::source_control::Cta::None;
         if let Some(view) = self.pr_view_mut(key) {
             view.pending = None;
             if !matches!(action, "viewed" | "reply" | "thread") {
@@ -741,7 +741,7 @@ impl AppState {
         if let Some(view) = self.pr_view_mut(key) {
             view.pending = None;
         }
-        let none = ochre_engine::source_control::Cta::None;
+        let none = ochre_wire::source_control::Cta::None;
         match result {
             Err(error) => self.toast(
                 t!(
@@ -2043,7 +2043,7 @@ fn actions_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ochre_engine::github::CheckStatus;
+    use ochre_wire::github::CheckStatus;
 
     fn check(status: CheckStatus) -> WatchCheck {
         WatchCheck {

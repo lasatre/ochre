@@ -87,7 +87,7 @@ impl AppState {
                 t!("Unable to open link"),
                 Some(error.to_string()),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }
@@ -229,7 +229,7 @@ impl AppState {
                 t!("Unable to open path"),
                 Some(error.to_string()),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }

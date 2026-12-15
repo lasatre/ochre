@@ -138,7 +138,7 @@ impl AppState {
                         t!("Could not start a review guide"),
                         Some(error),
                         true,
-                        ochre_engine::source_control::Cta::None,
+                        ochre_wire::source_control::Cta::None,
                     );
                 }
             }
@@ -187,7 +187,7 @@ impl AppState {
                                     heading,
                                     Some(body),
                                     error,
-                                    ochre_engine::source_control::Cta::None,
+                                    ochre_wire::source_control::Cta::None,
                                 );
                                 return;
                             }
@@ -248,7 +248,7 @@ impl AppState {
                 "The question is in the composer. Read it over, then send."
             )),
             false,
-            ochre_engine::source_control::Cta::None,
+            ochre_wire::source_control::Cta::None,
         );
     }
 

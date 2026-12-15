@@ -11,7 +11,7 @@ use rune_kit::{
 };
 use serde_json::json;
 
-use ochre_engine::source_control::Cta;
+use ochre_wire::source_control::Cta;
 
 use crate::app::AppState;
 use crate::icons;

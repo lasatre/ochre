@@ -572,7 +572,7 @@ impl AppState {
                     t!("Unable to open browser"),
                     Some(error),
                     true,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
                 false
             }
@@ -663,7 +663,7 @@ impl AppState {
             t!("Could not open this address"),
             Some(t!("Enter an http or https URL.")),
             true,
-            ochre_engine::source_control::Cta::None,
+            ochre_wire::source_control::Cta::None,
         );
     }
 

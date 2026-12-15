@@ -274,7 +274,7 @@ impl crate::app::AppState {
                     "This thread does not have a workspace path to save into."
                 )),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             return;
         };
@@ -287,7 +287,7 @@ impl crate::app::AppState {
                 t!("Enter a workspace path"),
                 None,
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             return;
         }
@@ -323,7 +323,7 @@ impl crate::app::AppState {
                     t!("Plan saved to workspace"),
                     Some(path),
                     false,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
             Err(error) => {
@@ -335,7 +335,7 @@ impl crate::app::AppState {
                     t!("Could not save plan"),
                     Some(error),
                     true,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
         }

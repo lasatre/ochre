@@ -111,7 +111,7 @@ impl AppState {
     }
 
     pub(crate) fn capture_done(&mut self, done: Done) {
-        use ochre_engine::source_control::Cta;
+        use ochre_wire::source_control::Cta;
         match done {
             Done::Screenshot(result) => {
                 self.browser.tools.capture.busy.clear();
@@ -204,7 +204,7 @@ impl AppState {
             title,
             why(error),
             true,
-            ochre_engine::source_control::Cta::None,
+            ochre_wire::source_control::Cta::None,
         );
     }
 

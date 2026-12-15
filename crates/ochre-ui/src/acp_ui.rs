@@ -600,7 +600,7 @@ impl AppState {
                     t!("Could not add the agent"),
                     Some(e),
                     true,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
         }
@@ -632,7 +632,7 @@ impl AppState {
                         name = agent.label.clone()
                     )),
                     false,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
             Err(e) => {
@@ -1016,19 +1016,14 @@ impl AppState {
         };
         if let Some((title, detail)) = toast {
             let error = detail.is_some();
-            self.toast(
-                &title,
-                detail,
-                error,
-                ochre_engine::source_control::Cta::None,
-            );
+            self.toast(&title, detail, error, ochre_wire::source_control::Cta::None);
         }
         if let Some(e) = failed {
             self.toast(
                 t!("Could not list ACP sessions"),
                 Some(e),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }
@@ -1137,7 +1132,7 @@ impl AppState {
             None
         };
         if let Some(p) = problem {
-            self.toast(&p, None, true, ochre_engine::source_control::Cta::None);
+            self.toast(&p, None, true, ochre_wire::source_control::Cta::None);
             return;
         }
         if let Some(a) = self.settings.acp_agents.iter_mut().find(|a| a.id == id) {

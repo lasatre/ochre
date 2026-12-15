@@ -2,8 +2,8 @@
 //! thread's branch, Copy > Thread, and Project settings.
 
 use ochre_core::{ProjectId, ThreadId};
-use ochre_engine::source_control::Cta;
 use ochre_i18n::t;
+use ochre_wire::source_control::Cta;
 use rune::Tx;
 
 use crate::app::AppState;

@@ -142,7 +142,9 @@ text = re.sub(r"\b[0-9a-f]{32}\b", "HEX", text)
 text = re.sub(r"ochre-[0-9a-f]{8}-[0-9a-f]{16}", "ochre-WORKTREE", text)
 text = re.sub(r"[0-9.]+ ms\b|\bN ms\b", "AMOUNT", text)
 text = re.sub(r"\"name\": \"[0-9]+\"", "\"name\": \"NUM\"", text)
-sys.stdout.write(re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.]+[smhd]\b|\bnow\b", "AMOUNT", text)))
+text = re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.]+[smhd]\b|\bnow\b", "AMOUNT", text))
+# The newest Claude Code version comes from the network and moves on its own.
+sys.stdout.write(re.sub(r"install N\.[0-9]+\.", "install VERSION.", text))
 ' > "$run/out/$tag.norm.json"
   base="$here/baseline/$tag.tree.json"
   if [ "$mode" = "--record" ]; then

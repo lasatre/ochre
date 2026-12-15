@@ -11,6 +11,8 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub use ochre_wire::git::{ChangedFile, LocalStatus, PullOutcome};
+
 use crate::process::{STRIPPED_ENV, git, os_args};
 use crate::worktrees::sanitize_branch_fragment;
 
@@ -35,31 +37,6 @@ fn run(cwd: &Path, args: &[&str]) -> Result<String> {
 fn run_ok(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
     let out = git(cwd, &os_args(args), &[], None, true)?;
     Ok((out.code == 0).then(|| out.text()))
-}
-
-/// One changed file of the working tree, with its line counts.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ChangedFile {
-    pub path: String,
-    pub insertions: u64,
-    pub deletions: u64,
-}
-
-/// T3's local status (`VcsStatusLocalResult`) with the upstream counts git status reports.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct LocalStatus {
-    /// The checked-out branch; `None` on a detached HEAD.
-    pub ref_name: Option<String>,
-    pub is_default_ref: bool,
-    pub has_primary_remote: bool,
-    pub has_working_tree_changes: bool,
-    pub files: Vec<ChangedFile>,
-    pub insertions: u64,
-    pub deletions: u64,
-    /// The upstream as git names it (`origin/feature`).
-    pub upstream: Option<String>,
-    pub ahead: u64,
-    pub behind: u64,
 }
 
 /// The current branch, `None` when HEAD is detached or unborn-and-detached.
@@ -662,14 +639,6 @@ pub fn push(cwd: &Path) -> Result<PushOutcome> {
         upstream_branch: target,
         set_upstream,
     })
-}
-
-/// A pull's outcome (T3's `vcs.pull` result).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullOutcome {
-    pub pulled: bool,
-    pub ref_name: String,
-    pub upstream: Option<String>,
 }
 
 /// `git pull --ff-only` on the current branch.

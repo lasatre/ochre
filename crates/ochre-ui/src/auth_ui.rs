@@ -310,7 +310,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                                 t!("Could not open the sign-in page. Copy the link and open it in your browser."),
                                                 None,
                                                 true,
-                                                ochre_engine::source_control::Cta::None,
+                                                ochre_wire::source_control::Cta::None,
                                             );
                                         }
                                         state.answer_sign_in_link(&t1, true);
@@ -364,7 +364,7 @@ pub(crate) fn account_rows(state: &AppState, kit: &Kit, target: &Target) -> Vec<
                                                 t!("Could not open the sign-in page. Copy the link and open it in your browser."),
                                                 None,
                                                 true,
-                                                ochre_engine::source_control::Cta::None,
+                                                ochre_wire::source_control::Cta::None,
                                             );
                                         }
                                     })
@@ -522,7 +522,7 @@ impl AppState {
                 t!("Provider sign-in failed. Try again."),
                 Some(e),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }

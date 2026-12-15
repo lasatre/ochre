@@ -1,8 +1,8 @@
 //! Naming a pull request by its URL.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     pub host: String,
     pub repository: String,
@@ -75,4 +75,74 @@ pub fn parse_change_request_url(url: &str) -> Option<(crate::forge::ForgeKind, T
             number: n,
         },
     ))
+}
+
+/// A pull request named by URL, or by repository and number.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetInput {
+    pub url: Option<String>,
+    pub repository: Option<String>,
+    pub number: Option<u64>,
+    pub host: Option<String>,
+}
+
+/// What `watch_pull_request` and `unwatch_pull_request` answer (T3's `WatchPullRequestResult`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchOutcome {
+    #[serde(flatten)]
+    pub target: Target,
+    pub watching: bool,
+    pub was_watching: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+// ---- Method parameters and answers --------------------------------------------------------
+
+use ochre_core::ThreadId;
+
+/// `pull_request_resolve`: names a pull request of `thread`'s repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveParams {
+    pub thread_id: ThreadId,
+    pub input: TargetInput,
+}
+
+/// `pull_request_link` and `pull_request_unlink`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkParams {
+    pub thread_id: ThreadId,
+    pub targets: Vec<Target>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unlinked {
+    pub removed: usize,
+}
+
+/// `pull_request_watch`: starts or stops watching one linked pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchParams {
+    pub thread_id: ThreadId,
+    pub target: Target,
+    pub watching: bool,
+    #[serde(default)]
+    pub until_merged: Option<bool>,
+}
+
+/// `thread_linked_to_pull_request`: the most recent thread that has `repository` (`owner/name`)
+/// `number` linked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedParams {
+    pub repository: String,
+    pub number: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedThread {
+    pub thread_id: Option<ThreadId>,
 }

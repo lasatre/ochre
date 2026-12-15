@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ochre_core::{PermissionMode, ProjectId, ProviderKind, ThreadId};
-use ochre_engine::source_control::Cta;
 use ochre_engine::{LaunchThread, NewWorktree};
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::source_control::Cta;
 use rune::Tx;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 

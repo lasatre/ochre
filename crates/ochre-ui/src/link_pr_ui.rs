@@ -2,8 +2,8 @@
 //! number in the thread's own repository, attached to the open thread.
 
 use ochre_core::ThreadId;
-use ochre_engine::pr_watch::TargetInput;
 use ochre_i18n::{jsx, t};
+use ochre_wire::pr_watch::TargetInput;
 use ochre_wire::pr_watch::parse_pull_request_url;
 use rune::{Key, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
@@ -67,16 +67,26 @@ impl AppState {
         };
         dialog.pending = true;
         dialog.error = None;
-        let (thread, ochre) = (dialog.thread.clone(), self.ochre.clone());
+        let (thread, client) = (dialog.thread.clone(), self.client.clone());
         self.spawn_message(async move {
             let result = async {
-                let target = ochre
-                    .resolve_pull_request(&thread, &input)
-                    .map_err(|e| e.to_string())?;
-                ochre
-                    .link_pull_requests(&thread, &[target])
+                let target = client
+                    .call::<ochre_wire::method::PullRequestResolve>(
+                        ochre_wire::pr_watch::ResolveParams {
+                            thread_id: thread.clone(),
+                            input,
+                        },
+                    )
                     .await
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| crate::client_calls::engine_text(&e))?;
+                client
+                    .call::<ochre_wire::method::PullRequestLink>(ochre_wire::pr_watch::LinkParams {
+                        thread_id: thread,
+                        targets: vec![target],
+                    })
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| crate::client_calls::engine_text(&e))
             }
             .await;
             Incoming::LinkPrDone(result)

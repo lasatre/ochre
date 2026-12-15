@@ -50,13 +50,13 @@ impl AppState {
                     minutes = storage.minutes()
                 )),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
             Err(reason) => self.toast(
                 t!("Could not reclaim space"),
                 Some(reason.to_string()),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
         self.refresh_database_storage();

@@ -251,7 +251,7 @@ impl AppState {
     }
 
     pub(crate) fn pr_edit_reply(&mut self, reply: Reply) {
-        let none = ochre_engine::source_control::Cta::None;
+        let none = ochre_wire::source_control::Cta::None;
         match reply {
             Reply::Edited { key, what, result } => {
                 if let Some(view) = self.pr_view_mut(&key) {

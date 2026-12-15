@@ -493,3 +493,9 @@ impl Capabilities {
         }
     }
 }
+
+/// Where Settings keeps each host token (the secret store, never `settings.json`).
+pub const SECRET_BITBUCKET_ACCESS: &str = "source-control.bitbucket.access-token";
+pub const SECRET_BITBUCKET_API: &str = "source-control.bitbucket.api-token";
+pub const SECRET_GITCAFE: &str = "source-control.gitcafe.token";
+pub const SECRET_TANSTACK: &str = "source-control.tanstack-source.token";

@@ -3,6 +3,7 @@ use crate::provider::{self, SessionConfig, SessionInput, SessionOutput};
 use crate::store::{Store, StoreError};
 use ochre_core::handoff;
 use ochre_core::*;
+pub use ochre_wire::git::RefSelection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -257,14 +258,6 @@ impl RefScope {
     fn cwd(&self) -> &std::path::Path {
         self.worktree.as_deref().unwrap_or(&self.root)
     }
-}
-
-/// The result of a branch pick: the branch checked out and the worktree the thread or draft
-/// works in afterwards (`None`: the project folder).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RefSelection {
-    pub branch: String,
-    pub worktree_path: Option<String>,
 }
 
 /// The git half of [`Ochre::switch_ref`]; also the project's local default branch, a base for

@@ -6,16 +6,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
+use crate::github::{CheckStatus, Mergeability, PrState, Remark, WatchCheck, WatchRead};
+use crate::{Ochre, OchreError};
 use ochre_core::{
     Command, CommandError, ItemId, ItemKind, Millis, Notification, NotifiedPullRequest,
     PullRequestLink, PullRequestWatch, ThreadId, TurnId, WatchBaseline,
 };
-use serde::Serialize;
-
-use crate::github::{CheckStatus, Mergeability, PrState, Remark, WatchCheck, WatchRead};
-use crate::{Ochre, OchreError};
 pub use ochre_wire::pr_watch::{
-    Target, change_request_url, parse_change_request_url, parse_pull_request_url,
+    Target, TargetInput, WatchOutcome, change_request_url, parse_change_request_url,
+    parse_pull_request_url,
 };
 
 /// Consecutive comment-only wakes before the watch stops, against bot reply loops.
@@ -910,30 +909,6 @@ pub fn combine(mut wakes: Vec<Wake>) -> Option<Wake> {
 
 // ---------------------------------------------------------------------------------------------
 // Links and watches on threads
-
-/// A pull request named by URL, or by repository and number.
-#[derive(Clone, Debug, Default)]
-pub struct TargetInput {
-    pub url: Option<String>,
-    pub repository: Option<String>,
-    pub number: Option<u64>,
-    pub host: Option<String>,
-}
-
-/// What `watch_pull_request` and `unwatch_pull_request` answer (T3's `WatchPullRequestResult`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct WatchOutcome {
-    #[serde(flatten)]
-    pub target: Target,
-    pub watching: bool,
-    pub was_watching: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub checks_state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
-}
 
 fn same(link: &PullRequestLink, t: &Target) -> bool {
     link.host.eq_ignore_ascii_case(&t.host)

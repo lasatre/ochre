@@ -9,7 +9,7 @@ use rune::{col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 use crate::app::AppState;
-use ochre_engine::source_control::Cta;
+use ochre_wire::source_control::Cta;
 
 pub(crate) struct CliPath {
     /// The app's folder when it holds `ochre.exe` and is not on the PATH.

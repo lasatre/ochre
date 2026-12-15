@@ -279,6 +279,40 @@ impl AppState {
         self.repository_cache.clear();
     }
 
+    /// The root the host knows `folder` by: a thread's own folder, one of its repositories, or a
+    /// project's folder. A folder none of them names falls back to the open subject's root.
+    pub(crate) fn root_for_folder(&self, folder: &std::path::Path) -> ochre_wire::workspace::Root {
+        use ochre_wire::workspace::Root;
+        let same = |p: &str| ochre_core::same_path(p, &folder.to_string_lossy());
+        let own = |thread: &ochre_core::ThreadId| {
+            self.workspace_root_of(Some(thread), None)
+                .is_some_and(|p| same(&p.to_string_lossy()))
+        };
+        if let Some(thread) = &self.selected {
+            if own(thread) {
+                return Root::thread(Some(thread.clone()), None);
+            }
+            if let Some(found) = self
+                .thread_repositories(thread)
+                .iter()
+                .find(|r| same(&r.path))
+            {
+                return Root {
+                    thread: Some(thread.clone()),
+                    project: None,
+                    repo: Some(found.path.clone()),
+                };
+            }
+        }
+        if let Some(summary) = self.threads.iter().find(|t| own(&t.thread.id)) {
+            return Root::thread(Some(summary.thread.id.clone()), None);
+        }
+        if let Some(project) = self.projects.iter().find(|p| same(&p.root)) {
+            return Root::project(project.id.clone());
+        }
+        Root::thread(self.selected.clone(), self.draft_project.clone())
+    }
+
     /// The repositories of a thread whose changes can be reviewed one at a time.
     pub(crate) fn thread_repositories(
         &self,

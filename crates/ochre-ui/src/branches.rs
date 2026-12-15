@@ -3,8 +3,9 @@
 //! the thread details card, and the "Search refs..." picker both open.
 
 use ochre_core::{ProjectId, ThreadId};
-use ochre_engine::git::{GitRef, sanitize_new_ref_name};
+use ochre_engine::git::sanitize_new_ref_name;
 use ochre_i18n::{jsx, t};
+use ochre_wire::git::GitRef;
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, Switch, TextInput, popover};
 
@@ -24,6 +25,17 @@ pub(crate) struct RefScope {
     pub(crate) branch: Option<String>,
     /// A draft's existing worktree, listed instead of the project folder.
     pub(crate) draft_worktree: Option<String>,
+}
+
+impl RefScope {
+    /// The host's name for this scope.
+    pub(crate) fn params(&self) -> ochre_wire::git::RefsParams {
+        ochre_wire::git::RefsParams {
+            project_id: self.project_id.clone(),
+            thread_id: self.thread_id.clone(),
+            draft_worktree: self.draft_worktree.clone(),
+        }
+    }
 }
 
 pub(crate) enum RefLoad {
@@ -285,16 +297,13 @@ impl AppState {
             scope: scope.clone(),
             load: keep,
         });
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .refs(
-                    &scope.project_id,
-                    scope.thread_id.as_ref(),
-                    scope.draft_worktree.as_deref(),
-                )
+            let result = client
+                .call::<ochre_wire::method::GitRefs>(scope.params())
                 .await
-                .map_err(|e| e.to_string());
+                .map(|found| found.refs)
+                .map_err(|e| crate::client_calls::engine_text(&e));
             crate::app::Incoming::RefsLoaded { scope, result }
         });
     }
@@ -436,25 +445,23 @@ impl AppState {
             return;
         }
         self.branch_busy = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .switch_ref(
-                    &scope.project_id,
-                    scope.thread_id.as_ref(),
-                    scope.draft_worktree.as_deref(),
-                    &name,
+            let result = client
+                .call::<ochre_wire::method::GitRefSwitch>(ochre_wire::git::SwitchParams {
+                    scope: scope.params(),
+                    name,
                     create,
-                )
+                })
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| crate::client_calls::engine_text(&e));
             crate::app::Incoming::BranchSwitched { result, create }
         });
     }
 
     pub(crate) fn branch_switched(
         &mut self,
-        result: Result<ochre_engine::RefSelection, String>,
+        result: Result<ochre_wire::git::RefSelection, String>,
         create: bool,
     ) {
         self.branch_busy = false;

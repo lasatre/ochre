@@ -62,18 +62,16 @@ impl AppState {
         };
         self.branch_busy = true;
         self.chat.restoring_branch = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = ochre
-                .switch_ref(
-                    &scope.project_id,
-                    scope.thread_id.as_ref(),
-                    scope.draft_worktree.as_deref(),
-                    &mismatch.thread_branch,
-                    false,
-                )
+            let result = client
+                .call::<ochre_wire::method::GitRefSwitch>(ochre_wire::git::SwitchParams {
+                    scope: scope.params(),
+                    name: mismatch.thread_branch,
+                    create: false,
+                })
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| crate::client_calls::engine_text(&e));
             crate::app::Incoming::BranchSwitched {
                 result,
                 create: false,

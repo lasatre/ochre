@@ -5,9 +5,9 @@
 use ochre_core::{ProjectId, ProviderKind};
 use ochre_engine::pr_page_ops::{Checkout, CheckoutMode, PageRef};
 use ochre_engine::prompt_link::{self, LinkedPrompt, NewThreadLink, PullRequest, pull_request_url};
-use ochre_engine::source_control::Cta;
 use ochre_i18n::{jsx, t};
 use ochre_wire::prompt_link::Repository;
+use ochre_wire::source_control::Cta;
 use rune::Tx;
 
 use crate::app::{AppState, Incoming};
@@ -122,8 +122,14 @@ impl AppState {
         let repository = pull_request.repository.clone();
         let name = format!("{}/{}", repository.owner, repository.name);
         if let Some(thread) = self
-            .ochre
-            .thread_linked_to_pull_request(&name, pull_request.number)
+            .call_text::<ochre_wire::method::ThreadLinkedToPullRequest>(
+                ochre_wire::pr_watch::LinkedParams {
+                    repository: name.clone(),
+                    number: pull_request.number,
+                },
+            )
+            .ok()
+            .and_then(|found| found.thread_id)
         {
             self.select_thread(thread, tx);
             if let Some(prompt) = prompt {
@@ -154,7 +160,7 @@ impl AppState {
                 t!("Check out"),
                 ToastAction::CheckOutPullRequest {
                     project,
-                    repository: name,
+                    repository: name.clone(),
                     number: pull_request.number,
                     prompt,
                 },

@@ -152,7 +152,7 @@ impl AppState {
                 t!("Unable to open in browser"),
                 Some(error.to_string()),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }
@@ -185,7 +185,7 @@ impl AppState {
                 t!("Could not stop server"),
                 Some(stop_message(&error)),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
         // The scanner already published the change; the next tick shows it.

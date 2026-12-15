@@ -218,7 +218,7 @@ impl AppState {
                         t!("Could not check provider updates"),
                         Some(format!("{}: {error}", kind.label())),
                         true,
-                        ochre_engine::source_control::Cta::None,
+                        ochre_wire::source_control::Cta::None,
                     );
                 }
             }
@@ -276,7 +276,7 @@ impl AppState {
         for (kind, _) in &results {
             self.check_provider(*kind, true);
         }
-        let cta = ochre_engine::source_control::Cta::None;
+        let cta = ochre_wire::source_control::Cta::None;
         if failed.is_empty() {
             self.toast(
                 if total == 1 {

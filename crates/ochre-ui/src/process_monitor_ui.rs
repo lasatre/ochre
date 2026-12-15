@@ -207,7 +207,7 @@ impl AppState {
                 t!("Could not send {signal}", signal = signal.name()),
                 Some(message),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
         // The row goes away on the next reading.

@@ -63,6 +63,8 @@ pub struct Ctx {
     pub scopes: Scopes,
     /// The paired session behind the socket; `None` for the owner.
     pub session_id: Option<String>,
+    /// The request being answered, which a method that reports steps names in each.
+    pub request: u64,
 }
 
 impl Ctx {
@@ -80,6 +82,7 @@ impl Ctx {
             out,
             scopes,
             session_id,
+            request: 0,
         }
     }
 }
@@ -712,6 +715,268 @@ mod handlers {
             .agent_sessions_import(&p.project_id, p.expected_root.as_deref())
             .await
             .map_err(error)
+    }
+
+    pub async fn vcs_status(
+        ctx: &Ctx,
+        p: ochre_wire::source_control::StatusParams,
+    ) -> Result<ochre_wire::source_control::VcsStatus, WireError> {
+        let cwd = root_of(&ctx.ochre, &p.root)?;
+        Ok(ctx.ochre.vcs_status(cwd, p.remote).await)
+    }
+
+    pub async fn vcs_init(
+        ctx: &Ctx,
+        root: ochre_wire::workspace::Root,
+    ) -> Result<Empty, WireError> {
+        let cwd = root_of(&ctx.ochre, &root)?;
+        ctx.ochre.vcs_init(cwd).await.map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn vcs_pull(
+        ctx: &Ctx,
+        root: ochre_wire::workspace::Root,
+    ) -> Result<ochre_wire::git::PullOutcome, WireError> {
+        let cwd = root_of(&ctx.ochre, &root)?;
+        ctx.ochre.vcs_pull(cwd).await.map_err(error)
+    }
+
+    pub async fn vcs_publish(
+        ctx: &Ctx,
+        p: ochre_wire::source_control::PublishParams,
+    ) -> Result<ochre_wire::source_control::Published, WireError> {
+        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let (repository, pushed) = ctx
+            .ochre
+            .vcs_publish(cwd, p.provider, p.owner, p.name, p.private, p.remote, p.ssh)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::source_control::Published { repository, pushed })
+    }
+
+    pub async fn publish_login(
+        ctx: &Ctx,
+        p: ochre_wire::source_control::PublishHostParams,
+    ) -> Result<ochre_wire::source_control::Login, WireError> {
+        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let login = ctx.ochre.publish_login(cwd, p.provider).await;
+        Ok(ochre_wire::source_control::Login { login })
+    }
+
+    pub async fn publish_namespaces(
+        ctx: &Ctx,
+        p: ochre_wire::source_control::PublishHostParams,
+    ) -> Result<ochre_wire::source_control::Namespaces, WireError> {
+        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let namespaces = ctx.ochre.publish_namespaces(cwd, p.provider).await;
+        Ok(ochre_wire::source_control::Namespaces { namespaces })
+    }
+
+    pub async fn pr_detail(
+        ctx: &Ctx,
+        p: ochre_wire::source_control::DetailParams,
+    ) -> Result<ochre_wire::github::PrDetail, WireError> {
+        let cwd = root_of(&ctx.ochre, &p.root)?;
+        ctx.ochre
+            .pr_detail(cwd, p.number)
+            .await
+            .map_err(|message| WireError::new("forge", message))
+    }
+
+    pub async fn scm_hosts(ctx: &Ctx, _: Empty) -> Result<ochre_wire::scm_hosts::Hosts, WireError> {
+        let hosts = on_facade(ctx, |o| o.scm_hosts()).await?;
+        Ok(ochre_wire::scm_hosts::Hosts { hosts })
+    }
+
+    pub async fn scm_use_account(
+        ctx: &Ctx,
+        p: ochre_wire::scm_hosts::UseAccount,
+    ) -> Result<Empty, WireError> {
+        on_facade(ctx, move |o| o.scm_use_account(&p.host, &p.login))
+            .await?
+            .map_err(|message| WireError::new("forge", message))?;
+        Ok(Empty {})
+    }
+
+    pub async fn scm_save_token(
+        ctx: &Ctx,
+        p: ochre_wire::scm_hosts::SaveToken,
+    ) -> Result<Empty, WireError> {
+        on_facade(ctx, move |o| o.scm_save_token(&p.host, &p.token))
+            .await?
+            .map_err(|message| WireError::new("forge", message))?;
+        Ok(Empty {})
+    }
+
+    pub async fn pull_request_resolve(
+        ctx: &Ctx,
+        p: ochre_wire::pr_watch::ResolveParams,
+    ) -> Result<ochre_wire::pr_watch::Target, WireError> {
+        on_facade(ctx, move |o| o.resolve_pull_request(&p.thread_id, &p.input))
+            .await?
+            .map_err(error)
+    }
+
+    pub async fn pull_request_link(
+        ctx: &Ctx,
+        p: ochre_wire::pr_watch::LinkParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .link_pull_requests(&p.thread_id, &p.targets)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn pull_request_unlink(
+        ctx: &Ctx,
+        p: ochre_wire::pr_watch::LinkParams,
+    ) -> Result<ochre_wire::pr_watch::Unlinked, WireError> {
+        let removed = ctx
+            .ochre
+            .unlink_pull_requests(&p.thread_id, &p.targets)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::pr_watch::Unlinked { removed })
+    }
+
+    pub async fn pull_request_watch(
+        ctx: &Ctx,
+        p: ochre_wire::pr_watch::WatchParams,
+    ) -> Result<ochre_wire::pr_watch::WatchOutcome, WireError> {
+        ctx.ochre
+            .watch_pull_request(&p.thread_id, &p.target, p.watching, p.until_merged)
+            .await
+            .map_err(error)
+    }
+
+    pub async fn pull_request_watches_end(ctx: &Ctx, p: ThreadParams) -> Result<Empty, WireError> {
+        ctx.ochre
+            .end_pull_request_watches(&p.thread_id)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn thread_linked_to_pull_request(
+        ctx: &Ctx,
+        p: ochre_wire::pr_watch::LinkedParams,
+    ) -> Result<ochre_wire::pr_watch::LinkedThread, WireError> {
+        let thread_id = ctx
+            .ochre
+            .thread_linked_to_pull_request(&p.repository, p.number);
+        Ok(ochre_wire::pr_watch::LinkedThread { thread_id })
+    }
+
+    pub async fn git_refs(
+        ctx: &Ctx,
+        p: ochre_wire::git::RefsParams,
+    ) -> Result<ochre_wire::git::Refs, WireError> {
+        let refs = ctx
+            .ochre
+            .refs(
+                &p.project_id,
+                p.thread_id.as_ref(),
+                p.draft_worktree.as_deref(),
+            )
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::git::Refs { refs })
+    }
+
+    pub async fn git_ref_switch(
+        ctx: &Ctx,
+        p: ochre_wire::git::SwitchParams,
+    ) -> Result<ochre_wire::git::RefSelection, WireError> {
+        ctx.ochre
+            .switch_ref(
+                &p.scope.project_id,
+                p.scope.thread_id.as_ref(),
+                p.scope.draft_worktree.as_deref(),
+                &p.name,
+                p.create,
+            )
+            .await
+            .map_err(error)
+    }
+
+    pub async fn thread_diff_in(
+        ctx: &Ctx,
+        p: ochre_wire::git::DiffParams,
+    ) -> Result<ochre_wire::git::Diffs, WireError> {
+        let files = ctx
+            .ochre
+            .diff_in(
+                &p.thread_id,
+                p.turn_id.as_ref(),
+                p.ignore_whitespace,
+                p.repository.as_deref(),
+            )
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::git::Diffs { files })
+    }
+
+    pub async fn thread_diff_all(
+        ctx: &Ctx,
+        p: ochre_wire::git::DiffParams,
+    ) -> Result<ochre_wire::git::Diffs, WireError> {
+        let files = ctx
+            .ochre
+            .diff_all(&p.thread_id, p.turn_id.as_ref(), p.ignore_whitespace)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::git::Diffs { files })
+    }
+
+    pub async fn review_diff_in(
+        ctx: &Ctx,
+        p: ochre_wire::git::ReviewParams,
+    ) -> Result<ochre_wire::git::ReviewDiff, WireError> {
+        ctx.ochre
+            .review_diff_in(
+                &p.thread_id,
+                p.source,
+                p.ignore_whitespace,
+                p.repository.as_deref(),
+            )
+            .await
+            .map_err(error)
+    }
+
+    pub async fn review_commits_in(
+        ctx: &Ctx,
+        p: ochre_wire::git::CommitsParams,
+    ) -> Result<ochre_wire::git::ReviewCommits, WireError> {
+        ctx.ochre
+            .review_commits_in(&p.thread_id, p.base, p.repository.as_deref())
+            .await
+            .map_err(error)
+    }
+
+    pub async fn git_action_run(
+        ctx: &Ctx,
+        p: ochre_wire::source_control::ActionRunParams,
+    ) -> Result<ochre_wire::source_control::ActionResult, WireError> {
+        let cwd = root_of(&ctx.ochre, &p.root)?;
+        let (out, request) = (ctx.out.clone(), ctx.request);
+        // Steps go out before the answer, on the same channel, so they arrive in order.
+        let progress = move |step: ochre_wire::source_control::ActionProgress| {
+            if let Ok(data) = serde_json::to_value(step) {
+                let _ = out.try_send(ServerMessage::Push {
+                    push: Push::Progress { request, data },
+                });
+            }
+        };
+        ctx.ochre
+            .run_git_action(cwd, p.thread_id, p.action, p.request, progress)
+            .await
+            .map_err(|failed| WireError {
+                code: "git-action".to_owned(),
+                message: failed.message.clone(),
+                data: serde_json::to_value(&failed).ok(),
+            })
     }
 
     pub async fn asset_get(

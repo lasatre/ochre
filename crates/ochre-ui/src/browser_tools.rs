@@ -367,7 +367,7 @@ impl AppState {
                 t!("Find on page isn't available for this page"),
                 None,
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             return;
         }

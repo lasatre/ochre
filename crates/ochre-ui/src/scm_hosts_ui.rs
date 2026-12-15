@@ -4,8 +4,8 @@
 //! One section lists every host: `gh`, `glab` and `az` logins, then the tokens of the hosts Ochre
 //! reads over REST (`source_hosts_ui`).
 
-use ochre_engine::scm_hosts::{HostStatus, Provider};
 use ochre_i18n::{jsx, t};
+use ochre_wire::scm_hosts::{HostStatus, Provider};
 use rune::{El, TextEdit, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch, TextInput};
 
@@ -29,10 +29,14 @@ impl AppState {
             return;
         }
         self.extra.scm.scanning = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        std::thread::spawn(move || {
-            let hosts = ochre.scm_hosts();
+        let _scan = self.rt.spawn(async move {
+            let hosts = client
+                .call::<ochre_wire::method::ScmHostsRead>(ochre_wire::Empty {})
+                .await
+                .map(|answer| answer.hosts)
+                .unwrap_or_default();
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 state.extra.scm.scanning = false;
                 state.extra.scm.list = Some(hosts);
@@ -44,10 +48,17 @@ impl AppState {
     }
 
     fn use_scm_account(&mut self, host: String, login: String) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
-        std::thread::spawn(move || {
-            let switched = ochre.scm_use_account(&host, &login);
+        let _switch = self.rt.spawn(async move {
+            let switched = client
+                .call::<ochre_wire::method::ScmUseAccount>(ochre_wire::scm_hosts::UseAccount {
+                    host,
+                    login,
+                })
+                .await
+                .map(|_| ())
+                .map_err(|e| e.message());
             let apply: Box<dyn FnOnce(&mut AppState) + Send> = Box::new(move |state| {
                 state.extra.scm.message = switched.err();
                 state.extra.scm.scanning = false;
@@ -65,7 +76,12 @@ impl AppState {
         } else {
             self.extra.scm.token.text.trim().to_owned()
         };
-        self.extra.scm.message = self.ochre.scm_save_token(host, &token).err();
+        self.extra.scm.message = self
+            .call_text::<ochre_wire::method::ScmSaveToken>(ochre_wire::scm_hosts::SaveToken {
+                host: host.to_owned(),
+                token,
+            })
+            .err();
         self.extra.scm.token.replace_text("");
         self.extra.scm.scanning = false;
         self.scan_scm_hosts();

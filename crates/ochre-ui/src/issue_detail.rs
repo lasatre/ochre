@@ -199,7 +199,7 @@ impl AppState {
                             t!("Older comments could not be read"),
                             None,
                             true,
-                            ochre_engine::source_control::Cta::None,
+                            ochre_wire::source_control::Cta::None,
                         );
                     }
                 }
@@ -240,7 +240,7 @@ impl AppState {
                         view.posting = false;
                     }
                 }
-                let none = ochre_engine::source_control::Cta::None;
+                let none = ochre_wire::source_control::Cta::None;
                 match result {
                     Ok(()) => {
                         if action == "comment"

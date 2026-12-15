@@ -100,7 +100,8 @@ impl Session {
             Some(_) => None,
         };
         let changes_state = matches!(scope_of(&method), Some(Scope::Operate | Scope::Admin));
-        let (ctx, out) = (self.ctx.clone(), self.out.clone());
+        let (mut ctx, out) = (self.ctx.clone(), self.out.clone());
+        ctx.request = id;
         // Requests run beside the stream, so a slow one blocks nothing.
         tokio::spawn(async move {
             let message = match denied {

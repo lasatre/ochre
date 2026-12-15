@@ -144,7 +144,7 @@ impl AppState {
                 t!("Could not clear {name}''s data", name = name),
                 Some(error),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             return;
         }
@@ -152,7 +152,7 @@ impl AppState {
             t!("Cleared {name}''s cookies and cache", name = name),
             None,
             false,
-            ochre_engine::source_control::Cta::None,
+            ochre_wire::source_control::Cta::None,
         );
     }
 
@@ -268,7 +268,7 @@ impl AppState {
             t!("Profile data could not be deleted. Try again."),
             Some(name.to_owned()),
             true,
-            ochre_engine::source_control::Cta::None,
+            ochre_wire::source_control::Cta::None,
         );
     }
 }

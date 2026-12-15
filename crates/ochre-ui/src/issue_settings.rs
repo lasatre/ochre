@@ -91,7 +91,7 @@ impl AppState {
                 t!("The request failed."),
                 Some(e),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
         self.issues.tracker_ui.loading = false;

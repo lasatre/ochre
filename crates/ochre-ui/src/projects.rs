@@ -892,7 +892,7 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
                         t!("Could not open image picker"),
                         Some(e.to_string()),
                         true,
-                        ochre_engine::source_control::Cta::None,
+                        ochre_wire::source_control::Cta::None,
                     ),
                 });
             })
@@ -1410,7 +1410,7 @@ impl AppState {
                 t!("Project title cannot be empty"),
                 None,
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             return;
         }

@@ -251,7 +251,7 @@ pub(crate) enum Incoming {
     },
     CommitsLoaded {
         thread_id: ThreadId,
-        result: Result<ochre_engine::git::ReviewCommits, String>,
+        result: Result<ochre_wire::git::ReviewCommits, String>,
     },
     /// A project's actions were saved; `close` closes the editor.
     ActionsSaved {
@@ -273,29 +273,29 @@ pub(crate) enum Incoming {
     RepoAdded(Result<(), String>),
     GitStatus {
         cwd: PathBuf,
-        status: ochre_engine::source_control::VcsStatus,
+        status: ochre_wire::source_control::VcsStatus,
     },
-    GitProgress(ochre_engine::source_control::ActionProgress),
+    GitProgress(ochre_wire::source_control::ActionProgress),
     GitDone {
         result: Result<
-            ochre_engine::source_control::ActionResult,
-            ochre_engine::source_control::ActionError,
+            ochre_wire::source_control::ActionResult,
+            ochre_wire::source_control::ActionError,
         >,
         message: Option<String>,
     },
-    GitPulled(Result<ochre_engine::git::PullOutcome, String>),
+    GitPulled(Result<ochre_wire::git::PullOutcome, String>),
     GitInit(Result<(), String>),
     GitPublished(Result<(String, String, Option<String>, String), String>),
     GitLogin(Option<String>),
     GitNamespaces(Vec<String>),
     PrDetail {
         number: u64,
-        detail: Option<ochre_engine::github::PrDetail>,
+        detail: Option<ochre_wire::github::PrDetail>,
     },
     /// A listed thread's folder and its branch's pull request, for the sidebar.
     FolderPr {
         cwd: PathBuf,
-        pr: Option<ochre_engine::github::PullRequest>,
+        pr: Option<ochre_wire::github::PullRequest>,
     },
     /// An open file's autosave delay passed after edit number `edits`.
     SaveDue {
@@ -341,7 +341,7 @@ pub(crate) enum Incoming {
     Failed(String),
     RefsLoaded {
         scope: crate::branches::RefScope,
-        result: Result<Vec<ochre_engine::git::GitRef>, String>,
+        result: Result<Vec<ochre_wire::git::GitRef>, String>,
     },
     BranchSwitched {
         result: Result<ochre_engine::RefSelection, String>,
@@ -491,7 +491,7 @@ pub(crate) struct AppState {
     /// Each listed thread folder's pull request, and when it was looked up (the sidebar's PR
     /// glyph).
     pub(crate) folder_prs:
-        std::collections::HashMap<PathBuf, (f64, Option<ochre_engine::github::PullRequest>)>,
+        std::collections::HashMap<PathBuf, (f64, Option<ochre_wire::github::PullRequest>)>,
     pub(crate) folder_pr_pending: bool,
     /// The Source control writer model picker, while open.
     pub(crate) writer_select_open: bool,
@@ -793,7 +793,7 @@ impl AppState {
     pub(crate) fn new(ochre: Ochre, rt: Handle) -> Self {
         let (sender, receiver) = channel();
         let (client, platform) = crate::platform::local_window(&ochre, &rt);
-        let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&ochre);
+        let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&client);
         let projects = ochre.list_projects();
         let threads = ochre.list_threads(None, false);
         let archived = archived_threads(&ochre);
@@ -1373,7 +1373,7 @@ impl AppState {
                             t!("Cleanup failed"),
                             Some(failure.reason.clone()),
                             true,
-                            ochre_engine::source_control::Cta::None,
+                            ochre_wire::source_control::Cta::None,
                         );
                     }
                 }
@@ -1547,7 +1547,7 @@ impl AppState {
                         title,
                         description,
                         true,
-                        ochre_engine::source_control::Cta::None,
+                        ochre_wire::source_control::Cta::None,
                     );
                 }
                 Incoming::ThreadDeleted(failed) => {
@@ -1561,7 +1561,7 @@ impl AppState {
                                 message = message.as_str()
                             )),
                             true,
-                            ochre_engine::source_control::Cta::None,
+                            ochre_wire::source_control::Cta::None,
                         );
                     }
                 }
@@ -3613,7 +3613,7 @@ impl AppState {
                     "It will be back in the composer once the question is answered."
                 )),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
         let picks = self.question_picks.entry(key).or_default();
@@ -3790,7 +3790,7 @@ impl AppState {
             t!("Terminal write failed"),
             Some(error.to_string()),
             true,
-            ochre_engine::source_control::Cta::None,
+            ochre_wire::source_control::Cta::None,
         );
     }
 
@@ -4414,7 +4414,7 @@ impl AppState {
                     crate::provider_switch::LOCK_TITLE.text(),
                     Some(crate::provider_switch::LOCK_REASON.text()),
                     false,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
             return false;
@@ -4509,7 +4509,7 @@ impl AppState {
                 t!("Could not snooze thread"),
                 Some(t!("The reset time has passed. Retry the thread manually.")),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             ),
         }
     }
@@ -5204,7 +5204,7 @@ impl AppState {
                 title,
                 Some(message),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
             return;
         }
@@ -5217,14 +5217,14 @@ impl AppState {
                 t!("Title kept"),
                 Some(t!("The current title already fits this thread.")),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         } else if kept == total {
             self.toast(
                 t!("Titles kept"),
                 Some(t!("The current titles already fit these threads.")),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         } else {
             self.toast(
@@ -5235,7 +5235,7 @@ impl AppState {
                 ),
                 Some(t!("Those titles already fit their threads.")),
                 false,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
     }
@@ -5428,7 +5428,7 @@ impl AppState {
                     t!("PR link copied"),
                     None,
                     false,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
             None => {
@@ -5438,7 +5438,7 @@ impl AppState {
                     t!("Thread copied"),
                     None,
                     false,
-                    ochre_engine::source_control::Cta::None,
+                    ochre_wire::source_control::Cta::None,
                 );
             }
         }
@@ -5473,7 +5473,7 @@ impl AppState {
             t!("Appearance: {label}", label = label),
             None,
             false,
-            ochre_engine::source_control::Cta::None,
+            ochre_wire::source_control::Cta::None,
         );
     }
 

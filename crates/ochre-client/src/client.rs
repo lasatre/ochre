@@ -33,10 +33,14 @@ pub enum ClientError {
 
 type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<Value, WireError>>>>;
 
+/// Who hears the steps of a request that is still running.
+type Progress = Mutex<HashMap<u64, Arc<dyn Fn(Value) + Send + Sync>>>;
+
 struct Inner {
     outgoing: mpsc::UnboundedSender<ClientMessage>,
     next_id: AtomicU64,
     pending: Pending,
+    progress: Progress,
     updates: broadcast::Sender<ClientUpdate>,
     hello: watch::Sender<Option<Arc<ServerMessage>>>,
     synced: watch::Sender<bool>,
@@ -104,6 +108,7 @@ impl Client {
             outgoing: link.outgoing,
             next_id: AtomicU64::new(1),
             pending: Mutex::default(),
+            progress: Mutex::default(),
             updates: broadcast::channel(FEED).0,
             hello: watch::channel(None).0,
             synced: watch::channel(false).0,
@@ -178,8 +183,42 @@ impl Client {
         serde_json::from_value(value).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
+    /// [`Self::call`] for a method that reports steps while it runs (`Push::Progress`): each one
+    /// reaches `on_step` before the answer does.
+    pub async fn call_with_progress<M: Method, P: serde::de::DeserializeOwned + 'static>(
+        &self,
+        params: M::Params,
+        on_step: impl Fn(P) + Send + Sync + 'static,
+    ) -> Result<M::Result, ClientError> {
+        let params =
+            serde_json::to_value(params).map_err(|e| ClientError::Decode(e.to_string()))?;
+        let listener: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |data| {
+            if let Ok(step) = serde_json::from_value(data) {
+                on_step(step);
+            }
+        });
+        let value = self.send_request(M::NAME, params, Some(listener)).await?;
+        serde_json::from_value(value).map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
     pub async fn call_raw(&self, method: &str, params: Value) -> Result<Value, ClientError> {
+        self.send_request(method, params, None).await
+    }
+
+    async fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+        listener: Option<Arc<dyn Fn(Value) + Send + Sync>>,
+    ) -> Result<Value, ClientError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        if let Some(listener) = listener {
+            self.inner
+                .progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, listener);
+        }
         let (answer, answered) = oneshot::channel();
         self.inner
             .pending
@@ -645,6 +684,10 @@ impl Drop for ThreadWatch {
 
 impl Inner {
     fn take(&self, id: u64) -> Option<oneshot::Sender<Result<Value, WireError>>> {
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         self.pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -711,6 +754,18 @@ impl Inner {
     }
 
     fn push(self: &Arc<Self>, push: Push) {
+        if let Push::Progress { request, data } = push {
+            let listener = self
+                .progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&request)
+                .cloned();
+            if let Some(listener) = listener {
+                listener(data);
+            }
+            return;
+        }
         if let Push::Reread { topic } = &push
             && Self::in_slices(topic)
         {
@@ -764,6 +819,7 @@ impl Inner {
                 ClientUpdate::Topic { topic, data }
             }
             Push::Reread { topic } => ClientUpdate::Reread(topic),
+            Push::Progress { .. } => return,
         });
     }
 }

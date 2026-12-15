@@ -206,7 +206,7 @@ impl AppState {
                 t!("The reaction could not be saved"),
                 None,
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
         self.load_pr_reactions(key);

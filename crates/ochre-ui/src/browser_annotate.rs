@@ -333,7 +333,7 @@ impl AppState {
                 t!("Could not capture the picked element"),
                 Some(t!("The annotation was kept without the screenshot.")),
                 true,
-                ochre_engine::source_control::Cta::None,
+                ochre_wire::source_control::Cta::None,
             );
         }
         let record = PreviewAnnotation::new(annotation, crop.is_some());

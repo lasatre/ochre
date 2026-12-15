@@ -8,137 +8,17 @@ use std::time::{Duration, Instant};
 
 use ochre_core::{Command, ItemKind, ProviderKind, ThreadId};
 use ochre_git::vcs::{self, CommitEvent, CommitOutcome, LocalStatus, PushOutcome, VcsError};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+pub use ochre_wire::source_control::{
+    ActionError, ActionProgress, ActionResult, BranchChanges, Cta, Phase, StackedAction,
+    StackedRequest, VcsStatus,
+};
 
 use super::{Ochre, OchreError};
 use crate::forge::{ForgeEnv, ForgeKind};
 use crate::github::{PrState, PullRequest};
 use crate::scm_text::{self, Policy, PrInput, Producer, WritingStyle};
-
-/// What the git actions control shows (T3's local and remote status together).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VcsStatus {
-    pub is_repo: bool,
-    pub local: LocalStatus,
-    pub has_upstream: bool,
-    pub ahead: u64,
-    pub behind: u64,
-    /// Commits on the branch that the default branch lacks.
-    pub ahead_of_default: Option<u64>,
-    /// The "Changes" row: the branch against its base, or uncommitted work.
-    pub changes: Option<BranchChanges>,
-    pub pr: Option<PullRequest>,
-    /// The source-control host the primary remote is on (where Ochre opens change requests),
-    /// `None` when it is on none Ochre knows.
-    pub forge: Option<ForgeKind>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchChanges {
-    /// What the totals compare against; `None` for uncommitted work.
-    pub base_ref: Option<String>,
-    pub insertions: u64,
-    pub deletions: u64,
-    /// Each file's counts, for T3's breakdown by kind.
-    pub files: Vec<vcs::ChangedFile>,
-}
-
-/// T3's `GitStackedAction`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StackedAction {
-    Commit,
-    Push,
-    CreatePr,
-    CommitPush,
-    CommitPushPr,
-}
-
-impl StackedAction {
-    fn commits(self) -> bool {
-        matches!(self, Self::Commit | Self::CommitPush | Self::CommitPushPr)
-    }
-    fn opens_pr(self) -> bool {
-        matches!(self, Self::CreatePr | Self::CommitPushPr)
-    }
-}
-
-/// A step of a stacked action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Branch,
-    Commit,
-    Push,
-    Pr,
-}
-
-/// What an action reports while it runs (T3's `GitActionProgressEvent`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ActionProgress {
-    Started { phases: Vec<Phase> },
-    Phase { phase: Phase, label: String },
-    HookStarted { hook: String },
-    HookOutput { text: String },
-    HookFinished { hook: String },
-}
-
-/// A request to run an action.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StackedRequest {
-    pub commit_message: Option<String>,
-    pub feature_branch: bool,
-    /// Only these files; every change when `None`.
-    pub files: Option<Vec<String>>,
-}
-
-/// What a completed action did, and T3's summary of it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActionResult {
-    pub created_branch: Option<String>,
-    pub commit_sha: Option<String>,
-    pub commit_subject: Option<String>,
-    pub pushed_branch: Option<String>,
-    pub upstream_branch: Option<String>,
-    pub pr: Option<PullRequest>,
-    /// `created` or `opened_existing` when a pull request step ran.
-    pub pr_status: Option<String>,
-    pub title: String,
-    pub description: Option<String>,
-    pub cta: Cta,
-}
-
-/// The follow-up a completed action offers (T3's toast CTA).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Cta {
-    #[default]
-    None,
-    OpenPr {
-        label: String,
-        url: String,
-    },
-    RunAction {
-        label: String,
-        action: StackedAction,
-    },
-}
-
-/// A failed action: the step it failed in and a branch it had already made.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActionError {
-    pub phase: Option<Phase>,
-    pub message: String,
-    pub created_branch: Option<String>,
-}
-
-impl std::fmt::Display for ActionError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
 
 fn fail(phase: Option<Phase>, message: impl Into<String>) -> ActionError {
     ActionError {
