@@ -8,6 +8,7 @@
 mod access;
 pub mod cleanup;
 mod dto;
+pub mod git;
 pub mod host_pressure;
 pub mod host_resources;
 pub mod keybindings;

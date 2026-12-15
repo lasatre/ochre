@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{CheckpointError, WorktreeError};
 use crate::process::{GitOutput, RepoInfo, git, os_args};
+pub use ochre_wire::git::BranchNamingMode;
 
 /// Where T3 spells temporary worktree branches `t3/…`, Ochre spells them `ochre/…`.
 const WORKTREE_BRANCH_PREFIX: &str = "ochre";
@@ -1036,31 +1037,6 @@ pub fn generated_branch_name(raw: &str) -> String {
         .strip_prefix(&format!("{WORKTREE_BRANCH_PREFIX}/"))
         .unwrap_or(&slug);
     format!("{WORKTREE_BRANCH_PREFIX}/{slug}")
-}
-
-/// T3's `branchNamingMode`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum BranchNamingMode {
-    /// The app adds the configured prefix to a short generated fragment.
-    #[default]
-    Static,
-    /// The model picks a prefix such as `feat/` or `fix/`.
-    Semantic,
-    /// The model follows the user's instructions and its answer is the whole name.
-    Custom,
-}
-
-impl BranchNamingMode {
-    pub const ALL: [Self; 3] = [Self::Static, Self::Semantic, Self::Custom];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Static => "static",
-            Self::Semantic => "semantic",
-            Self::Custom => "custom",
-        }
-    }
 }
 
 /// T3's `formatGeneratedBranchName`: custom keeps the model's answer, semantic sanitizes it,

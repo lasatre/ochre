@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::process::{git, os_args};
+pub use ochre_wire::git::KeepWhen;
 
 fn run_ok(cwd: &Path, args: &[&str]) -> Option<String> {
     let out = git(cwd, &os_args(args), &[], None, true).ok()?;
@@ -14,19 +15,6 @@ fn run_ok(cwd: &Path, args: &[&str]) -> Option<String> {
 
 fn succeeds(cwd: &Path, args: &[&str]) -> bool {
     git(cwd, &os_args(args), &[], None, true).is_ok_and(|o| o.code == 0)
-}
-
-/// What local files keep a worktree from automatic cleanup (T3's `worktreeKeepWhen`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum KeepWhen {
-    /// Edits, untracked files and ignored files (except `node_modules`).
-    AnyLocalFiles,
-    /// Edits and untracked files; ignored files such as `.env` are deleted.
-    #[default]
-    UncommittedChanges,
-    /// Edits to tracked files only; untracked and ignored files are deleted.
-    TrackedChanges,
 }
 
 /// Why `cwd`'s local files keep it, in T3's words, or `None` when nothing does.
