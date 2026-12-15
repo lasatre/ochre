@@ -4,9 +4,9 @@
 
 use std::collections::HashMap;
 
-use ochre_engine::themes::Theme;
-use ochre_engine::themes::openvsx::{Extension, Sort};
 use ochre_i18n::{jsx, t};
+use ochre_wire::themes::Installed;
+use ochre_wire::themes::openvsx::{Extension, Sort};
 use rune::{El, Pixels, SurfaceFit, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, TextInput};
 
@@ -120,13 +120,15 @@ impl AppState {
         search.searching = true;
         search.error = None;
         let (seq, sort) = (search.seq, search.sort);
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result =
-                tokio::task::spawn_blocking(move || ochre.search_open_vsx_themes(&query, sort))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r);
+            let result = client
+                .call::<ochre_wire::method::ThemeSearchMethod>(ochre_wire::themes::ThemeSearch {
+                    query,
+                    sort,
+                })
+                .await
+                .map_err(|e| e.message());
             Incoming::ThemeSearched { seq, result }
         });
     }
@@ -147,7 +149,7 @@ impl AppState {
     }
 
     pub(crate) fn theme_searched(&mut self, seq: u64, result: Result<Vec<Extension>, String>) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let Some(search) = self.search_mut() else {
             return;
         };
@@ -163,7 +165,7 @@ impl AppState {
                     {
                         let pixels = Pixels::new();
                         search.icons.insert(url.clone(), pixels.clone());
-                        fetch_icon(ochre.clone(), url.clone(), pixels);
+                        fetch_icon(client.clone(), url.clone(), pixels);
                     }
                 }
                 search.results = Some(found);
@@ -177,7 +179,7 @@ impl AppState {
 
     /// "Install" or "Update"; an installed extension asks first unless `confirmed`.
     pub(crate) fn theme_install(&mut self, extension: Extension, confirmed: bool) {
-        let installed = self.ochre.custom_themes().iter().any(|t| {
+        let installed = self.client.custom_themes().iter().any(|t| {
             t.collection
                 .as_ref()
                 .is_some_and(|c| c.id == extension.collection_id)
@@ -196,19 +198,13 @@ impl AppState {
         search.error = None;
         search.installing = Some(extension.id.clone());
         search.due = None;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                ochre
-                    .install_open_vsx_theme(&extension)
-                    .map(|(t, u)| Installed {
-                        themes: t,
-                        updated: u,
-                    })
-            })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r);
+            let result = client
+                .call::<ochre_wire::method::ThemeOpenVsxInstall>(extension)
+                .await
+                .map_err(|e| e.message());
+            client.refresh().await;
             Incoming::ThemeInstalled(Box::new(result))
         });
     }
@@ -234,16 +230,14 @@ impl AppState {
     }
 }
 
-/// What an install put in the library.
-pub(crate) struct Installed {
-    themes: Vec<Theme>,
-    updated: bool,
-}
-
 /// Fetches an extension's icon into `pixels` off the UI thread; a card without one keeps its glyph.
-fn fetch_icon(ochre: ochre_engine::Ochre, url: String, pixels: Pixels) {
+fn fetch_icon(client: ochre_client::Client, url: String, pixels: Pixels) {
     std::thread::spawn(move || {
-        if let Some(bytes) = ochre.open_vsx_icon(&url)
+        let icon = client
+            .call_blocking::<ochre_wire::method::ThemeIcon>(ochre_wire::IdParams { id: url })
+            .ok()
+            .and_then(|icon| icon.bytes);
+        if let Some(bytes) = icon
             && let Ok(image) = image::load_from_memory(&bytes)
         {
             let rgba = image.thumbnail(96, 96).to_rgba8();
@@ -253,7 +247,7 @@ fn fetch_icon(ochre: ochre_engine::Ochre, url: String, pixels: Pixels) {
 }
 
 fn card(state: &AppState, search: &ThemeSearch, e: &Extension, kit: &Kit) -> El {
-    let installed = state.ochre.custom_themes().iter().any(|t| {
+    let installed = state.client.custom_themes().iter().any(|t| {
         t.collection
             .as_ref()
             .is_some_and(|c| c.id == e.collection_id)

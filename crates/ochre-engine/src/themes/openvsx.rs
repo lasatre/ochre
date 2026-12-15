@@ -13,6 +13,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+pub use ochre_wire::themes::openvsx::{Extension, Sort};
+
 use super::vscode;
 use super::{Collection, Theme};
 
@@ -109,42 +111,13 @@ pub fn base_url() -> String {
         .unwrap_or_else(|| DEFAULT_BASE.to_owned())
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Sort {
-    #[default]
-    DownloadCount,
-    Rating,
-    Timestamp,
-    Relevance,
-}
-
-impl Sort {
-    fn param(self) -> &'static str {
-        match self {
-            Self::DownloadCount => "downloadCount",
-            Self::Rating => "rating",
-            Self::Timestamp => "timestamp",
-            Self::Relevance => "relevance",
-        }
+fn sort_param(sort: Sort) -> &'static str {
+    match sort {
+        Sort::DownloadCount => "downloadCount",
+        Sort::Rating => "rating",
+        Sort::Timestamp => "timestamp",
+        Sort::Relevance => "relevance",
     }
-}
-
-/// One theme extension that passed the checks (T3's `OpenVsxThemeExtension`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Extension {
-    pub id: String,
-    pub collection_id: String,
-    pub name: String,
-    pub publisher: String,
-    pub description: String,
-    pub download_count: u64,
-    pub icon_url: Option<String>,
-    pub source_url: Option<String>,
-    pub manifest_url: String,
-    pub sha256_url: String,
-    pub vsix_url: String,
-    pub version: String,
-    pub license: String,
 }
 
 // ---- small helpers ---------------------------------------------------------------------------
@@ -327,7 +300,7 @@ pub fn search(base: &str, query: &str, sort: Sort) -> Result<Vec<Extension>, Str
     url.query_pairs_mut()
         .append_pair("query", text)
         .append_pair("category", "Themes")
-        .append_pair("sortBy", sort.param())
+        .append_pair("sortBy", sort_param(sort))
         .append_pair("sortOrder", "desc")
         .append_pair("size", &SEARCH_SIZE.to_string());
     let found = get_json(

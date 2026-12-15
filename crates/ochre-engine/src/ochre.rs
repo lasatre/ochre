@@ -687,6 +687,15 @@ impl Ochre {
         ochre.start_acp_updates();
         ochre.start_usage_limits();
         ochre.sync_keybindings();
+        // Windows holding a copy of the rules learn of an edit to the file, which nothing else
+        // would look for once they stop asking.
+        let watcher = ochre.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let _ = watcher.keybindings();
+            }
+        });
         Ok(ochre)
     }
 

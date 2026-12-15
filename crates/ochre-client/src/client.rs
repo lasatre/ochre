@@ -3,7 +3,7 @@ use crate::update::ClientUpdate;
 use ochre_core::{Project, Request, ThreadId};
 use ochre_wire::{
     ClientMessage, Method, Push, Replica, Reread, ServerMessage, Slices, ThreadSummary, ThreadView,
-    WireError,
+    WireError, keybindings::Keybindings, themes::Theme,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -45,6 +45,9 @@ struct Inner {
     watches: Mutex<HashMap<ThreadId, usize>>,
     /// The slices read at connect and refreshed on a `Reread` (D6 of the plan, ADR-033).
     slices: Mutex<Arc<Slices>>,
+    /// The key rules with the defaults merged in, built once per read of the slices.
+    keybindings: Mutex<Arc<Keybindings>>,
+    themes: Mutex<Arc<Vec<Theme>>>,
     topics: Mutex<Topics>,
     runtime: tokio::runtime::Handle,
     #[cfg_attr(
@@ -67,6 +70,16 @@ struct Topics {
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
+}
+
+impl ClientError {
+    /// What to show: the host's own message, without the code in front.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Wire(error) => error.message.clone(),
+            other => other.to_string(),
+        }
+    }
 }
 
 impl Client {
@@ -93,6 +106,8 @@ impl Client {
             replica: Mutex::default(),
             watches: Mutex::default(),
             slices: Mutex::default(),
+            keybindings: Mutex::default(),
+            themes: Mutex::default(),
             topics: Mutex::default(),
             runtime: runtime.clone(),
             timeout,
@@ -207,8 +222,71 @@ impl Client {
             .call::<ochre_wire::method::Bootstrap>(Default::default())
             .await
         {
-            *self.inner.slices.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(slices);
+            self.keep(slices);
         }
+    }
+
+    fn keep(&self, slices: Slices) {
+        *self
+            .inner
+            .keybindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::new(slices.keybindings.clone().with_rules());
+        *self.inner.themes.lock().unwrap_or_else(|e| e.into_inner()) =
+            Arc::new(slices.custom_themes.clone());
+        *self.inner.slices.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(slices);
+    }
+
+    /// Reads the slices again, so what a change just did is what the next read sees.
+    pub async fn refresh(&self) {
+        self.refresh_slices().await;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn refresh_blocking(&self) {
+        let (client, runtime) = (self.clone(), self.inner.runtime.clone());
+        std::thread::scope(|scope| {
+            let _ = scope
+                .spawn(move || runtime.block_on(client.refresh_slices()))
+                .join();
+        });
+    }
+
+    /// The key rules in force, defaults merged in; cheap, so a key press may ask.
+    pub fn keybindings(&self) -> Arc<Keybindings> {
+        self.inner
+            .keybindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Keeps rules the host just answered with, so the next read sees them.
+    pub fn set_keybindings(&self, keybindings: Keybindings) {
+        *self
+            .inner
+            .keybindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::new(keybindings.with_rules());
+    }
+
+    /// The user's own themes, in the order they were added.
+    pub fn custom_themes(&self) -> Arc<Vec<Theme>> {
+        self.inner
+            .themes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// A built-in or custom theme by id.
+    pub fn theme(&self, id: &str) -> Option<Theme> {
+        let id = ochre_wire::themes::canonical_id(id);
+        ochre_wire::themes::built_in()
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .or_else(|| self.custom_themes().iter().find(|t| t.id == id).cloned())
     }
 
     /// The slices as of the last read; cheap, so the render path may call it every frame.
@@ -550,6 +628,9 @@ impl Inner {
 impl Inner {
     /// Whether a `Reread` of this topic is one of the slices `bootstrap` returns.
     fn in_slices(topic: &Reread) -> bool {
-        matches!(topic, Reread::Cleanup)
+        matches!(
+            topic,
+            Reread::Cleanup | Reread::Themes | Reread::Keybindings
+        )
     }
 }

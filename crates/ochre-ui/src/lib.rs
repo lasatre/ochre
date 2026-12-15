@@ -29,6 +29,7 @@ mod browser_tools_view;
 mod browser_ui;
 mod browser_view;
 mod chat_links;
+mod client_calls;
 mod clock;
 mod code_block;
 mod commands;

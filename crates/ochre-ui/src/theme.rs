@@ -40,7 +40,7 @@ pub(crate) struct Theme {
     pub(crate) custom: Option<Engine>,
 }
 
-pub(crate) type Engine = ochre_engine::themes::Theme;
+pub(crate) type Engine = ochre_wire::themes::Theme;
 
 /// One appearance of a theme: T3's color roles (`canvas`, `sidebarRowActive`, ...).
 #[derive(Clone)]
@@ -51,13 +51,13 @@ impl Roles {
         self.0.get(role).copied().unwrap_or(Color::BLACK)
     }
 
-    pub(crate) fn of(colors: &ochre_engine::themes::Colors) -> Roles {
+    pub(crate) fn of(colors: &ochre_wire::themes::Colors) -> Roles {
         Roles(Arc::new(
             colors
                 .iter()
                 .filter_map(|(k, v)| {
                     let c = parse(v).or_else(|| {
-                        let p = ochre_engine::themes::palette::parse(v)?;
+                        let p = ochre_wire::themes::palette::parse(v)?;
                         Some(oklcha(
                             p.color.l as f32,
                             p.color.c as f32,
@@ -73,10 +73,10 @@ impl Roles {
 }
 
 fn convert(t: &Engine) -> Theme {
-    use ochre_engine::themes::Mode;
+    use ochre_wire::themes::Mode;
     let light = t.colors_for(Mode::Light);
     let dark = t.colors_for(Mode::Dark);
-    let either = |c: Option<&ochre_engine::themes::Colors>| Roles::of(c.unwrap_or(&t.colors));
+    let either = |c: Option<&ochre_wire::themes::Colors>| Roles::of(c.unwrap_or(&t.colors));
     Theme {
         id: t.id.clone(),
         label: t.label.clone(),
@@ -94,7 +94,7 @@ fn list() -> &'static RwLock<List> {
     static LIST: OnceLock<RwLock<List>> = OnceLock::new();
     LIST.get_or_init(|| {
         RwLock::new(Arc::new(
-            ochre_engine::themes::built_in()
+            ochre_wire::themes::built_in()
                 .iter()
                 .map(|t| Arc::new(convert(t)))
                 .collect(),
@@ -109,7 +109,7 @@ pub(crate) fn themes() -> List {
 
 /// Takes in the user's themes (at start and when they change).
 pub(crate) fn set_custom(custom: &[Engine]) {
-    let all = ochre_engine::themes::built_in()
+    let all = ochre_wire::themes::built_in()
         .iter()
         .chain(custom)
         .map(|t| Arc::new(convert(t)))
@@ -139,7 +139,7 @@ pub(crate) fn roles(id: &str, dark: bool) -> Roles {
 
 pub(crate) fn theme(id: &str) -> Arc<Theme> {
     let all = themes();
-    let id = ochre_engine::themes::canonical_id(id);
+    let id = ochre_wire::themes::canonical_id(id);
     all.iter().find(|t| t.id == id).unwrap_or(&all[0]).clone()
 }
 
@@ -265,7 +265,7 @@ pub(crate) fn html_theme(
             hex
         }
     };
-    let mut colors = ochre_engine::themes::Colors::new();
+    let mut colors = ochre_wire::themes::Colors::new();
     for (role, color) in r.0.iter() {
         colors.insert(role.clone(), css(*color));
     }

@@ -5,17 +5,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::keybindings::{self, Issue, Resolved, Rule};
-use crate::{Ochre, Update};
+pub use ochre_wire::keybindings::Keybindings;
 
-/// The file's rules merged with the defaults, what was wrong with it, and where it is.
-#[derive(Clone, Debug, Default)]
-pub struct Keybindings {
-    pub rules: Vec<Resolved>,
-    pub custom: Vec<Rule>,
-    pub issues: Vec<Issue>,
-    pub path: std::path::PathBuf,
-}
+use crate::keybindings::{self, Rule};
+use crate::{Ochre, Update};
 
 #[derive(Default)]
 pub(crate) struct Cache {

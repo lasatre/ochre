@@ -25,9 +25,9 @@ use ochre_engine::html_render::protocol::{
 };
 use ochre_engine::html_render::theme::Theme;
 use ochre_engine::html_render::{Reference, frame_height};
-use ochre_engine::keybindings::Resolved;
 use ochre_i18n::t;
 use ochre_webview::{Sandbox, View, ViewEvent, ViewSpec};
+use ochre_wire::keybindings::Resolved;
 use rune::{Color, El, Key, Tx, col, el, row, text};
 use rune_kit::Kit;
 use serde_json::{Value, json};
@@ -198,7 +198,7 @@ pub(crate) fn page_key(
         return None;
     }
     let resolved = keys.iter().find_map(|k| {
-        ochre_engine::keybindings::resolve(rules, k, mods, context)
+        ochre_wire::keybindings::resolve(rules, k, mods, context)
             .filter(|r| forwardable(&r.rule.command))
     })?;
     Some(PageKey::Command(resolved.rule.command.clone()))
@@ -550,7 +550,7 @@ impl AppState {
         match event {
             DialogEvent::Ready(Ok(())) => {
                 dialog.load = Load::Ready;
-                let rules = self.ochre.keybindings().rules.clone();
+                let rules = self.client.keybindings().rules.clone();
                 if let Some(view) = &dialog.view {
                     view.set_zoom(f64::from(dialog.zoom) / 100.0);
                     view.evaluate(&deliver_script(&shortcuts_message(&rules)));
@@ -570,7 +570,7 @@ impl AppState {
             }
             DialogEvent::Image(request) => self.html_dialog_image(request, tx),
             DialogEvent::Key(key) => {
-                let rules = self.ochre.keybindings().rules.clone();
+                let rules = self.client.keybindings().rules.clone();
                 let context = self.key_context(tx);
                 match page_key(&rules, &key, &context) {
                     Some(PageKey::Close) => self.close_html_dialog(),
@@ -850,7 +850,7 @@ pub(crate) fn dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ochre_engine::keybindings::{Rule, compile};
+    use ochre_wire::keybindings::{Rule, compile};
 
     fn reference(height: u32) -> Reference {
         Reference {

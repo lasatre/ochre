@@ -67,10 +67,10 @@ pub(crate) enum Incoming {
     /// Open VSX answered a theme search (`seq` names the search).
     ThemeSearched {
         seq: u64,
-        result: Result<Vec<ochre_engine::themes::openvsx::Extension>, String>,
+        result: Result<Vec<ochre_wire::themes::openvsx::Extension>, String>,
     },
     /// An Open VSX theme extension was installed, or why not.
-    ThemeInstalled(Box<Result<crate::theme_search::Installed, String>>),
+    ThemeInstalled(Box<Result<ochre_wire::themes::Installed, String>>),
     /// A system toast was clicked: show its thread.
     OpenThread(ThreadId),
     ImportFinished(String),
@@ -1376,12 +1376,14 @@ impl AppState {
                     self.acp_added(agent_id, result);
                     changed = true;
                 }
-                Incoming::Update(Update::UsageLimits | Update::Keybindings | Update::Reach) => {
+                Incoming::Update(Update::Keybindings) => {
+                    self.client.refresh_blocking();
                     changed = true
                 }
+                Incoming::Update(Update::UsageLimits | Update::Reach) => changed = true,
                 Incoming::Update(Update::Themes | Update::Settings) => {
                     self.settings = self.ochre.settings();
-                    crate::theme::set_custom(&self.ochre.custom_themes());
+                    crate::theme::set_custom(&self.client.custom_themes());
                     changed = true;
                 }
                 Incoming::Update(Update::Antigravity) => {

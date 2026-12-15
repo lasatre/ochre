@@ -3,10 +3,13 @@
 //! and the host's dispatcher are all expanded from [`method_table!`], so they cannot drift.
 
 use crate::cleanup::CleanupReport;
+use crate::keybindings::{Keybindings, Rule, Upsert};
 use crate::port_scanner::StopParams;
 use crate::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
 use crate::reclaim::DatabaseStorage;
 use crate::scope::Scope;
+use crate::themes::openvsx::Extension;
+use crate::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
 use crate::trace_diagnostics::TraceDiagnostics;
 use crate::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, FileDiff, FilePathParams,
@@ -67,6 +70,15 @@ macro_rules! method_table {
             cleanup_run: CleanupRun(Empty) -> CleanupReport, Admin;
             cleanup_report: CleanupReportMethod(Empty) -> Option<CleanupReport>, Read;
             logs_dir: LogsDir(Empty) -> HostPath, Read;
+            theme_install: ThemeInstall(Theme) -> Theme, Admin;
+            theme_update: ThemeUpdate(Theme) -> Theme, Admin;
+            themes_remove: ThemesRemove(ThemeIds) -> Empty, Admin;
+            theme_use: ThemeUse(IdParams) -> Theme, Admin;
+            theme_search: ThemeSearchMethod(ThemeSearch) -> Vec<Extension>, Operate;
+            theme_open_vsx_install: ThemeOpenVsxInstall(Extension) -> Installed, Admin;
+            theme_icon: ThemeIcon(IdParams) -> Icon, Operate;
+            keybinding_upsert: KeybindingUpsert(Upsert) -> Keybindings, Admin;
+            keybinding_remove: KeybindingRemove(Rule) -> Keybindings, Admin;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

@@ -335,7 +335,7 @@ impl AppState {
         if ids.is_empty() {
             return;
         }
-        if let Err(e) = self.ochre.remove_themes(&ids) {
+        if let Err(e) = self.remove_themes(&ids) {
             self.toast(
                 t!("Couldn\u{2019}t remove theme"),
                 Some(e),

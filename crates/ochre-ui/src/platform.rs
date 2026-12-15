@@ -20,8 +20,11 @@ pub(crate) fn local_window(
     rt: &tokio::runtime::Handle,
 ) -> (ochre_client::Client, std::sync::Arc<dyn Platform>) {
     let link = ochre_host::local::link(ochre.clone(), ochre_host::Scopes::owner(), rt);
+    let client = ochre_client::Client::over(link, rt);
+    // The first frame reads key rules and themes, so they are in before the window exists.
+    client.refresh_blocking();
     (
-        ochre_client::Client::over(link, rt),
+        client,
         std::sync::Arc::new(NativePlatform::new(ochre.config().home.clone())),
     )
 }

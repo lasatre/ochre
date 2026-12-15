@@ -6,9 +6,12 @@ use ochre_core::Request;
 use ochre_core::{CommandError, ThreadId};
 use ochre_engine::{Ochre, OchreError};
 use ochre_wire::cleanup::CleanupReport;
+use ochre_wire::keybindings::{Keybindings, Rule, Upsert};
 use ochre_wire::port_scanner::StopParams;
 use ochre_wire::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
 use ochre_wire::reclaim::DatabaseStorage;
+use ochre_wire::themes::openvsx::Extension;
+use ochre_wire::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
 use ochre_wire::trace_diagnostics::TraceDiagnostics;
 use ochre_wire::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, Empty, Entry, FileDiff,
@@ -151,6 +154,8 @@ mod handlers {
     pub async fn bootstrap(ctx: &Ctx, _: Empty) -> Result<Slices, WireError> {
         Ok(Slices {
             cleanup_report: ctx.ochre.cleanup_report(),
+            keybindings: (*ctx.ochre.keybindings()).clone(),
+            custom_themes: (*ctx.ochre.custom_themes()).clone(),
         })
     }
 
@@ -343,6 +348,58 @@ mod handlers {
         })
     }
 
+    pub async fn theme_install(ctx: &Ctx, theme: Theme) -> Result<Theme, WireError> {
+        ctx.ochre.install_theme(theme).map_err(invalid)
+    }
+
+    pub async fn theme_update(ctx: &Ctx, theme: Theme) -> Result<Theme, WireError> {
+        ctx.ochre.update_theme(theme).map_err(invalid)
+    }
+
+    pub async fn themes_remove(ctx: &Ctx, p: ThemeIds) -> Result<Empty, WireError> {
+        ctx.ochre.remove_themes(&p.ids).map_err(invalid)?;
+        Ok(Empty {})
+    }
+
+    pub async fn theme_use(ctx: &Ctx, p: IdParams) -> Result<Theme, WireError> {
+        ctx.ochre.use_theme(&p.id).map_err(invalid)
+    }
+
+    pub async fn theme_search(ctx: &Ctx, p: ThemeSearch) -> Result<Vec<Extension>, WireError> {
+        let ochre = ctx.ochre.clone();
+        spawn_blocking(move || ochre.search_open_vsx_themes(&p.query, p.sort)).await
+    }
+
+    pub async fn theme_open_vsx_install(ctx: &Ctx, p: Extension) -> Result<Installed, WireError> {
+        let ochre = ctx.ochre.clone();
+        spawn_blocking(move || {
+            ochre
+                .install_open_vsx_theme(&p)
+                .map(|(themes, updated)| Installed { themes, updated })
+        })
+        .await
+    }
+
+    pub async fn theme_icon(ctx: &Ctx, p: IdParams) -> Result<Icon, WireError> {
+        let ochre = ctx.ochre.clone();
+        let bytes = tokio::task::spawn_blocking(move || ochre.open_vsx_icon(&p.id))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))?;
+        Ok(Icon { bytes })
+    }
+
+    pub async fn keybinding_upsert(ctx: &Ctx, p: Upsert) -> Result<Keybindings, WireError> {
+        ctx.ochre
+            .upsert_keybinding(&p.rule, p.replace.as_ref())
+            .map_err(invalid)?;
+        Ok((*ctx.ochre.keybindings()).clone())
+    }
+
+    pub async fn keybinding_remove(ctx: &Ctx, rule: Rule) -> Result<Keybindings, WireError> {
+        ctx.ochre.remove_keybinding(&rule).map_err(invalid)?;
+        Ok((*ctx.ochre.keybindings()).clone())
+    }
+
     pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {
         Ok(ctx.ochre.access().list(now_ms()))
     }
@@ -409,6 +466,19 @@ macro_rules! define_call {
 }
 
 ochre_wire::method_table!(define_call);
+
+fn invalid(message: String) -> WireError {
+    WireError::new("invalid", message)
+}
+
+async fn spawn_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, WireError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))?
+        .map_err(invalid)
+}
 
 /// Sends a topic's data now and again each time it changes, until aborted.
 async fn pump(

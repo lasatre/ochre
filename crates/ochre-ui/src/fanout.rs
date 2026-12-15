@@ -727,7 +727,7 @@ impl AppState {
         match action {
             ToastAction::OpenThread(thread) => self.select_thread(thread.clone(), tx),
             ToastAction::OpenKeybindingsFile => {
-                let path = self.ochre.keybindings().path.clone();
+                let path = self.client.keybindings().path.clone();
                 self.open_keybindings_file(&path, tx);
             }
             ToastAction::AllowRetry { key, thread } => {

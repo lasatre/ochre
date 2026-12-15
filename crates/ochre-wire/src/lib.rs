@@ -10,6 +10,7 @@ pub mod cleanup;
 mod dto;
 pub mod host_pressure;
 pub mod host_resources;
+pub mod keybindings;
 mod message;
 mod methods;
 pub mod port_scanner;
@@ -18,6 +19,7 @@ pub mod reclaim;
 mod replica;
 mod scope;
 mod terminal;
+pub mod themes;
 pub mod trace_diagnostics;
 
 pub use access::*;

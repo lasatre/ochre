@@ -2,7 +2,7 @@
 //! is matched against the bindings in force (the defaults merged with `keybindings.json`), the
 //! last rule whose `when` holds wins, and its command runs here.
 
-use ochre_engine::keybindings::Resolved;
+use ochre_wire::keybindings::Resolved;
 use rune::{Key, KeyEvent, Tx};
 
 use crate::app::AppState;
@@ -78,7 +78,7 @@ pub(crate) fn command_for(
     let m = event.mods;
     let mods = (m.ctrl || m.cmd, m.logo, m.alt, m.shift);
     event_keys(event).iter().find_map(|k| {
-        ochre_engine::keybindings::resolve(rules, k, mods, context).map(|r| r.rule.command.clone())
+        ochre_wire::keybindings::resolve(rules, k, mods, context).map(|r| r.rule.command.clone())
     })
 }
 
@@ -138,7 +138,7 @@ impl AppState {
 
     /// The command bound to this press right now, if any.
     pub(crate) fn bound_command(&self, event: &KeyEvent, tx: &Tx) -> Option<String> {
-        let kb = self.ochre.keybindings();
+        let kb = self.client.keybindings();
         let ctx = self.key_context(tx);
         let command = command_for(&kb.rules, event, &ctx);
         if command.as_deref() == Some("composer.dictation") {
@@ -150,7 +150,7 @@ impl AppState {
     /// The label of a command's shortcut in force (T3's `shortcutLabelForCommand`): the last
     /// rule that applies outside the terminal, else any rule not turned off.
     pub(crate) fn shortcut_label(&self, command: &str) -> Option<String> {
-        let kb = self.ochre.keybindings();
+        let kb = self.client.keybindings();
         let mine =
             |r: &&Resolved| r.rule.command == command && r.rule.when.as_deref() != Some("false");
         let plain = |n: &str| n == "isDesktop";
@@ -192,7 +192,7 @@ impl AppState {
             }
             return true;
         }
-        if let Some(id) = ochre_engine::keybindings::script_of(command) {
+        if let Some(id) = ochre_wire::keybindings::script_of(command) {
             if self.selected.is_none() {
                 return false;
             }

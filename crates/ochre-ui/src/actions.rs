@@ -351,7 +351,7 @@ impl AppState {
             .find(|s| {
                 s.keybinding
                     .as_deref()
-                    .and_then(ochre_engine::keybindings::parse_shortcut)
+                    .and_then(ochre_wire::keybindings::parse_shortcut)
                     .is_some_and(|shortcut| {
                         keys.iter()
                             .any(|k| shortcut.matches(k, m.ctrl || m.cmd, m.logo, m.alt, m.shift))

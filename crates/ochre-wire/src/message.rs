@@ -340,9 +340,15 @@ pub struct TopicParams {
 
 /// What `bootstrap` returns: the slices a client keeps beside the replica, read once at connect
 /// and refreshed on a [`Reread`]. Empty until a step moves a slice onto the wire.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Slices {
     /// The last worktree cleanup sweep (Settings, Cleanup).
     #[serde(default)]
     pub cleanup_report: Option<crate::cleanup::CleanupReport>,
+    /// The key rules in force (the client merges the defaults in itself).
+    #[serde(default)]
+    pub keybindings: crate::keybindings::Keybindings,
+    /// The user's own themes, in the order they were added.
+    #[serde(default)]
+    pub custom_themes: Vec<crate::themes::Theme>,
 }

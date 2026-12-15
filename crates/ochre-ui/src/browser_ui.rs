@@ -361,7 +361,7 @@ impl Browser {
 }
 
 /// `mod+shift+j` as the page script writes it: `mod`, `alt`, `shift`, then the key.
-fn combo_of(shortcut: &ochre_engine::keybindings::Shortcut) -> Option<String> {
+fn combo_of(shortcut: &ochre_wire::keybindings::Shortcut) -> Option<String> {
     if shortcut.meta {
         return None;
     }
@@ -394,12 +394,12 @@ fn parse_combo(combo: &str) -> Option<(String, bool, bool, bool)> {
 
 /// The command the key rules bind to a combo a page handed over, under `context`.
 fn combo_command(
-    rules: &[ochre_engine::keybindings::Resolved],
+    rules: &[ochre_wire::keybindings::Resolved],
     combo: &str,
     context: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     let (key, ctrl, alt, shift) = parse_combo(combo)?;
-    ochre_engine::keybindings::resolve(rules, &key, (ctrl, false, alt, shift), context)
+    ochre_wire::keybindings::resolve(rules, &key, (ctrl, false, alt, shift), context)
         .map(|r| r.rule.command.clone())
 }
 
@@ -488,7 +488,7 @@ impl AppState {
 
     /// The combos the page hands over: the keys of [`FORWARDED_COMMANDS`] in force.
     fn forwarded_combos(&self) -> Vec<String> {
-        let kb = self.ochre.keybindings();
+        let kb = self.client.keybindings();
         let mut combos: Vec<String> = kb
             .rules
             .iter()
@@ -1211,7 +1211,7 @@ impl AppState {
 
     /// A page handed over a shortcut: the key rules say what it runs.
     fn forwarded_key(&mut self, combo: &str, tx: &mut Tx) {
-        let kb = self.ochre.keybindings();
+        let kb = self.client.keybindings();
         let context = self.key_context(tx);
         let Some(command) = combo_command(&kb.rules, combo, &|name: &str| {
             name == "previewFocus" || context(name)
@@ -1517,7 +1517,7 @@ pub(crate) mod tests {
 
     #[test]
     fn combos_round_trip_through_the_key_rules() {
-        let shortcut = ochre_engine::keybindings::parse_shortcut("mod+shift+j").expect("parses");
+        let shortcut = ochre_wire::keybindings::parse_shortcut("mod+shift+j").expect("parses");
         assert_eq!(combo_of(&shortcut).as_deref(), Some("mod+shift+j"));
         assert_eq!(
             parse_combo("mod+shift+j"),
@@ -1531,7 +1531,7 @@ pub(crate) mod tests {
             parse_combo("mod++"),
             Some(("+".to_owned(), true, false, false))
         );
-        let plus = ochre_engine::keybindings::parse_shortcut("mod++").expect("parses");
+        let plus = ochre_wire::keybindings::parse_shortcut("mod++").expect("parses");
         assert_eq!(combo_of(&plus).as_deref(), Some("mod++"));
     }
 
@@ -1763,7 +1763,7 @@ pub(crate) mod tests {
     #[test]
     fn the_preview_keys_run_the_preview_commands() {
         let state = state();
-        let kb = state.ochre.keybindings();
+        let kb = state.client.keybindings();
         let focused = |name: &str| name == "previewFocus";
         let command = |combo| combo_command(&kb.rules, combo, &focused);
         assert_eq!(command("mod+shift+j").as_deref(), Some("preview.toggle"));

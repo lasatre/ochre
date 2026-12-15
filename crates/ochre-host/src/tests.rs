@@ -469,10 +469,10 @@ async fn bootstrap_answers_and_topics_start_and_stop_with_their_watchers() {
         None,
         tokio::sync::mpsc::channel(8).0,
     );
-    assert_eq!(
-        call(&ctx, "bootstrap", Value::Null).await.unwrap(),
-        json!({ "cleanup_report": null })
-    );
+    let slices = call(&ctx, "bootstrap", Value::Null).await.unwrap();
+    assert_eq!(slices["cleanup_report"], Value::Null);
+    assert_eq!(slices["custom_themes"], json!([]));
+    assert!(slices["keybindings"]["custom"].is_array(), "{slices}");
     let live = Arc::new(AtomicUsize::new(0));
     let (up, down) = (live.clone(), live.clone());
     ochre.feeds().register(
@@ -1013,4 +1013,50 @@ async fn a_client_watches_a_topic_reads_slices_and_may_block_on_the_local_link()
         .call_blocking::<ochre_wire::method::DatabaseStorageMethod>(ochre_wire::Empty {})
         .unwrap();
     assert!(!stored.requested);
+}
+
+#[tokio::test]
+async fn themes_and_keybindings_are_edited_through_methods_and_read_back_in_the_slices() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(ochre, Scopes::owner(), None, mpsc::channel(8).0);
+    let theme = ochre_wire::themes::parse_text(
+        r##"{"version":1,"name":"Mine","appearance":"dark","canvas":"#101010","accent":"#3377ff","colors":{"accent":"#3377ff"}}"##,
+    )
+    .unwrap();
+    let installed = call(&ctx, "theme_install", serde_json::to_value(&theme).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(installed["id"], "mine");
+    let slices = call(&ctx, "bootstrap", Value::Null).await.unwrap();
+    assert_eq!(slices["custom_themes"].as_array().unwrap().len(), 1);
+    let refused = call(&ctx, "theme_use", json!({ "id": "no-such-theme" }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    call(&ctx, "themes_remove", json!({ "ids": ["mine"] }))
+        .await
+        .unwrap();
+    let rule = json!({ "key": "mod+shift+y", "command": "chat.new" });
+    let saved = call(
+        &ctx,
+        "keybinding_upsert",
+        json!({ "rule": rule, "replace": null }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        saved["custom"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["key"] == "mod+shift+y")
+    );
+    let after = call(&ctx, "keybinding_remove", rule).await.unwrap();
+    assert!(
+        !after["custom"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["key"] == "mod+shift+y")
+    );
 }

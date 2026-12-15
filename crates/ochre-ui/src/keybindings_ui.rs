@@ -2,9 +2,9 @@
 //! in force by group, a recorder for each shortcut, `when` clauses, conflicts, Reset, Unassign,
 //! Remove, and new bindings. Edits go to `keybindings.json` through the engine.
 
-use ochre_engine::keybindings::{self, Rule};
 use ochre_engine::settings::SendShortcut;
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::keybindings::{self, Rule};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextInput};
 
@@ -251,7 +251,7 @@ struct RowData {
 }
 
 fn rows(state: &AppState) -> Vec<RowData> {
-    let kb = state.ochre.keybindings();
+    let kb = state.client.keybindings();
     let defaults = keybindings::defaults();
     let mut out: Vec<RowData> = kb
         .rules
@@ -452,7 +452,7 @@ impl AppState {
                 .find(|r| r.command == rule.command)
                 .and_then(|r| r.when);
         }
-        match self.ochre.upsert_keybinding(&rule, original.as_ref()) {
+        match self.upsert_keybinding(&rule, original.as_ref()) {
             Ok(()) => {
                 if adding {
                     self.keybindings_page.add = None;
@@ -476,16 +476,16 @@ impl AppState {
             Some("reset") => keybindings::defaults()
                 .into_iter()
                 .find(|d| d.command == rule.command)
-                .map(|d| self.ochre.upsert_keybinding(&d, Some(&rule))),
+                .map(|d| self.upsert_keybinding(&d, Some(&rule))),
             Some("unassign") => {
                 let off = Rule {
                     when: Some("false".into()),
                     ..rule.clone()
                 };
-                Some(self.ochre.upsert_keybinding(&off, Some(&rule)))
+                Some(self.upsert_keybinding(&off, Some(&rule)))
             }
             Some("remove") => {
-                if let Err(e) = self.ochre.remove_keybinding(&rule) {
+                if let Err(e) = self.remove_keybinding(&rule) {
                     self.toast(t!("Unable to remove keybinding"), Some(e), true, Cta::None);
                 }
                 None
@@ -885,7 +885,7 @@ fn add_row(state: &AppState, all: &[RowData], d: &Draft, kit: &Kit) -> El {
     );
     if d.command.is_none() {
         let q = d.query.text.trim().to_lowercase();
-        let kb = state.ochre.keybindings();
+        let kb = state.client.keybindings();
         let mut commands = keybindings::commands();
         for r in &kb.rules {
             if !commands.contains(&r.rule.command) {
@@ -1058,7 +1058,7 @@ impl AppState {
     }
 
     pub(crate) fn keybindings_warning_tick(&mut self) {
-        let kb = self.ochre.keybindings();
+        let kb = self.client.keybindings();
         let signature = kb
             .issues
             .iter()
@@ -1094,7 +1094,7 @@ impl AppState {
 
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
     let page = &state.keybindings_page;
-    let kb = state.ochre.keybindings();
+    let kb = state.client.keybindings();
     let path = kb.path.clone();
     let toolbar = row()
         .w_full()

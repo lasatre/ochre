@@ -2,8 +2,8 @@
 //! Remove confirmation: create, edit, duplicate, import, export and remove custom themes, with
 //! the whole app previewing the draft while the editor is open.
 
-use ochre_engine::themes::{self, Colors, Mode, palette, vscode};
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::themes::{self, Colors, Mode, palette, vscode};
 use rune::{El, Phase, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ColorPicker, ControlSize, Dialog, Hsv, IconButton, IconButtonVariant,
@@ -361,7 +361,7 @@ impl AppState {
         let active = if dark { &a.dark_theme } else { &a.light_theme };
         // T3's stock theme seeds nothing: the editor starts from Background and Accent.
         let seed = (active != "default")
-            .then(|| self.ochre.theme(active))
+            .then(|| self.client.theme(active))
             .flatten();
         self.open_theme_editor(seed, false, String::new());
     }
@@ -392,7 +392,7 @@ impl AppState {
 
     /// T3's Duplicate: the editor creating a copy named "{label} copy".
     pub(crate) fn duplicate_theme(&mut self, id: &str) {
-        let Some(t) = self.ochre.theme(id) else {
+        let Some(t) = self.client.theme(id) else {
             return;
         };
         let name = t!("{label} copy", label = t.label);
@@ -400,7 +400,7 @@ impl AppState {
     }
 
     pub(crate) fn edit_theme(&mut self, id: &str) {
-        let Some(t) = self.ochre.theme(id).filter(|t| !t.built_in) else {
+        let Some(t) = self.client.theme(id).filter(|t| !t.built_in) else {
             return;
         };
         let name = t.label.clone();
@@ -481,10 +481,10 @@ impl AppState {
                 let mut f = themes::to_file(&target);
                 f["variants"] = json!({ modes[0].as_str(): colors[index(modes[0])] });
                 themes::parse_file(&f)
-                    .and_then(|t| self.ochre.update_theme(t))
+                    .and_then(|t| self.update_theme(t))
                     .and_then(|t| {
                         if let Some(old) = &editing {
-                            self.ochre.remove_themes(std::slice::from_ref(old))?;
+                            self.remove_themes(std::slice::from_ref(old))?;
                         }
                         Ok(t)
                     })
@@ -502,22 +502,23 @@ impl AppState {
                     };
                     themes::parse_file(&file(base, id, extra)).and_then(|t| {
                         if &t.id == old {
-                            self.ochre.update_theme(t)
+                            self.update_theme(t)
                         } else {
-                            let t = self.ochre.install_theme(t)?;
-                            self.ochre.remove_themes(std::slice::from_ref(old))?;
+                            let t = self.install_theme(t)?;
+                            self.remove_themes(std::slice::from_ref(old))?;
                             Ok(t)
                         }
                     })
                 }
-                None => themes::parse_file(&file(base, None, None))
-                    .and_then(|t| self.ochre.install_theme(t)),
+                None => {
+                    themes::parse_file(&file(base, None, None)).and_then(|t| self.install_theme(t))
+                }
             }
         };
         match result {
             Ok(t) => {
                 self.close_theme_editor();
-                if let Err(e) = self.ochre.use_theme(&t.id) {
+                if let Err(e) = self.use_theme(&t.id) {
                     self.toast(
                         t!("Theme saved, but it could not be made active. Try again."),
                         Some(e),
@@ -538,7 +539,7 @@ impl AppState {
 
     /// T3's Export: the theme file, saved as `<id>.json`.
     pub(crate) fn export_theme(&mut self, id: &str, tx: &mut Tx) {
-        let Some(t) = self.ochre.theme(id) else {
+        let Some(t) = self.client.theme(id) else {
             return;
         };
         let body = themes::serialize(&t);
@@ -565,7 +566,7 @@ impl AppState {
 
     fn remove_theme_confirmed(&mut self, id: String) {
         self.theme_remove = None;
-        if let Err(e) = self.ochre.remove_themes(&[id]) {
+        if let Err(e) = self.remove_themes(&[id]) {
             self.toast(t!("Couldn\u{2019}t remove theme"), Some(e), true, Cta::None);
         }
     }
@@ -604,7 +605,7 @@ impl AppState {
                 return;
             }
         }
-        let installed = self.ochre.custom_themes();
+        let installed = self.client.custom_themes();
         let (clashes, fresh): (Vec<_>, Vec<_>) = batch
             .into_iter()
             .partition(|t| installed.iter().any(|i| i.id == t.id));
@@ -622,13 +623,13 @@ impl AppState {
         let mut done_updated = Vec::new();
         let mut errors = Vec::new();
         for t in added {
-            match self.ochre.install_theme(t) {
+            match self.install_theme(t) {
                 Ok(t) => done_added.push(t),
                 Err(e) => errors.push(e),
             }
         }
         for t in updated {
-            match self.ochre.update_theme(t) {
+            match self.update_theme(t) {
                 Ok(t) => done_updated.push(t),
                 Err(e) => errors.push(e),
             }
@@ -658,7 +659,7 @@ impl AppState {
             };
             let id = only.id.clone();
             let modes = only.modes();
-            match self.ochre.use_theme(&id) {
+            match self.use_theme(&id) {
                 Ok(_) => {
                     let said = match modes[..] {
                         [Mode::Light] => t!("It\u{2019}s now your light theme."),
@@ -1266,7 +1267,7 @@ pub(crate) fn import_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
                                 };
                                 let clashes = std::mem::take(&mut d.clashes);
                                 let mut added = std::mem::take(&mut d.pending);
-                                let installed = state.ochre.custom_themes();
+                                let installed = state.client.custom_themes();
                                 for t in clashes {
                                     let mut copy = t.clone();
                                     for n in 1..100 {
