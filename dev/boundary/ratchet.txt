@@ -1,5 +1,4 @@
 # file<TAB>facade calls<TAB>ochre_engine paths
-access_ui.rs	5	1
 actions.rs	1	1
 annotation_card.rs	0	1
 app.rs	50	35
@@ -40,7 +39,6 @@ lib.rs	0	1
 links_ui.rs	0	1
 mcp_app_ui.rs	4	8
 message_actions.rs	3	0
-network_ui.rs	5	1
 notify_ui.rs	3	1
 open_in.rs	0	1
 palette.rs	0	1

@@ -1135,7 +1135,9 @@ impl AppState {
         let _slices = self.rt.spawn(async move {
             loop {
                 match slices.recv().await {
-                    Ok(ochre_client::ClientUpdate::Reread(_)) => {
+                    Ok(
+                        ochre_client::ClientUpdate::Reread(_) | ochre_client::ClientUpdate::Reach,
+                    ) => {
                         if sender.send(Incoming::ClientChanged).is_err() {
                             break;
                         }
@@ -1187,6 +1189,7 @@ impl AppState {
         changed |= self.proactive_tick(tx);
         changed |= self.stream_filter_tick(tx);
         changed |= self.a11y_tick(tx);
+        changed |= self.access_tick(tx);
         changed |= self.browser_tick(tx);
         changed |= self.terminal_hover_tick(clock, tx);
         changed |= self.html_rows_tick();
@@ -1360,7 +1363,10 @@ impl AppState {
                     self.drain_prompt_links(tx);
                     changed = true;
                 }
-                Incoming::ClientChanged => changed = true,
+                Incoming::ClientChanged => {
+                    changed = true;
+                    self.access.read_at = f64::NEG_INFINITY;
+                }
                 Incoming::CleanupDone(report) => {
                     changed = true;
                     self.cleanup_pending = false;

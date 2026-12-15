@@ -81,9 +81,7 @@ pub struct Access {
 
 /// Where a pairing link points: the secret rides in the fragment, which browsers never send to a
 /// server and proxies and access logs never see.
-pub fn pairing_url(base: &str, secret: &str) -> String {
-    format!("{}/pair#{secret}", base.trim_end_matches('/'))
-}
+pub use ochre_wire::pairing_url;
 
 fn hash(secret: &str) -> String {
     Sha256::digest(secret.as_bytes())
@@ -189,6 +187,11 @@ impl Access {
             ));
         }
         let wanted = scopes_of(scopes);
+        if wanted.allows(Scope::Owner) {
+            return Err(AccessError::Forbidden(
+                "the owner scope cannot be handed out".into(),
+            ));
+        }
         if wanted.is_empty() {
             return Err(AccessError::Invalid("choose at least one scope".into()));
         }

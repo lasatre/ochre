@@ -54,7 +54,7 @@ impl Host {
         }
         let session = self.ochre.access().authenticate(now_ms(), token)?;
         Some(Principal {
-            scopes: Scopes::only(session.scopes),
+            scopes: Scopes::only(session.scopes).without_owner(),
             session_id: Some(session.id),
         })
     }

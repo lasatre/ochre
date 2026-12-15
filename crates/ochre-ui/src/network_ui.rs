@@ -2,11 +2,11 @@
 //! with the addresses it listens on, Tailscale HTTPS, and the Cloudflare tunnel Ochre supervises.
 //! Unlike T3's desktop these take effect at once; nothing restarts.
 
-use ochre_engine::reach::{
+use ochre_i18n::{jsx, t};
+use ochre_wire::reach::{
     AddrKind, Candidate, NetworkProblem, Patch, Route, RouteKind, TailscaleState, Tunnel,
     TunnelState,
 };
-use ochre_i18n::{jsx, t};
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInput};
 
@@ -159,10 +159,10 @@ fn muted(kit: &Kit, s: String) -> El {
 }
 
 pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
-    let reach = state.ochre.reach();
-    let settings = reach.settings();
-    let status = reach.status();
-    let routes = reach.routes();
+    let reach = &state.access.data.net;
+    let settings = &reach.settings;
+    let status = &reach.status;
+    let routes = &reach.routes;
     let ui = &state.access.network;
     let mut out = Vec::new();
 
@@ -247,7 +247,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
             .key("network-switch"),
     ));
     if ui.expanded && settings.network_access {
-        let default = reach.default_route().map(|r| r.id);
+        let default = reach.default_route().map(|r| r.id.clone());
         for route in &endpoints {
             out.push(endpoint_row(
                 kit,
@@ -282,7 +282,7 @@ pub(crate) fn rows(state: &AppState, kit: &Kit) -> Vec<El> {
                         ..Patch::default()
                     });
                 } else {
-                    let port = state.ochre.reach().settings().tailscale_port;
+                    let port = state.access.data.net.settings.tailscale_port;
                     state.access.network.tailscale = Some(TailscaleDialog {
                         port: TextEdit::new(port.to_string()),
                     });
@@ -452,7 +452,7 @@ pub(crate) fn dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
     } else if let Some(d) = &ui.tailscale {
         tailscale_dialog(d, kit, overlays);
     } else if let Some(d) = &ui.tunnel {
-        tunnel_dialog(d, state.ochre.reach().status().host_port, kit, overlays);
+        tunnel_dialog(d, state.access.data.net.status.host_port, kit, overlays);
     }
 }
 
@@ -697,14 +697,18 @@ fn tunnel_draft(state: &mut AppState) -> &mut TunnelDialog {
 
 impl AppState {
     pub(crate) fn network_apply(&mut self, patch: Patch) {
-        self.access.network.error = self.ochre.reach().apply(patch).err();
+        self.access.network.error = self
+            .call_text::<ochre_wire::method::NetworkApply>(patch)
+            .err();
+        self.access.read_at = f64::NEG_INFINITY;
     }
 
     fn network_toggle_list(&mut self) {
-        let ui = &mut self.access.network;
-        ui.expanded = !ui.expanded;
-        if ui.expanded {
-            ui.addresses = self.ochre.reach().available_addresses();
+        self.access.network.expanded = !self.access.network.expanded;
+        if self.access.network.expanded {
+            self.access.network.addresses = self
+                .call_text::<ochre_wire::method::NetworkAddresses>(ochre_wire::Empty {})
+                .unwrap_or_default();
         }
     }
 }

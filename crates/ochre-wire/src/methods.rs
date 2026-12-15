@@ -297,6 +297,9 @@ macro_rules! method_table {
             unlink_thread_issue: UnlinkThreadIssue($crate::issues::service::UnlinkIssueParams) -> $crate::issues::service::Unlinked, Operate;
             thread_issues: ThreadIssuesRead(ThreadParams) -> $crate::issues::service::ThreadIssues, Read;
             linked_issue_threads: LinkedIssueThreads($crate::issues::service::IdentityParams) -> $crate::issues::service::LinkedThreads, Read;
+            network_view: NetworkViewRead(Empty) -> $crate::reach::View, Owner;
+            network_addresses: NetworkAddresses(Empty) -> Vec<$crate::reach::Candidate>, Owner;
+            network_apply: NetworkApply($crate::reach::Patch) -> Empty, Owner;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

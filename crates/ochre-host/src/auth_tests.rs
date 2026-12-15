@@ -573,6 +573,62 @@ async fn wire_access_methods_need_the_admin_scope() {
     assert_eq!(error.unwrap().code, "not-found");
 }
 
+#[tokio::test]
+async fn the_owner_scope_is_held_by_the_owner_alone_and_cannot_be_handed_out() {
+    let s = served().await;
+    let call = async |scopes: Scopes, method: &str, params: Value| {
+        let (out, mut rx) = mpsc::channel(8);
+        let mut session = Session::new(s.ochre.clone(), scopes, Some("s_me".into()), out);
+        session
+            .client_message(ClientMessage::Request {
+                id: 1,
+                method: method.into(),
+                params,
+            })
+            .await;
+        match rx.recv().await.unwrap() {
+            ServerMessage::Response { result, error, .. } => (result, error),
+            other => panic!("{other:?}"),
+        }
+    };
+    // Every other scope together does not reach the network methods.
+    let everything_else = Scopes::only(ochre_wire::Scope::ALL);
+    for (method, params) in [
+        ("network_view", Value::Null),
+        ("network_addresses", Value::Null),
+        ("network_apply", json!({ "network_access": true })),
+    ] {
+        let (_, error) = call(everything_else.clone(), method, params.clone()).await;
+        assert_eq!(error.unwrap().code, "forbidden", "{method}");
+    }
+    assert!(!s.ochre.reach().settings().network_access);
+    let (view, error) = call(Scopes::owner(), "network_view", Value::Null).await;
+    assert!(error.is_none());
+    assert_eq!(view.unwrap()["settings"]["network_access"], false);
+    let (_, error) = call(
+        Scopes::owner(),
+        "network_apply",
+        json!({ "tailscale_port": 0 }),
+    )
+    .await;
+    assert_eq!(error.unwrap().code, "invalid");
+    // The owner cannot mint a link that carries it, and no name parses to it.
+    let (_, error) = call(
+        Scopes::owner(),
+        "access_create_grant",
+        json!({ "scopes": ["read", "owner"] }),
+    )
+    .await;
+    assert_eq!(error.unwrap().code, "forbidden");
+    assert!(ochre_wire::Scope::parse("owner").is_none());
+    assert!(!ochre_wire::Scope::ALL.contains(&ochre_wire::Scope::Owner));
+    assert!(
+        !Scopes::owner()
+            .without_owner()
+            .allows(ochre_wire::Scope::Owner)
+    );
+}
+
 struct Net {
     s: Served,
 }

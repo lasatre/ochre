@@ -16,6 +16,10 @@ pub enum Scope {
     Files,
     /// Pair devices, change settings.
     Admin,
+    /// Only the owner's own window and CLI: network exposure (Network access, Tailscale, the
+    /// tunnel). Never in [`Scope::ALL`], so a pairing link cannot carry it and `parse` refuses it
+    /// (ADR-032).
+    Owner,
 }
 
 impl Scope {
@@ -28,6 +32,7 @@ impl Scope {
             Scope::Operate => "operate",
             Scope::Files => "files",
             Scope::Admin => "admin",
+            Scope::Owner => "owner",
         }
     }
 
@@ -42,7 +47,18 @@ pub struct Scopes(BTreeSet<Scope>);
 
 impl Scopes {
     pub fn owner() -> Self {
-        Self::only(Scope::ALL)
+        Self::only(Scope::ALL.into_iter().chain([Scope::Owner]))
+    }
+
+    /// The same scopes without `owner`: what any paired session is held to.
+    pub fn without_owner(&self) -> Scopes {
+        Scopes(
+            self.0
+                .iter()
+                .copied()
+                .filter(|s| *s != Scope::Owner)
+                .collect(),
+        )
     }
 
     pub fn only(scopes: impl IntoIterator<Item = Scope>) -> Self {

@@ -44,6 +44,7 @@ pub mod projects;
 pub mod prompt_link;
 pub mod providers;
 pub mod pull_requests;
+pub mod reach;
 pub mod reclaim;
 mod replica;
 pub mod review_guide;

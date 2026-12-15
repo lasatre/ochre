@@ -2,7 +2,7 @@
 //! `startupAccess`): private IPv4 addresses of real adapters, never public ones (credentials
 //! travel over HTTP there), never the host-only adapters of containers and virtual machines.
 
-use serde::{Deserialize, Serialize};
+pub use ochre_wire::reach::{AddrKind, Candidate};
 use std::net::{IpAddr, Ipv4Addr};
 
 /// One network adapter as the operating system reports it.
@@ -11,23 +11,6 @@ pub struct Iface {
     pub name: String,
     pub mac: String,
     pub addrs: Vec<IpAddr>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AddrKind {
-    /// The local network.
-    Lan,
-    /// Reached through Tailscale's adapter.
-    Tailnet,
-}
-
-/// An address Ochre may listen on.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Candidate {
-    pub ip: Ipv4Addr,
-    pub kind: AddrKind,
-    pub iface: String,
 }
 
 /// Every adapter the system lists, with its addresses.

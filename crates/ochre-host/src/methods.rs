@@ -2219,6 +2219,28 @@ mod handlers {
         Ok(Empty {})
     }
 
+    pub async fn network_view(ctx: &Ctx, _: Empty) -> Result<ochre_wire::reach::View, WireError> {
+        Ok(ctx.ochre.reach().view())
+    }
+
+    pub async fn network_addresses(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<Vec<ochre_wire::reach::Candidate>, WireError> {
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || ochre.reach().available_addresses())
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
+    pub async fn network_apply(ctx: &Ctx, p: ochre_wire::reach::Patch) -> Result<Empty, WireError> {
+        ctx.ochre
+            .reach()
+            .apply(p)
+            .map_err(|message| WireError::new("invalid", message))?;
+        Ok(Empty {})
+    }
+
     pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {
         Ok(ctx.ochre.access().list(now_ms()))
     }

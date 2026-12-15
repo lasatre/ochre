@@ -2,10 +2,10 @@
 //! pairing links and paired clients of this machine, with Revoke, and a dialog that makes a link
 //! with chosen permissions and shows it as a QR code.
 
-use ochre_engine::access::pairing_url;
 use ochre_i18n::format::{Civil, Formats};
 use ochre_i18n::{jsx, t};
-use ochre_wire::{CreatedGrant, GrantInfo, Scope, Scopes, SessionInfo};
+use ochre_wire::pairing_url;
+use ochre_wire::{CreatedGrant, GrantInfo, Scope, SessionInfo};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, TextInput};
 
@@ -16,10 +16,19 @@ const CHOICES: [Scope; 4] = [Scope::Read, Scope::Operate, Scope::Files, Scope::A
 
 #[derive(Default)]
 pub(crate) struct AccessPage {
+    /// What the page shows, read from the host while it is open (it needs the owner).
+    pub(crate) data: AccessData,
+    pub(crate) read_at: f64,
     pub(crate) dialog: Option<GrantDialog>,
     pub(crate) created: Option<Box<Created>>,
     pub(crate) error: Option<String>,
     pub(crate) network: Box<crate::network_ui::NetworkUi>,
+}
+
+#[derive(Default)]
+pub(crate) struct AccessData {
+    pub(crate) list: ochre_wire::AccessList,
+    pub(crate) net: ochre_wire::reach::View,
 }
 
 pub(crate) struct GrantDialog {
@@ -75,18 +84,14 @@ impl Created {
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
 fn scope_name(scope: Scope) -> String {
     match scope {
         Scope::Read => t!("Read"),
         Scope::Operate => t!("Operate"),
         Scope::Files => t!("Files"),
         Scope::Admin => t!("Manage access"),
+        // Only the owner holds it: no session or link ever lists it.
+        Scope::Owner => scope.name().to_owned(),
     }
 }
 
@@ -96,6 +101,7 @@ fn scope_help(scope: Scope) -> String {
         Scope::Operate => t!("Send messages, answer approvals and type in terminals."),
         Scope::Files => t!("Read the files of a thread's folder."),
         Scope::Admin => jsx!("This client can create or revoke access for other devices."),
+        Scope::Owner => String::new(),
     }
 }
 
@@ -129,7 +135,7 @@ fn base_url(state: &AppState) -> Option<String> {
 }
 
 pub(crate) fn page(state: &AppState, kit: &Kit) -> El {
-    let list = state.ochre.access().list(now_ms());
+    let list = state.access.data.list.clone();
     let network = crate::network_ui::rows(state, kit);
 
     let mut rows = vec![
@@ -615,14 +621,14 @@ impl AppState {
             .filter_map(|(scope, on)| on.then_some(scope))
             .collect();
         let label = Some(dialog.label.text.clone()).filter(|l| !l.trim().is_empty());
-        let made = self
-            .ochre
-            .access()
-            .create_grant(now_ms(), &Scopes::owner(), label, &scopes);
+        let made = self.call_text::<ochre_wire::method::AccessCreateGrant>(
+            ochre_wire::CreateGrantParams { label, scopes },
+        );
         match made {
             Ok(grant) => {
-                let reach = self.ochre.reach();
-                let view = reach.view();
+                let view = self
+                    .call_text::<ochre_wire::method::NetworkViewRead>(ochre_wire::Empty {})
+                    .unwrap_or_default();
                 let default = view.default_route().map(|r| r.id.clone());
                 let options: Vec<Choice> = view
                     .routes
@@ -682,18 +688,55 @@ impl AppState {
     }
 
     fn access_revoke_session(&mut self, id: &str) {
-        if let Err(e) = self.ochre.access().revoke_session(now_ms(), id) {
-            self.access.error = Some(e.to_string());
-        }
+        let revoked =
+            self.call_text::<ochre_wire::method::AccessRevokeSession>(ochre_wire::IdParams {
+                id: id.to_owned(),
+            });
+        self.access_revoked(revoked.map(|_| ()));
     }
 
     fn access_revoke_grant(&mut self, id: &str) {
-        if let Err(e) = self.ochre.access().revoke_grant(now_ms(), id) {
-            self.access.error = Some(e.to_string());
-        }
+        let revoked =
+            self.call_text::<ochre_wire::method::AccessRevokeGrant>(ochre_wire::IdParams {
+                id: id.to_owned(),
+            });
+        self.access_revoked(revoked.map(|_| ()));
     }
 
     fn access_revoke_others(&mut self) {
-        self.ochre.access().revoke_other_sessions(now_ms(), None);
+        let _ = self.call_text::<ochre_wire::method::AccessRevokeOthers>(ochre_wire::Empty {});
+        self.access.read_at = f64::NEG_INFINITY;
+    }
+
+    fn access_revoked(&mut self, result: Result<(), String>) {
+        if let Err(e) = result {
+            self.access.error = Some(e);
+        }
+        self.access.read_at = f64::NEG_INFINITY;
+    }
+
+    /// Reads the page's data from the host (it needs the owner: the list holds who is paired)
+    /// once a second while the page is open, and at once after a change.
+    pub(crate) fn access_tick(&mut self, tx: &mut rune::Tx) -> bool {
+        let open = self.settings_open
+            && self.settings_page == crate::settings_view::page_index("Sharing & access");
+        if !open {
+            return false;
+        }
+        if self.clock - self.access.read_at >= 1.0 {
+            self.access.read_at = self.clock;
+            let list = self
+                .call_text::<ochre_wire::method::AccessListMethod>(ochre_wire::Empty {})
+                .unwrap_or_default();
+            let net = self
+                .call_text::<ochre_wire::method::NetworkViewRead>(ochre_wire::Empty {})
+                .unwrap_or_default();
+            let changed = list != self.access.data.list || net != self.access.data.net;
+            self.access.data = AccessData { list, net };
+            tx.wake_at(self.clock + 1.0);
+            return changed;
+        }
+        tx.wake_at(self.access.read_at + 1.0);
+        false
     }
 }
