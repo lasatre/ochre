@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+pub use ochre_wire::hash::sha256_hex;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
@@ -371,10 +372,6 @@ pub fn uninstall(home: &Path, agent_id: &str) {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&sha2::Sha256::digest(bytes))
 }
 
 /// Windows' own bsdtar reads zip as well as tar archives; Git's GNU tar on PATH does not.
