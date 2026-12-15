@@ -98,6 +98,23 @@ OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" ui --script "$(winpath "
   --at mark:plan --size 1280x800 >/dev/null 2>&1
 plan_actions="$(grep -oE '"key": *"[0-9a-f-]{36}-actions"' "$run/out/plan-find.tree.json" | head -1 | grep -oE '[0-9a-f-]{36}-actions')"
 
+# A fourth home for projects that span several repositories: a plain folder `shop` with two
+# Git folders (api, web), a t3.json with one script and a worktree layout, and a worktree thread
+# (one worktree per repository). The layout is written after the thread and never approved, so its commands do not run.
+home4="$run/home4"; mkdir -p "$home4" "$run/shop"
+for r in api web; do
+  mkdir -p "$run/shop/$r"
+  (cd "$run/shop/$r" && git init -q -b main . && printf 'fn main() {}\n' > main.rs && git add . && git -c user.name=t -c user.email=t@t commit -qm init)
+done
+printf 'readme\n' > "$run/shop/README.md"
+printf '{"scripts":[{"name":"test","command":"echo ran-test"}]}' > "$run/shop/t3.json"
+project4="$(OCHRE_HOME="$(winpath "$home4")" env "${iso[@]}" "$exe" project create "$(winpath "$run/shop")" 2>/dev/null | field project_id)"
+thread5="$(OCHRE_HOME="$(winpath "$home4")" env "${iso[@]}" "$exe" thread launch --project "$project4" --worktree --wait "hello" 2>/dev/null | field thread_id)"
+sleep 3
+stop_owner "$home4"
+# The layout comes after the thread: an unapproved layout refuses a worktree thread.
+printf '{"scripts":[{"name":"test","command":"echo ran-test"}],"worktreeLayout":{"create":"echo laid-out","remove":"echo taken-down"}}' > "$run/shop/t3.json"
+
 fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
@@ -122,6 +139,7 @@ text = re.sub(r"https?://[^ \"/]+", "URL", sys.stdin.read())
 text = re.sub(r"/pair#[A-Za-z0-9_-]+", "/pair#SECRET", text)
 text = re.sub(r"(access-(?:revoke-)?grant)-[A-Za-z0-9_-]+", r"\1-ID", text)
 text = re.sub(r"\b[0-9a-f]{32}\b", "HEX", text)
+text = re.sub(r"ochre-[0-9a-f]{8}-[0-9a-f]{16}", "ochre-WORKTREE", text)
 text = re.sub(r"[0-9.]+ ms\b|\bN ms\b", "AMOUNT", text)
 text = re.sub(r"\"name\": \"[0-9]+\"", "\"name\": \"NUM\"", text)
 sys.stdout.write(re.sub(r"-?[0-9]+\.[0-9]+", "N", re.sub(r"[0-9.]+ ?[MKG]?B(/s)?\b|\b[0-9.]+[smhd]\b|\bnow\b", "AMOUNT", text)))
@@ -144,7 +162,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan) continue ;; esac
+  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -160,6 +178,18 @@ for name in favicon-picker image-file save-plan; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     run_script "$here/$name.json" "$home3" "$project3" "$thread3" "$mark"
   done
+done
+# The repositories pages and the actions menu run against the fourth home; the branch toolbar
+# on the main one (it needs a git project).
+for name in repositories-details repositories-draft repositories-settings actions; do
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    # Each mark starts from the seeded state: imports and picks persist in the home.
+    rm -rf "$run/home4x"; cp -r "$home4" "$run/home4x"
+    run_script "$here/$name.json" "$run/home4x" "$project4" "$thread5" "$mark"
+  done
+done
+for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/branch-toolbar.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+  run_script "$here/branch-toolbar.json" "$run/home" "$project" "$thread" "$mark"
 done
 [ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"
 exit $fail

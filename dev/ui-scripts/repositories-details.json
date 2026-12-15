@@ -1,1 +1,1 @@
-{"events": [{"t":0.5,"type":"tap","key":"thread-THREAD_ID"},{"t":3.0,"type":"mark","name":"card"},{"t":3.2,"type":"tap","key":"repository-section-0"},{"t":5.0,"type":"mark","name":"open"}]}
+{"events": [{"t":0.5,"type":"tap","key":"THREAD_KEY"},{"t":3.0,"type":"mark","name":"card"},{"t":3.2,"type":"tap","key":"repository-section-0"},{"t":5.0,"type":"mark","name":"open"}]}
