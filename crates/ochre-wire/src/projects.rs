@@ -1,0 +1,60 @@
+//! Project lifecycle: adding, cloning, changing and removing a project, and the T3 import.
+
+use ochre_core::{ProjectId, ProjectPatch};
+use serde::{Deserialize, Serialize};
+
+/// `project_create`: a project for a folder of the host. With `create_folder` the host makes the
+/// folder first when it is missing (T3's "Create & Add"); a failure answers code `create-folder`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateParams {
+    pub name: String,
+    pub root: String,
+    #[serde(default)]
+    pub create_folder: bool,
+}
+
+/// `project_new`: a new folder named `name` in the host's projects folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewParams {
+    pub name: String,
+}
+
+/// `project_clone`: `url` cloned under `parent` on the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneParams {
+    pub url: String,
+    pub parent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
+    pub project_id: ProjectId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UpdateParams {
+    pub project_id: ProjectId,
+    pub patch: ProjectPatch,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectParams {
+    pub project_id: ProjectId,
+}
+
+/// `t3_database_found`'s answer: whether T3 Code's database exists on the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    pub found: bool,
+}
+
+/// What `t3_import` added. Counts only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSummary {
+    pub projects: usize,
+    pub threads: usize,
+    pub turns: usize,
+    pub items: usize,
+    /// Rows T3 had that Ochre cannot represent (subagents, checkpoints, unsupported providers).
+    pub skipped_in_source: u64,
+}

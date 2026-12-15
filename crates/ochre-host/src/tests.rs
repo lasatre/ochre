@@ -1689,3 +1689,58 @@ async fn assets_are_read_by_reference_and_a_repo_root_must_belong_to_the_thread(
     };
     assert_eq!(error.unwrap().code, "forbidden");
 }
+
+#[tokio::test]
+async fn project_methods_create_rename_and_remove_on_the_host() {
+    let (home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let folder = home.path().join("made").join("here");
+    let created = call(
+        &ctx,
+        "project_create",
+        json!({ "name": "here", "root": folder.to_string_lossy(), "create_folder": true }),
+    )
+    .await
+    .unwrap();
+    assert!(folder.is_dir());
+    let id = created["project_id"].clone();
+    let refused = call(
+        &ctx,
+        "project_create",
+        json!({ "name": "no", "root": home.path().join("absent").to_string_lossy() }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    call(
+        &ctx,
+        "project_update",
+        json!({ "project_id": id, "patch": { "name": "renamed" } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ochre.list_projects()[0].name, "renamed");
+    assert!(call(&ctx, "t3_database_found", json!({})).await.is_ok());
+    call(&ctx, "project_delete", json!({ "project_id": id }))
+        .await
+        .unwrap();
+    assert!(ochre.list_projects().is_empty());
+    let gone = call(&ctx, "project_delete", json!({ "project_id": id }))
+        .await
+        .unwrap_err();
+    assert_eq!(gone.code, "not-found");
+
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read]));
+    guest
+        .client_message(request(1, "project_delete", json!({ "project_id": id })))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+}

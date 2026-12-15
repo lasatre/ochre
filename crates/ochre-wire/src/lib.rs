@@ -33,6 +33,7 @@ pub mod pr_page;
 pub mod pr_watch;
 pub mod preview;
 pub mod process_monitor;
+pub mod projects;
 pub mod providers;
 pub mod reclaim;
 mod replica;

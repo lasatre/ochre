@@ -380,6 +380,80 @@ mod handlers {
         Ok(ochre_wire::workspace::Created { path })
     }
 
+    pub async fn project_create(
+        ctx: &Ctx,
+        p: ochre_wire::projects::CreateParams,
+    ) -> Result<ochre_wire::projects::Created, WireError> {
+        if p.create_folder && !std::path::Path::new(&p.root).exists() {
+            std::fs::create_dir_all(&p.root)
+                .map_err(|e| WireError::new("create-folder", e.to_string()))?;
+        }
+        let project_id = ctx
+            .ochre
+            .create_project(&p.name, &p.root)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::projects::Created { project_id })
+    }
+
+    pub async fn project_new(
+        ctx: &Ctx,
+        p: ochre_wire::projects::NewParams,
+    ) -> Result<ochre_wire::projects::Created, WireError> {
+        let project_id = ctx.ochre.new_project(&p.name).await.map_err(error)?;
+        Ok(ochre_wire::projects::Created { project_id })
+    }
+
+    pub async fn project_clone(
+        ctx: &Ctx,
+        p: ochre_wire::projects::CloneParams,
+    ) -> Result<ochre_wire::projects::Created, WireError> {
+        let project_id = ctx
+            .ochre
+            .clone_project(&p.url, &p.parent)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::projects::Created { project_id })
+    }
+
+    pub async fn project_update(
+        ctx: &Ctx,
+        p: ochre_wire::projects::UpdateParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .update_project(&p.project_id, p.patch)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn project_delete(
+        ctx: &Ctx,
+        p: ochre_wire::projects::ProjectParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .delete_project(&p.project_id)
+            .await
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn t3_database_found(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::projects::Found, WireError> {
+        Ok(ochre_wire::projects::Found {
+            found: ctx.ochre.t3_database_found(),
+        })
+    }
+
+    pub async fn t3_import(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::projects::ImportSummary, WireError> {
+        ctx.ochre.import_t3(None).await.map_err(error)
+    }
+
     pub async fn asset_get(
         ctx: &Ctx,
         asset: ochre_wire::workspace::AssetRef,

@@ -1377,13 +1377,19 @@ impl AppState {
     }
 
     pub(crate) fn patch_project(&mut self, id: ProjectId, patch: ProjectPatch, failure: String) {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.update_project(&id, patch).await {
-                Ok(()) => Incoming::Done,
+            match client
+                .call::<ochre_wire::method::ProjectUpdate>(ochre_wire::projects::UpdateParams {
+                    project_id: id,
+                    patch,
+                })
+                .await
+            {
+                Ok(_) => Incoming::Done,
                 Err(e) => Incoming::Toast {
                     title: failure,
-                    description: Some(e.to_string()),
+                    description: Some(crate::client_calls::engine_text(&e)),
                 },
             }
         });
@@ -1491,13 +1497,18 @@ impl AppState {
         if self.settings_project.as_ref() == Some(&id) {
             self.set_settings_project(None);
         }
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            match ochre.delete_project(&id).await {
-                Ok(()) => Incoming::Done,
+            match client
+                .call::<ochre_wire::method::ProjectDelete>(ochre_wire::projects::ProjectParams {
+                    project_id: id,
+                })
+                .await
+            {
+                Ok(_) => Incoming::Done,
                 Err(e) => Incoming::Toast {
                     title: t!("Failed to remove project"),
-                    description: Some(e.to_string()),
+                    description: Some(crate::client_calls::engine_text(&e)),
                 },
             }
         });

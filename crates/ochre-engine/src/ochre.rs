@@ -379,16 +379,7 @@ pub struct LaunchThread {
     pub delegated_from: Option<Delegation>,
 }
 
-/// What [`Ochre::import_t3`] added. Counts only.
-#[derive(Clone, Debug, Serialize)]
-pub struct ImportSummary {
-    pub projects: usize,
-    pub threads: usize,
-    pub turns: usize,
-    pub items: usize,
-    /// Rows T3 had that Ochre cannot represent (subagents, checkpoints, unsupported providers).
-    pub skipped_in_source: u64,
-}
+pub use ochre_wire::projects::ImportSummary;
 
 pub use ochre_wire::providers::ProviderStatus;
 pub use ochre_wire::{ThreadSummary, ThreadView};

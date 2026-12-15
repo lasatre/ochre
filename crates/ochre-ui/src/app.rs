@@ -2531,24 +2531,38 @@ impl AppState {
             browse.error = None;
         }
         let parent = parent.to_string_lossy().into_owned();
-        self.spawn_project(async move |ochre: Ochre| ochre.clone_project(&url, &parent).await);
+        self.spawn_project(async move |client: ochre_client::Client| {
+            client
+                .call::<ochre_wire::method::ProjectClone>(ochre_wire::projects::CloneParams {
+                    url,
+                    parent,
+                })
+                .await
+        });
     }
 
     fn create_named_project(&mut self, name: String) {
         self.palette_error = None;
-        self.spawn_project(async move |ochre: Ochre| ochre.new_project(&name).await);
+        self.spawn_project(async move |client: ochre_client::Client| {
+            client
+                .call::<ochre_wire::method::ProjectNew>(ochre_wire::projects::NewParams { name })
+                .await
+        });
     }
 
     /// Runs a project-creating call off the UI thread; the result arrives as `ProjectCreated`.
-    fn spawn_project<F>(&mut self, make: impl FnOnce(Ochre) -> F + Send + 'static)
+    fn spawn_project<F>(&mut self, make: impl FnOnce(ochre_client::Client) -> F + Send + 'static)
     where
-        F: Future<Output = Result<ProjectId, ochre_engine::OchreError>> + Send,
+        F: Future<Output = Result<ochre_wire::projects::Created, ochre_client::ClientError>> + Send,
     {
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let _operation = self.rt.spawn(async move {
-            let result = make(ochre).await.map_err(|error| error.to_string());
+            let result = make(client)
+                .await
+                .map(|created| created.project_id)
+                .map_err(|error| crate::client_calls::engine_text(&error));
             if sender.send(Incoming::ProjectCreated(result)).is_ok() {
                 wake();
             }
@@ -2570,27 +2584,27 @@ impl AppState {
             .and_then(|part| part.to_str())
             .unwrap_or_default()
             .to_owned();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         self.error = None;
         let _operation = self.rt.spawn(async move {
-            let result = async {
-                if !root.exists() {
-                    std::fs::create_dir_all(&root).map_err(|e| {
-                        t!(
-                            "Could not create {path}: {error}",
-                            path = root.display().to_string(),
-                            error = e.to_string()
-                        )
-                    })?;
-                }
-                ochre
-                    .create_project(&name, &root.to_string_lossy())
-                    .await
-                    .map_err(|error| error.to_string())
-            }
-            .await;
+            let result = client
+                .call::<ochre_wire::method::ProjectCreate>(ochre_wire::projects::CreateParams {
+                    name,
+                    root: root.to_string_lossy().into_owned(),
+                    create_folder: true,
+                })
+                .await
+                .map(|created| created.project_id)
+                .map_err(|error| match &error {
+                    ochre_client::ClientError::Wire(w) if w.code == "create-folder" => t!(
+                        "Could not create {path}: {error}",
+                        path = root.display().to_string(),
+                        error = w.message.clone()
+                    ),
+                    other => crate::client_calls::engine_text(other),
+                });
             if sender.send(Incoming::ProjectCreated(result)).is_ok() {
                 wake();
             }
@@ -5499,11 +5513,14 @@ impl AppState {
     pub(crate) fn import_t3(&mut self) {
         self.importing = true;
         self.import_status = None;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         let _operation = self.rt.spawn(async move {
-            let line = match ochre.import_t3(None).await {
+            let line = match client
+                .call::<ochre_wire::method::T3Import>(ochre_wire::Empty {})
+                .await
+            {
                 Ok(s) => t!(
                     "Imported {projects} projects, {threads} threads, {turns} turns ({items} items). {skipped} rows T3 had that Ochre cannot show were skipped.",
                     projects = s.projects,
@@ -5512,7 +5529,10 @@ impl AppState {
                     items = s.items,
                     skipped = s.skipped_in_source
                 ),
-                Err(error) => t!("Import failed: {error}", error = error.to_string()),
+                Err(error) => t!(
+                    "Import failed: {error}",
+                    error = crate::client_calls::engine_text(&error)
+                ),
             };
             if sender.send(Incoming::ImportFinished(line)).is_ok() {
                 wake();

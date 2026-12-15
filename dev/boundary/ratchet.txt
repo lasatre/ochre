@@ -4,7 +4,7 @@ acp_ui.rs	0	5
 actions.rs	4	2
 annotation_card.rs	0	1
 antigravity_ui.rs	0	3
-app.rs	57	70
+app.rs	51	69
 archive_page.rs	0	1
 attachments.rs	2	3
 auth_ui.rs	1	3
@@ -67,7 +67,7 @@ pr_stack.rs	0	3
 pr_tabs.rs	3	3
 pr_watch_ui.rs	4	1
 process_monitor_ui.rs	1	1
-projects.rs	5	3
+projects.rs	1	3
 prompt_link_ui.rs	7	3
 prompt_suggestion.rs	2	0
 provider_instance_ui.rs	0	1
@@ -109,6 +109,6 @@ usage_page.rs	2	3
 view.rs	4	6
 voice_ui.rs	3	1
 welcome.rs	0	2
-welcome_projects.rs	4	5
+welcome_projects.rs	3	5
 welcome_terminal.rs	5	1
 workspace_sync.rs	0	1

@@ -13,6 +13,12 @@ use crate::keybindings::{Keybindings, Rule, Upsert};
 use crate::models::LoadModels;
 use crate::port_scanner::StopParams;
 use crate::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
+use crate::projects::{
+    CloneParams as ProjectCloneParams, CreateParams as ProjectCreateParams,
+    Created as ProjectCreated, Found as T3Found, ImportSummary as ProjectsImportSummary,
+    NewParams as ProjectNewParams, ProjectParams as ProjectIdParams,
+    UpdateParams as ProjectUpdateParams,
+};
 use crate::providers::{ProviderStatus, StatusParams, UpdateCheck, UpdateFound, UpdateRun};
 use crate::reclaim::DatabaseStorage;
 use crate::scheduled::{Delivery, EnableParams, RunStarted, ScheduledTask, TaskInput};
@@ -164,6 +170,13 @@ macro_rules! method_table {
             workspace_write: WorkspaceWrite(WriteParams) -> Empty, Operate;
             workspace_create: WorkspaceCreate(WriteParams) -> Created, Operate;
             asset_get: AssetGet(AssetRef) -> Asset, Files;
+            project_create: ProjectCreate(ProjectCreateParams) -> ProjectCreated, Operate;
+            project_new: ProjectNew(ProjectNewParams) -> ProjectCreated, Operate;
+            project_clone: ProjectClone(ProjectCloneParams) -> ProjectCreated, Operate;
+            project_update: ProjectUpdate(ProjectUpdateParams) -> Empty, Operate;
+            project_delete: ProjectDelete(ProjectIdParams) -> Empty, Operate;
+            t3_database_found: T3DatabaseFound(Empty) -> T3Found, Read;
+            t3_import: T3Import(Empty) -> ProjectsImportSummary, Admin;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

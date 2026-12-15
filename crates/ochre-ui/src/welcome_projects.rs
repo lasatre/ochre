@@ -450,7 +450,9 @@ impl AppState {
     /// Called when Welcome opens: a stored selection or Settings' shortcut reads history at once.
     pub(crate) fn welcome_projects_open(&mut self, review: bool) {
         let stored = load_selection(self.platform.data_dir());
-        let t3_found = self.ochre.t3_database_found();
+        let t3_found = self
+            .call_text::<ochre_wire::method::T3DatabaseFound>(ochre_wire::Empty {})
+            .is_ok_and(|f| f.found);
         self.import_status = None;
         let Some(band) = self.band_mut() else {
             return;
