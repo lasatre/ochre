@@ -2,6 +2,7 @@
 //! (`packages/source-control-github/src/server/GitHubSourceControlProvider.ts`); Ochre makes the
 //! same calls with `gh api`, so `gh` handles sign-in. `OCHRE_GH_BIN` points at another `gh`.
 
+pub use ochre_wire::github::{NO_CREDENTIAL, NOT_AUTHENTICATED, PrState, RATE_LIMITED};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -29,20 +30,6 @@ pub struct PullRequest {
     #[serde(default)]
     pub closed_at: Option<i64>,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PrState {
-    Open,
-    Closed,
-    Merged,
-}
-
-pub(crate) const NO_CREDENTIAL: &str = "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (https://cli.github.com/) and run `gh auth login`.";
-pub const NOT_AUTHENTICATED: &str =
-    "GitHub is not authenticated. Run `gh auth login` (or set GH_TOKEN) and retry.";
-pub(crate) const RATE_LIMITED: &str =
-    "GitHub API rate limit exceeded. Requests resume when the limit resets.";
 
 /// The GitHub CLI to run (`None`: not installed), and the checkout it runs in.
 #[derive(Clone, Debug)]
