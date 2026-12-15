@@ -1073,7 +1073,7 @@ impl AppState {
         {
             Some(t!("That custom model is already saved."))
         } else if self
-            .ochre
+            .client
             .models_for(ochre_core::ProviderKind::Acp, Some(id))
             .iter()
             .any(|m| m.slug == slug)

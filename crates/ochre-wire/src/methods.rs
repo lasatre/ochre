@@ -4,6 +4,7 @@
 
 use crate::cleanup::CleanupReport;
 use crate::keybindings::{Keybindings, Rule, Upsert};
+use crate::models::LoadModels;
 use crate::port_scanner::StopParams;
 use crate::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
 use crate::reclaim::DatabaseStorage;
@@ -110,6 +111,7 @@ macro_rules! method_table {
             workflow_cancel: WorkflowCancel(IdParams) -> Empty, Operate;
             workflow_signal: WorkflowSignal(Signal) -> Empty, Operate;
             workflow_withdraw: WorkflowWithdraw(Withdraw) -> Empty, Operate;
+            models_load: ModelsLoad(LoadModels) -> Empty, Operate;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

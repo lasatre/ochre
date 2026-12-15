@@ -119,7 +119,7 @@ pub(crate) fn controls(
             // A new agent starts at its own default model.
             let model = (!bind.optional)
                 .then(|| {
-                    let models = state.ochre.models_for(kind, None);
+                    let models = state.client.models_for(kind, None);
                     model_of(&models, None).map(|m| m.slug.clone())
                 })
                 .flatten();
@@ -164,7 +164,7 @@ pub(crate) fn controls(
             },
         ));
     }
-    let models = state.ochre.models_for(chosen.provider, None);
+    let models = state.client.models_for(chosen.provider, None);
     let mut model_items: Vec<(String, String)> = Vec::new();
     if bind.optional || chosen.model.is_none() {
         model_items.push((String::new(), t!("Provider default")));

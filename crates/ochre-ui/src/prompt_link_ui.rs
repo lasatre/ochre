@@ -358,7 +358,7 @@ impl AppState {
                     self.set_draft_provider(kind);
                     let offered = model
                         .as_deref()
-                        .map(|m| prompt_link::catalog_model(&self.ochre.models(kind), m));
+                        .map(|m| prompt_link::catalog_model(&self.client.models_for(kind, None), m));
                     match (&model, offered) {
                         (Some(_), Some(Some(slug))) => self.cs_mut().picker.model.replace_text(&slug),
                         (Some(model), Some(None)) => {

@@ -892,15 +892,15 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         || t!("Default model"),
         |slug| {
             state
-                .ochre
-                .models(e.provider)
+                .client
+                .models_for(e.provider, None)
                 .into_iter()
                 .find(|m| m.slug == slug)
                 .map_or(slug, |m| m.name)
         },
     );
     let provider = e.provider;
-    let ochre = state.ochre.clone();
+    let client = state.client.clone();
     let model_picker = row()
         .key("schedule-model")
         .role("button")
@@ -916,7 +916,11 @@ pub(crate) fn editor_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
             let mut items: Vec<(String, String)> = vec![("default".into(), t!("Default model"))];
             for kind in ProviderKind::SUPPORTED {
-                for m in ochre.models(kind).into_iter().filter(|m| m.current) {
+                for m in client
+                    .models_for(kind, None)
+                    .into_iter()
+                    .filter(|m| m.current)
+                {
                     items.push((
                         format!(
                             "{}|{}",

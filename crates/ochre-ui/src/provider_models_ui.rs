@@ -56,7 +56,7 @@ impl AppState {
     fn add_custom_provider_model(&mut self, kind: ProviderKind) {
         let slug = self.extra.models.slug.text.trim().to_owned();
         let name = self.extra.models.name.text.trim().to_owned();
-        let builtin = self.ochre.models_unfiltered(kind);
+        let builtin = self.client.models_unfiltered(kind);
         let error = if slug.is_empty() {
             Some(t!("Enter a model slug."))
         } else if builtin.iter().any(|m| m.slug == slug) {
@@ -107,7 +107,7 @@ pub(crate) fn section(state: &AppState, kit: &Kit, kind: ProviderKind) -> El {
         .filter_map(|key| key.strip_prefix(&favorite_prefix))
         .map(str::to_owned)
         .collect();
-    let models = state.ochre.models_unfiltered(kind);
+    let models = state.client.models_unfiltered(kind);
     let query = ui
         .filters
         .get(&kind)

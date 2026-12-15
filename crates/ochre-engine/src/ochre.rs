@@ -3506,6 +3506,16 @@ impl Ochre {
         kind: ProviderKind,
         instance: Option<&str>,
     ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
+        self.acp_catalog_with(kind, instance, true)
+    }
+
+    /// [`Self::acp_catalog_for`]; `probe` says whether an unknown catalog starts the probe.
+    fn acp_catalog_with(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+        probe: bool,
+    ) -> Option<std::sync::Arc<crate::models::AcpCatalog>> {
         // Codex's models come from its app-server, the same way an ACP agent's from a session.
         if !matches!(
             kind,
@@ -3538,6 +3548,7 @@ impl Ochre {
             known = Some(saved);
         }
         if known.is_none()
+            && probe
             && self
                 .inner
                 .acp_probing
@@ -3652,7 +3663,16 @@ impl Ochre {
         kind: ProviderKind,
         instance: Option<&str>,
     ) -> Vec<crate::models::ModelInfo> {
-        let mut models = self.models_unfiltered_for(kind, instance);
+        self.models_for_with(kind, instance, true)
+    }
+
+    fn models_for_with(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+        probe: bool,
+    ) -> Vec<crate::models::ModelInfo> {
+        let mut models = self.models_unfiltered_with(kind, instance, probe);
         if instance.is_some() {
             return models;
         }
@@ -3694,7 +3714,16 @@ impl Ochre {
         kind: ProviderKind,
         instance: Option<&str>,
     ) -> Vec<crate::models::ModelInfo> {
-        let Some(catalog) = self.acp_catalog_for(kind, instance) else {
+        self.models_unfiltered_with(kind, instance, true)
+    }
+
+    fn models_unfiltered_with(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+        probe: bool,
+    ) -> Vec<crate::models::ModelInfo> {
+        let Some(catalog) = self.acp_catalog_with(kind, instance, probe) else {
             return crate::models::catalog(kind);
         };
         // An agent that offers no model choice (Copilot) still has its session options.
@@ -3747,7 +3776,16 @@ impl Ochre {
         kind: ProviderKind,
         instance: Option<&str>,
     ) -> std::sync::Arc<Vec<crate::models::ModelName>> {
-        let Some(catalog) = self.acp_catalog_for(kind, instance) else {
+        self.model_names_with(kind, instance, true)
+    }
+
+    fn model_names_with(
+        &self,
+        kind: ProviderKind,
+        instance: Option<&str>,
+        probe: bool,
+    ) -> std::sync::Arc<Vec<crate::models::ModelName>> {
+        let Some(catalog) = self.acp_catalog_with(kind, instance, probe) else {
             return std::sync::Arc::new(
                 crate::models::catalog(kind)
                     .into_iter()
@@ -3766,6 +3804,51 @@ impl Ochre {
                 .map(|(slug, name)| crate::models::display_name(kind, slug, name))
                 .collect(),
         )
+    }
+
+    /// Every model list a client shows, read without starting a probe: the built-in providers
+    /// and each added ACP agent. A list whose probe has not answered carries `known: false`.
+    pub fn model_lists(&self) -> Vec<ochre_wire::models::ModelList> {
+        let agents = self.acp_agents();
+        let mut keys: Vec<(ProviderKind, Option<String>)> = ProviderKind::ALL
+            .iter()
+            .filter(|k| **k != ProviderKind::Acp)
+            .map(|k| (*k, None))
+            .collect();
+        keys.extend(
+            agents
+                .iter()
+                .map(|a| (ProviderKind::Acp, Some(a.id.clone()))),
+        );
+        keys.into_iter()
+            .map(|(kind, instance)| {
+                let instance_ref = instance.as_deref();
+                ochre_wire::models::ModelList {
+                    kind,
+                    models: self.models_for_with(kind, instance_ref, false),
+                    unfiltered: self.models_unfiltered_with(kind, instance_ref, false),
+                    names: (*self.model_names_with(kind, instance_ref, false)).clone(),
+                    known: self.model_list_known(kind, instance_ref),
+                    instance,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the catalog of this provider is settled: it needs no probe, or its probe answered.
+    fn model_list_known(&self, kind: ProviderKind, instance: Option<&str>) -> bool {
+        let probes = !matches!(kind, ProviderKind::ClaudeCode)
+            && (matches!(
+                kind,
+                ProviderKind::Codex | ProviderKind::Pi | ProviderKind::Muse
+            ) || provider::acp_profile(kind, PermissionMode::Supervised, &[]).is_some());
+        !probes || self.acp_catalog_with(kind, instance, false).is_some()
+    }
+
+    /// Starts the probe of a provider's models when its catalog is unknown (what painting a
+    /// picker did on the engine's own thread).
+    pub fn load_models(&self, kind: ProviderKind, instance: Option<&str>) {
+        let _ = self.acp_catalog_with(kind, instance, true);
     }
 
     // ---- Added ACP agents (T3's ACP Registry instances) ----

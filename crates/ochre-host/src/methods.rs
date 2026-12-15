@@ -169,6 +169,7 @@ mod handlers {
                 .then(|| ctx.ochre.settings()),
             settings_revision: ctx.ochre.settings_revision(),
             usage_limits: ctx.ochre.usage_limits(),
+            models: ctx.ochre.model_lists(),
             // A webhook task's token is its credential: only a session that may change tasks sees it.
             scheduled_tasks: {
                 let admin = ctx.scopes.allows(ochre_wire::Scope::Admin);
@@ -671,6 +672,14 @@ mod handlers {
         workflow_engine(ctx)?
             .withdraw(&p.run, &p.wait, "Ochre", None)
             .map_err(|e| WireError::new("invalid", e))?;
+        Ok(Empty {})
+    }
+
+    pub async fn models_load(
+        ctx: &Ctx,
+        p: ochre_wire::models::LoadModels,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.load_models(p.kind, p.instance.as_deref());
         Ok(Empty {})
     }
 

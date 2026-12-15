@@ -3,8 +3,8 @@
 //! Reasoning column, and a footer for speed, Ultracode and permissions.
 
 use ochre_core::{PermissionMode, ProviderKind};
-use ochre_wire::models::{ModelInfo, ModelOption};
 use ochre_i18n::{jsx, t};
+use ochre_wire::models::{ModelInfo, ModelOption};
 use rune::{Color, El, Icon, Key, Tx, col, el, row, text};
 use rune_kit::{Kit, Placement, TextArea, TextInput, popover};
 
@@ -183,7 +183,7 @@ impl AppState {
                 continue;
             };
             if let Some(model) = self
-                .ochre
+                .client
                 .models_for(kind, instance.as_deref())
                 .into_iter()
                 .find(|m| m.slug == slug)
@@ -219,7 +219,7 @@ pub(crate) fn short_name(name: &str) -> &str {
 
 pub(crate) fn current_model(state: &AppState) -> Option<ModelInfo> {
     let list = state
-        .ochre
+        .client
         .models_for(state.picker_provider(), state.picker_instance().as_deref());
     match state.picker_model_value() {
         Some(slug) => list.into_iter().find(|m| m.slug == slug),
@@ -310,7 +310,7 @@ pub(crate) fn trigger(state: &AppState, kit: &Kit, pane: &Pane) -> El {
         }
         (Some(m), _) => short_name(&m.name).to_owned(),
         (None, Some(typed)) => state
-            .ochre
+            .client
             .model_names_for(kind, state.picker_instance().as_deref())
             .iter()
             .find(|m| m.slug == typed)
@@ -648,7 +648,7 @@ fn provider_name(state: &AppState, kind: ProviderKind, instance: Option<&str>) -
 fn model_column(state: &AppState, kit: &Kit) -> El {
     let kind = state.picker_tab();
     let tab_instance = state.picker_tab_instance();
-    let models = state.ochre.models_for(kind, tab_instance.as_deref());
+    let models = state.client.models_for(kind, tab_instance.as_deref());
     let query = state.cs().picker.query.text.trim().to_lowercase();
     let search = row()
         .w_full()
@@ -1378,7 +1378,7 @@ pub(crate) fn adjacent_provider(
 pub(crate) fn numbered_model(state: &AppState, n: usize) -> Option<(ProviderKind, String)> {
     let kind = state.picker_tab();
     state
-        .ochre
+        .client
         .models_for(kind, state.picker_tab_instance().as_deref())
         .into_iter()
         .filter(|m| m.current)

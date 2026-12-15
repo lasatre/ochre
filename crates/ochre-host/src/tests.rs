@@ -1266,3 +1266,24 @@ async fn the_workflows_page_reads_one_view_and_unknown_runs_are_refused() {
     .unwrap_err();
     assert_eq!(bad.code, "invalid");
 }
+
+#[tokio::test]
+async fn model_lists_come_with_bootstrap_without_starting_any_probe() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let slices = call(&ctx, "bootstrap", Value::Null).await.unwrap();
+    let lists = slices["models"].as_array().unwrap();
+    let claude = lists.iter().find(|l| l["kind"] == "claude-code").unwrap();
+    assert_eq!(claude["known"], true);
+    assert!(!claude["models"].as_array().unwrap().is_empty());
+    assert!(!claude["names"].as_array().unwrap().is_empty());
+    // An ACP agent nobody asked about has no catalog, and reading the lists did not start one.
+    let opencode = lists.iter().find(|l| l["kind"] == "open-code").unwrap();
+    assert_eq!(opencode["known"], false);
+    assert!(lists.iter().all(|l| l["kind"] != "acp"));
+}

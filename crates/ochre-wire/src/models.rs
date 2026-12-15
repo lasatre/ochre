@@ -83,3 +83,23 @@ impl ModelName {
         }
     }
 }
+
+/// One provider's (or added ACP agent's) models: what a picker offers, what Settings lists with
+/// the hidden ones, and the display names. `known` is false while the agent's catalog probe has
+/// not answered.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelList {
+    pub kind: ProviderKind,
+    pub instance: Option<String>,
+    pub models: Vec<ModelInfo>,
+    pub unfiltered: Vec<ModelInfo>,
+    pub names: Vec<ModelName>,
+    pub known: bool,
+}
+
+/// `models_load`: which list to start the probe of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadModels {
+    pub kind: ProviderKind,
+    pub instance: Option<String>,
+}

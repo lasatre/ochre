@@ -372,7 +372,7 @@ impl AppState {
         let kind = self.picker_tab();
         let query = self.cs().picker.query.text.trim().to_lowercase();
         let found = self
-            .ochre
+            .client
             .models_for(kind, self.picker_tab_instance().as_deref())
             .into_iter()
             .filter(|m| (m.current || !query.is_empty()) && m.name.to_lowercase().contains(&query))
@@ -414,7 +414,7 @@ impl AppState {
     /// A model's name as the trigger shows it, and in full.
     pub(crate) fn pick_names(&self, pick: &ModelPick) -> (String, String) {
         let found = self
-            .ochre
+            .client
             .models_for(pick.kind, pick.instance.as_deref())
             .into_iter()
             .find(|m| m.slug == pick.slug);
@@ -1048,7 +1048,7 @@ mod tests {
 
     fn catalog_slugs(state: &AppState) -> Vec<String> {
         state
-            .ochre
+            .client
             .models_for(ProviderKind::ClaudeCode, None)
             .into_iter()
             .map(|m| m.slug)

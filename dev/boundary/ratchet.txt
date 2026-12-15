@@ -48,7 +48,7 @@ link_pr_ui.rs	1	1
 links_ui.rs	0	3
 mcp_app_ui.rs	4	10
 message_actions.rs	3	0
-model_picker.rs	1	3
+model_picker.rs	0	2
 network_ui.rs	5	1
 notify_ui.rs	3	1
 open_in.rs	2	2
@@ -69,15 +69,14 @@ pr_tabs.rs	3	3
 pr_watch_ui.rs	4	1
 process_monitor_ui.rs	1	1
 projects.rs	6	4
-prompt_link_ui.rs	8	3
+prompt_link_ui.rs	7	3
 prompt_suggestion.rs	2	0
 provider_banner.rs	0	1
 provider_instance_ui.rs	0	1
-provider_models_ui.rs	2	0
 provider_switch.rs	0	1
 relationships_ui.rs	9	1
 repositories_ui.rs	16	11
-schedules_ui.rs	2	2
+schedules_ui.rs	0	2
 scm_hosts_ui.rs	5	1
 scratch_ui.rs	5	3
 search.rs	0	2
@@ -85,9 +84,8 @@ secret_card.rs	1	1
 secrets_ui.rs	0	1
 servers_ui.rs	0	2
 settings_dialogs.rs	0	1
-settings_models.rs	2	1
 settings_search.rs	0	1
-settings_view.rs	2	3
+settings_view.rs	0	3
 setup_card.rs	3	1
 shelf.rs	0	1
 side_chat_ui.rs	16	3
@@ -110,7 +108,7 @@ tools_ui.rs	5	0
 triage_ui.rs	2	3
 usage.rs	0	1
 usage_page.rs	2	3
-view.rs	6	8
+view.rs	4	6
 voice_ui.rs	3	1
 welcome.rs	0	3
 welcome_projects.rs	4	5

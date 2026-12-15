@@ -1316,9 +1316,11 @@ impl AppState {
                     self.load_deliveries();
                     changed = true;
                 }
-                Incoming::Update(
-                    Update::Catalog | Update::Cleanup | Update::PromptSuggestion(_),
-                ) => changed = true,
+                Incoming::Update(Update::Catalog) => {
+                    self.client.refresh_blocking();
+                    changed = true;
+                }
+                Incoming::Update(Update::Cleanup | Update::PromptSuggestion(_)) => changed = true,
                 Incoming::Update(Update::PromptLink) => {
                     self.drain_prompt_links(tx);
                     changed = true;
@@ -4507,7 +4509,7 @@ impl AppState {
             .model
             .replace_text(slug.as_deref().unwrap_or(""));
         let offered: Vec<String> = crate::view::model_options_for(
-            &self.ochre,
+            &self.client,
             self.picker_provider(),
             self.picker_instance().as_deref(),
             slug.as_deref(),

@@ -2400,7 +2400,7 @@ pub(crate) fn provider_subagent_bar_of(
     let parent = thread.provider_subagent.as_ref()?.parent_thread_id.clone();
     let (icon, tint) = crate::model_picker::provider_icon(thread.provider);
     // Named as the model picker names it; no model is the provider's default one.
-    let catalog = state.ochre.models(thread.provider);
+    let catalog = state.client.models_for(thread.provider, None);
     let model = match &thread.model {
         Some(slug) => catalog
             .iter()
@@ -4499,12 +4499,12 @@ fn delete_worktree_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 
 /// The options a model offers in the picker; `None` is the provider's default model.
 pub(crate) fn model_options_for(
-    ochre: &ochre_engine::Ochre,
+    client: &ochre_client::Client,
     provider: ochre_core::ProviderKind,
     instance: Option<&str>,
     model: Option<&str>,
 ) -> Vec<ochre_wire::models::ModelOption> {
-    let catalog = ochre.models_for(provider, instance);
+    let catalog = client.models_for(provider, instance);
     let found = match model {
         Some(m) => catalog.iter().find(|x| x.slug == m),
         None => catalog.iter().find(|x| x.default),

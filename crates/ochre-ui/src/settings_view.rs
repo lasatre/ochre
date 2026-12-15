@@ -2374,7 +2374,7 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             if !state.settings.provider(kind).enabled {
                 continue;
             }
-            for m in state.ochre.model_names(kind).iter() {
+            for m in state.client.model_names_for(kind, None).iter() {
                 picks.push((m.name.clone(), kind, m.slug.clone()));
             }
         }
@@ -2427,8 +2427,8 @@ fn source_control_section(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -
             |state: &mut AppState| {
                 // On, it starts at the text generation model: Claude's Haiku.
                 let haiku = state
-                    .ochre
-                    .model_names(ochre_core::ProviderKind::ClaudeCode)
+                    .client
+                    .model_names_for(ochre_core::ProviderKind::ClaudeCode, None)
                     .iter()
                     .find(|m| m.slug.contains("haiku"))
                     .map_or_else(|| "haiku".to_owned(), |m| m.slug.clone());
@@ -2502,7 +2502,7 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
             {
                 continue;
             }
-            for m in state.ochre.model_names(kind).iter() {
+            for m in state.client.model_names_for(kind, None).iter() {
                 picks.push((m.name.clone(), kind, m.slug.clone()));
             }
         }
@@ -2555,8 +2555,8 @@ fn review_guide_rows(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) -> Vec
             separate,
             |state: &mut AppState| {
                 let sonnet = state
-                    .ochre
-                    .model_names(ochre_core::ProviderKind::ClaudeCode)
+                    .client
+                    .model_names_for(ochre_core::ProviderKind::ClaudeCode, None)
                     .iter()
                     .find(|m| m.slug.contains("sonnet"))
                     .map_or_else(|| "sonnet".to_owned(), |m| m.slug.clone());

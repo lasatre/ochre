@@ -73,6 +73,22 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Every provider, the added-ACP-agent kind last.
+    pub const ALL: [ProviderKind; 10] = [
+        ProviderKind::ClaudeCode,
+        ProviderKind::Codex,
+        ProviderKind::Pi,
+        ProviderKind::Muse,
+        ProviderKind::OpenCode,
+        ProviderKind::Kiro,
+        ProviderKind::Grok,
+        ProviderKind::Fx,
+        ProviderKind::Antigravity,
+        ProviderKind::Acp,
+    ];
+}
+
+impl ProviderKind {
     /// Providers Ochre can run today, in picker order.
     pub const SUPPORTED: [ProviderKind; 9] = [
         ProviderKind::ClaudeCode,

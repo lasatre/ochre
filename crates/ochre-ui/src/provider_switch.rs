@@ -289,7 +289,7 @@ impl AppState {
     /// The facts a divider shows of a selection, from the model catalog.
     pub(crate) fn selection_facts(&self, selection: &ProviderSelection) -> SelectionFacts {
         let models = self
-            .ochre
+            .client
             .models_for(selection.provider, selection.instance.as_deref());
         let model = match &selection.model {
             Some(slug) => models.into_iter().find(|m| &m.slug == slug),

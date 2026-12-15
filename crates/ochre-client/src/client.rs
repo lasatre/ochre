@@ -51,6 +51,8 @@ struct Inner {
     /// The managed policy rebuilt from the slice.
     policy: Mutex<Arc<ManagedPolicy>>,
     topics: Mutex<Topics>,
+    /// The model lists whose probe this client asked for since the lists were last read.
+    probing: Mutex<std::collections::HashSet<(ochre_core::ProviderKind, Option<String>)>>,
     runtime: tokio::runtime::Handle,
     #[cfg_attr(
         target_arch = "wasm32",
@@ -112,6 +114,7 @@ impl Client {
             themes: Mutex::default(),
             policy: Mutex::default(),
             topics: Mutex::default(),
+            probing: Mutex::default(),
             runtime: runtime.clone(),
             timeout,
         });
@@ -230,6 +233,11 @@ impl Client {
     }
 
     fn keep(&self, slices: Slices) {
+        self.inner
+            .probing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         *self
             .inner
             .keybindings
@@ -275,6 +283,71 @@ impl Client {
     /// The scheduled tasks as last read (webhook tokens only for a session that may change them).
     pub fn scheduled_tasks(&self) -> Vec<ochre_wire::scheduled::ScheduledTask> {
         self.slices().scheduled_tasks.clone()
+    }
+
+    /// The models a picker offers for a provider (or an added ACP agent), as last read. An
+    /// agent whose catalog is still unknown gets its probe started, once until the lists are
+    /// read again (what painting a picker did when the UI ran on the engine's thread).
+    pub fn models_for(
+        &self,
+        kind: ochre_core::ProviderKind,
+        instance: Option<&str>,
+    ) -> Vec<ochre_wire::models::ModelInfo> {
+        self.model_list(kind, instance, |l| l.models.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every model a provider lists, hidden ones too.
+    pub fn models_unfiltered(
+        &self,
+        kind: ochre_core::ProviderKind,
+    ) -> Vec<ochre_wire::models::ModelInfo> {
+        self.model_list(kind, None, |l| l.unfiltered.clone())
+            .unwrap_or_default()
+    }
+
+    /// A provider's model display names.
+    pub fn model_names_for(
+        &self,
+        kind: ochre_core::ProviderKind,
+        instance: Option<&str>,
+    ) -> Vec<ochre_wire::models::ModelName> {
+        self.model_list(kind, instance, |l| l.names.clone())
+            .unwrap_or_default()
+    }
+
+    fn model_list<T>(
+        &self,
+        kind: ochre_core::ProviderKind,
+        instance: Option<&str>,
+        read: impl FnOnce(&ochre_wire::models::ModelList) -> T,
+    ) -> Option<T> {
+        let slices = self.slices();
+        let list = slices
+            .models
+            .iter()
+            .find(|l| l.kind == kind && l.instance.as_deref() == instance)?;
+        if !list.known {
+            let key = (kind, instance.map(str::to_owned));
+            let first = self
+                .inner
+                .probing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone());
+            if first {
+                let client = self.clone();
+                self.inner.runtime.spawn(async move {
+                    let _ = client
+                        .call::<ochre_wire::method::ModelsLoad>(ochre_wire::models::LoadModels {
+                            kind: key.0,
+                            instance: key.1,
+                        })
+                        .await;
+                });
+            }
+        }
+        Some(read(list))
     }
 
     /// One scheduled task as last read.
@@ -706,6 +779,7 @@ impl Inner {
                 | Reread::Settings
                 | Reread::UsageLimits
                 | Reread::ScheduledTasks
+                | Reread::Catalog
         )
     }
 }

@@ -453,4 +453,7 @@ pub struct Slices {
     /// tokens.
     #[serde(default)]
     pub scheduled_tasks: Vec<crate::scheduled::ScheduledTask>,
+    /// The model lists, read without starting any agent's probe.
+    #[serde(default)]
+    pub models: Vec<crate::models::ModelList>,
 }
