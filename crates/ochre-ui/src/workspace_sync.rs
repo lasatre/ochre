@@ -83,16 +83,13 @@ impl AppState {
     /// T3's `handleRefresh` (and the mutation refresh): the open files, the tree, the active
     /// searches and git status. `manual` is the Files tab's button.
     pub(crate) fn refresh_workspace(&mut self, manual: bool) {
-        let Some(root) = self.workspace_root() else {
+        if self.workspace_root().is_none() {
             return;
-        };
+        }
         let paths: Vec<String> = self.files.views.keys().cloned().collect();
         for path in paths {
-            if matches!(
-                self.files.views.get(&path).map(|v| &v.load),
-                Some(FileLoad::Image(_))
-            ) {
-                self.thumbs.reload(&root.join(&path));
+            if let Some(FileLoad::Image(asset)) = self.files.views.get(&path).map(|v| &v.load) {
+                self.thumbs.reload(&self.client, asset);
             } else {
                 self.spawn_read(path, true);
             }

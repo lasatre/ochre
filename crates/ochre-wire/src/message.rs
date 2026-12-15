@@ -291,8 +291,10 @@ pub struct TerminalWriteParams {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilePathParams {
-    pub thread_id: ThreadId,
-    /// `/`-separated, relative to the thread's workspace; empty is its root.
+    /// `thread_id` still names a thread's workspace.
+    #[serde(flatten)]
+    pub root: crate::workspace::Root,
+    /// `/`-separated, relative to the workspace; empty is its root.
     #[serde(default)]
     pub path: String,
 }

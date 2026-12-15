@@ -1578,3 +1578,114 @@ async fn workspace_methods_resolve_the_root_on_the_host_and_stay_inside_it() {
     };
     assert_eq!(error.unwrap().code, "forbidden");
 }
+
+#[tokio::test]
+async fn assets_are_read_by_reference_and_a_repo_root_must_belong_to_the_thread() {
+    use base64::Engine as _;
+    let (home, ochre) = engine().await;
+    let root = home.path().join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("icon.png"), [1u8, 2, 3]).unwrap();
+    std::fs::write(root.join("favicon.svg"), "<svg/>").unwrap();
+    let p = ProjectId::new();
+    ochre
+        .dispatch(Command::CreateProject {
+            project_id: p.clone(),
+            name: "w".into(),
+            root: root.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    let t = thread(&ochre, &p).await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let bytes = |v: &Value| {
+        base64::engine::general_purpose::STANDARD
+            .decode(v["data"].as_str().unwrap())
+            .unwrap()
+    };
+    let got = call(
+        &ctx,
+        "asset_get",
+        json!({ "kind": "workspace", "root": { "project": p }, "path": "icon.png" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(got["name"], "icon.png");
+    assert_eq!(bytes(&got), [1, 2, 3]);
+
+    let attachments = ochre.attachments_dir();
+    std::fs::create_dir_all(&attachments).unwrap();
+    std::fs::write(attachments.join("a.png"), [9u8]).unwrap();
+    let got = call(
+        &ctx,
+        "asset_get",
+        json!({ "kind": "attachment", "file": "a.png" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bytes(&got), [9]);
+    for file in ["../a.png", "x/a.png", "..\\a.png", ".hidden", ""] {
+        let refused = call(
+            &ctx,
+            "asset_get",
+            json!({ "kind": "attachment", "file": file }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "invalid", "{file}");
+    }
+    let outside = call(
+        &ctx,
+        "asset_get",
+        json!({ "kind": "workspace", "root": { "project": p }, "path": "../x" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(outside.code, "invalid");
+    let icon = call(
+        &ctx,
+        "asset_get",
+        json!({ "kind": "favicon", "project": p }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(icon["name"], "favicon.svg");
+
+    // A repository root names a folder the thread reaches, never another one.
+    let other = home.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let refused = call(
+        &ctx,
+        "workspace_tree",
+        json!({ "thread": t, "repo": other.to_string_lossy() }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "not-found");
+    let without_thread = call(
+        &ctx,
+        "workspace_tree",
+        json!({ "repo": root.to_string_lossy() }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(without_thread.code, "not-found");
+
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Read]));
+    guest
+        .client_message(request(
+            1,
+            "asset_get",
+            json!({ "kind": "attachment", "file": "a.png" }),
+        ))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+}

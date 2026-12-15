@@ -40,6 +40,8 @@ pub enum ReadError {
     ResolvesOutsideRoot,
     #[error("The file could not be accessed or read. It may be missing or inaccessible.")]
     Failed,
+    #[error("The file is too large.")]
+    TooLarge,
 }
 
 struct Index {
@@ -478,6 +480,22 @@ fn mark_ignored(root: &Path, entries: &mut [Entry]) {
     for entry in entries {
         entry.ignored = ignored.contains(&entry.path);
     }
+}
+
+/// A workspace file's bytes, at most `max`.
+pub fn read_bytes(root: &Path, relative: &str, max: u64) -> Result<Vec<u8>, ReadError> {
+    let path = inside(root, relative)?;
+    let meta = std::fs::metadata(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ReadError::Missing(relative.to_owned()),
+        _ => ReadError::Failed,
+    })?;
+    if !meta.is_file() {
+        return Err(ReadError::NotAFile);
+    }
+    if meta.len() > max {
+        return Err(ReadError::TooLarge);
+    }
+    std::fs::read(&path).map_err(|_| ReadError::Failed)
 }
 
 /// Reads a workspace file as text: at most [`MAX_READ_BYTES`], refused when binary.

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ochre_i18n::t;
+use ochre_wire::workspace::AssetRef;
 use rune::{Color, El, Key, Pixels, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -75,22 +76,74 @@ pub(crate) fn human_size(bytes: u64) -> String {
     }
 }
 
-/// Decoded images by path, filled off the UI thread; `Pixels` redraws when it arrives.
+pub(crate) fn attachment(file: &str) -> AssetRef {
+    AssetRef::Attachment {
+        file: file.to_owned(),
+    }
+}
+
+/// Decoded images by asset, filled off the UI thread; `Pixels` redraws when it arrives.
 #[derive(Clone, Default)]
-pub(crate) struct Thumbnails(Rc<RefCell<HashMap<(PathBuf, u32), Pixels>>>);
+pub(crate) struct Thumbnails {
+    images: Rc<RefCell<HashMap<(AssetRef, u32), Pixels>>>,
+    icons: Rc<RefCell<HashMap<String, Pixels>>>,
+    /// Files of this machine the engine reports by path (browser icons, until S22 makes them assets).
+    files: Rc<RefCell<HashMap<(PathBuf, u32), Pixels>>>,
+}
+
+/// Reads an asset from the host and decodes it, at most `edge` pixels on the longer side.
+fn load(client: &ochre_client::Client, asset: &AssetRef, edge: u32) -> Option<image::RgbaImage> {
+    use base64::Engine as _;
+    let got = client
+        .call_blocking::<ochre_wire::method::AssetGet>(asset.clone())
+        .ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(got.data)
+        .ok()?;
+    let img = decode(&got.name, &bytes, edge)?;
+    let img = if img.width().max(img.height()) > edge {
+        img.thumbnail(edge, edge)
+    } else {
+        img
+    };
+    Some(img.to_rgba8())
+}
 
 impl Thumbnails {
-    /// The image at `path`, at most `edge` pixels on its longer side.
-    pub(crate) fn get(&self, path: &Path, edge: u32) -> Pixels {
-        let key = (path.to_path_buf(), edge);
-        if let Some(p) = self.0.borrow().get(&key) {
+    /// The image `asset` names, at most `edge` pixels on its longer side.
+    pub(crate) fn get(&self, client: &ochre_client::Client, asset: &AssetRef, edge: u32) -> Pixels {
+        let key = (asset.clone(), edge);
+        if let Some(p) = self.images.borrow().get(&key) {
             return p.clone();
         }
         let pixels = Pixels::new();
-        self.0.borrow_mut().insert(key, pixels.clone());
+        self.images.borrow_mut().insert(key, pixels.clone());
+        let (client, asset, target) = (client.clone(), asset.clone(), pixels.clone());
+        std::thread::spawn(move || {
+            if let Some(rgba) = load(&client, &asset, edge) {
+                target.set(rgba.width(), rgba.height(), rgba.into_raw());
+            }
+        });
+        pixels
+    }
+}
+
+impl Thumbnails {
+    /// The image file at `path` on this machine, at most `edge` pixels on its longer side.
+    pub(crate) fn get_file(&self, path: &Path, edge: u32) -> Pixels {
+        let key = (path.to_path_buf(), edge);
+        if let Some(p) = self.files.borrow().get(&key) {
+            return p.clone();
+        }
+        let pixels = Pixels::new();
+        self.files.borrow_mut().insert(key, pixels.clone());
         let (path, target) = (path.to_path_buf(), pixels.clone());
         std::thread::spawn(move || {
-            if let Some(img) = decode(&path, edge) {
+            let name = path.to_string_lossy().into_owned();
+            if let Some(img) = std::fs::read(&path)
+                .ok()
+                .and_then(|data| decode(&name, &data, edge))
+            {
                 let img = if img.width().max(img.height()) > edge {
                     img.thumbnail(edge, edge)
                 } else {
@@ -102,17 +155,14 @@ impl Thumbnails {
         });
         pixels
     }
-}
 
-impl Thumbnails {
     /// The icon of the app a SnapShot captured (64 pixels, kept in its sidecar), decoded once.
     pub(crate) fn app_icon(
         &self,
         file: &str,
         source: &ochre_engine::snapshot::Source,
     ) -> Option<Pixels> {
-        let key = (PathBuf::from(format!("app-icon:{file}")), 64);
-        if let Some(p) = self.0.borrow().get(&key) {
+        if let Some(p) = self.icons.borrow().get(file) {
             return (p.size().0 > 0).then(|| p.clone());
         }
         let pixels = Pixels::new();
@@ -123,29 +173,25 @@ impl Thumbnails {
         {
             pixels.set(rgba.width(), rgba.height(), rgba.into_raw());
         }
-        self.0.borrow_mut().insert(key, pixels.clone());
+        self.icons
+            .borrow_mut()
+            .insert(file.to_owned(), pixels.clone());
         (pixels.size().0 > 0).then_some(pixels)
     }
 
     /// Decodes a changed image again into the pixels already on screen, so it updates in place.
-    pub(crate) fn reload(&self, path: &Path) {
+    pub(crate) fn reload(&self, client: &ochre_client::Client, asset: &AssetRef) {
         let known: Vec<(u32, Pixels)> = self
-            .0
+            .images
             .borrow()
             .iter()
-            .filter(|((p, _), _)| p == path)
+            .filter(|((a, _), _)| a == asset)
             .map(|((_, edge), pixels)| (*edge, pixels.clone()))
             .collect();
         for (edge, target) in known {
-            let path = path.to_path_buf();
+            let (client, asset) = (client.clone(), asset.clone());
             std::thread::spawn(move || {
-                if let Some(img) = decode(&path, edge) {
-                    let img = if img.width().max(img.height()) > edge {
-                        img.thumbnail(edge, edge)
-                    } else {
-                        img
-                    };
-                    let rgba = img.to_rgba8();
+                if let Some(rgba) = load(&client, &asset, edge) {
                     target.set(rgba.width(), rgba.height(), rgba.into_raw());
                 }
             });
@@ -189,7 +235,6 @@ pub(crate) fn strip_of(
     if items.is_empty() {
         return None;
     }
-    let dir = state.ochre.attachments_dir();
     let mut media = row().w_full().gap(8.0).wrap();
     let mut files = col().w_full().gap(4.0);
     for p in items {
@@ -198,7 +243,7 @@ pub(crate) fn strip_of(
             // A SnapShot is a wide tile with its window's details over the lower edge (T3's
             // `SNAP_SHOT_ATTACHMENT_FRAME_CLASS`).
             if let Some(source) = state.snap_source(&p.file) {
-                let pixels = state.thumbs.get(&dir.join(&p.file), 640);
+                let pixels = state.thumb(attachment(&p.file), 640);
                 media = media.child(
                     el().key(state.ckey(&format!("pending-{}", p.file)))
                         .size(208.0, 112.0)
@@ -220,7 +265,7 @@ pub(crate) fn strip_of(
                 );
                 continue;
             }
-            let pixels = state.thumbs.get(&dir.join(&p.file), 256);
+            let pixels = state.thumb(attachment(&p.file), 256);
             media = media.child(
                 el().key(state.ckey(&format!("{scope}pending-{}", p.file)))
                     .size(64.0, 64.0)
@@ -305,7 +350,7 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
     match gallery.len() {
         0 => {}
         1 => {
-            let pixels = state.thumbs.get(&dir.join(&gallery[0].0), 640);
+            let pixels = state.thumb(attachment(&gallery[0].0), 640);
             out = out.child(
                 el().key(format!("media-{}", gallery[0].0))
                     .role("button")
@@ -332,7 +377,7 @@ pub(crate) fn message_media(state: &AppState, source: &str, kit: &Kit) -> Option
             for pair in (0..n).collect::<Vec<_>>().chunks(2) {
                 let mut line = row().w_full().gap(1.0);
                 for &i in pair {
-                    let pixels = state.thumbs.get(&dir.join(&gallery[i].0), 480);
+                    let pixels = state.thumb(attachment(&gallery[i].0), 480);
                     line = line.child(
                         el().key(format!("media-{}", gallery[i].0))
                             .role("button")
@@ -417,9 +462,7 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
         return;
     };
     let (file, name) = &gallery[*index];
-    let pixels = state
-        .thumbs
-        .get(&state.ochre.attachments_dir().join(file), 2000);
+    let pixels = state.thumb(attachment(file), 2000);
     let count = gallery.len();
     let nav = |icon: &'static rune::Icon, label: String, step: isize| {
         el().role("button")
@@ -501,16 +544,14 @@ pub(crate) fn lightbox(state: &AppState, kit: &Kit, overlays: &mut Vec<El>) {
 
 /// Decodes an image file: what the `image` crate reads, plus SVG (rendered at `edge`) and
 /// ICNS (its largest embedded PNG, as T3 serves `.icns` project icons).
-fn decode(path: &Path, edge: u32) -> Option<image::DynamicImage> {
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
+fn decode(name: &str, data: &[u8], edge: u32) -> Option<image::DynamicImage> {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
         "svg" => {
-            let data = std::fs::read(path).ok()?;
-            let tree =
-                resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
+            let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
             let size = tree.size();
             let scale = edge as f32 / size.width().max(size.height()).max(1.0);
             let (w, h) = (
@@ -534,7 +575,6 @@ fn decode(path: &Path, edge: u32) -> Option<image::DynamicImage> {
             image::RgbaImage::from_raw(w, h, rgba).map(image::DynamicImage::ImageRgba8)
         }
         "icns" => {
-            let data = std::fs::read(path).ok()?;
             let mut best: Option<image::DynamicImage> = None;
             let mut at = 8;
             while at + 8 <= data.len() {
@@ -553,7 +593,7 @@ fn decode(path: &Path, edge: u32) -> Option<image::DynamicImage> {
             }
             best
         }
-        _ => image::open(path).ok(),
+        _ => image::load_from_memory(data).ok(),
     }
 }
 

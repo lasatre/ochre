@@ -140,13 +140,6 @@ pub fn error(e: OchreError) -> WireError {
     }
 }
 
-fn workspace(ochre: &Ochre, thread_id: &ThreadId) -> Result<std::path::PathBuf, WireError> {
-    ochre
-        .read(|s| s.thread_cwd(thread_id))
-        .map(Into::into)
-        .ok_or_else(|| WireError::new("not-found", format!("thread {thread_id}")))
-}
-
 /// The method handlers, one function per row of [`ochre_wire::method_table!`], named as the
 /// method is on the wire.
 mod handlers {
@@ -296,12 +289,12 @@ mod handlers {
     }
 
     pub async fn file_list(ctx: &Ctx, p: FilePathParams) -> Result<Vec<Entry>, WireError> {
-        let root = workspace(&ctx.ochre, &p.thread_id)?;
+        let root = root_of(&ctx.ochre, &p.root)?;
         blocking(move || ochre_engine::workspace::list_dir(&root, &p.path)).await
     }
 
     pub async fn file_read(ctx: &Ctx, p: FilePathParams) -> Result<ReadFile, WireError> {
-        let root = workspace(&ctx.ochre, &p.thread_id)?;
+        let root = root_of(&ctx.ochre, &p.root)?;
         blocking(move || ochre_engine::workspace::read_file(&root, &p.path)).await
     }
 
@@ -309,10 +302,7 @@ mod handlers {
         ctx: &Ctx,
         root: ochre_wire::workspace::Root,
     ) -> Result<ochre_wire::workspace::RootPath, WireError> {
-        let path = ctx
-            .ochre
-            .workspace_root(root.thread.as_ref(), root.project.as_ref())
-            .map(|p| p.to_string_lossy().into_owned());
+        let path = resolve_root(&ctx.ochre, &root).map(|p| p.to_string_lossy().into_owned());
         Ok(ochre_wire::workspace::RootPath { path })
     }
 
@@ -388,6 +378,62 @@ mod handlers {
             blocking(move || ochre_engine::workspace::create_file(&root, &p.path, &p.contents))
                 .await?;
         Ok(ochre_wire::workspace::Created { path })
+    }
+
+    pub async fn asset_get(
+        ctx: &Ctx,
+        asset: ochre_wire::workspace::AssetRef,
+    ) -> Result<ochre_wire::workspace::Asset, WireError> {
+        use base64::Engine as _;
+        use ochre_wire::workspace::{ASSET_MAX_BYTES, AssetRef};
+        let ochre = ctx.ochre.clone();
+        let (name, bytes) = match asset {
+            AssetRef::Workspace { root, path } => {
+                let folder = root_of(&ochre, &root)?;
+                let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                let bytes = blocking(move || {
+                    ochre_engine::workspace::read_bytes(&folder, &path, ASSET_MAX_BYTES)
+                })
+                .await?;
+                (name, bytes)
+            }
+            AssetRef::Attachment { file } => {
+                if file.is_empty() || file.contains(['/', '\\']) || file.starts_with('.') {
+                    return Err(WireError::new("invalid", "Not an attachment name."));
+                }
+                let dir = ochre.attachments_dir();
+                let bytes = blocking(move || {
+                    ochre_engine::workspace::read_bytes(&dir, &file, ASSET_MAX_BYTES)
+                        .map(|bytes| (file, bytes))
+                })
+                .await?;
+                (bytes.0, bytes.1)
+            }
+            AssetRef::Favicon { project, .. } => {
+                let path = ochre
+                    .project_favicon(&project)
+                    .ok_or_else(|| WireError::new(ochre_wire::workspace::MISSING, "favicon"))?;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let (dir, file) = (
+                    path.parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or_default(),
+                    name.clone(),
+                );
+                let bytes = blocking(move || {
+                    ochre_engine::workspace::read_bytes(&dir, &file, ASSET_MAX_BYTES)
+                })
+                .await?;
+                (name, bytes)
+            }
+        };
+        Ok(ochre_wire::workspace::Asset {
+            name,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
     }
 
     pub async fn trace_diagnostics(ctx: &Ctx, _: Empty) -> Result<TraceDiagnostics, WireError> {
@@ -1181,7 +1227,18 @@ fn root_of(
     ochre: &Ochre,
     root: &ochre_wire::workspace::Root,
 ) -> Result<std::path::PathBuf, WireError> {
+    resolve_root(ochre, root).ok_or_else(|| WireError::new("not-found", "No such workspace."))
+}
+
+/// The folder a [`Root`](ochre_wire::workspace::Root) names: a repository of a thread only when
+/// the thread reaches it.
+fn resolve_root(ochre: &Ochre, root: &ochre_wire::workspace::Root) -> Option<std::path::PathBuf> {
+    let Some(repo) = &root.repo else {
+        return ochre.workspace_root(root.thread.as_ref(), root.project.as_ref());
+    };
     ochre
-        .workspace_root(root.thread.as_ref(), root.project.as_ref())
-        .ok_or_else(|| WireError::new("not-found", "No such workspace."))
+        .thread_repositories(root.thread.as_ref()?)
+        .into_iter()
+        .find(|folder| ochre_core::same_path(&folder.path, repo))
+        .map(|folder| std::path::PathBuf::from(folder.path))
 }

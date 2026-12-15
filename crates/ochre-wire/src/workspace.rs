@@ -36,15 +36,68 @@ pub struct ContentSearch {
     pub regex_error: bool,
 }
 
-/// Which workspace a request means: a thread's (its worktree, else its project), or a project's
-/// root. The host resolves it, so a client never names a path of the host's disk.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Which workspace a request means: a thread's (its worktree, else its project), one of a
+/// thread's repositories, or a project's root. The host resolves it, so a client never names a
+/// path of the host's disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Root {
-    #[serde(default)]
+    #[serde(default, alias = "thread_id")]
     pub thread: Option<ochre_core::ThreadId>,
     #[serde(default)]
     pub project: Option<ochre_core::ProjectId>,
+    /// With `thread`: one of the thread's repositories, by the folder `thread_repositories`
+    /// lists. The host refuses a folder the thread does not reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
+
+impl Root {
+    pub fn thread(
+        thread: Option<ochre_core::ThreadId>,
+        project: Option<ochre_core::ProjectId>,
+    ) -> Self {
+        Self {
+            thread,
+            project,
+            repo: None,
+        }
+    }
+
+    pub fn project(project: ochre_core::ProjectId) -> Self {
+        Self::thread(None, Some(project))
+    }
+}
+
+/// A file the host holds that a client shows: an image, an icon, a thumbnail. `asset_get` reads
+/// it, so the client never names a path of the host's disk.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum AssetRef {
+    /// A message attachment, by its file name in the attachments folder.
+    Attachment { file: String },
+    /// The image that stands for a project (the chosen one, else one found in its files).
+    /// `chosen` is the project's current choice and only keeps a changed choice from reusing a
+    /// cached image: the host reads its own record.
+    Favicon {
+        project: ochre_core::ProjectId,
+        #[serde(default)]
+        chosen: Option<String>,
+    },
+    /// A file of a workspace.
+    Workspace { root: Root, path: String },
+}
+
+/// `asset_get`'s answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asset {
+    /// The file's name, whose extension tells how to decode it.
+    pub name: String,
+    /// Base64 of the file's bytes.
+    pub data: String,
+}
+
+/// The most `asset_get` reads: a bigger file is refused rather than sent whole.
+pub const ASSET_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 /// `workspace_search`: files and folders matching `query`, best first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

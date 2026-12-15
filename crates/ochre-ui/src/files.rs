@@ -78,7 +78,7 @@ impl Tab {
 pub(crate) enum FileLoad {
     Loading,
     Text(Rc<ReadFile>),
-    Image(PathBuf),
+    Image(ochre_wire::workspace::AssetRef),
     Failed(String),
 }
 
@@ -666,9 +666,9 @@ impl AppState {
 
     /// T3's `openFile`: a tab for the file, at `line` when given.
     pub(crate) fn open_file(&mut self, path: &str, line: Option<usize>) {
-        let Some(root) = self.workspace() else {
+        if self.workspace().is_none() {
             return;
-        };
+        }
         let path = path.trim_start_matches("./").to_owned();
         self.show_tab(Tab::File(path.clone()));
         if let Some(view) = self.files.views.get_mut(&path) {
@@ -680,7 +680,10 @@ impl AppState {
             path.clone(),
             FileView {
                 load: if image {
-                    FileLoad::Image(root.join(&path))
+                    FileLoad::Image(ochre_wire::workspace::AssetRef::Workspace {
+                        root: self.root_ref(),
+                        path: path.clone(),
+                    })
                 } else {
                     FileLoad::Loading
                 },
@@ -1809,7 +1812,7 @@ fn file_surface(state: &AppState, path: &str, kit: &Kit) -> El {
         FileLoad::Loading => centered(t!("Loading file"), kit),
         FileLoad::Failed(error) => centered(error.clone(), kit),
         FileLoad::Image(full) => {
-            let pixels = state.thumbs.get(full, 2000);
+            let pixels = state.thumb(full.clone(), 2000);
             col()
                 .key("file-image")
                 .w_full()

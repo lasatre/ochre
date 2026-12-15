@@ -1253,7 +1253,7 @@ impl AppState {
             .browser
             .favicons
             .get(&ochre_wire::preview::url_origin(url)?)?;
-        let pixels = self.thumbs.get(path, 64);
+        let pixels = self.thumbs.get_file(path, 64);
         (pixels.size().0 > 0).then(|| {
             rune::el()
                 .size(size, size)

@@ -337,3 +337,28 @@ fn the_diagnostics_data_round_trips_and_a_refused_stop_keeps_its_code() {
         incremental_vacuum_enabled: true,
     });
 }
+
+#[test]
+fn roots_and_assets_round_trip_and_the_old_thread_form_still_reads() {
+    use crate::workspace::{AssetRef, Root};
+    let thread = ThreadId::new();
+    let old: FilePathParams =
+        serde_json::from_value(serde_json::json!({ "thread_id": thread, "path": "a" })).unwrap();
+    assert_eq!(old.root, Root::thread(Some(thread.clone()), None));
+    let repo = Root {
+        repo: Some("C:/r".into()),
+        ..Root::thread(Some(thread), None)
+    };
+    roundtrip(&repo);
+    roundtrip(&AssetRef::Workspace {
+        root: repo,
+        path: "icon.png".into(),
+    });
+    roundtrip(&AssetRef::Attachment {
+        file: "a.png".into(),
+    });
+    roundtrip(&AssetRef::Favicon {
+        project: ProjectId::new(),
+        chosen: None,
+    });
+}

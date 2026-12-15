@@ -246,11 +246,14 @@ pub(crate) fn project_icon(state: &AppState, kit: &Kit, project: &Project, size:
     match &project.icon {
         Some(icon) => custom_icon(kit, icon, size),
         None => {
-            let pixels = state
-                .ochre
-                .project_favicon(&project.id)
-                .map(|path| state.thumbs.get(&path, 96));
-            match pixels.filter(|p| p.size().0 > 0) {
+            let pixels = state.thumb(
+                ochre_wire::workspace::AssetRef::Favicon {
+                    project: project.id.clone(),
+                    chosen: project.favicon_path.clone(),
+                },
+                96,
+            );
+            match Some(pixels).filter(|p| p.size().0 > 0) {
                 Some(pixels) => el()
                     .size(size, size)
                     .radius(size * 0.25)
@@ -768,7 +771,7 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
 
 pub(crate) struct FaviconPicker {
     project: ProjectId,
-    /// The project's folder, for the thumbnails (read from disk on this machine).
+    /// The project's folder, where the file dialog starts (the window's machine hosts it until S16).
     root: String,
     pub(crate) query: TextEdit,
     /// The image files the last query found, by query: the dialog paints from it.
@@ -786,16 +789,12 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
     let Some(f) = &state.favicon_picker else {
         return;
     };
-    let root = Path::new(&f.root);
     let query = f.query.text.trim().to_owned();
     let mut cached = f.found.lock().unwrap_or_else(|e| e.into_inner());
     if cached.as_ref().is_none_or(|(q, _)| *q != query) {
         let found = state
             .call_text::<ochre_wire::method::WorkspaceSearch>(ochre_wire::workspace::SearchParams {
-                root: ochre_wire::workspace::Root {
-                    thread: None,
-                    project: Some(f.project.clone()),
-                },
+                root: ochre_wire::workspace::Root::project(f.project.clone()),
                 query: query.clone(),
                 kind: Some(ochre_wire::EntryKind::File),
                 limit: 2000,
@@ -829,7 +828,13 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
         );
     }
     for (i, rel) in images.iter().enumerate() {
-        let pixels = state.thumbs.get(&root.join(rel), 48);
+        let pixels = state.thumb(
+            ochre_wire::workspace::AssetRef::Workspace {
+                root: ochre_wire::workspace::Root::project(f.project.clone()),
+                path: (*rel).to_owned(),
+            },
+            48,
+        );
         let name = rel.rsplit('/').next().unwrap_or(rel).to_owned();
         let path = (*rel).to_owned();
         list = list.child(

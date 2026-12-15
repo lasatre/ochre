@@ -21,7 +21,6 @@ pub(crate) const SCREENSHOT_PREFIX: &str = "preview-annotation-";
 pub(crate) fn cards(state: &AppState, source: &str, kit: &Kit) -> Vec<El> {
     let (_, chips) = crate::commands::chips(source);
     let images = references(source);
-    let dir = state.ochre.attachments_dir();
     let mut out = Vec::new();
     for (_, id, _) in chips {
         let Some(ChipKind::Preview(record)) = chip_kind(&id) else {
@@ -38,7 +37,7 @@ pub(crate) fn cards(state: &AppState, source: &str, kit: &Kit) -> Vec<El> {
             .then(|| images.iter().find(|r| r.label == name))
             .flatten()
             .map(|r| (r.file.clone(), r.label.clone()));
-        out.push(card(state, &record, shot, &dir, kit));
+        out.push(card(state, &record, shot, kit));
     }
     out
 }
@@ -56,12 +55,11 @@ fn card(
     state: &AppState,
     record: &PreviewAnnotation,
     shot: Option<(String, String)>,
-    dir: &std::path::Path,
     kit: &Kit,
 ) -> El {
     let shown = match shot {
         Some((file, label)) => {
-            let pixels = state.thumbs.get(&dir.join(&file), 640);
+            let pixels = state.thumb(crate::attachments::attachment(&file), 640);
             el().key(format!("annotation-shot-{file}"))
                 .role("button")
                 .label(t!("Preview {name}", name = label.as_str()))

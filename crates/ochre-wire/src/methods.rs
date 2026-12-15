@@ -28,7 +28,7 @@ use crate::workflows::{
     DefinitionFile, DeleteDefinition, SaveDefinition, Signal, ViewParams, Withdraw, WorkflowsView,
 };
 use crate::workspace::{
-    ContentParams, ContentSearch, Created, PathParams, Root, RootPath, Search,
+    Asset, AssetRef, ContentParams, ContentSearch, Created, PathParams, Root, RootPath, Search,
     SearchParams as WorkspaceSearchParams, Tree, WriteParams,
 };
 use crate::{
@@ -163,6 +163,7 @@ macro_rules! method_table {
             workspace_content_search: WorkspaceContentSearch(ContentParams) -> ContentSearch, Files;
             workspace_write: WorkspaceWrite(WriteParams) -> Empty, Operate;
             workspace_create: WorkspaceCreate(WriteParams) -> Created, Operate;
+            asset_get: AssetGet(AssetRef) -> Asset, Files;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

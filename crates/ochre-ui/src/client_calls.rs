@@ -255,11 +255,10 @@ impl AppState {
         {
             return found.clone();
         }
-        let found = self
-            .call_text::<ochre_wire::method::WorkspaceRoot>(ochre_wire::workspace::Root {
-                thread: key.0.clone(),
-                project: key.1.clone(),
-            })
+        let found =
+            self.call_text::<ochre_wire::method::WorkspaceRoot>(
+                ochre_wire::workspace::Root::thread(key.0.clone(), key.1.clone()),
+            )
             .ok()
             .and_then(|r| r.path)
             .map(std::path::PathBuf::from);
@@ -272,11 +271,13 @@ impl AppState {
     }
 
     /// The workspace the composer's subject works in: its thread, else its draft's project.
+    /// The decoded image of a host file, at most `edge` pixels on its longer side.
+    pub(crate) fn thumb(&self, asset: ochre_wire::workspace::AssetRef, edge: u32) -> rune::Pixels {
+        self.thumbs.get(&self.client, &asset, edge)
+    }
+
     pub(crate) fn root_ref(&self) -> ochre_wire::workspace::Root {
-        ochre_wire::workspace::Root {
-            thread: self.subject_id(),
-            project: self.draft_project.clone(),
-        }
+        ochre_wire::workspace::Root::thread(self.subject_id(), self.draft_project.clone())
     }
 }
 
