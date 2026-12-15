@@ -6,6 +6,7 @@
 //! to live in `ochre-engine`.
 
 mod access;
+pub mod acp_registry;
 pub mod background;
 pub mod browser_profile;
 pub mod cleanup;
@@ -24,9 +25,11 @@ mod methods;
 pub mod port_scanner;
 pub mod pr_page;
 pub mod pr_watch;
+pub mod preview;
 pub mod process_monitor;
 pub mod reclaim;
 mod replica;
+pub mod scm_text;
 mod scope;
 pub mod secret_providers;
 pub mod snapshot;

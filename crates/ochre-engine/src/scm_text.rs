@@ -2,17 +2,7 @@
 //! (`packages/provider-core/src/server/textGenerationPrompts.ts`,
 //! `apps/server/src/textGeneration/TextGenerationPresets.ts`, `GitManager.ts`).
 
-use serde::{Deserialize, Serialize};
-
-/// T3's `sourceControlWritingStyle.mode`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WritingStyle {
-    #[default]
-    RepoConventions,
-    ConventionalCommits,
-    Custom,
-}
+pub use ochre_wire::scm_text::WritingStyle;
 
 /// Instructions a style adds to the commit and the pull request prompt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

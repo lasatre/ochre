@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+pub use ochre_wire::acp_registry::DistKind;
 pub use ochre_wire::hash::sha256_hex;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -78,17 +79,6 @@ pub struct RegistryAgent {
     pub license: Option<String>,
     #[serde(default)]
     pub distribution: Distribution,
-}
-
-/// How an agent is installed (T3's `distribution`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DistKind {
-    #[default]
-    Auto,
-    Binary,
-    Npx,
-    Uvx,
 }
 
 /// One search result (T3's registry search row).

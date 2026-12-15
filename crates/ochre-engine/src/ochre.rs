@@ -1086,7 +1086,7 @@ impl Ochre {
             .browser_history
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let history = guard.get_or_insert_with(|| crate::preview::BrowserHistory::load(&path));
+        let history = guard.get_or_insert_with(|| crate::preview::load_history(&path));
         f(history)
     }
 
@@ -1094,7 +1094,7 @@ impl Ochre {
         let path = self.inner.config.home.join("browser").join("history.json");
         self.with_browser_history(|history| {
             if f(history) {
-                history.save(&path);
+                crate::preview::save_history(history, &path);
             }
         });
     }
