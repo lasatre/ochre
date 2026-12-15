@@ -20,6 +20,7 @@ pub mod reclaim;
 mod replica;
 mod scope;
 mod terminal;
+pub mod text_generators;
 pub mod themes;
 pub mod trace_diagnostics;
 pub mod voice;

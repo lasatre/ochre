@@ -4,79 +4,10 @@
 
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+pub use ochre_wire::text_generators::{
+    GeneratorKind, SERVICES, TextGenerator, check_base_url, key_secret,
+};
 use serde_json::{Value, json};
-
-/// The secret a generator's key is kept under.
-pub fn key_secret(id: &str) -> String {
-    format!("text-generator-{id}")
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum GeneratorKind {
-    #[default]
-    OpenaiCompatible,
-    Anthropic,
-}
-
-/// A saved generator.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TextGenerator {
-    pub id: String,
-    pub kind: GeneratorKind,
-    pub name: String,
-    pub base_url: String,
-    #[serde(default = "enabled")]
-    pub enabled: bool,
-}
-
-fn enabled() -> bool {
-    true
-}
-
-/// The services T3 offers a base URL for.
-pub const SERVICES: [(&str, &str, GeneratorKind, &str); 5] = [
-    (
-        "openai",
-        "OpenAI",
-        GeneratorKind::OpenaiCompatible,
-        "https://api.openai.com/v1",
-    ),
-    (
-        "openrouter",
-        "OpenRouter",
-        GeneratorKind::OpenaiCompatible,
-        "https://openrouter.ai/api/v1",
-    ),
-    (
-        "anthropic",
-        "Anthropic",
-        GeneratorKind::Anthropic,
-        "https://api.anthropic.com",
-    ),
-    (
-        "ollama",
-        "Ollama",
-        GeneratorKind::OpenaiCompatible,
-        "http://localhost:11434/v1",
-    ),
-    ("custom", "Custom", GeneratorKind::OpenaiCompatible, ""),
-];
-
-/// A base URL T3 accepts: `http` or `https`, no credentials, no query.
-pub fn check_base_url(url: &str) -> Result<String, String> {
-    let trimmed = url.trim().trim_end_matches('/');
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or("The base URL must start with http:// or https://.")?;
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') || rest.contains(['?', '#']) {
-        return Err("The base URL cannot hold a login, a query or a fragment.".into());
-    }
-    Ok(trimmed.to_owned())
-}
 
 fn agent(timeout: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
