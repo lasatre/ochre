@@ -126,6 +126,23 @@ project5="$(OCHRE_HOME="$(winpath "$home5")" env "${iso[@]}" "$exe" project crea
 sleep 3
 stop_owner "$home5"
 
+# A sixth home for the HTML and MCP app rows: one thread whose tool calls are an html_render and
+# an MCP app (replayed by the fake Claude), with the two stored pages beside them. The row keys
+# hold the items' ids, which are new on every seed: find them once.
+home6="$run/home6"; mkdir -p "$home6/attachments"
+cp "$here/seed/html-page.html" "$home6/attachments/demo-page-1.html"
+cp "$here/seed/html-page.html" "$home6/attachments/weather-app-1.html"
+project6="$(OCHRE_HOME="$(winpath "$home6")" env "${iso[@]}" "$exe" project create "$(winpath "$run/repo")" 2>/dev/null | field project_id)"
+thread6="$(OCHRE_HOME="$(winpath "$home6")" env "${iso[@]}" "$exe" thread launch --project "$project6" --wait "replay-tools:$(winpath "$here/seed/html-replay.json")" 2>/dev/null | field thread_id)"
+sleep 3
+stop_owner "$home6"
+python3 -I "$here/seed/fix_app.py" "$(winpath "$home6/ochre.sqlite")"
+printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"find"}]}' "$thread6" > "$run/out/rows-find.json"
+OCHRE_HOME="$(winpath "$home6")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/rows-find.json")" --tree "$(winpath "$run/out/rows-find.tree.json")" \
+  --at mark:find --size 1280x800 >/dev/null 2>&1
+row_items="$(grep -oE '"key": *"html-open-[0-9a-f-]{36}"' "$run/out/rows-find.tree.json" | grep -oE '[0-9a-f]{8}-[0-9a-f-]{27}' | awk '!seen[$0]++')"
+html_item="$(echo "$row_items" | sed -n 1p)"; app_item="$(echo "$row_items" | sed -n 2p)"
+
 fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
@@ -133,7 +150,7 @@ run_script() {
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}"
   # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
   if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
-  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g" "$script" > "$run/out/$name.json"
+  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g; s/HTML_ITEM/${html_item:-none}/g; s/APP_ITEM/${app_item:-none}/g" "$script" > "$run/out/$name.json"
   OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
     ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
   if [ ! -f "$run/out/$tag.tree.json" ]; then
@@ -175,7 +192,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean) continue ;; esac
+  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean|html-rows|mcp-app) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -223,6 +240,13 @@ for name in pr-line-voice pr-line-voice-clean; do
     printf '{"voice":{"destination":%s,"cleanup":%s}}' "$voice" "$cleanup" > "$run/home5x/settings.json"
     cp "$here/seed/pr-gh.json" "$run/gh-state.json"
     OCHRE_VOICE_FAKE=1 OCHRE_FAKE_GH_STATE="$(winpath "$run/gh-state.json")" run_script "$here/$name.json" "$run/home5x" "$project5" "$thread" "$mark"
+  done
+done
+# The HTML and MCP app rows run against the sixth home, each mark from a fresh copy (the pictures they ask for are saved beside the pages).
+for name in html-rows mcp-app; do
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    rm -rf "$run/home6x"; cp -r "$home6" "$run/home6x"
+    run_script "$here/$name.json" "$run/home6x" "$project6" "$thread6" "$mark"
   done
 done
 [ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"

@@ -43,6 +43,7 @@ need a project with `main.rs` and `todo.md`, as the 2.2 seeding has.
 `browser.json` opens a Browser tab on `THREAD_KEY` (`recent`), types `localhost:3000/app` and presses Enter (`after`).
 The headless stand-in for the web view answers a load as `OCHRE_FAKE_WEBVIEW=ok|refused|download` says; in a real
 window (debug builds) `OCHRE_DEBUG_OPEN_BROWSER=<url>` opens that address in a tab once a thread shows.
+`html-rows.json` and `mcp-app.json` run in `run-all.sh` against a sixth home (`seed/`: a thread whose replayed tool calls are an `html_render` and an MCP app, `fix_app.py` unwraps the app output the engine would otherwise demote); with the headless stand-in for the web view the rows show "Unable to load ..." and the full screen dialog opens, so these trees cover the row, its open button and the dialog's frame, not a live page (a real window is needed for that, see HANDOFF "MCP Apps").
 Agent browser tools (a real window, no input injection): start the UI on a throwaway home, then
 `ochre thread send <thread> "mcp-script:<file.json>"` with `OCHRE_CLAUDE_BIN` set to `ochre-fake-claude`; the fake
 runs the file's list of `{"name", "arguments"}` tool calls (and `{"sleep_ms"}`) on the thread's MCP server and writes

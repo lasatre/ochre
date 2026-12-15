@@ -1,0 +1,4 @@
+[
+  {"name": "mcp__ochre__html_render", "input": {"title": "Demo page", "html": "<p>hello</p>"}, "output": "{\"htmlRender\":{\"attachmentId\":\"demo-page-1\",\"title\":\"Demo page\",\"height\":240}}"},
+  {"name": "mcp__weather__get_weather", "input": {"city": "Oslo"}, "output": "{\"ochreMcpApp\":{\"attachmentId\":\"weather-app-1\",\"server\":\"weather\",\"tool\":\"get_weather\",\"resourceUri\":\"ui://weather/card\"},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Sunny in Oslo\"}]}}"}
+]
