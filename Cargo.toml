@@ -14,6 +14,7 @@ rust-version = "1.90"
 ochre-core = { path = "crates/ochre-core" }
 ochre-wire = { path = "crates/ochre-wire" }
 ochre-host = { path = "crates/ochre-host" }
+ochre-client = { path = "crates/ochre-client" }
 ochre-engine = { path = "crates/ochre-engine" }
 ochre-i18n = { path = "crates/ochre-i18n" }
 ochre-git = { path = "crates/ochre-git" }

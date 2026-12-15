@@ -10,6 +10,7 @@
 //! no long-lived credential travels in a WebSocket URL.
 
 mod auth;
+pub mod local;
 mod methods;
 pub mod network;
 mod session;

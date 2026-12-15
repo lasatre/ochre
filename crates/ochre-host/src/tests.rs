@@ -651,3 +651,82 @@ async fn the_socket_needs_a_ticket_that_works_once() {
         replica.apply(&message);
     }
 }
+
+// The in-process link answers as a socket does: same session, same dispatcher.
+
+async fn local_client(ochre: &Ochre, scopes: Scopes) -> ochre_client::Client {
+    ochre_client::Client::over(
+        crate::local::link(ochre.clone(), scopes, &tokio::runtime::Handle::current()),
+        &tokio::runtime::Handle::current(),
+    )
+}
+
+async fn next(
+    feed: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<ServerMessage>>,
+) -> ServerMessage {
+    tokio::time::timeout(std::time::Duration::from_secs(10), feed.recv())
+        .await
+        .expect("a message in time")
+        .expect("an open feed")
+        .as_ref()
+        .clone()
+}
+
+#[tokio::test]
+async fn the_local_link_syncs_and_answers_like_a_socket() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let client = local_client(&ochre, Scopes::owner()).await;
+    let mut feed = client.listen();
+    // The hello was sent before anyone listened; subscribing starts the shell stream.
+    client
+        .send(ClientMessage::Subscribe { since: None })
+        .unwrap();
+    let mut replica = Replica::default();
+    loop {
+        let message = next(&mut feed).await;
+        if let ServerMessage::Hello { .. } = message {
+            continue;
+        }
+        replica.apply(&message);
+        if replica.synchronized {
+            break;
+        }
+    }
+    assert!(replica.state.projects.contains_key(&p));
+    let pong = client
+        .call::<ochre_wire::method::Ping>(ochre_wire::Empty {})
+        .await
+        .unwrap();
+    assert_eq!(pong, ochre_wire::Empty {});
+    // A command committed after the sync reaches the replica as events.
+    let t = thread(&ochre, &p).await;
+    loop {
+        replica.apply(&next(&mut feed).await);
+        if replica.state.threads.contains_key(&t) {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_local_link_refuses_what_its_scopes_do_not_allow() {
+    let (_home, ochre) = engine().await;
+    let client = local_client(&ochre, Scopes::only([Scope::Read])).await;
+    let denied = client
+        .call::<ochre_wire::method::AccessListMethod>(ochre_wire::Empty {})
+        .await;
+    assert!(matches!(
+        denied,
+        Err(ochre_client::ClientError::Wire(e)) if e.code == "forbidden"
+    ));
+}
+
+#[tokio::test]
+async fn the_hello_is_the_same_on_both_links() {
+    let (_home, ochre) = engine().await;
+    let (socket_side, _rx) = session(&ochre, Scopes::owner());
+    let client = local_client(&ochre, Scopes::owner()).await;
+    let hello = client.hello().await.unwrap();
+    assert_eq!(*hello, socket_side.hello());
+}
