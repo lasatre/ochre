@@ -1,0 +1,239 @@
+{
+  "default_provider": "claude-code",
+  "default_model": null,
+  "default_effort": null,
+  "default_permission_mode": "full-access",
+  "fallback_model": null,
+  "text_generation_model": null,
+  "response_streaming": "paragraph",
+  "snooze_presets": [
+    {
+      "kind": "after",
+      "minutes": 60
+    },
+    {
+      "kind": "after",
+      "minutes": 180
+    },
+    {
+      "kind": "at",
+      "day": "today",
+      "time": "18:00"
+    },
+    {
+      "kind": "at",
+      "day": "tomorrow",
+      "time": "09:00"
+    },
+    {
+      "kind": "at",
+      "day": "monday",
+      "time": "09:00"
+    }
+  ],
+  "add_project_base_directory": "",
+  "ghq_clone_layout": false,
+  "continue_threads_after_restart": true,
+  "confirm_thread_archive": false,
+  "confirm_thread_unpin": false,
+  "confirm_quit": "hold",
+  "composer_rich_text": true,
+  "show_skills_in_slash_menu": true,
+  "screen_reader_announcements": "status",
+  "screen_reader_window_title": false,
+  "project_sort_order": "updated_at",
+  "working_shelf": true,
+  "merge_method": null,
+  "last_merge_method": null,
+  "remove_agent_credits_on_merge": false,
+  "worktrees_dir": null,
+  "new_worktrees_start_from_origin": true,
+  "default_thread_env_mode": "local",
+  "auto_pull": false,
+  "webhook": null,
+  "providers": {},
+  "acp_agents": [],
+  "antigravity": {
+    "auth_method": "oauth-personal"
+  },
+  "snap_shot": {
+    "enabled": false,
+    "include_accessibility": true,
+    "shortcut": "shift",
+    "play_sound": true,
+    "sound": "soft-pop",
+    "flash": true
+  },
+  "voice": {
+    "destination": {
+      "kind": "off"
+    },
+    "microphones": [],
+    "shortcut_mode": "auto",
+    "model_id": "ggml-small-q5_1",
+    "acceleration": "auto",
+    "unload": "min_15",
+    "language": "auto",
+    "translate_to_english": false,
+    "custom_words": [],
+    "project_words": [],
+    "silence_filtering": true,
+    "streaming": true,
+    "remove_filler_words": true,
+    "cleanup": false,
+    "cleanup_prompt": {
+      "custom": false,
+      "custom_instructions": ""
+    },
+    "correction_word": "",
+    "cleanup_model": null
+  },
+  "auto_titles": true,
+  "appearance": {
+    "color_scheme": "system",
+    "light_theme": "default",
+    "dark_theme": "default",
+    "contrast": 100,
+    "chat_width": "comfortable",
+    "html_preview_width": "chat",
+    "thread_details": true,
+    "render_math": false,
+    "glass_opacity": 80,
+    "effort_display": "word",
+    "panel_animation_ms": 0,
+    "composer_context": false,
+    "typography": {
+      "interface_font": "",
+      "prompt_font": "",
+      "code_font": "",
+      "terminal_font": "",
+      "interface_size": 16,
+      "prompt_size": 14,
+      "code_size": 13,
+      "terminal_size": 12,
+      "word_wrap": true,
+      "separate_fonts": false
+    }
+  },
+  "branch_naming_mode": "static",
+  "branch_name_prefix": "ochre",
+  "branch_name_instructions": "",
+  "thread_title_instructions": "",
+  "notification_mode": "off",
+  "in_app_notifications": false,
+  "boring_sidebar": false,
+  "workflows_enabled": false,
+  "workflow_skipped_runs_kept": 500,
+  "boring_sidebar_multiline": false,
+  "boring_sidebar_closed": [],
+  "last_editor": null,
+  "favorite_models": [],
+  "browser": {
+    "agent_access": true,
+    "auto_show_floating_preview": true,
+    "default_viewport": {
+      "kind": "fill"
+    },
+    "default_zoom": 1.0,
+    "default_appearance": "system",
+    "link_target": "system",
+    "search_engine": "duckduckgo",
+    "custom_search_url": "",
+    "recording_frame_rate": 30,
+    "recording_show_key_presses": false,
+    "recording_show_mouse_presses": false,
+    "profiles": [],
+    "default_profile_id": "default"
+  },
+  "tool_calls": "show-all",
+  "hidden_tools": {
+    "commands": true,
+    "file_edits": true,
+    "reads": true,
+    "web": true,
+    "other": true
+  },
+  "follow_up": "steer",
+  "send_shortcut": "enter",
+  "side_thread_open_target": "panel",
+  "diffs": {
+    "layout": "stacked",
+    "ignore_whitespace": true,
+    "hide_test_files": false,
+    "file_tree": true,
+    "color_scheme": "red-green",
+    "files_collapsed": true,
+    "proactive_panels": false
+  },
+  "panel_widths": {
+    "right_panel": 0,
+    "explorer": 0,
+    "diff_list": 0,
+    "terminal_height": 0
+  },
+  "confirm_terminal_close": true,
+  "confirm_thread_delete": true,
+  "keep_awake_while_agents_work": true,
+  "prompt_suggestions": false,
+  "background_activity": {
+    "profile": "balanced",
+    "baseProfile": null,
+    "overrides": {}
+  },
+  "provider_update_checks": true,
+  "source_control": {
+    "writing_style": "repo_conventions",
+    "custom_instructions": "",
+    "follow_templates": true,
+    "writer_model": null,
+    "writer_provider": "claude-code",
+    "review_guides_enabled": false,
+    "review_guide_model": null,
+    "review_guide_provider": "claude-code",
+    "review_guide_instructions": ""
+  },
+  "worktree_cleanup": {
+    "on_delete": false,
+    "on_merge": false,
+    "after_days": null,
+    "settled_after_days": null,
+    "unchanged": false,
+    "keep_when": "uncommitted-changes"
+  },
+  "browser_artifacts_after_days": null,
+  "auto_settle_on_merge": true,
+  "auto_settle_after_days": 7,
+  "auto_settle_keep_prs": false,
+  "idle_compaction": "onReturn",
+  "auto_resume_limited": false,
+  "snooze_limited": false,
+  "mcp_servers": {},
+  "disabled_skills": [],
+  "project_overrides": {},
+  "source_hosts": {},
+  "usage_retention_days": 92,
+  "usage_page": {
+    "metric": "limits",
+    "window_days": 30,
+    "hidden_providers": []
+  },
+  "onboarding_completed_at": null,
+  "language": "en",
+  "timestamp_format": "locale",
+  "pull_request_links_open_in_app": true,
+  "pull_requests": {
+    "list": {
+      "involvement": "all",
+      "state": "open"
+    },
+    "views": []
+  },
+  "issues": {
+    "list": {
+      "who": "all",
+      "status": "open",
+      "order": "updated"
+    },
+    "views": []
+  }
+}

@@ -32,6 +32,7 @@ mod replica;
 pub mod scm_text;
 mod scope;
 pub mod secret_providers;
+pub mod settings;
 pub mod snapshot;
 mod terminal;
 pub mod text_generators;
