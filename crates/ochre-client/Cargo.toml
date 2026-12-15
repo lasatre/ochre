@@ -1,0 +1,24 @@
+[package]
+name = "ochre-client"
+description = "The client half of the host protocol: typed calls, a link abstraction and, in time, a replica of the host's state (no engine dependency; ADR-033)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ochre-core.workspace = true
+ochre-wire.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", default-features = false, features = ["sync", "rt"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
+
+[lints]
+workspace = true

@@ -4024,6 +4024,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ochre-client"
+version = "0.1.0"
+dependencies = [
+ "ochre-core",
+ "ochre-wire",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "ochre-core"
 version = "0.1.0"
 dependencies = [
