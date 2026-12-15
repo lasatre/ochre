@@ -1,0 +1,38 @@
+//! What a client hears besides answers, after the replica has taken it in.
+
+use ochre_core::{Event, ItemId, ThreadId, TurnId};
+use ochre_wire::{Reread, TerminalFrame};
+use serde_json::Value;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub enum ClientUpdate {
+    /// Events the replica applied, in order: the shell's and those of watched threads.
+    Committed(Arc<Vec<Event>>),
+    /// Summaries of these threads changed (the replica already holds the new ones).
+    Summaries(Vec<ThreadId>),
+    TextDelta {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
+    OutputDelta {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
+    Terminal(Box<TerminalFrame>),
+    /// Something outside the log changed; read it again.
+    Reread(Reread),
+    PromptLink,
+    PromptSuggestion(ThreadId),
+    Reach,
+    Topic {
+        topic: String,
+        data: Value,
+    },
+    /// The replica was replaced by a fresh snapshot: read everything again.
+    Resync,
+}

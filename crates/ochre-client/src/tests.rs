@@ -4,14 +4,20 @@ use super::*;
 use ochre_wire::{ClientMessage, Empty, ServerMessage, WireError, method};
 use std::time::Duration;
 
-fn client() -> (Client, crate::LinkEnd) {
-    let (link, end) = Link::pair();
-    (Client::over(link, &tokio::runtime::Handle::current()), end)
+/// A client and the host's end, with the shell subscription every client opens with taken off it.
+async fn client() -> (Client, crate::LinkEnd) {
+    let (link, mut end) = Link::pair();
+    let client = Client::over(link, &tokio::runtime::Handle::current());
+    assert_eq!(
+        end.incoming.recv().await,
+        Some(ClientMessage::Subscribe { since: None })
+    );
+    (client, end)
 }
 
 #[tokio::test]
 async fn an_answer_reaches_the_call_with_its_id() {
-    let (client, mut host) = client();
+    let (client, mut host) = client().await;
     let call = tokio::spawn({
         let client = client.clone();
         async move { client.call::<method::Ping>(Empty {}).await }
@@ -29,7 +35,7 @@ async fn an_answer_reaches_the_call_with_its_id() {
 
 #[tokio::test]
 async fn answers_match_their_calls_out_of_order() {
-    let (client, mut host) = client();
+    let (client, mut host) = client().await;
     let first = tokio::spawn({
         let client = client.clone();
         async move { client.call_raw("a", serde_json::json!(1)).await }
@@ -59,7 +65,7 @@ async fn answers_match_their_calls_out_of_order() {
 
 #[tokio::test]
 async fn a_wire_error_comes_back_as_one() {
-    let (client, mut host) = client();
+    let (client, mut host) = client().await;
     let call = tokio::spawn({
         let client = client.clone();
         async move { client.call_raw("x", serde_json::Value::Null).await }
@@ -77,7 +83,7 @@ async fn a_wire_error_comes_back_as_one() {
 
 #[tokio::test]
 async fn a_wrong_shaped_answer_is_a_decode_error() {
-    let (client, mut host) = client();
+    let (client, mut host) = client().await;
     let call = tokio::spawn({
         let client = client.clone();
         async move {
@@ -100,7 +106,7 @@ async fn a_wrong_shaped_answer_is_a_decode_error() {
 
 #[tokio::test]
 async fn a_call_on_a_closed_link_fails_and_so_does_one_waiting() {
-    let (client, host) = client();
+    let (client, host) = client().await;
     let waiting = tokio::spawn({
         let client = client.clone();
         async move { client.call_raw("x", serde_json::Value::Null).await }
@@ -127,22 +133,84 @@ async fn a_call_gives_up_after_the_timeout() {
 }
 
 #[tokio::test]
-async fn everything_but_answers_goes_to_listeners() {
-    let (client, host) = client();
-    let mut feed = client.listen();
+async fn a_synchronized_shell_fills_the_replica_and_tells_listeners() {
+    let (client, host) = client().await;
+    let mut updates = client.listen();
+    let project = test_project();
     host.outgoing
-        .send(ServerMessage::Synchronized { seq: 7 })
+        .send(ServerMessage::Snapshot {
+            seq: 3,
+            shell: ochre_wire::ShellState {
+                projects: vec![project.clone()],
+                threads: vec![],
+            },
+        })
         .await
         .unwrap();
+    host.outgoing
+        .send(ServerMessage::Synchronized { seq: 3 })
+        .await
+        .unwrap();
+    client.synced().await;
+    assert_eq!(client.list_projects(), vec![project]);
+    assert!(matches!(
+        updates.recv().await.unwrap(),
+        ClientUpdate::Resync
+    ));
+}
+
+#[tokio::test]
+async fn pushes_become_updates() {
+    let (client, host) = client().await;
+    let mut updates = client.listen();
+    host.outgoing
+        .send(ServerMessage::Push {
+            push: ochre_wire::Push::Reach,
+        })
+        .await
+        .unwrap();
+    host.outgoing
+        .send(ServerMessage::Push {
+            push: ochre_wire::Push::Reread {
+                topic: ochre_wire::Reread::Settings,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(matches!(updates.recv().await.unwrap(), ClientUpdate::Reach));
+    assert!(matches!(
+        updates.recv().await.unwrap(),
+        ClientUpdate::Reread(ochre_wire::Reread::Settings)
+    ));
+}
+
+#[tokio::test]
+async fn watching_a_thread_subscribes_once_and_the_last_drop_unsubscribes() {
+    let (client, mut host) = client().await;
+    let thread = ochre_core::ThreadId::new();
+    let one = client.watch(&thread);
+    let two = client.watch(&thread);
+    assert_eq!(client.watched(), 1);
     assert_eq!(
-        *feed.recv().await.unwrap(),
-        ServerMessage::Synchronized { seq: 7 }
+        host.incoming.recv().await,
+        Some(ClientMessage::SubscribeThread {
+            thread_id: thread.clone(),
+            since: None
+        })
+    );
+    drop(one);
+    assert_eq!(client.watched(), 1);
+    drop(two);
+    assert_eq!(client.watched(), 0);
+    assert_eq!(
+        host.incoming.recv().await,
+        Some(ClientMessage::UnsubscribeThread { thread_id: thread })
     );
 }
 
 #[tokio::test]
 async fn the_hello_is_kept_for_late_askers() {
-    let (client, host) = client();
+    let (client, host) = client().await;
     let hello = ServerMessage::Hello {
         protocol: 1,
         host_id: "h".into(),
@@ -152,4 +220,11 @@ async fn the_hello_is_kept_for_late_askers() {
     host.outgoing.send(hello.clone()).await.unwrap();
     tokio::task::yield_now().await;
     assert_eq!(*client.hello().await.unwrap(), hello);
+}
+
+fn test_project() -> ochre_core::Project {
+    serde_json::from_value(serde_json::json!({
+        "id": ochre_core::ProjectId::new(), "name": "p", "root": "/p", "created_at": 1
+    }))
+    .unwrap()
 }

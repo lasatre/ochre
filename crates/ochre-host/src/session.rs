@@ -110,7 +110,10 @@ impl Session {
                         let message = ServerMessage::ok(id, result);
                         match changes_state {
                             true => match ctx.ochre.head_seq().await {
-                                Ok(head) => message.at(head),
+                                Ok(head) => {
+                                    ctx.stream_reached(head).await;
+                                    message.at(head)
+                                }
                                 Err(_) => message,
                             },
                             false => message,
@@ -137,6 +140,7 @@ impl Session {
         self.drain().await;
         let seq = self.cursor.unwrap_or_default();
         self.send(ServerMessage::Synchronized { seq }).await;
+        self.ctx.synced.send_replace(self.cursor);
     }
 
     /// A snapshot of the shell, and of each thread the client follows, replacing what it holds.
@@ -254,6 +258,7 @@ impl Session {
                 self.send(ServerMessage::ThreadSummaries { summaries })
                     .await;
             }
+            self.ctx.synced.send_replace(self.cursor);
         }
     }
 

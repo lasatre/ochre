@@ -28,6 +28,8 @@ pub struct Ctx {
     pub ochre: Ochre,
     pub attached: Attached,
     pub topics: Topics,
+    /// How far the shell stream has been sent, once the client subscribed to it.
+    pub synced: Arc<tokio::sync::watch::Sender<Option<u64>>>,
     pub scopes: Scopes,
     /// The paired session behind the socket; `None` for the owner.
     pub session_id: Option<String>,
@@ -39,9 +41,21 @@ impl Ctx {
             ochre,
             attached: Attached::default(),
             topics: Topics::default(),
+            synced: Arc::new(tokio::sync::watch::channel(None).0),
             scopes,
             session_id,
         }
+    }
+}
+
+impl Ctx {
+    /// Waits until this socket's stream has sent everything up to log seq `head`, so the answer
+    /// that follows arrives after the events it caused. A socket that has not subscribed to the
+    /// shell, or one that does not get there in time, is not waited for.
+    pub async fn stream_reached(&self, head: u64) {
+        let mut cursor = self.synced.subscribe();
+        let reached = cursor.wait_for(|at| at.is_none_or(|at| at >= head));
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reached).await;
     }
 }
 

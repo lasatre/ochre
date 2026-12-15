@@ -1,12 +1,15 @@
 //! The client half of the host protocol (ADR-020, ADR-033). A [`Client`] sends typed requests
 //! over a [`Link`] and hands everything else the host says to whoever listens. It has no engine
-//! dependency, so the browser build links it.
+//! dependency, so the browser build links it. It also keeps a replica of the host's state, so
+//! reads of projects, threads and watched threads need no request.
 
 mod client;
 mod link;
+mod update;
 
-pub use client::{Client, ClientError};
+pub use client::{Client, ClientError, ThreadWatch};
 pub use link::{Link, LinkEnd};
+pub use update::ClientUpdate;
 
 #[cfg(test)]
 mod tests;

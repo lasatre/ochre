@@ -2,9 +2,9 @@
 //!
 //! This is the seed of 7.3's remote client and what the host's tests compare against.
 
-use crate::dto::ThreadSummary;
+use crate::dto::{ThreadSummary, ThreadView};
 use crate::message::{ServerMessage, ShellState};
-use ochre_core::{Event, State, ThreadId};
+use ochre_core::{Event, Project, Request, State, ThreadId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -119,5 +119,51 @@ impl Replica {
         self.state.items.retain(|_, i| &i.thread_id != thread_id);
         self.state.requests.retain(|_, r| &r.thread_id != thread_id);
         self.thread_seqs.remove(thread_id);
+    }
+}
+
+/// Reads a client makes of its replica, answering as the engine's own reads do.
+impl Replica {
+    pub fn list_projects(&self) -> Vec<Project> {
+        self.state.projects.values().cloned().collect()
+    }
+
+    /// Newest first, as the engine lists them.
+    pub fn list_threads(&self, include_archived: bool) -> Vec<ThreadSummary> {
+        let mut threads: Vec<_> = self
+            .summaries
+            .values()
+            .filter(|s| include_archived || !s.thread.archived)
+            .cloned()
+            .collect();
+        threads.sort_by_key(|s| std::cmp::Reverse(s.thread.updated_at));
+        threads
+    }
+
+    pub fn summary(&self, thread_id: &ThreadId) -> Option<&ThreadSummary> {
+        self.summaries.get(thread_id)
+    }
+
+    /// A thread's history, if the client watches it (the replica holds no items of the rest).
+    pub fn thread_view(&self, thread_id: &ThreadId) -> Option<ThreadView> {
+        self.thread_seqs.get(thread_id)?;
+        let summary = self.summaries.get(thread_id)?.clone();
+        Some(ThreadView {
+            summary,
+            turns: self.state.turns_of(thread_id).cloned().collect(),
+            items: self.state.items_of(thread_id).cloned().collect(),
+            requests: self
+                .state
+                .requests
+                .values()
+                .filter(|r| &r.thread_id == thread_id)
+                .cloned()
+                .collect(),
+        })
+    }
+
+    /// Open approvals and questions, of one thread or of all the watched ones.
+    pub fn pending_requests(&self, thread_id: Option<&ThreadId>) -> Vec<Request> {
+        self.state.pending_requests(thread_id).cloned().collect()
     }
 }

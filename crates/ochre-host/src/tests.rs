@@ -797,52 +797,80 @@ async fn local_client(ochre: &Ochre, scopes: Scopes) -> ochre_client::Client {
     )
 }
 
-async fn next(
-    feed: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<ServerMessage>>,
-) -> ServerMessage {
-    tokio::time::timeout(std::time::Duration::from_secs(10), feed.recv())
-        .await
-        .expect("a message in time")
-        .expect("an open feed")
-        .as_ref()
-        .clone()
-}
-
 #[tokio::test]
 async fn the_local_link_syncs_and_answers_like_a_socket() {
     let (_home, ochre) = engine().await;
     let p = project(&ochre, "one").await;
     let client = local_client(&ochre, Scopes::owner()).await;
-    let mut feed = client.listen();
-    // The hello was sent before anyone listened; subscribing starts the shell stream.
-    client
-        .send(ClientMessage::Subscribe { since: None })
-        .unwrap();
-    let mut replica = Replica::default();
-    loop {
-        let message = next(&mut feed).await;
-        if let ServerMessage::Hello { .. } = message {
-            continue;
-        }
-        replica.apply(&message);
-        if replica.synchronized {
-            break;
-        }
-    }
-    assert!(replica.state.projects.contains_key(&p));
+    client.synced().await;
+    assert_eq!(client.list_projects().len(), 1);
+    assert_eq!(client.list_projects()[0].id, p);
     let pong = client
         .call::<ochre_wire::method::Ping>(ochre_wire::Empty {})
         .await
         .unwrap();
     assert_eq!(pong, ochre_wire::Empty {});
-    // A command committed after the sync reaches the replica as events.
-    let t = thread(&ochre, &p).await;
-    loop {
-        replica.apply(&next(&mut feed).await);
-        if replica.state.threads.contains_key(&t) {
-            break;
-        }
+}
+
+/// The client's replica answers as the engine's own reads do.
+fn same_as_engine(client: &ochre_client::Client, ochre: &Ochre, watched: &[&ThreadId]) {
+    assert_eq!(client.list_threads(true), ochre.list_threads(None, true));
+    assert_eq!(client.list_threads(false), ochre.list_threads(None, false));
+    for id in watched {
+        assert_eq!(client.thread(id), ochre.read_thread(id));
     }
+    assert_eq!(
+        client.pending_requests(None).len(),
+        ochre.pending_requests(None).len()
+    );
+}
+
+#[tokio::test]
+async fn the_replica_reads_match_the_engines_after_every_step() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let client = local_client(&ochre, Scopes::owner()).await;
+    client.synced().await;
+    let t1 = thread(&ochre, &p).await;
+    let t2 = thread(&ochre, &p).await;
+    // A mutating call resolves after the replica holds what it changed.
+    client
+        .call::<ochre_wire::method::Dispatch>(ochre_wire::DispatchParams {
+            command: Command::RenameThread {
+                thread_id: t1.clone(),
+                title: "renamed".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(client.summary(&t1).unwrap().thread.title, "renamed");
+    same_as_engine(&client, &ochre, &[]);
+    let one = client.watch(&t1);
+    let two = client.watch(&t2);
+    let mut updates = client.listen();
+    while client.thread(&t1).is_none() || client.thread(&t2).is_none() {
+        tokio::time::timeout(std::time::Duration::from_secs(10), updates.recv())
+            .await
+            .expect("thread snapshots")
+            .ok();
+    }
+    same_as_engine(&client, &ochre, &[&t1, &t2]);
+    ochre
+        .dispatch(Command::DeleteThread {
+            thread_id: t2.clone(),
+        })
+        .await
+        .unwrap();
+    client
+        .call::<ochre_wire::method::Ping>(ochre_wire::Empty {})
+        .await
+        .unwrap();
+    // Dropping a watch frees the thread's items; the other stays.
+    drop(one);
+    assert!(client.thread(&t1).is_none());
+    assert_eq!(client.watched(), 1);
+    drop(two);
+    assert_eq!(client.watched(), 0);
 }
 
 #[tokio::test]
