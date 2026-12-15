@@ -505,6 +505,23 @@ pub(crate) struct AppState {
     pub(crate) finds: Box<crate::thread_find::Finds>,
     pub(crate) ochre: Ochre,
     pub(crate) rt: Handle,
+    /// This window's link to the engine; nothing reads through it yet (ADR-033).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "nothing reads through the client until Phase 7.3's later steps"
+        )
+    )]
+    pub(crate) client: ochre_client::Client,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "nothing reads through the platform until Phase 7.3's later steps"
+        )
+    )]
+    pub(crate) platform: std::sync::Arc<dyn crate::platform::Platform>,
     pub(crate) sender: Sender<Incoming>,
     inbox: Option<Receiver<Incoming>>,
     pub(crate) wake: Waker,
@@ -775,6 +792,7 @@ pub(crate) fn wake_every(clock: f64, next: &mut f64, secs: f64, tx: &mut Tx) {
 impl AppState {
     pub(crate) fn new(ochre: Ochre, rt: Handle) -> Self {
         let (sender, receiver) = channel();
+        let (client, platform) = crate::platform::local_window(&ochre, &rt);
         let source_hosts = crate::source_hosts_ui::SourceHostsUi::new(&ochre);
         let projects = ochre.list_projects();
         let threads = ochre.list_threads(None, false);
@@ -854,6 +872,8 @@ impl AppState {
             finds: Box::default(),
             ochre,
             rt,
+            client,
+            platform,
             sender,
             inbox: Some(receiver),
             wake: Arc::new(|| {}),
