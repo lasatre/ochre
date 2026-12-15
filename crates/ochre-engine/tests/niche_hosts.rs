@@ -21,6 +21,7 @@ fn merge_req(method: &str, auto: bool) -> MergeRequest {
         method: method.into(),
         auto,
         expected_head_sha: String::new(),
+        remove_agent_credits: false,
         stack: None,
     }
 }

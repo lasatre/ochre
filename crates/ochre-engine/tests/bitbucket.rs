@@ -192,6 +192,7 @@ fn writes_name_their_routes() {
                 method: "rebase".into(),
                 auto: false,
                 expected_head_sha: "0000001aaaa".into(),
+                remove_agent_credits: false,
                 stack: None,
             },
         )
@@ -311,6 +312,7 @@ fn what_bitbucket_cannot_do_is_refused_in_words() {
                 method: "merge".into(),
                 auto: false,
                 expected_head_sha: "ffffffff".into(),
+                remove_agent_credits: false,
                 stack: None,
             },
         )

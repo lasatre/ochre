@@ -1122,18 +1122,17 @@ fn review_form(
         verdict_labels.push(t!("Request changes"));
         verdicts.push(Verdict::RequestChanges);
     }
-    let mut actions =
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .flex_wrap()
-            .justify_end()
-            .children(crate::voice_pill::controls(
-                state,
-                kit,
-                &crate::voice_ui::Target::PrReview(key.to_owned()),
-            ));
+    let mut actions = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .justify_end()
+        .children(crate::voice_pill::controls(
+            state,
+            kit,
+            &crate::voice_ui::Target::PrReview(key.to_owned()),
+        ));
     if pending > 0 {
         actions = actions.child(
             el().key("pr-review-discard")

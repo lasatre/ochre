@@ -70,6 +70,7 @@ async fn env() -> Env {
         claude_binary: Some(fake("ochre-fake-claude")),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await

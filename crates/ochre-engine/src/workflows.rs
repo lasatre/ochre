@@ -246,6 +246,7 @@ impl App {
     fn neutral_act(
         &self,
         forge: &dyn crate::forge::Forge,
+        root: &str,
         host: &str,
         repo: &str,
         number: u64,
@@ -301,6 +302,10 @@ impl App {
                     method: args["mergeMethod"].as_str().unwrap_or("merge").to_owned(),
                     auto: action == "enable-auto-merge",
                     expected_head_sha: head()?,
+                    remove_agent_credits: self
+                        .ochre
+                        .folder_settings(std::path::Path::new(root))
+                        .remove_agent_credits_on_merge,
                     stack: None,
                 },
             )?,
@@ -731,7 +736,7 @@ impl Platform for App {
                     let number: u64 = n
                         .parse()
                         .map_err(|_| "Not a change request number.".to_owned())?;
-                    return self.neutral_act(&*forge, &host, &repo, number, args);
+                    return self.neutral_act(&*forge, &root, &host, &repo, number, args);
                 }
                 let gh = self.gh(&root);
                 match args["action"].as_str().unwrap_or("") {

@@ -177,6 +177,7 @@ fn writes_map_to_pr_update_and_text_goes_through_files() {
                 method: "squash".into(),
                 auto: false,
                 expected_head_sha: "0000001aaaa".into(),
+                remove_agent_credits: false,
                 stack: None,
             },
         )
@@ -190,6 +191,7 @@ fn writes_map_to_pr_update_and_text_goes_through_files() {
                 method: "merge".into(),
                 auto: true,
                 expected_head_sha: String::new(),
+                remove_agent_credits: false,
                 stack: None,
             },
         )
@@ -265,6 +267,7 @@ fn a_moved_head_and_a_rebase_are_refused() {
                 method: "squash".into(),
                 auto: false,
                 expected_head_sha: "ffffffff".into(),
+                remove_agent_credits: false,
                 stack: None,
             },
         )
@@ -280,6 +283,7 @@ fn a_moved_head_and_a_rebase_are_refused() {
                 method: "rebase".into(),
                 auto: false,
                 expected_head_sha: String::new(),
+                remove_agent_credits: false,
                 stack: None,
             },
         )

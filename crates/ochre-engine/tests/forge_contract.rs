@@ -313,6 +313,7 @@ fn a_merge_is_pinned_to_the_head() {
             method: "squash".into(),
             auto: false,
             expected_head_sha: expected.into(),
+            remove_agent_credits: false,
             stack: None,
         };
         let err = h

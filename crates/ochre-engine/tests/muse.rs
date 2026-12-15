@@ -44,6 +44,7 @@ async fn env_with(extra: &[(&str, &str)], args: &[&str]) -> Env {
         claude_binary: Some(PathBuf::from("ochre-no-such-claude")),
         opencode_binary: None,
         gh_binary: None,
+        glab_binary: None,
         mcp_port: 0,
     })
     .await

@@ -46,7 +46,7 @@ impl Ochre {
                 // The local read has no remote half: keep what the remote read found.
                 let mut fresh = self.local_status(cwd.to_path_buf()).await;
                 fresh.pr = status.pr;
-                fresh.github = status.github;
+                fresh.forge = status.forge;
                 fresh
             }
             Err(e) => {

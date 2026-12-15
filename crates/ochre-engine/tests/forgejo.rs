@@ -197,6 +197,7 @@ fn writes_name_their_routes_and_the_merge_is_pinned() {
                 method: "squash".into(),
                 auto: true,
                 expected_head_sha: "0000001aaaa".into(),
+                remove_agent_credits: false,
                 stack: None,
             },
         )
