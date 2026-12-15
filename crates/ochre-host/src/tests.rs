@@ -1459,3 +1459,122 @@ async fn agents_tools_and_text_generators_are_managed_by_method_and_need_admin()
         assert_eq!(error.unwrap().code, "forbidden", "{method}");
     }
 }
+
+#[tokio::test]
+async fn workspace_methods_resolve_the_root_on_the_host_and_stay_inside_it() {
+    let (home, ochre) = engine().await;
+    let root = home.path().join("work");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+    let p = ProjectId::new();
+    ochre
+        .dispatch(Command::CreateProject {
+            project_id: p.clone(),
+            name: "w".into(),
+            root: root.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap();
+    let t = thread(&ochre, &p).await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let by_thread = json!({ "thread": t });
+    let by_project = json!({ "project": p });
+    let named = call(&ctx, "workspace_root", by_project.clone())
+        .await
+        .unwrap();
+    assert_eq!(named["path"], root.to_string_lossy().as_ref());
+    let nobody = call(&ctx, "workspace_root", json!({})).await.unwrap();
+    assert_eq!(nobody["path"], Value::Null);
+
+    let found = call(
+        &ctx,
+        "workspace_search",
+        json!({ "root": by_thread, "query": "main", "limit": 10 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found["entries"][0]["path"], "src/main.rs");
+    let tree = call(&ctx, "workspace_tree", by_project.clone())
+        .await
+        .unwrap();
+    assert_eq!(tree["files"][0]["path"], "src/main.rs");
+
+    call(
+        &ctx,
+        "workspace_write",
+        json!({ "root": by_project, "path": "src/main.rs", "contents": "fn main() { 1 }\n" }),
+    )
+    .await
+    .unwrap();
+    let read = call(
+        &ctx,
+        "workspace_read",
+        json!({ "root": by_project, "path": "src/main.rs" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["contents"], "fn main() { 1 }\n");
+    let created = call(
+        &ctx,
+        "workspace_create",
+        json!({ "root": by_thread, "path": "docs/plan.md", "contents": "# Plan\n" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created["path"], "docs/plan.md");
+    assert!(root.join("docs").join("plan.md").is_file());
+
+    let missing = call(
+        &ctx,
+        "workspace_read",
+        json!({ "root": by_project, "path": "nope.txt" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "missing");
+    assert_eq!(missing.message, "nope.txt");
+    for path in ["../secret", "src/../../secret"] {
+        for method in ["workspace_read", "workspace_write", "workspace_create"] {
+            let refused = call(
+                &ctx,
+                method,
+                json!({ "root": by_project, "path": path, "contents": "x" }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(refused.code, "invalid", "{method} {path}");
+        }
+    }
+    let absolute = home.path().join("outside.txt");
+    std::fs::write(&absolute, "secret").unwrap();
+    let refused = call(
+        &ctx,
+        "workspace_read",
+        json!({ "root": by_project, "path": absolute.to_string_lossy() }),
+    )
+    .await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(!root.join("..").join("secret").exists());
+    let unknown = call(&ctx, "workspace_tree", json!({ "thread": ThreadId::new() }))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code, "not-found");
+
+    let (mut guest, mut rx) = session(&ochre, Scopes::only([Scope::Files]));
+    guest
+        .client_message(request(
+            1,
+            "workspace_write",
+            json!({ "root": by_project, "path": "a.txt", "contents": "x" }),
+        ))
+        .await;
+    let ServerMessage::Response { error, .. } = answer(&mut rx).await else {
+        unreachable!()
+    };
+    assert_eq!(error.unwrap().code, "forbidden");
+}

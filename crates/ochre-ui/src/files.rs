@@ -609,8 +609,7 @@ impl AppState {
 
     pub(crate) fn workspace_root(&self) -> Option<PathBuf> {
         let subject = self.subject_id();
-        self.ochre
-            .workspace_root(subject.as_ref(), self.draft_project.as_ref())
+        self.workspace_root_of(subject.as_ref(), self.draft_project.as_ref())
     }
 
     fn workspace(&self) -> Option<PathBuf> {
@@ -627,19 +626,15 @@ impl AppState {
         {
             return;
         }
-        let Some(root) = self.workspace_root() else {
+        if self.workspace_root().is_none() {
             return;
-        };
+        }
+        let root = self.root_ref();
         self.cs_mut().mention_search = None;
         let pane = self.subject_pane();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let q = query.clone();
-            let entries = tokio::task::spawn_blocking(move || {
-                ochre.search_files(&root, &q, None, 80).entries
-            })
-            .await
-            .unwrap_or_default();
+            let entries = search_entries(&client, root, &query, None, 80).await;
             Incoming::MentionsFound {
                 pane,
                 query,
@@ -653,23 +648,18 @@ impl AppState {
         if self.palette_view.last() != Some(&crate::palette::View::Files) {
             return;
         }
-        let Some(root) = self.workspace_root() else {
+        if self.workspace_root().is_none() {
             return;
-        };
+        }
+        let root = self.root_ref();
         let query = self.palette_query.text.trim().to_owned();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let q = query.clone();
-            let entries = tokio::task::spawn_blocking(move || {
-                ochre
-                    .search_files(&root, &q, Some(EntryKind::File), 200)
-                    .entries
-                    .into_iter()
-                    .map(|e| e.path)
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
+            let entries = search_entries(&client, root, &query, Some(EntryKind::File), 200)
+                .await
+                .into_iter()
+                .map(|e| e.path)
+                .collect::<Vec<_>>();
             Incoming::FilesFound { query, entries }
         });
     }
@@ -707,7 +697,7 @@ impl AppState {
         if image {
             return;
         }
-        self.spawn_read(root, path, false);
+        self.spawn_read(path, false);
     }
 
     pub(crate) fn file_read(&mut self, path: String, result: Result<ReadFile, String>) {
@@ -744,9 +734,10 @@ impl AppState {
     }
 
     pub(crate) fn save_due(&mut self, path: String, edits: u64) {
-        let Some(root) = self.workspace_root() else {
+        if self.workspace_root().is_none() {
             return;
-        };
+        }
+        let root = self.root_ref();
         let Some(view) = self.files.views.get(&path) else {
             return;
         };
@@ -756,13 +747,17 @@ impl AppState {
         let Some(contents) = view.editor.as_ref().map(|_| view.plain.clone()) else {
             return;
         };
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let (p, text) = (path.clone(), contents.clone());
-            let result = tokio::task::spawn_blocking(move || {
-                ochre_engine::workspace::write_file(&root, &p, &text).map_err(|e| e.to_string())
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+            let result = client
+                .call::<ochre_wire::method::WorkspaceWrite>(ochre_wire::workspace::WriteParams {
+                    root,
+                    path: path.clone(),
+                    contents: contents.clone(),
+                })
+                .await
+                .map(|_| ())
+                .map_err(|e| e.message());
             Incoming::FileSaved {
                 path,
                 contents,
@@ -831,39 +826,33 @@ impl AppState {
     }
 
     pub(crate) fn load_tree(&mut self) {
-        let Some(root) = self.workspace() else {
+        if self.workspace().is_none() {
             return;
-        };
+        }
+        let root = self.root_ref();
         self.files.refreshing = true;
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let files = tokio::task::spawn_blocking(move || {
-                ochre.refresh_files(&root);
-                let (entries, _) = ochre.workspace_entries(&root);
-                let mut files: Vec<(String, Ignored)> = entries
-                    .iter()
-                    .filter(|e| e.kind == EntryKind::File)
-                    .map(|e| (e.path.clone(), Ignored::default()))
-                    .collect();
-                // T3 lists what git ignores too, dimmed.
-                files.extend(
-                    ochre_engine::workspace::ignored_entries(&root)
-                        .into_iter()
-                        .map(|e| {
-                            let folder = e.kind == EntryKind::Directory;
-                            (
-                                e.path,
-                                Ignored {
-                                    ignored: true,
-                                    folder,
-                                },
-                            )
-                        }),
-                );
-                files
-            })
-            .await
-            .unwrap_or_default();
+            let tree = client
+                .call::<ochre_wire::method::WorkspaceTree>(root)
+                .await
+                .unwrap_or_default();
+            let mut files: Vec<(String, Ignored)> = tree
+                .files
+                .into_iter()
+                .map(|e| (e.path, Ignored::default()))
+                .collect();
+            // T3 lists what git ignores too, dimmed.
+            files.extend(tree.ignored.into_iter().map(|e| {
+                let folder = e.kind == EntryKind::Directory;
+                (
+                    e.path,
+                    Ignored {
+                        ignored: true,
+                        folder,
+                    },
+                )
+            }));
             Incoming::TreeLoaded { files }
         });
     }
@@ -2178,6 +2167,26 @@ fn linked_surface(state: &AppState, kit: &Kit) -> El {
                     .color(kit.c.text_muted),
                 )
         }))
+}
+
+/// The files and folders a workspace search finds; none when the search fails.
+pub(crate) async fn search_entries(
+    client: &ochre_client::Client,
+    root: ochre_wire::workspace::Root,
+    query: &str,
+    kind: Option<EntryKind>,
+    limit: usize,
+) -> Vec<ochre_wire::Entry> {
+    client
+        .call::<ochre_wire::method::WorkspaceSearch>(ochre_wire::workspace::SearchParams {
+            root,
+            query: query.to_owned(),
+            kind,
+            limit,
+        })
+        .await
+        .map(|found| found.entries)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

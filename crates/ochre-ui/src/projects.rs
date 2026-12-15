@@ -768,8 +768,11 @@ pub(crate) fn icon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut Vec
 
 pub(crate) struct FaviconPicker {
     project: ProjectId,
+    /// The project's folder, for the thumbnails (read from disk on this machine).
     root: String,
     pub(crate) query: TextEdit,
+    /// The image files the last query found, by query: the dialog paints from it.
+    found: std::sync::Mutex<Option<(String, Vec<String>)>>,
 }
 
 fn is_image(path: &str) -> bool {
@@ -784,18 +787,32 @@ pub(crate) fn favicon_picker_dialog(state: &AppState, kit: &Kit, overlays: &mut 
         return;
     };
     let root = Path::new(&f.root);
-    let found = state.ochre.search_files(
-        root,
-        f.query.text.trim(),
-        Some(ochre_engine::workspace::EntryKind::File),
-        2000,
-    );
-    let images: Vec<&str> = found
-        .entries
+    let query = f.query.text.trim().to_owned();
+    let mut cached = f.found.lock().unwrap_or_else(|e| e.into_inner());
+    if cached.as_ref().is_none_or(|(q, _)| *q != query) {
+        let found = state
+            .call_text::<ochre_wire::method::WorkspaceSearch>(ochre_wire::workspace::SearchParams {
+                root: ochre_wire::workspace::Root {
+                    thread: None,
+                    project: Some(f.project.clone()),
+                },
+                query: query.clone(),
+                kind: Some(ochre_wire::EntryKind::File),
+                limit: 2000,
+            })
+            .map(|s| s.entries)
+            .unwrap_or_default();
+        let images = found
+            .into_iter()
+            .map(|e| e.path)
+            .filter(|p| is_image(p))
+            .take(200)
+            .collect();
+        *cached = Some((query, images));
+    }
+    let images: Vec<&str> = cached
         .iter()
-        .map(|e| e.path.as_str())
-        .filter(|p| is_image(p))
-        .take(200)
+        .flat_map(|(_, images)| images.iter().map(String::as_str))
         .collect();
     let mut list = col().w_full().gap(2.0);
     if images.is_empty() {
@@ -1442,6 +1459,7 @@ impl AppState {
                 project: p.id.clone(),
                 root: p.root.clone(),
                 query: TextEdit::default(),
+                found: Default::default(),
             });
         }
     }

@@ -4,12 +4,9 @@
 //! the searches and reloads git status and the diff.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 
 use ochre_core::side_chat::tool_may_touch_files;
 use ochre_core::{Item, ItemKind, ThreadId, Turn};
-use ochre_engine::workspace::ReadError;
-use ochre_i18n::t;
 use rune::TextEdit;
 
 use crate::app::{AppState, Incoming};
@@ -97,7 +94,7 @@ impl AppState {
             ) {
                 self.thumbs.reload(&root.join(&path));
             } else {
-                self.reread_file(&root, path);
+                self.spawn_read(path, true);
             }
         }
         if self.files.tree.is_some() || manual {
@@ -113,19 +110,17 @@ impl AppState {
         self.refresh_git(false);
     }
 
-    fn reread_file(&mut self, root: &Path, path: String) {
-        self.spawn_read(root.to_path_buf(), path, true);
-    }
-
     /// Reads a file off the UI thread; `reload` answers a file already open.
-    pub(crate) fn spawn_read(&mut self, root: PathBuf, path: String, reload: bool) {
+    pub(crate) fn spawn_read(&mut self, path: String, reload: bool) {
+        let (client, root) = (self.client.clone(), self.root_ref());
         self.spawn_message(async move {
-            let read = path.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                ochre_engine::workspace::read_file(&root, &read).map_err(read_failure)
-            })
-            .await
-            .unwrap_or_else(|_| Err(t!("Workspace query failed.")));
+            let result = client
+                .call::<ochre_wire::method::WorkspaceRead>(ochre_wire::workspace::PathParams {
+                    root,
+                    path: path.clone(),
+                })
+                .await
+                .map_err(|e| crate::client_calls::read_failure(&e));
             if reload {
                 Incoming::FileReloaded { path, result }
             } else {
@@ -197,33 +192,20 @@ impl AppState {
         let Some((query, _)) = self.cs().mention_search.clone() else {
             return;
         };
-        let Some(root) = self.workspace_root() else {
+        if self.workspace_root().is_none() {
             return;
-        };
+        }
+        let root = self.root_ref();
         let pane = self.subject_pane();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            let q = query.clone();
-            let entries = tokio::task::spawn_blocking(move || {
-                ochre.search_files(&root, &q, None, 80).entries
-            })
-            .await
-            .unwrap_or_default();
+            let entries = crate::files::search_entries(&client, root, &query, None, 80).await;
             Incoming::MentionsFound {
                 pane,
                 query,
                 entries,
             }
         });
-    }
-}
-
-/// T3's messages for a file that cannot be shown: a missing one by its path, else the server's
-/// own text.
-fn read_failure(error: ReadError) -> String {
-    match error {
-        ReadError::Missing(path) => t!("''{path}'' does not exist.", path = path),
-        other => other.to_string(),
     }
 }
 
@@ -525,10 +507,9 @@ four
             &mut state, "one
 ",
         );
-        let dir = tempfile::tempdir().expect("dir");
-        let error = ochre_engine::workspace::read_file(dir.path(), "a.txt")
-            .map_err(read_failure)
-            .expect_err("missing");
+        let error = crate::client_calls::read_failure(&ochre_client::ClientError::Wire(
+            ochre_wire::WireError::new(ochre_wire::workspace::MISSING, "a.txt"),
+        ));
         assert_eq!(error, "'a.txt' does not exist.");
         state.file_reloaded("a.txt".into(), Err(error));
         let view = &state.files.views["a.txt"];

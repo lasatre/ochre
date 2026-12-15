@@ -305,6 +305,91 @@ mod handlers {
         blocking(move || ochre_engine::workspace::read_file(&root, &p.path)).await
     }
 
+    pub async fn workspace_root(
+        ctx: &Ctx,
+        root: ochre_wire::workspace::Root,
+    ) -> Result<ochre_wire::workspace::RootPath, WireError> {
+        let path = ctx
+            .ochre
+            .workspace_root(root.thread.as_ref(), root.project.as_ref())
+            .map(|p| p.to_string_lossy().into_owned());
+        Ok(ochre_wire::workspace::RootPath { path })
+    }
+
+    pub async fn workspace_search(
+        ctx: &Ctx,
+        p: ochre_wire::workspace::SearchParams,
+    ) -> Result<ochre_wire::workspace::Search, WireError> {
+        let root = root_of(&ctx.ochre, &p.root)?;
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || ochre.search_files(&root, &p.query, p.kind, p.limit))
+            .await
+            .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
+    pub async fn workspace_tree(
+        ctx: &Ctx,
+        root: ochre_wire::workspace::Root,
+    ) -> Result<ochre_wire::workspace::Tree, WireError> {
+        let root = root_of(&ctx.ochre, &root)?;
+        let ochre = ctx.ochre.clone();
+        tokio::task::spawn_blocking(move || {
+            ochre.refresh_files(&root);
+            let (entries, _) = ochre.workspace_entries(&root);
+            let files = entries
+                .iter()
+                .filter(|e| e.kind == ochre_wire::EntryKind::File)
+                .cloned()
+                .collect();
+            ochre_wire::workspace::Tree {
+                files,
+                ignored: ochre_engine::workspace::ignored_entries(&root),
+            }
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
+    pub async fn workspace_read(
+        ctx: &Ctx,
+        p: ochre_wire::workspace::PathParams,
+    ) -> Result<ReadFile, WireError> {
+        let root = root_of(&ctx.ochre, &p.root)?;
+        blocking(move || ochre_engine::workspace::read_file(&root, &p.path)).await
+    }
+
+    pub async fn workspace_content_search(
+        ctx: &Ctx,
+        p: ochre_wire::workspace::ContentParams,
+    ) -> Result<ochre_wire::workspace::ContentSearch, WireError> {
+        let root = root_of(&ctx.ochre, &p.root)?;
+        tokio::task::spawn_blocking(move || {
+            ochre_engine::workspace::search_contents(&root, &p.query, p.options)
+        })
+        .await
+        .map_err(|e| WireError::new("internal", e.to_string()))
+    }
+
+    pub async fn workspace_write(
+        ctx: &Ctx,
+        p: ochre_wire::workspace::WriteParams,
+    ) -> Result<Empty, WireError> {
+        let root = root_of(&ctx.ochre, &p.root)?;
+        blocking(move || ochre_engine::workspace::write_file(&root, &p.path, &p.contents)).await?;
+        Ok(Empty {})
+    }
+
+    pub async fn workspace_create(
+        ctx: &Ctx,
+        p: ochre_wire::workspace::WriteParams,
+    ) -> Result<ochre_wire::workspace::Created, WireError> {
+        let root = root_of(&ctx.ochre, &p.root)?;
+        let path =
+            blocking(move || ochre_engine::workspace::create_file(&root, &p.path, &p.contents))
+                .await?;
+        Ok(ochre_wire::workspace::Created { path })
+    }
+
     pub async fn trace_diagnostics(ctx: &Ctx, _: Empty) -> Result<TraceDiagnostics, WireError> {
         Ok(ctx.ochre.trace_diagnostics().await)
     }
@@ -1082,5 +1167,21 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| WireError::new("internal", e.to_string()))?
-        .map_err(|e| WireError::new("invalid", e.to_string()))
+        .map_err(|e| match e {
+            ochre_engine::workspace::ReadError::Missing(path) => {
+                WireError::new(ochre_wire::workspace::MISSING, path)
+            }
+            other => WireError::new("invalid", other.to_string()),
+        })
+}
+
+/// The folder a request names; a thread or project that does not exist (or has no folder) is
+/// not found.
+fn root_of(
+    ochre: &Ochre,
+    root: &ochre_wire::workspace::Root,
+) -> Result<std::path::PathBuf, WireError> {
+    ochre
+        .workspace_root(root.thread.as_ref(), root.project.as_ref())
+        .ok_or_else(|| WireError::new("not-found", "No such workspace."))
 }

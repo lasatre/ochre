@@ -34,9 +34,10 @@ impl AppState {
     }
 
     pub(crate) fn run_project_search(&mut self) {
-        let (Some(search), Some(root)) = (&self.project_search, self.workspace_root()) else {
+        let (Some(search), Some(_)) = (&self.project_search, self.workspace_root()) else {
             return;
         };
+        let root = self.root_ref();
         let key = (search.query.text.clone(), search.options);
         if key.0.is_empty() {
             if let Some(s) = &mut self.project_search {
@@ -44,13 +45,19 @@ impl AppState {
             }
             return;
         }
+        let client = self.client.clone();
         self.spawn_message(async move {
             let (query, options) = key.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                ochre_engine::workspace::search_contents(&root, &query, options)
-            })
-            .await
-            .unwrap_or_default();
+            let result = client
+                .call::<ochre_wire::method::WorkspaceContentSearch>(
+                    ochre_wire::workspace::ContentParams {
+                        root,
+                        query,
+                        options,
+                    },
+                )
+                .await
+                .unwrap_or_default();
             Incoming::ContentFound { key, result }
         });
     }

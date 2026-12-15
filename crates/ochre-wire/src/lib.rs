@@ -51,6 +51,7 @@ pub mod trace_diagnostics;
 pub mod usage;
 pub mod voice;
 pub mod workflows;
+pub mod workspace;
 
 pub use access::*;
 pub use dto::*;

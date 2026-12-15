@@ -107,11 +107,8 @@ impl AppState {
     }
 
     pub(crate) fn pr_target_has_project(&self, key: &str) -> bool {
-        self.pr_target_pub(key).is_some_and(|t| {
-            self.ochre
-                .workspace_root(None, Some(&t.project_id))
-                .is_some()
-        })
+        self.pr_target_pub(key)
+            .is_some_and(|t| self.workspace_root_of(None, Some(&t.project_id)).is_some())
     }
 
     /// A pull request opened from a thread's panel: its reference is in the key.

@@ -27,6 +27,10 @@ use crate::usage::{Summary, Window};
 use crate::workflows::{
     DefinitionFile, DeleteDefinition, SaveDefinition, Signal, ViewParams, Withdraw, WorkflowsView,
 };
+use crate::workspace::{
+    ContentParams, ContentSearch, Created, PathParams, Root, RootPath, Search,
+    SearchParams as WorkspaceSearchParams, Tree, WriteParams,
+};
 use crate::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, EndpointInfo, FileDiff,
     FilePathParams, IdParams, ListThreadsParams, Present, RespondParams, SecretCopy, SecretName,
@@ -152,6 +156,13 @@ macro_rules! method_table {
             text_generator_models: TextGeneratorModels(ListModels) -> ModelIds, Operate;
             text_generator_save: TextGeneratorSave(SaveGenerator) -> Empty, Admin;
             text_generator_remove: TextGeneratorRemove(IdParams) -> Empty, Admin;
+            workspace_root: WorkspaceRoot(Root) -> RootPath, Files;
+            workspace_search: WorkspaceSearch(WorkspaceSearchParams) -> Search, Files;
+            workspace_tree: WorkspaceTree(Root) -> Tree, Files;
+            workspace_read: WorkspaceRead(PathParams) -> ReadFile, Files;
+            workspace_content_search: WorkspaceContentSearch(ContentParams) -> ContentSearch, Files;
+            workspace_write: WorkspaceWrite(WriteParams) -> Empty, Operate;
+            workspace_create: WorkspaceCreate(WriteParams) -> Created, Operate;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

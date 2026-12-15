@@ -1,0 +1,103 @@
+//! Workspace search shapes: the file index search and the content search.
+
+use crate::Entry;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Search {
+    pub entries: Vec<Entry>,
+    pub truncated: bool,
+}
+
+/// T3's `projects.searchContents` options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentOptions {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentMatch {
+    pub path: String,
+    /// 1-based.
+    pub line_number: usize,
+    /// At most 512 characters.
+    pub line_content: String,
+    /// Byte ranges of the matches in `line_content`.
+    pub match_ranges: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ContentSearch {
+    pub matches: Vec<ContentMatch>,
+    pub truncated: bool,
+    /// The pattern is not a valid regular expression.
+    pub regex_error: bool,
+}
+
+/// Which workspace a request means: a thread's (its worktree, else its project), or a project's
+/// root. The host resolves it, so a client never names a path of the host's disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Root {
+    #[serde(default)]
+    pub thread: Option<ochre_core::ThreadId>,
+    #[serde(default)]
+    pub project: Option<ochre_core::ProjectId>,
+}
+
+/// `workspace_search`: files and folders matching `query`, best first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchParams {
+    pub root: Root,
+    pub query: String,
+    #[serde(default)]
+    pub kind: Option<crate::EntryKind>,
+    pub limit: usize,
+}
+
+/// `workspace_tree`: the whole file index, built again first, and what git ignores.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tree {
+    pub files: Vec<Entry>,
+    pub ignored: Vec<Entry>,
+}
+
+/// `workspace_read`, with a path relative to the root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathParams {
+    pub root: Root,
+    pub path: String,
+}
+
+/// `workspace_write` and `workspace_create`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteParams {
+    pub root: Root,
+    pub path: String,
+    pub contents: String,
+}
+
+/// `workspace_create`'s answer: the path the file got (a free name when `path` was taken).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
+    pub path: String,
+}
+
+/// `workspace_content_search`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentParams {
+    pub root: Root,
+    pub query: String,
+    pub options: ContentOptions,
+}
+
+/// `workspace_root`'s answer: the folder, for display and for what runs on the host.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootPath {
+    pub path: Option<String>,
+}
+
+/// The error code `workspace_read` answers with for a file that does not exist; the message is
+/// its path.
+pub const MISSING: &str = "missing";

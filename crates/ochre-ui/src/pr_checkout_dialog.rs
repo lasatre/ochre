@@ -81,7 +81,7 @@ impl AppState {
         let Some(project) = self.checkout_project() else {
             return;
         };
-        let Some(root) = self.ochre.workspace_root(None, Some(&project)) else {
+        let Some(root) = self.workspace_root_of(None, Some(&project)) else {
             return;
         };
         let (host, repository) = match reference.repository {

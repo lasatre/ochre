@@ -688,6 +688,7 @@ pub(crate) struct AppState {
     /// `tools_list` answers, read once per render path; cleared when the settings, the catalog or
     /// a thread's own switches may have changed.
     pub(crate) tools_cache: crate::client_calls::ToolsCache,
+    pub(crate) roots_cache: crate::client_calls::RootsCache,
     pub(crate) antigravity_edits: [TextEdit; 3],
     pub(crate) antigravity_remove_confirm: bool,
     /// The code a Google code sign-in waits for.
@@ -1017,6 +1018,7 @@ impl AppState {
             auth_sign_out_confirm: None,
             antigravity_install: Default::default(),
             tools_cache: Default::default(),
+            roots_cache: Default::default(),
             antigravity_edits: Default::default(),
             antigravity_remove_confirm: false,
             auth_code_edit: TextEdit::default(),
@@ -1228,11 +1230,24 @@ impl AppState {
         };
         let mut refresh = false;
         while let Ok(message) = inbox.try_recv() {
-            if matches!(
-                message,
-                Incoming::Update(Update::Committed(_) | Update::Settings | Update::Catalog)
-            ) {
-                self.tools_cache.clear();
+            match &message {
+                Incoming::Update(Update::Settings | Update::Catalog) => self.clear_host_reads(),
+                Incoming::Update(Update::Committed(events)) => {
+                    self.tools_cache.clear();
+                    if events.iter().any(|e| {
+                        matches!(
+                            e,
+                            ochre_core::Event::ProjectCreated { .. }
+                                | ochre_core::Event::ProjectDeleted { .. }
+                                | ochre_core::Event::ProjectUpdated { .. }
+                                | ochre_core::Event::ThreadUpserted { .. }
+                                | ochre_core::Event::ThreadDeleted { .. }
+                        )
+                    }) {
+                        self.roots_cache.clear();
+                    }
+                }
+                _ => {}
             }
             match message {
                 Incoming::Update(Update::Committed(events)) => {

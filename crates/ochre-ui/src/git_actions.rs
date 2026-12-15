@@ -778,7 +778,7 @@ impl AppState {
             .threads
             .iter()
             .filter(|t| !t.thread.archived)
-            .filter_map(|t| self.ochre.workspace_root(Some(&t.thread.id), None))
+            .filter_map(|t| self.workspace_root_of(Some(&t.thread.id), None))
             .find(|cwd| {
                 self.folder_prs
                     .get(cwd)

@@ -267,7 +267,7 @@ impl crate::app::AppState {
     }
 
     pub(crate) fn save_plan(&mut self) {
-        let Some(root) = self.workspace_root() else {
+        let Some(_) = self.workspace_root() else {
             self.toast(
                 t!("Workspace path is unavailable"),
                 Some(t!(
@@ -297,13 +297,17 @@ impl crate::app::AppState {
         save.saving = true;
         save.last_path = path.clone();
         let markdown = save.markdown.clone();
+        let (client, root) = (self.client.clone(), self.root_ref());
         self.spawn_message(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                ochre_engine::workspace::create_file(&root, &path, &markdown)
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()));
+            let result = client
+                .call::<ochre_wire::method::WorkspaceCreate>(ochre_wire::workspace::WriteParams {
+                    root,
+                    path,
+                    contents: markdown,
+                })
+                .await
+                .map(|created| created.path)
+                .map_err(|error| error.message());
             crate::app::Incoming::PlanSaved(result)
         });
     }

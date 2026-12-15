@@ -129,7 +129,7 @@ impl AppState {
 impl AppState {
     /// The effective settings, read from the host again so a change just made is in it.
     pub(crate) fn read_settings(&self) -> ochre_wire::settings::Settings {
-        self.tools_cache.clear();
+        self.clear_host_reads();
         self.client.refresh_blocking();
         self.client.settings()
     }
@@ -216,6 +216,79 @@ pub(crate) struct ToolsCache(
         std::collections::HashMap<ToolsKey, std::sync::Arc<ochre_wire::tools::ToolsList>>,
     >,
 );
+
+type RootKey = (Option<ochre_core::ThreadId>, Option<ochre_core::ProjectId>);
+
+/// The folders the render path asked the host for, by thread and project.
+#[derive(Default)]
+pub(crate) struct RootsCache(
+    std::sync::Mutex<std::collections::HashMap<RootKey, Option<std::path::PathBuf>>>,
+);
+
+impl RootsCache {
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+impl AppState {
+    /// Forgets what the host told the render path (tools, folders): a commit, a settings
+    /// change or a catalog change may have changed it.
+    pub(crate) fn clear_host_reads(&self) {
+        self.tools_cache.clear();
+        self.roots_cache.clear();
+    }
+
+    /// The folder a thread works in (else a project's root), as the host names it.
+    pub(crate) fn workspace_root_of(
+        &self,
+        thread: Option<&ochre_core::ThreadId>,
+        project: Option<&ochre_core::ProjectId>,
+    ) -> Option<std::path::PathBuf> {
+        let key = (thread.cloned(), project.cloned());
+        if let Some(found) = self
+            .roots_cache
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return found.clone();
+        }
+        let found = self
+            .call_text::<ochre_wire::method::WorkspaceRoot>(ochre_wire::workspace::Root {
+                thread: key.0.clone(),
+                project: key.1.clone(),
+            })
+            .ok()
+            .and_then(|r| r.path)
+            .map(std::path::PathBuf::from);
+        self.roots_cache
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, found.clone());
+        found
+    }
+
+    /// The workspace the composer's subject works in: its thread, else its draft's project.
+    pub(crate) fn root_ref(&self) -> ochre_wire::workspace::Root {
+        ochre_wire::workspace::Root {
+            thread: self.subject_id(),
+            project: self.draft_project.clone(),
+        }
+    }
+}
+
+/// A workspace read's error as the page shows it.
+pub(crate) fn read_failure(e: &ochre_client::ClientError) -> String {
+    match e {
+        ochre_client::ClientError::Wire(w) if w.code == ochre_wire::workspace::MISSING => {
+            ochre_i18n::t!("''{path}'' does not exist.", path = w.message)
+        }
+        other => other.message(),
+    }
+}
 
 impl ToolsCache {
     pub(crate) fn clear(&self) {

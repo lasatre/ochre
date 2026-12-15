@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+pub use ochre_wire::workspace::{ContentMatch, ContentOptions, ContentSearch, Search};
 
 /// T3's `WORKSPACE_INDEX_MAX_ENTRIES`.
 pub const MAX_ENTRIES: usize = 25_000;
@@ -24,12 +24,6 @@ pub const MAX_READ_BYTES: usize = 1 << 20;
 const STALE_AFTER: Duration = Duration::from_secs(30);
 
 pub use ochre_wire::{Entry, EntryKind, ReadFile};
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Search {
-    pub entries: Vec<Entry>,
-    pub truncated: bool,
-}
 
 /// Why a file cannot be shown, with T3's messages (`filePreviewMode.ts`).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -522,33 +516,6 @@ pub fn read_file(root: &Path, relative: &str) -> Result<ReadFile, ReadError> {
         byte_length: meta.len(),
         truncated,
     })
-}
-
-/// T3's `projects.searchContents` options.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ContentOptions {
-    pub case_sensitive: bool,
-    pub whole_word: bool,
-    pub regex: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ContentMatch {
-    pub path: String,
-    /// 1-based.
-    pub line_number: usize,
-    /// At most 512 characters.
-    pub line_content: String,
-    /// Byte ranges of the matches in `line_content`.
-    pub match_ranges: Vec<(usize, usize)>,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct ContentSearch {
-    pub matches: Vec<ContentMatch>,
-    pub truncated: bool,
-    /// The pattern is not a valid regular expression.
-    pub regex_error: bool,
 }
 
 /// T3's `PROJECT_SEARCH_CONTENTS_MAX_LIMIT`.
