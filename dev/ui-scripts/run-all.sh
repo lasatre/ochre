@@ -175,7 +175,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues) continue ;; esac
+  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues|pr-line-voice|pr-line-voice-clean) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -211,6 +211,18 @@ for name in pr-page pr-page-edit issues; do
     rm -rf "$run/home5x"; cp -r "$home5" "$run/home5x"
     cp "$here/seed/$state.json" "$run/gh-state.json"
     OCHRE_FAKE_GH_STATE="$(winpath "$run/gh-state.json")" run_script "$here/$name.json" "$run/home5x" "$project5" "$thread" "$mark"
+  done
+done
+# Voice dictation in a diff line comment: the voice fake (a scripted microphone and a fixed
+# sentence, never a real one) with the Local destination chosen, on the fifth home. The second
+# script also turns transcript cleanup on, which asks the host's text generator (the fake Claude).
+for name in pr-line-voice pr-line-voice-clean; do
+  voice='{"kind":"local"}'; cleanup=false; [ "$name" = pr-line-voice-clean ] && cleanup=true
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    rm -rf "$run/home5x"; cp -r "$home5" "$run/home5x"
+    printf '{"voice":{"destination":%s,"cleanup":%s}}' "$voice" "$cleanup" > "$run/home5x/settings.json"
+    cp "$here/seed/pr-gh.json" "$run/gh-state.json"
+    OCHRE_VOICE_FAKE=1 OCHRE_FAKE_GH_STATE="$(winpath "$run/gh-state.json")" run_script "$here/$name.json" "$run/home5x" "$project5" "$thread" "$mark"
   done
 done
 [ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"
