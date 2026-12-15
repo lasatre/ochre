@@ -1383,7 +1383,7 @@ The microphone and recording pill sit in the pull request comment box, the revie
 
 ## Remote control (Phase 7, branch `feat/remote`, stacked on `feat/workflows`, 2026-12-10)
 
-Done: the wasm spike (ADR-031), 7.1's first cut and 7.2. Not started: 7.3 to 7.5.
+Done: the wasm spike (ADR-031), 7.1's first cut, 7.2, 7.5 and 7.3's foundations (S1-S7 below). Not started: 7.3 from S8, 7.4.
 
 ### Design
 - **Crates.** `ochre-wire` is serde only (builds for wasm32; the spike crate depends on it) and holds the
@@ -1425,6 +1425,24 @@ Done: the wasm spike (ADR-031), 7.1's first cut and 7.2. Not started: 7.3 to 7.5
   resume, gap (trimmed log), a connected client falling behind the log, per-thread filtering and resume, pushes, requests and
   scopes, files, terminals, and a real socket (ticket needed, spent once, live events). `ochre-engine` store: `events_since`.
   `ochre serve` was smoke-tested on a throwaway home: ticket 401 without the token, minted with it, MCP unchanged.
+
+### 7.3 `ochre-ui` talks to the engine through a `Client` (foundations done: S1-S7; ADR-033)
+The plan (36 steps, S1-S36; `plan-7_3.md` in the coordinator's scratchpad) orders the work; each step is one commit.
+Done so far, all with the window unchanged (`dev/ui-scripts/run-all.sh --check`: 23 scripts, trees equal to the baseline):
+- **S1** `dev/ui-scripts/run-all.sh --record|--check` (equivalence run, baseline git-ignored) and `cargo test -p ochre-ui --test boundary_ratchet`
+  (`dev/boundary/ratchet.txt`: per file, facade calls and `ochre_engine::` paths; may only fall; `OCHRE_RATCHET_UPDATE=1` rewrites it).
+- **S2** `ochre_wire::method_table!` (`ochre-wire/src/methods.rs`): add a wire method by adding a row and a handler function of the same name in
+  `ochre-host/src/methods.rs` `handlers`; scope table, typed `method::Xxx` structs and the dispatcher come from it.
+- **S3** `ochre-client`: `Link` (a pair of channels), `Client::call::<method::Xxx>`, `ClientError`, `hello()`.
+- **S4** `ochre_host::local::link(ochre, scopes, &handle)`: the in-process link (same `Session`).
+- **S5** pushes `OutputDelta`, `PromptSuggestion`, `PromptLink`/`Reach` (owner only), `Topic`; `Reread::Settings` (engine `Update::Settings`);
+  `Response.seq`; `bootstrap` (empty `Slices`); `topic_subscribe/unsubscribe` over `ochre_engine::feeds::Feeds`.
+- **S6** the client keeps a `Replica` (`list_projects/list_threads/summary/thread/pending_requests`), `watch(thread) -> ThreadWatch`, `listen() -> ClientUpdate`,
+  `synced()`. Read-your-writes: the host waits (2 s at most) until the socket's stream has sent every event up to the answer's seq before it sends the answer.
+- **S7** `AppState.client` / `AppState.platform` (`ochre-ui/src/platform.rs`: `Platform { data_dir, host_is_local }`, `NativePlatform`); nothing reads them yet.
+Next: S8 (diagnostics and system methods, first user of `Feeds`). Left on purpose: `ClientUpdate::Connection` (S30), a lag-then-resync client test (S28);
+the S1 harness skips scripts that need other seeding and `diagnostics-host`/`sharing-access` (pids, timings, secrets).
+Remember: the "Could not read settings" toast reads `ochre.settings_recovered()` from the engine directly; it needs a `HostInfo` slice in S11.
 
 ### 7.2 Pairing and sessions (done)
 - **Store.** `ochre-engine/src/access.rs`, behind `Ochre::access()`; `<home>/auth.json` holds `grants` and `sessions` with SHA-256 hashes of

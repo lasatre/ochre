@@ -289,3 +289,24 @@ a proxy that says `http`, or a public peer, still needs `ochre auth insecure on`
 Consequences: Turning things on and off needs no restart. Tailscale's route and the named tunnel's service must point at the same host port,
 which is why it is remembered. `cloudflared` and `tailscale` are found on PATH (`OCHRE_CLOUDFLARED_BIN`, `OCHRE_TAILSCALE_BIN`) and never installed.
 
+
+## ADR-033: The window talks to the engine through a `Client`; one typed method table, a link, and a replica
+Status: accepted (2026-12-15); implements ADR-031's "7.3's `Client` interface is the seam"; plan in the Phase 7.3 notes of HANDOFF
+Context: Phase 7.3 moves `ochre-ui` off `ochre-engine` so the same pages run in a browser or against a remote Ochre. The UI calls about 280
+facade methods, reads state synchronously while painting and imports about 340 engine types.
+Decision: (1) A new crate `ochre-client` (no engine dependency, builds for wasm32) holds `Client`, `Link`, the replica driver, thread watches and
+`ClientUpdate`; `ochre-host` and `ochre-ui` depend on it. (2) Shared types grow `ochre-wire` (no sibling `ochre-model`): the wire crate already is
+the engine-free serde crate every client links, a second crate would only add a name, and ADR-031 only fixes the wasm-clean rule. Split it later
+if it gets unwieldy. (3) "Local" is a transport, not a second implementation: `ochre_host::local::link` runs the same `Session` and the same
+dispatcher a socket does over a pair of channels. A `Link` is that pair of channels (a struct, not a trait: a transport owns the other end and
+pumps it), so the in-process and WebSocket windows cannot drift. (4) One method table, `ochre_wire::method_table!`, lists each wire method with
+its parameter and result types and scope, and expands to the scope table, a typed struct per method (`Client::call::<method::Send>`) and the
+host's dispatch. (5) Voice transcription stays host-side (`voice_transcribe`): cloud keys never reach a client. (6) A window that starts the owner
+keeps the in-process link (the fast path); it attaches over the WebSocket only when an owner already runs (service, `ochre serve`, another window).
+`OCHRE_UI_LINK=ws|local|auto` overrides. A window attached to another owner never stops it on close; a window that is the owner still stops the
+agents when it closes, as today. (7) A state-changing answer carries `seq`, the log head it left, and the host sends every event up to it before
+the answer, so a read after a call sees its change on every link. (8) Features of the engine a client may subscribe to (pollers, samplers) are
+refcounted `Feeds`: the first watcher starts the work and the last stops it.
+Consequences: Each later step moves one area of facade calls onto the wire and lowers the counts in `dev/boundary/ratchet.txt`; the headless
+equivalence run (`dev/ui-scripts/run-all.sh`) guards that the window still looks the same. Paths and files that cross the wire become roots and
+asset references in the steps that need them.
