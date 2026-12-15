@@ -1358,7 +1358,7 @@ pub(crate) fn window_bar(w: &LimitWindow, color: Color, now: i64, height: f32, k
 }
 
 fn limits_view(state: &AppState, kit: &Kit) -> El {
-    let limits = state.ochre.usage_limits();
+    let limits = state.client.usage_limits();
     let now = if state.usage_page.limits_now > 0 {
         state.usage_page.limits_now
     } else {
@@ -2251,16 +2251,16 @@ impl AppState {
 
     pub(crate) fn open_composer_limits(&mut self) {
         let provider = self.composer_usage_provider();
-        let found = provider.and_then(|p| self.ochre.usage_limits().remove(&p).map(|l| (p, l)));
+        let found = provider.and_then(|p| self.client.usage_limits().remove(&p).map(|l| (p, l)));
         // Allowed but not read yet: read now, then show.
         if found.is_none()
             && let Some(p) = provider
             && self.settings.usage_access.get(p.key()).map(String::as_str) == Some("allowed")
         {
-            let ochre = self.ochre.clone();
+            let client = self.client.clone();
             let pane = self.subject_pane();
             self.spawn_message(async move {
-                ochre.refresh_usage_limits(true).await;
+                refresh_limits(&client, true).await;
                 Incoming::ComposerLimits(pane)
             });
             return;
@@ -2286,7 +2286,7 @@ impl AppState {
     pub(crate) fn composer_limits_read(&mut self) {
         let found = self
             .composer_usage_provider()
-            .and_then(|p| self.ochre.usage_limits().remove(&p).map(|l| (p, l)));
+            .and_then(|p| self.client.usage_limits().remove(&p).map(|l| (p, l)));
         self.show_composer_limits(found);
     }
 
@@ -2299,7 +2299,10 @@ impl AppState {
     }
 
     pub(crate) fn usage_access_requests(&self) -> Vec<(Provider, Vec<String>)> {
-        self.ochre.usage_access_requests()
+        self.client
+            .call_blocking::<ochre_wire::method::UsageAccessRequests>(Default::default())
+            .map(|r| r.requests)
+            .unwrap_or_default()
     }
 
     pub(crate) fn open_usage(&mut self) {
@@ -2310,9 +2313,9 @@ impl AppState {
         self.usage_page.open = true;
         self.usage_page.limits_now = chrono::Utc::now().timestamp_millis();
         self.load_usage();
-        let ochre = self.ochre.clone();
+        let client = self.client.clone();
         self.spawn_message(async move {
-            ochre.refresh_usage_limits(false).await;
+            refresh_limits(&client, false).await;
             Incoming::Done
         });
     }
@@ -2345,11 +2348,14 @@ impl AppState {
         };
         self.usage_page.seq += 1;
         self.usage_page.loading = true;
-        let (ochre, seq) = (self.ochre.clone(), self.usage_page.seq);
+        let (client, seq) = (self.client.clone(), self.usage_page.seq);
         self.spawn_message(async move {
             Incoming::Usage {
                 seq,
-                result: ochre.usage_summary(window).await.map_err(|e| e.to_string()),
+                result: client
+                    .call::<ochre_wire::method::UsageSummaryMethod>(window)
+                    .await
+                    .map_err(|e| e.message()),
             }
         });
     }
@@ -2371,9 +2377,9 @@ impl AppState {
     pub(crate) fn refresh_usage(&mut self) {
         if self.usage_metric() == Metric::Limits {
             self.usage_page.limits_now = chrono::Utc::now().timestamp_millis();
-            let ochre = self.ochre.clone();
+            let client = self.client.clone();
             self.spawn_message(async move {
-                ochre.refresh_usage_limits(true).await;
+                refresh_limits(&client, true).await;
                 Incoming::Done
             });
         } else {
@@ -2436,7 +2442,7 @@ impl AppState {
                 )
             })
             .collect();
-        match self.ochre.answer_usage_access(&answers) {
+        match self.answer_usage(answers) {
             Ok(()) => {
                 self.settings = self.read_settings();
                 self.load_usage();
@@ -2510,7 +2516,7 @@ impl AppState {
             .usage_page
             .summary
             .as_ref()
-            .map(|s| self.ochre.usage_models(s))
+            .map(|s| self.usage_models(s))
             .unwrap_or_default();
         self.usage_page.prices = Some(PriceEditor {
             rows,
@@ -2613,6 +2619,35 @@ impl AppState {
         self.save_settings();
         self.usage_page.prices = None;
         self.load_usage();
+    }
+}
+
+/// Reads the allowed agents' limits on the host, then the client's copy of them, so the next
+/// read of the slice sees what was read.
+async fn refresh_limits(client: &ochre_client::Client, manual: bool) {
+    let _ = client
+        .call::<ochre_wire::method::UsageLimitsRefresh>(ochre_wire::RefreshLimits { manual })
+        .await;
+    client.refresh().await;
+}
+
+impl AppState {
+    pub(crate) fn answer_usage(&self, answers: Vec<(Provider, bool)>) -> Result<(), String> {
+        self.client
+            .call_blocking::<ochre_wire::method::UsageAccessAnswer>(ochre_wire::UsageAnswers {
+                answers,
+            })
+            .map(|_| ())
+            .map_err(|e| e.message())
+    }
+
+    /// The models seen in usage, for the price editor's suggestions.
+    fn usage_models(&self, summary: &Summary) -> Vec<String> {
+        let mut models: Vec<String> = summary.buckets.iter().map(|b| b.model.clone()).collect();
+        models.extend(self.settings.usage_price_overrides.keys().cloned());
+        models.sort();
+        models.dedup();
+        models
     }
 }
 

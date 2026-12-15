@@ -398,6 +398,25 @@ pub struct SecretCopy {
     pub to: String,
 }
 
+/// `usage_limits_refresh`: read the limits now (`manual`) or when five minutes have passed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshLimits {
+    #[serde(default)]
+    pub manual: bool,
+}
+
+/// `usage_access_answer`: which agents' files may be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageAnswers {
+    pub answers: Vec<(crate::usage::Provider, bool)>,
+}
+
+/// Agents with files on the host whose reading the person has not answered, with the folders.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageRequests {
+    pub requests: Vec<(crate::usage::Provider, Vec<String>)>,
+}
+
 /// An answer that is a yes or a no.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Present {
@@ -426,4 +445,8 @@ pub struct Slices {
     pub policy: PolicyState,
     #[serde(default)]
     pub host: HostInfo,
+    /// Each allowed agent's limit windows, as last read.
+    #[serde(default)]
+    pub usage_limits:
+        std::collections::BTreeMap<crate::usage::Provider, crate::usage::limits::Limits>,
 }

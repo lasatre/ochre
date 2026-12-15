@@ -540,3 +540,61 @@ impl View {
         v
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+
+    /// UTC plus one hour, whole days.
+    struct Plus1;
+
+    impl Zone for Plus1 {
+        fn date_of(&self, ts: i64) -> Option<chrono::NaiveDate> {
+            chrono::DateTime::from_timestamp_millis(ts + 3_600_000).map(|t| t.date_naive())
+        }
+
+        fn start_of(&self, day: chrono::NaiveDate) -> Option<i64> {
+            Some(day.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis() - 3_600_000)
+        }
+    }
+
+    #[test]
+    fn a_window_is_cut_in_the_zone_it_is_given() {
+        // 2026-12-15 23:30 UTC is already the 16th at UTC+1.
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-15T23:30:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let w = Window::days(3, now, &Plus1);
+        assert_eq!(
+            (w.since_day.as_str(), w.until_day.as_str()),
+            ("2026-12-14", "2026-12-16")
+        );
+        assert_eq!(w.periods(&Plus1).len(), 3);
+        assert!(w.until_ms > now);
+        let day = Window::past_day(now, &Plus1);
+        assert_eq!(day.periods(&Plus1).len(), 24);
+        let back: Window = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
+        assert_eq!(back, w);
+    }
+
+    #[test]
+    fn a_summary_survives_the_wire() {
+        let summary = Summary {
+            window: Some(Window::days(1, 0, &Plus1)),
+            read_at: 5,
+            buckets: vec![Bucket {
+                provider: Some(Provider::Claude),
+                model: "m".into(),
+                records: 2,
+                ..Default::default()
+            }],
+            access_requests: vec![(Provider::Codex, vec!["d".into()])],
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&summary).unwrap();
+        assert_eq!(serde_json::from_str::<Summary>(&text).unwrap(), summary);
+        let view = View::new(&summary, &[], None, &Plus1);
+        assert_eq!(view.models.len(), 1);
+    }
+}

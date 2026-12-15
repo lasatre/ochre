@@ -519,7 +519,7 @@ impl AppState {
         {
             return;
         }
-        match self.ochre.answer_usage_access(&[(Provider::Claude, true)]) {
+        match self.answer_usage(vec![(Provider::Claude, true)]) {
             Ok(()) => self.settings = self.read_settings(),
             // Discovery goes ahead either way; Usage asks again.
             Err(error) => self.toast(

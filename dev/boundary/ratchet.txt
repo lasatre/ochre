@@ -4,7 +4,7 @@ acp_ui.rs	11	13
 actions.rs	4	2
 annotation_card.rs	1	1
 antigravity_ui.rs	10	9
-app.rs	60	79
+app.rs	60	78
 archive_page.rs	0	1
 attachments.rs	3	3
 auth_ui.rs	9	5
@@ -24,7 +24,7 @@ chat_links.rs	0	2
 cli_path.rs	0	1
 client_calls.rs	7	0
 commands.rs	0	2
-composer.rs	0	3
+composer.rs	0	2
 composer_extras.rs	3	2
 database_notice_ui.rs	4	2
 details_blocks.rs	1	1
@@ -109,12 +109,12 @@ thread_select.rs	0	2
 tool_diff.rs	0	1
 tools_ui.rs	5	0
 triage_ui.rs	2	3
-usage.rs	1	1
-usage_page.rs	14	9
+usage.rs	0	1
+usage_page.rs	2	3
 view.rs	6	8
 voice_ui.rs	3	1
 welcome.rs	0	3
-welcome_projects.rs	5	5
+welcome_projects.rs	4	5
 welcome_terminal.rs	5	2
 workflows_ui.rs	5	2
 workspace_sync.rs	2	3

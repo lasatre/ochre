@@ -177,7 +177,7 @@ fn limits_block(state: &AppState, thread: &Thread, kit: &Kit) -> Option<El> {
         ochre_core::ProviderKind::Grok => ochre_wire::usage::Provider::Grok,
         _ => return None,
     };
-    let limits = state.ochre.usage_limits().remove(&provider)?;
+    let limits = state.client.usage_limits().remove(&provider)?;
     if limits.windows.is_empty() {
         return None;
     }

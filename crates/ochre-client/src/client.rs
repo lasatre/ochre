@@ -264,6 +264,14 @@ impl Client {
             .clone()
     }
 
+    /// Each allowed agent's limit windows, as last read by the host.
+    pub fn usage_limits(
+        &self,
+    ) -> std::collections::BTreeMap<ochre_wire::usage::Provider, ochre_wire::usage::limits::Limits>
+    {
+        self.slices().usage_limits.clone()
+    }
+
     /// What the host says of itself: its data folder and MCP port.
     pub fn host_info(&self) -> ochre_wire::HostInfo {
         self.slices().host.clone()
@@ -678,7 +686,11 @@ impl Inner {
     fn in_slices(topic: &Reread) -> bool {
         matches!(
             topic,
-            Reread::Cleanup | Reread::Themes | Reread::Keybindings | Reread::Settings
+            Reread::Cleanup
+                | Reread::Themes
+                | Reread::Keybindings
+                | Reread::Settings
+                | Reread::UsageLimits
         )
     }
 }

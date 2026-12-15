@@ -54,7 +54,13 @@ for script in "$here"/*.json; do
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   sed "s/THREAD_KEY/thread-$thread/g" "$script" > "$run/out/$name.json"
-  "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$name.tree.json")" \
+  # The usage page reads agent folders under the user's home: point it at an empty one.
+  extra=()
+  if [ "$name" = usage-page ]; then
+    mkdir -p "$run/usage-home"
+    extra=(USERPROFILE="$(winpath "$run/usage-home")" HOME="$(winpath "$run/usage-home")")
+  fi
+  env "${extra[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$name.tree.json")" \
     --size 1280x800 >/dev/null 2>"$run/out/$name.err"
   if [ ! -f "$run/out/$name.tree.json" ]; then
     echo "SKIP  $name ($(tail -1 "$run/out/$name.err"))"

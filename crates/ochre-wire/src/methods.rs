@@ -11,6 +11,7 @@ use crate::scope::Scope;
 use crate::themes::openvsx::Extension;
 use crate::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
 use crate::trace_diagnostics::TraceDiagnostics;
+use crate::usage::{Summary, Window};
 use crate::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, EndpointInfo, FileDiff,
     FilePathParams, IdParams, ListThreadsParams, Present, RespondParams, SecretCopy, SecretName,
@@ -18,7 +19,7 @@ use crate::{
     TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams,
     ThreadSummary, ThreadView, TopicParams,
 };
-use crate::{Entry, HostPath, ReadFile, Revoked};
+use crate::{Entry, HostPath, ReadFile, RefreshLimits, Revoked, UsageAnswers, UsageRequests};
 use ochre_core::Request;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,10 @@ macro_rules! method_table {
             secret_remove: SecretRemove(SecretName) -> Empty, Admin;
             secret_copy: SecretCopyMethod(SecretCopy) -> Present, Admin;
             endpoint_info: EndpointInfoMethod(Empty) -> Option<EndpointInfo>, Admin;
+            usage_summary: UsageSummaryMethod(Window) -> Summary, Operate;
+            usage_limits_refresh: UsageLimitsRefresh(RefreshLimits) -> Empty, Operate;
+            usage_access_requests: UsageAccessRequests(Empty) -> UsageRequests, Read;
+            usage_access_answer: UsageAccessAnswer(UsageAnswers) -> Empty, Admin;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

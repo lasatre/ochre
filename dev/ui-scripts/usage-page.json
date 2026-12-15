@@ -1,0 +1,1 @@
+{"events": [{"t":0.5,"type":"key","cmd":true,"name":"u"},{"t":2.5,"type":"mark","name":"page"},{"t":3.0,"type":"tap","key":"usage-refresh"},{"t":5.0,"type":"mark","name":"refreshed"}]}

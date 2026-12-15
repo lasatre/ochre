@@ -168,6 +168,7 @@ mod handlers {
                 .allows(ochre_wire::Scope::Admin)
                 .then(|| ctx.ochre.settings()),
             settings_revision: ctx.ochre.settings_revision(),
+            usage_limits: ctx.ochre.usage_limits(),
             policy: PolicyState {
                 path: policy.path().to_owned(),
                 document: policy.document().cloned(),
@@ -483,6 +484,38 @@ mod handlers {
                 url: format!("http://127.0.0.1:{port}/mcp"),
                 token: token.to_owned(),
             }))
+    }
+
+    pub async fn usage_summary(
+        ctx: &Ctx,
+        window: ochre_wire::usage::Window,
+    ) -> Result<ochre_wire::usage::Summary, WireError> {
+        ctx.ochre.usage_summary(window).await.map_err(error)
+    }
+
+    pub async fn usage_limits_refresh(
+        ctx: &Ctx,
+        p: ochre_wire::RefreshLimits,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.refresh_usage_limits(p.manual).await;
+        Ok(Empty {})
+    }
+
+    pub async fn usage_access_requests(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::UsageRequests, WireError> {
+        Ok(ochre_wire::UsageRequests {
+            requests: ctx.ochre.usage_access_requests(),
+        })
+    }
+
+    pub async fn usage_access_answer(
+        ctx: &Ctx,
+        p: ochre_wire::UsageAnswers,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre.answer_usage_access(&p.answers).map_err(error)?;
+        Ok(Empty {})
     }
 
     pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {
