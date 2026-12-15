@@ -1158,3 +1158,111 @@ async fn secrets_are_set_found_copied_and_removed_by_name() {
             .is_null()
     );
 }
+
+#[tokio::test]
+async fn scheduled_tasks_are_slices_edited_by_methods_and_webhook_tokens_stay_with_admins() {
+    let (_home, ochre) = engine().await;
+    let project_id = project(&ochre, "p").await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let reader = Ctx::new(
+        ochre.clone(),
+        Scopes::only([ochre_wire::Scope::Read]),
+        Some("s".into()),
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let task = call(
+        &ctx,
+        "scheduled_task_upsert",
+        json!({
+            "title": "Hook",
+            "prompt": "Handle it",
+            "schedule": { "type": "webhook" },
+            "project_id": project_id,
+        }),
+    )
+    .await
+    .unwrap();
+    let id = task["id"].as_str().unwrap().to_owned();
+    assert!(task["webhook_token"].is_string());
+
+    let owner = call(&ctx, "bootstrap", Value::Null).await.unwrap();
+    assert_eq!(owner["scheduled_tasks"][0]["id"], id.as_str());
+    assert!(owner["scheduled_tasks"][0]["webhook_token"].is_string());
+    let read_only = call(&reader, "bootstrap", Value::Null).await.unwrap();
+    assert_eq!(read_only["scheduled_tasks"][0]["id"], id.as_str());
+    assert_eq!(
+        read_only["scheduled_tasks"][0]["webhook_token"],
+        Value::Null
+    );
+
+    // A bad schedule is refused with the engine's wording.
+    let bad = call(
+        &ctx,
+        "scheduled_task_upsert",
+        json!({ "id": id, "schedule": { "type": "interval", "every_ms": 1000 } }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.code, "invalid");
+    assert_eq!(bad.message, "Enter an interval of at least one minute.");
+
+    call(
+        &ctx,
+        "scheduled_task_enable",
+        json!({ "id": id, "enabled": false }),
+    )
+    .await
+    .unwrap();
+    assert!(!ochre.scheduled_task(&id).unwrap().enabled);
+    let has = call(&ctx, "scheduled_webhook_has_secret", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(has["present"], false);
+    call(&ctx, "scheduled_webhook_rotate", json!({ "id": id }))
+        .await
+        .unwrap();
+    let log = call(&ctx, "scheduled_webhook_deliveries", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(log, json!([]));
+    call(&ctx, "scheduled_task_delete", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert!(ochre.scheduled_tasks().is_empty());
+}
+
+#[tokio::test]
+async fn the_workflows_page_reads_one_view_and_unknown_runs_are_refused() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let view = call(&ctx, "workflows_view", json!({})).await.unwrap();
+    assert_eq!(view["available"], ochre.workflows().is_some());
+    assert_eq!(view["runs"], json!([]));
+    assert_eq!(view["questions"], json!([]));
+    let missing = call(&ctx, "workflow_cancel", json!({ "id": "wfr_nope" }))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "invalid");
+    let files = call(&ctx, "workflow_definitions", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(files, json!([]));
+    let bad = call(
+        &ctx,
+        "workflow_definition_delete",
+        json!({ "file": "../x.ts" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.code, "invalid");
+}

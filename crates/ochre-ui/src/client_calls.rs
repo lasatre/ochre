@@ -21,6 +21,21 @@ impl AppState {
 }
 
 impl AppState {
+    /// A blocking call whose error is the host's own message.
+    pub(crate) fn call_text<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
+        self.client
+            .call_blocking::<M>(params)
+            .map_err(|e| e.message())
+    }
+
+    /// A blocking call whose error reads as the engine's own `Display` did: command errors
+    /// carry their kind in front.
+    pub(crate) fn call_engine<M: Method>(&self, params: M::Params) -> Result<M::Result, String> {
+        self.client
+            .call_blocking::<M>(params)
+            .map_err(|e| engine_text(&e))
+    }
+
     pub(crate) fn install_theme(
         &self,
         theme: ochre_wire::themes::Theme,
@@ -145,4 +160,16 @@ pub(crate) fn secret_copy(client: &ochre_client::Client, from: &str, to: &str) -
             to: to.to_owned(),
         })
         .is_ok_and(|p| p.present)
+}
+
+/// An engine error as the engine's own `Display` wrote it: command errors carry their kind.
+pub(crate) fn engine_text(e: &ochre_client::ClientError) -> String {
+    match e {
+        ochre_client::ClientError::Wire(w)
+            if matches!(w.code.as_str(), "not-found" | "invalid" | "conflict") =>
+        {
+            format!("{}: {}", w.code.replace('-', " "), w.message)
+        }
+        other => other.message(),
+    }
 }

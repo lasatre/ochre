@@ -7,11 +7,15 @@ use crate::keybindings::{Keybindings, Rule, Upsert};
 use crate::port_scanner::StopParams;
 use crate::process_monitor::{History, HistoryParams, SignalParams, SignalResult};
 use crate::reclaim::DatabaseStorage;
+use crate::scheduled::{Delivery, EnableParams, RunStarted, ScheduledTask, TaskInput};
 use crate::scope::Scope;
 use crate::themes::openvsx::Extension;
 use crate::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
 use crate::trace_diagnostics::TraceDiagnostics;
 use crate::usage::{Summary, Window};
+use crate::workflows::{
+    DefinitionFile, DeleteDefinition, SaveDefinition, Signal, ViewParams, Withdraw, WorkflowsView,
+};
 use crate::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, EndpointInfo, FileDiff,
     FilePathParams, IdParams, ListThreadsParams, Present, RespondParams, SecretCopy, SecretName,
@@ -91,6 +95,21 @@ macro_rules! method_table {
             usage_limits_refresh: UsageLimitsRefresh(RefreshLimits) -> Empty, Operate;
             usage_access_requests: UsageAccessRequests(Empty) -> UsageRequests, Read;
             usage_access_answer: UsageAccessAnswer(UsageAnswers) -> Empty, Admin;
+            scheduled_task_upsert: ScheduledTaskUpsert(TaskInput) -> ScheduledTask, Admin;
+            scheduled_task_enable: ScheduledTaskEnable(EnableParams) -> Empty, Admin;
+            scheduled_task_delete: ScheduledTaskDelete(IdParams) -> Empty, Admin;
+            scheduled_task_run: ScheduledTaskRun(IdParams) -> RunStarted, Operate;
+            scheduled_webhook_rotate: ScheduledWebhookRotate(IdParams) -> Empty, Admin;
+            scheduled_webhook_deliveries: ScheduledWebhookDeliveries(IdParams) -> Vec<Delivery>, Admin;
+            scheduled_webhook_has_secret: ScheduledWebhookHasSecret(IdParams) -> Present, Admin;
+            workflows_view: WorkflowsViewMethod(ViewParams) -> WorkflowsView, Read;
+            workflow_definitions: WorkflowDefinitions(Empty) -> Vec<DefinitionFile>, Admin;
+            workflow_definition_save: WorkflowDefinitionSave(SaveDefinition) -> Empty, Admin;
+            workflow_definition_delete: WorkflowDefinitionDelete(DeleteDefinition) -> Empty, Admin;
+            workflow_resume: WorkflowResume(IdParams) -> Empty, Operate;
+            workflow_cancel: WorkflowCancel(IdParams) -> Empty, Operate;
+            workflow_signal: WorkflowSignal(Signal) -> Empty, Operate;
+            workflow_withdraw: WorkflowWithdraw(Withdraw) -> Empty, Operate;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

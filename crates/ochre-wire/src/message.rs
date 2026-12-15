@@ -449,4 +449,8 @@ pub struct Slices {
     #[serde(default)]
     pub usage_limits:
         std::collections::BTreeMap<crate::usage::Provider, crate::usage::limits::Limits>,
+    /// The scheduled tasks; a session without the `admin` scope gets them without their webhook
+    /// tokens.
+    #[serde(default)]
+    pub scheduled_tasks: Vec<crate::scheduled::ScheduledTask>,
 }

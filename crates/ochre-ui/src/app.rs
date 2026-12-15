@@ -755,6 +755,7 @@ pub(crate) struct AppState {
     pub(crate) access: Box<crate::access_ui::AccessPage>,
     pub(crate) schedule_deliveries: Option<(String, Option<String>)>,
     pub(crate) schedule_confirm: Option<(String, String)>,
+    pub(crate) schedule_delivery_log: Vec<ochre_wire::scheduled::Delivery>,
     /// The thread whose "Tools" dialog is open.
     pub(crate) thread_tools: Option<ThreadId>,
     pub(crate) cleanup_advanced_open: bool,
@@ -1061,6 +1062,7 @@ impl AppState {
             access: Default::default(),
             schedule_deliveries: None,
             schedule_confirm: None,
+            schedule_delivery_log: Vec::new(),
             thread_tools: None,
             cleanup_advanced_open: false,
             cleanup_last_run_open: false,
@@ -1309,11 +1311,13 @@ impl AppState {
                     self.workflows_refresh();
                     changed = true;
                 }
+                Incoming::Update(Update::ScheduledTasks) => {
+                    self.client.refresh_blocking();
+                    self.load_deliveries();
+                    changed = true;
+                }
                 Incoming::Update(
-                    Update::Catalog
-                    | Update::Cleanup
-                    | Update::ScheduledTasks
-                    | Update::PromptSuggestion(_),
+                    Update::Catalog | Update::Cleanup | Update::PromptSuggestion(_),
                 ) => changed = true,
                 Incoming::Update(Update::PromptLink) => {
                     self.drain_prompt_links(tx);

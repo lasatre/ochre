@@ -3,17 +3,19 @@
 //! thread.
 
 use ochre_core::{Millis, ProjectId, ProviderKind, ThreadId};
-use ochre_engine::scheduled_tasks::{
-    RunStatus, Schedule, ScheduledTask, TaskInput, ThreadMode, Workspace,
-};
-use ochre_engine::scheduled_webhooks::{
-    DEFAULT_PROMPT, Dedupe, Filter, FilterOp, Signature, SignatureEncoding, WebhookConfig,
-};
 use ochre_i18n::{Msg, jsx, msg, t};
+use ochre_wire::scheduled::{
+    DEFAULT_PROMPT, Dedupe, Filter, FilterOp, RunStatus, Schedule, ScheduledTask, Signature,
+    SignatureEncoding, TaskInput, ThreadMode, WebhookConfig, Workspace,
+};
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Dialog, Kit, SegmentedControl, Switch, TextArea, TextInput,
 };
+
+use crate::client_calls::engine_text;
+use ochre_wire::scheduled::EnableParams;
+use ochre_wire::{IdParams, method};
 
 use crate::app::AppState;
 use crate::icons;
@@ -62,7 +64,7 @@ fn zone() -> String {
 }
 
 fn clock(time_of_day: &str) -> String {
-    ochre_engine::scheduled_tasks::parse_time_of_day(time_of_day).map_or_else(
+    ochre_wire::scheduled::parse_time_of_day(time_of_day).map_or_else(
         || time_of_day.to_owned(),
         |(h, m)| {
             // The zone-free wall time, as T3's `formatTimeOfDay`.
@@ -284,7 +286,9 @@ impl ScheduleEditor {
                     e.prefix = edit(&s.prefix);
                     e.hex = s.encoding == SignatureEncoding::Hex;
                 }
-                e.has_secret = state.ochre.webhook_has_secret(&t.id);
+                e.has_secret = state
+                    .call_text::<method::ScheduledWebhookHasSecret>(IdParams { id: t.id.clone() })
+                    .is_ok_and(|p| p.present);
                 e.filters = c
                     .filters
                     .iter()
@@ -528,7 +532,7 @@ pub(crate) fn schedules_page(
 }
 
 fn task_row(state: &AppState, t: &ScheduledTask, now: Millis, kit: &Kit) -> El {
-    let when = if let Some(blocked) = state.ochre.task_blocked_by_policy(t) {
+    let when = if let Some(blocked) = blocked_by_policy(state, t) {
         blocked
     } else if !t.enabled {
         t!("Paused")
@@ -1249,7 +1253,7 @@ fn webhook_fields(state: &AppState, e: &ScheduleEditor, mut body: El, kit: &Kit)
     };
     let path =
         e.id.as_ref()
-            .and_then(|id| state.ochre.scheduled_task(id))
+            .and_then(|id| state.client.scheduled_task(id))
             .and_then(|t| {
                 t.webhook_token
                     .map(|tok| format!("/api/hooks/{}/{tok}", t.id))
@@ -1485,11 +1489,11 @@ pub(crate) fn other_dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         return;
     };
     let title = state
-        .ochre
+        .client
         .scheduled_task(task)
         .map(|t| t.title)
         .unwrap_or_default();
-    let deliveries = state.ochre.webhook_deliveries(task);
+    let deliveries = &state.schedule_delivery_log;
     let now = now_ms();
     let label = |o: &str| match o {
         "accepted" => t!("Ran", context = "webhook delivery outcome"),
@@ -1576,7 +1580,7 @@ pub(crate) fn other_dialogs(state: &AppState, kit: &Kit, overlays: &mut Vec<El>)
         }
         None if deliveries.is_empty() => body = body.child(help(&jsx!("No requests yet."), kit)),
         None => {
-            for d in &deliveries {
+            for d in deliveries {
                 let (task_id, id) = (task.clone(), d.id.clone());
                 body = body.child(
                     row()
@@ -1748,10 +1752,15 @@ pub(crate) fn automation_row(
 
 impl AppState {
     pub(crate) fn toggle_schedule(&mut self, id: &str, on: bool) {
-        if let Err(e) = self.ochre.set_scheduled_task_enabled(id, on) {
+        let result = self.call_engine::<method::ScheduledTaskEnable>(EnableParams {
+            id: id.to_owned(),
+            enabled: on,
+        });
+        self.client.refresh_blocking();
+        if let Err(e) = result {
             self.toast(
                 t!("Could not update scheduled task"),
-                Some(e.to_string()),
+                Some(e),
                 true,
                 ochre_engine::source_control::Cta::None,
             );
@@ -1761,19 +1770,25 @@ impl AppState {
     pub(crate) fn schedule_menu_pick(&mut self, id: &str, picked: Option<&str>) {
         match picked {
             Some("edit") => {
-                if let Some(t) = self.ochre.scheduled_task(id) {
+                if let Some(t) = self.client.scheduled_task(id) {
                     self.schedule_editor = Some(ScheduleEditor::from_task(self, &t));
                 }
             }
-            Some("deliveries") => self.schedule_deliveries = Some((id.to_owned(), None)),
+            Some("deliveries") => {
+                self.schedule_deliveries = Some((id.to_owned(), None));
+                self.load_deliveries();
+            }
             Some("run") => {
-                let (ochre, id) = (self.ochre.clone(), id.to_owned());
+                let (client, id) = (self.client.clone(), id.to_owned());
                 self.spawn_message(async move {
-                    match ochre.run_scheduled_task_now(&id).await {
+                    match client
+                        .call::<method::ScheduledTaskRun>(IdParams { id })
+                        .await
+                    {
                         Ok(_) => crate::app::Incoming::Done,
                         Err(e) => crate::app::Incoming::Toast {
                             title: t!("Could not update scheduled task"),
-                            description: Some(e.to_string()),
+                            description: Some(engine_text(&e)),
                         },
                     }
                 });
@@ -1785,15 +1800,19 @@ impl AppState {
 
     pub(crate) fn confirm_schedule(&mut self, what: &str, id: &str) {
         self.schedule_confirm = None;
+        let id = IdParams { id: id.to_owned() };
         let result = if what == "rotate" {
-            self.ochre.rotate_webhook_token(id).map(|_| ())
+            self.call_engine::<method::ScheduledWebhookRotate>(id)
+                .map(|_| ())
         } else {
-            self.ochre.delete_scheduled_task(id)
+            self.call_engine::<method::ScheduledTaskDelete>(id)
+                .map(|_| ())
         };
+        self.client.refresh_blocking();
         if let Err(e) = result {
             self.toast(
                 t!("Could not update scheduled task"),
-                Some(e.to_string()),
+                Some(e),
                 true,
                 ochre_engine::source_control::Cta::None,
             );
@@ -1805,9 +1824,9 @@ impl AppState {
             return;
         };
         let result = e.input().and_then(|input| {
-            self.ochre
-                .upsert_scheduled_task(input)
-                .map_err(|e| e.to_string())
+            let saved = self.call_engine::<method::ScheduledTaskUpsert>(input);
+            self.client.refresh_blocking();
+            saved
         });
         match result {
             Ok(_) => self.schedule_editor = None,
@@ -1828,8 +1847,34 @@ impl AppState {
             self.open_settings();
             self.settings_page = i;
         }
-        if let Some(t) = self.ochre.scheduled_task(task) {
+        if let Some(t) = self.client.scheduled_task(task) {
             self.schedule_editor = Some(ScheduleEditor::from_task(self, &t));
         }
     }
+
+    /// Reads the open task's webhook deliveries again.
+    pub(crate) fn load_deliveries(&mut self) {
+        self.schedule_delivery_log = self
+            .schedule_deliveries
+            .as_ref()
+            .and_then(|(task, _)| {
+                self.call_engine::<method::ScheduledWebhookDeliveries>(IdParams {
+                    id: task.clone(),
+                })
+                .ok()
+            })
+            .unwrap_or_default();
+    }
+}
+
+/// Why the managed policy keeps a task from running, in T3's words (webhook tasks only).
+pub(crate) fn blocked_by_policy(state: &AppState, task: &ScheduledTask) -> Option<String> {
+    matches!(task.schedule, Schedule::Webhook(_))
+        .then(|| {
+            state
+                .client
+                .policy()
+                .capability_denial(ochre_wire::policy::Capability::WebhookTasks)
+        })
+        .flatten()
 }

@@ -169,6 +169,17 @@ mod handlers {
                 .then(|| ctx.ochre.settings()),
             settings_revision: ctx.ochre.settings_revision(),
             usage_limits: ctx.ochre.usage_limits(),
+            // A webhook task's token is its credential: only a session that may change tasks sees it.
+            scheduled_tasks: {
+                let admin = ctx.scopes.allows(ochre_wire::Scope::Admin);
+                let mut tasks = ctx.ochre.scheduled_tasks();
+                if !admin {
+                    for task in &mut tasks {
+                        task.webhook_token = None;
+                    }
+                }
+                tasks
+            },
             policy: PolicyState {
                 path: policy.path().to_owned(),
                 document: policy.document().cloned(),
@@ -515,6 +526,151 @@ mod handlers {
         p: ochre_wire::UsageAnswers,
     ) -> Result<Empty, WireError> {
         ctx.ochre.answer_usage_access(&p.answers).map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn scheduled_task_upsert(
+        ctx: &Ctx,
+        input: ochre_wire::scheduled::TaskInput,
+    ) -> Result<ochre_wire::scheduled::ScheduledTask, WireError> {
+        ctx.ochre.upsert_scheduled_task(input).map_err(error)
+    }
+
+    pub async fn scheduled_task_enable(
+        ctx: &Ctx,
+        p: ochre_wire::scheduled::EnableParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .set_scheduled_task_enabled(&p.id, p.enabled)
+            .map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn scheduled_task_delete(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
+        ctx.ochre.delete_scheduled_task(&p.id).map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn scheduled_task_run(
+        ctx: &Ctx,
+        p: IdParams,
+    ) -> Result<ochre_wire::scheduled::RunStarted, WireError> {
+        let thread_id = ctx
+            .ochre
+            .run_scheduled_task_now(&p.id)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::scheduled::RunStarted { thread_id })
+    }
+
+    pub async fn scheduled_webhook_rotate(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
+        ctx.ochre.rotate_webhook_token(&p.id).map_err(error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn scheduled_webhook_deliveries(
+        ctx: &Ctx,
+        p: IdParams,
+    ) -> Result<Vec<ochre_wire::scheduled::Delivery>, WireError> {
+        Ok(ctx.ochre.webhook_deliveries(&p.id))
+    }
+
+    pub async fn scheduled_webhook_has_secret(
+        ctx: &Ctx,
+        p: IdParams,
+    ) -> Result<Present, WireError> {
+        Ok(Present {
+            present: ctx.ochre.webhook_has_secret(&p.id),
+        })
+    }
+
+    pub async fn workflows_view(
+        ctx: &Ctx,
+        p: ochre_wire::workflows::ViewParams,
+    ) -> Result<ochre_wire::workflows::WorkflowsView, WireError> {
+        use ochre_wire::workflows::{RunFilter, WorkflowsView};
+        let Some(engine) = ctx.ochre.workflows() else {
+            return Ok(WorkflowsView::default());
+        };
+        Ok(WorkflowsView {
+            available: true,
+            enabled: engine.enabled(),
+            runs: engine
+                .list(&RunFilter {
+                    top_level_only: true,
+                    include_skipped: p.show_skipped,
+                    ..Default::default()
+                })
+                .unwrap_or_default(),
+            questions: engine.questions(None).unwrap_or_default(),
+            view: p.selected.as_deref().and_then(|id| engine.run(id).ok()),
+        })
+    }
+
+    fn workflow_engine(ctx: &Ctx) -> Result<&ochre_engine::workflows::Engine, WireError> {
+        ctx.ochre
+            .workflows()
+            .ok_or_else(|| WireError::new("not-found", "Workflows did not start."))
+    }
+
+    pub async fn workflow_definitions(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<Vec<ochre_wire::workflows::DefinitionFile>, WireError> {
+        Ok(workflow_engine(ctx)?.definition_files())
+    }
+
+    pub async fn workflow_definition_save(
+        ctx: &Ctx,
+        p: ochre_wire::workflows::SaveDefinition,
+    ) -> Result<Empty, WireError> {
+        workflow_engine(ctx)?
+            .save_definition(&p.file, &p.source)
+            .map_err(|e| WireError::new("invalid", e))?;
+        Ok(Empty {})
+    }
+
+    pub async fn workflow_definition_delete(
+        ctx: &Ctx,
+        p: ochre_wire::workflows::DeleteDefinition,
+    ) -> Result<Empty, WireError> {
+        workflow_engine(ctx)?
+            .delete_definition(&p.file)
+            .map_err(|e| WireError::new("invalid", e))?;
+        Ok(Empty {})
+    }
+
+    pub async fn workflow_resume(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
+        workflow_engine(ctx)?
+            .resume(&p.id)
+            .map_err(|e| WireError::new("invalid", e))?;
+        Ok(Empty {})
+    }
+
+    pub async fn workflow_cancel(ctx: &Ctx, p: IdParams) -> Result<Empty, WireError> {
+        workflow_engine(ctx)?
+            .cancel(&p.id, "cancelled from Ochre", "Ochre")
+            .map_err(|e| WireError::new("invalid", e))?;
+        Ok(Empty {})
+    }
+
+    pub async fn workflow_signal(
+        ctx: &Ctx,
+        p: ochre_wire::workflows::Signal,
+    ) -> Result<Empty, WireError> {
+        workflow_engine(ctx)?
+            .signal_run(&p.run, &p.wait, p.value, "Ochre")
+            .map_err(|e| WireError::new("invalid", e))?;
+        Ok(Empty {})
+    }
+
+    pub async fn workflow_withdraw(
+        ctx: &Ctx,
+        p: ochre_wire::workflows::Withdraw,
+    ) -> Result<Empty, WireError> {
+        workflow_engine(ctx)?
+            .withdraw(&p.run, &p.wait, "Ochre", None)
+            .map_err(|e| WireError::new("invalid", e))?;
         Ok(Empty {})
     }
 

@@ -272,6 +272,20 @@ impl Client {
         self.slices().usage_limits.clone()
     }
 
+    /// The scheduled tasks as last read (webhook tokens only for a session that may change them).
+    pub fn scheduled_tasks(&self) -> Vec<ochre_wire::scheduled::ScheduledTask> {
+        self.slices().scheduled_tasks.clone()
+    }
+
+    /// One scheduled task as last read.
+    pub fn scheduled_task(&self, id: &str) -> Option<ochre_wire::scheduled::ScheduledTask> {
+        self.slices()
+            .scheduled_tasks
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+    }
+
     /// What the host says of itself: its data folder and MCP port.
     pub fn host_info(&self) -> ochre_wire::HostInfo {
         self.slices().host.clone()
@@ -691,6 +705,7 @@ impl Inner {
                 | Reread::Keybindings
                 | Reread::Settings
                 | Reread::UsageLimits
+                | Reread::ScheduledTasks
         )
     }
 }

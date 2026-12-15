@@ -2,8 +2,8 @@
 //! thread's automations (`ThreadAutomationsPanel`).
 
 use ochre_core::{Item, ItemKind};
-use ochre_engine::scheduled_tasks::{RunStatus, Schedule};
 use ochre_i18n::{jsx, t};
+use ochre_wire::scheduled::{RunStatus, Schedule};
 use rune::{Color, El, Tx, col, el, row, text};
 use rune_kit::{Kit, Switch};
 
@@ -229,7 +229,7 @@ fn icon_button(
 pub(crate) fn automations(state: &AppState, kit: &Kit) -> Option<El> {
     let thread = state.thread.as_ref()?.summary.thread.id.clone();
     let tasks: Vec<_> = state
-        .ochre
+        .client
         .scheduled_tasks()
         .into_iter()
         .filter(|t| t.thread_id.as_ref() == Some(&thread))
@@ -241,7 +241,7 @@ pub(crate) fn automations(state: &AppState, kit: &Kit) -> Option<El> {
     let mut list = col().key("details-automations-list").w_full();
     for task in tasks {
         let webhook = matches!(task.schedule, Schedule::Webhook(_));
-        let blocked = state.ochre.task_blocked_by_policy(&task);
+        let blocked = crate::schedules_ui::blocked_by_policy(state, &task);
         let mut line = crate::schedules_ui::schedule_label(&task.schedule);
         match (&blocked, task.enabled, task.next_run_at) {
             (Some(why), _, _) => line = format!("{line} · {why}"),
