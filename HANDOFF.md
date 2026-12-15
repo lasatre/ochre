@@ -1383,7 +1383,7 @@ The microphone and recording pill sit in the pull request comment box, the revie
 
 ## Remote control (Phase 7, branch `feat/remote`, stacked on `feat/workflows`, 2026-12-10)
 
-Done: the wasm spike (ADR-031), 7.1's first cut, 7.2, 7.5 and 7.3's foundations (S1-S7 below). 7.3 S8-S9 (diagnostics, themes and keybindings). Not started: 7.3 from S10, 7.4.
+Done: the wasm spike (ADR-031), 7.1's first cut, 7.2, 7.5 and 7.3's foundations (S1-S7 below). 7.3 S8-S11 and S13 (diagnostics, themes and keybindings, the Settings closure, settings/policy/host info/secrets, usage). Not started: 7.3 S12 and S14 onwards, 7.4.
 
 ### Design
 - **Crates.** `ochre-wire` is serde only (builds for wasm32; the spike crate depends on it) and holds the
@@ -1426,9 +1426,9 @@ Done: the wasm spike (ADR-031), 7.1's first cut, 7.2, 7.5 and 7.3's foundations 
   scopes, files, terminals, and a real socket (ticket needed, spent once, live events). `ochre-engine` store: `events_since`.
   `ochre serve` was smoke-tested on a throwaway home: ticket 401 without the token, minted with it, MCP unchanged.
 
-### 7.3 `ochre-ui` talks to the engine through a `Client` (foundations done: S1-S7; ADR-033)
+### 7.3 `ochre-ui` talks to the engine through a `Client` (done: S1-S11 and S13; ADR-033)
 The plan (36 steps, S1-S36; `plan-7_3.md` in the coordinator's scratchpad) orders the work; each step is one commit.
-Done so far (S1-S9), all with the window unchanged (`dev/ui-scripts/run-all.sh --check`: 23 scripts, trees equal to the baseline):
+Done so far (S1-S11, S13), all with the window unchanged (`dev/ui-scripts/run-all.sh --check`: 24 scripts; `muse` and `settings-scroll` differ only because this machine's real OpenCode catalog changed model names; delete the run dir before each run or the seeded home grows a second thread):
 - **S1** `dev/ui-scripts/run-all.sh --record|--check` (equivalence run, baseline git-ignored) and `cargo test -p ochre-ui --test boundary_ratchet`
   (`dev/boundary/ratchet.txt`: per file, facade calls and `ochre_engine::` paths; may only fall; `OCHRE_RATCHET_UPDATE=1` rewrites it).
 - **S2** `ochre_wire::method_table!` (`ochre-wire/src/methods.rs`): add a wire method by adding a row and a handler function of the same name in
@@ -1448,11 +1448,20 @@ Done so far (S1-S9), all with the window unchanged (`dev/ui-scripts/run-all.sh -
   (rules, parsing, matching; the file IO stays in the engine). Slices `keybindings` and `custom_themes`; `Client::{keybindings, custom_themes, theme, set_keybindings}`;
   UI edits go through `AppState::{install_theme, update_theme, remove_themes, use_theme, upsert_keybinding, remove_keybinding}` (`ochre-ui/src/client_calls.rs`, blocking).
   The engine polls `keybindings.json` every second so other clients hear of an edit.
-Next: **S10 (Settings closure) has not been started and is bigger than the plan says**: `Settings` reaches into `ochre-voice` (`VoiceSettings` holds `ochre_voice::{cloud::Provider, mic::Entry,
-shortcut::Mode, whisper::{Acceleration, Unload}, words::CustomWord}`), so those DTOs must be split from the native audio crate first (or `VoiceSettings` goes behind a wire shape);
-`usage::Window`/`day_of` use `chrono::Local` (wire has no time zone: take the offset from the caller, as `host_pressure::hide` now takes `tomorrow`), and many modules mix DTOs
-with IO in one file (use the line-range mover idea: moved ranges + `pub use ochre_wire::<mod>::{..}` in the engine). S11-S14 depend on it (S13 and S14 need `usage::Provider`,
-`ModelFilter`, `PriceOverride`). Plan: do S10 module by module in sub-commits (each compile-only), then S11.
+- **S10** the Settings closure, in 18 compile-only commits: voice leaf types (`ochre_wire::voice`, `ochre-voice` re-exports them), `BranchNamingMode`/`KeepWhen` (`wire::git`), text generators, secret providers, Snap Shot settings,
+  notification mode, `background` (whole file), MCP server shapes (`wire::tools`), `usage::{Provider, ModelFilter, PriceOverride}`, issue types + list prefs (`wire::issues`), forge kinds and capabilities (`wire::forge`),
+  `pr_page` (whole file) and pull request URL parsing (`wire::pr_watch`), `browser_profile`, `preview` (rules and shapes; `PreviewRegistry`, favicon fetch and history file I/O stay in the engine), the managed policy
+  (`wire::policy`; loaders are free functions in `ochre_engine::policy`), and `Settings` itself (`wire::settings`; load/save and `provider_env_secret` stay in the engine). `ochre-engine/tests/golden/settings-default.json` pins the
+  default `settings.json`. Wire gained `sha2`, `chrono` (std only), `url`, `thiserror`; wasm32 checks of `ochre-wire`/`ochre-client` stay clean. `scratchpad/tools/swap_imports.py` rewrites `ochre_engine::M::X` to `ochre_wire::M::X`
+  for everything wire now exports (rerun it after each move).
+- **S11** `Slices` carries `settings` (only for sessions with the `admin` scope: they hold webhook tokens), `settings_revision`, `policy` (`PolicyState`: the client rebuilds `ManagedPolicy` from the document), `host` (`HostInfo`: home, MCP port) and `usage_limits`.
+  Methods `settings_update` (a stale `revision` is refused with `conflict`), `secret_has/set/remove/copy`, `endpoint_info` (admin only: it holds the MCP token). Client: `settings()`, `settings_revision()`, `policy()`, `host_info()`, `update_settings_blocking`.
+  The UI uses `AppState::read_settings()` (refreshes the slices first) where it used `ochre.settings()`. Client-private files (composer memory, terminal layouts, voice folder, remembered repositories, welcome selection, web view data) use `platform.data_dir()`.
+  Not moved: `voice_ui` still reads cloud keys with `ochre.secrets()` (S20 makes transcription host-side) and the "Could not read settings" toast still reads `ochre.settings_recovered()`.
+- **S13** usage: `Summary`, `Window`, `View`, rows, limits and pricing shapes moved to `wire::usage` (+ `usage::limits`, `usage::pricing`); a window and a view take a `Zone` (the computer's time zone, `LocalZone` in the engine and in `ochre-ui/src/usage.rs`).
+  Methods `usage_summary`, `usage_limits_refresh`, `usage_access_requests`, `usage_access_answer`; the limits are the `usage_limits` slice. `dev/ui-scripts/usage-page.json` was added after the migration (its baseline records the migrated page, checked by snapshot; `run-all.sh` runs it with an empty `HOME`).
+Next: **S12** (providers, models, auth, ACP, antigravity, tools; not started: the DTO closure is `ProviderStatus`, `models::{ModelInfo, ModelOption, ModelName}`, `acp_auth`, `acp_sessions`, `acp_registry` rest, `antigravity::InstallState`, `tools` listing; the model lists need map slices keyed by (kind, instance) refreshed on `Catalog` and `Settings`),
+then **S14** (workflows, schedules, webhooks; add `schedules.json` and `workflows.json` first), then S15 onwards. S14 needs nothing from S12; S12 needs nothing from S14.
 Left on purpose: `ClientUpdate::Connection` (S30), a lag-then-resync client test (S28);
 the S1 harness skips scripts that need other seeding and `diagnostics-host`/`sharing-access` (pids, timings, secrets).
 Remember: the "Could not read settings" toast reads `ochre.settings_recovered()` from the engine directly; it needs a `HostInfo` slice in S11.

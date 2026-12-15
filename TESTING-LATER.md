@@ -612,3 +612,5 @@ Needs Pi 0.84.3+ and Node.js 22.19+ (`npm install -g --ignore-scripts @earendil-
 - Dropping a real .json theme file on the Add theme dialog's dashed zone (needs a real drag from Explorer).
 - A real VS Code theme extension from Open VSX (several variants): its card shows the variant pickers, and Remove themes asks which to remove.
 - A scheduled task bound to an existing thread: run it now with a real agent; the run continues that conversation.
+- Settings from two clients (Phase 7.3 S11): change a setting in two windows attached to one owner; the second save of a stale page should be refused with "The settings changed elsewhere" and the page should reload. Needs the ws link (S30) and two windows.
+- Usage page across time zones (S13): a client in a different zone from the host cuts its window in the client's zone while the host buckets logs in its own; check the day columns line up when a laptop in another zone attaches to a desktop host.
