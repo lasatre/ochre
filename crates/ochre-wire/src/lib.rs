@@ -19,6 +19,7 @@ pub mod process_monitor;
 pub mod reclaim;
 mod replica;
 mod scope;
+pub mod secret_providers;
 mod terminal;
 pub mod text_generators;
 pub mod themes;

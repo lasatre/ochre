@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+pub use ochre_wire::secret_providers::SecretProvider;
 
 /// The kind T3 gives its 1Password provider.
 pub const ONE_PASSWORD: &str = "one_password";
@@ -17,16 +17,6 @@ pub const ONE_PASSWORD: &str = "one_password";
 const READ_TIMEOUT: Duration = Duration::from_secs(45);
 /// A read value is kept this long, so starting several agents asks 1Password once.
 const CACHE_TTL: Duration = Duration::from_secs(600);
-
-/// A configured provider (T3's `SecretProviderConfig`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SecretProvider {
-    pub kind: String,
-    pub label: String,
-    /// 1Password: the account shorthand, sign-in address or id `op --account` takes.
-    #[serde(default)]
-    pub account: String,
-}
 
 /// Whether the settings page and the readers are on.
 pub fn feature_enabled() -> bool {
