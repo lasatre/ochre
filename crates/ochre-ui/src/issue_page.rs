@@ -7,10 +7,10 @@
 use std::collections::BTreeMap;
 
 use ochre_core::ProjectId;
-use ochre_engine::issues::service::{IssueError, ListEntry, ListInput, ListResult, Ref};
 use ochre_i18n::{Msg, jsx, msg, t};
 use ochre_wire::issues::prefs::{self};
 use ochre_wire::issues::prefs::{ListPrefs, SavedView, VIEW_NAME_MAX, ViewNameError, entry_key};
+use ochre_wire::issues::service::{IssueError, ListEntry, ListInput, ListResult, Ref};
 use ochre_wire::issues::{Category, Involvement, ListState, Sort, State as IssueState};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
@@ -91,8 +91,8 @@ pub(crate) enum Reply {
         result: Result<Box<ochre_wire::issues::Detail>, IssueError>,
     },
     /// A link opened from elsewhere resolved to its detail.
-    Trackers(Box<ochre_engine::issues::connections::ConnectionList>),
-    Connected(Result<Box<ochre_engine::issues::connections::Connection>, String>),
+    Trackers(Box<ochre_wire::issues::connections::ConnectionList>),
+    Connected(Result<Box<ochre_wire::issues::connections::Connection>, String>),
     Bound(Result<(), String>),
 }
 
@@ -143,7 +143,7 @@ pub(crate) struct IssuePage {
     /// The thread details card lists every linked issue, not only the first.
     pub(crate) linked_expanded: bool,
     /// Settings: the standalone trackers and their editing state.
-    pub(crate) trackers: Option<Box<ochre_engine::issues::connections::ConnectionList>>,
+    pub(crate) trackers: Option<Box<ochre_wire::issues::connections::ConnectionList>>,
     pub(crate) tracker_ui: crate::issue_settings::TrackerUi,
 }
 
@@ -320,9 +320,9 @@ impl AppState {
             self.issues.loading_more = false;
         }
         let input = self.issue_list_input(cursors);
-        let ochre = self.ochre.clone();
+        let api = self.issue_api();
         self.spawn_message(async move {
-            let result = ochre.issues_list(input).await;
+            let result = api.list(input).await;
             Incoming::Issue(Box::new(Reply::List {
                 seq,
                 more,

@@ -18,10 +18,11 @@ pub mod prefs;
 pub mod service;
 pub mod store;
 
+pub use ochre_wire::issues::connections::Scope;
 pub use ochre_wire::issues::{
     AZURE, Actor, AssigneeCandidate, Candidates, Capabilities, Category, Comment, CommentsPage,
     Created, Detail, Event, EventRef, FORGEJO, GITHUB, GITLAB, Involvement, JIRA, LINEAR, Label,
-    LabelCandidate, LinkInfo, LinkedPullRequest, ListState, Page, Sort, State, Summary,
+    LabelCandidate, LinkInfo, LinkedPullRequest, ListState, Page, Sort, State, Summary, Update,
     ViewerPermissions,
 };
 use serde::{Deserialize, Serialize};
@@ -135,27 +136,12 @@ pub struct Create {
     pub assignees: Vec<String>,
 }
 
-/// The present fields are written; `labels` and `assignees` are the whole set.
-#[derive(Clone, Debug, Default)]
-pub struct Update {
-    pub title: Option<String>,
-    pub body: Option<String>,
-    pub labels: Option<Vec<String>>,
-    pub assignees: Option<Vec<String>>,
-}
-
 /// What a standalone tracker is told beside the secret: a Jira site, the account's email.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credential {
     pub token: String,
     #[serde(default)]
     pub fields: std::collections::BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Scope {
-    pub key: String,
-    pub name: String,
 }
 
 /// Who a credential signs in as and which scopes it reaches.

@@ -7,10 +7,10 @@
 use std::collections::BTreeMap;
 
 use ochre_core::ThreadId;
-use ochre_engine::issues::Update;
-use ochre_engine::issues::service::{IssueError, Ref};
 use ochre_engine::issues_ops::LinkedThread;
 use ochre_i18n::{jsx, t};
+use ochre_wire::issues::Update;
+use ochre_wire::issues::service::{IssueError, Ref};
 use ochre_wire::issues::{Candidates, Category, Comment, Detail, Event};
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
@@ -143,9 +143,9 @@ impl AppState {
         {
             view.load = Load::Loading;
         }
-        let (ochre, key) = (self.ochre.clone(), key.to_owned());
+        let (api, key) = (self.issue_api(), key.to_owned());
         self.spawn_message(async move {
-            let result = ochre.issue_detail(r).await.map(Box::new);
+            let result = api.detail(r).await.map(Box::new);
             Incoming::Issue(Box::new(Reply::Detail { key, result }))
         });
     }
@@ -163,7 +163,7 @@ impl AppState {
                 });
                 let threads = linked
                     .as_ref()
-                    .map(|i| self.ochre.linked_issue_threads(i))
+                    .map(|i| self.linked_issue_threads(i))
                     .unwrap_or_default();
                 let Some(view) = self.issue_view_mut(&key) else {
                     return;
@@ -311,7 +311,7 @@ impl AppState {
         }) else {
             return;
         };
-        let threads = self.ochre.linked_issue_threads(&identity);
+        let threads = self.linked_issue_threads(&identity);
         if let Some(view) = self.issue_view_mut(key) {
             view.linked_threads = threads;
         }
@@ -332,9 +332,9 @@ impl AppState {
             return;
         }
         view.older_loading = true;
-        let (ochre, key) = (self.ochre.clone(), key.to_owned());
+        let (api, key) = (self.issue_api(), key.to_owned());
         self.spawn_message(async move {
-            let result = ochre.issue_comments(r, cursor).await;
+            let result = api.comments(r, cursor).await;
             Incoming::Issue(Box::new(Reply::Comments { key, result }))
         });
     }
@@ -367,11 +367,11 @@ impl AppState {
         if let Some(view) = self.issue_view_mut(key) {
             view.react_menu = None;
         }
-        let ochre = self.ochre.clone();
+        let api = self.issue_api();
         let subject = (!subject.is_empty()).then(|| subject.to_owned());
         let content = content.to_owned();
         self.act(key, "react", async move {
-            ochre.issue_react(r, subject, content, on).await
+            api.react(r, subject, content, on).await
         });
     }
 
@@ -392,9 +392,9 @@ impl AppState {
             .filter(|d| d.comment_audiences)
             .map(|_| if view.public { "public" } else { "internal" }.to_owned());
         view.posting = true;
-        let ochre = self.ochre.clone();
+        let api = self.issue_api();
         self.act(key, "comment", async move {
-            ochre.issue_comment(r, body, audience).await
+            api.comment(r, body, audience).await
         });
     }
 
@@ -402,22 +402,16 @@ impl AppState {
         let Some(r) = self.issue_ref_of(key) else {
             return;
         };
-        let ochre = self.ochre.clone();
-        self.act(key, "state", async move {
-            ochre.issue_set_state(r, state).await
-        });
+        let api = self.issue_api();
+        self.act(key, "state", async move { api.set_state(r, state).await });
     }
 
     fn issue_update(&mut self, key: &str, action: &'static str, update: Update) {
         let Some(r) = self.issue_ref_of(key) else {
             return;
         };
-        let ochre = self.ochre.clone();
-        self.act(
-            key,
-            action,
-            async move { ochre.issue_update(r, update).await },
-        );
+        let api = self.issue_api();
+        self.act(key, action, async move { api.update(r, update).await });
     }
 
     fn issue_save_title(&mut self, key: &str) {
@@ -477,15 +471,15 @@ impl AppState {
             return;
         }
         view.candidates_loading = true;
-        let scope = ochre_engine::issues::service::ScopeRef {
+        let scope = ochre_wire::issues::service::ScopeRef {
             project_id: r.project_id.clone(),
             tracker: r.tracker.clone(),
             host: r.host.clone(),
             scope: r.scope.clone(),
         };
-        let (ochre, key) = (self.ochre.clone(), key.to_owned());
+        let (api, key) = (self.issue_api(), key.to_owned());
         self.spawn_message(async move {
-            let result = ochre.issue_candidates(scope, None).await;
+            let result = api.candidates(scope, None).await;
             Incoming::Issue(Box::new(Reply::Candidates { key, result }))
         });
     }
@@ -508,15 +502,15 @@ impl AppState {
         search.seq += 1;
         search.loading = true;
         let seq = search.seq;
-        let scope = ochre_engine::issues::service::ScopeRef {
+        let scope = ochre_wire::issues::service::ScopeRef {
             project_id: r.project_id.clone(),
             tracker: r.tracker.clone(),
             host: r.host.clone(),
             scope: r.scope.clone(),
         };
-        let (ochre, key) = (self.ochre.clone(), key.to_owned());
+        let (api, key) = (self.issue_api(), key.to_owned());
         self.spawn_message(async move {
-            let result = ochre.issue_candidates(scope, Some(text)).await;
+            let result = api.candidates(scope, Some(text)).await;
             Incoming::Issue(Box::new(Reply::People { key, seq, result }))
         });
     }
@@ -578,20 +572,17 @@ impl AppState {
             title: d.summary.title.clone(),
         };
         self.issues.link_picker = None;
-        let ochre = self.ochre.clone();
+        let api = self.issue_api();
         let action = if unlink { "unlink" } else { "link" };
         self.act(key, action, async move {
             let done = if unlink {
-                ochre
-                    .unlink_thread_issue(&thread, &identity)
-                    .await
-                    .map(drop)
+                api.unlink_thread(&thread, &identity).await
             } else {
-                ochre.link_thread_issue(&thread, link).await.map(drop)
+                api.link_thread(&thread, link).await
             };
-            done.map_err(|e| IssueError::Operation {
+            done.map_err(|detail| IssueError::Operation {
                 operation: "link".into(),
-                detail: e.to_string(),
+                detail,
                 reason: None,
                 retry_at: None,
             })
@@ -613,7 +604,7 @@ impl AppState {
             self.ochre
                 .read(|s| s.threads.get(t).map(|t| t.project_id.clone()))
         });
-        let Some(target) = self.ochre.issue_link_target(url, preferred.as_ref()) else {
+        let Some(target) = self.issue_link_target(url, preferred.as_ref()) else {
             return false;
         };
         let r = Ref {
@@ -652,7 +643,7 @@ impl AppState {
         let Some(thread) = self.selected.clone() else {
             return;
         };
-        let links = self.ochre.thread_issues(&thread).unwrap_or_default();
+        let links = self.thread_issue_links(&thread);
         if links.is_empty() {
             return;
         }
@@ -675,9 +666,9 @@ impl AppState {
                 scope: link.scope.clone(),
                 key: link.key.clone(),
             };
-            let ochre = self.ochre.clone();
+            let api = self.issue_api();
             self.spawn_message(async move {
-                let result = ochre.issue_detail(r).await.map(Box::new);
+                let result = api.detail(r).await.map(Box::new);
                 Incoming::Issue(Box::new(Reply::Linked { identity, result }))
             });
         }
@@ -946,9 +937,9 @@ pub(crate) fn detail_body(
     let identity = ochre_core::issue_identity(&s.tracker, &s.host, &s.scope, &s.key);
     let linked_here = thread_here.as_ref().is_some_and(|t| {
         state
-            .ochre
-            .thread_issues(t)
-            .is_ok_and(|l| l.iter().any(|x| x.identity() == identity))
+            .thread_issue_links(t)
+            .iter()
+            .any(|x| x.identity() == identity)
     });
     if access.blocked.is_none() || !detail.writable {
         let label = if linked_here {

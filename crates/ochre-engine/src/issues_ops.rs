@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 
 use ochre_core::{Command, CommandError, IssueLink, ProjectId, ThreadId};
-use serde::Serialize;
 
 use crate::issues::connections::{self, ConnectError, ConnectInput, ConnectionList};
 use crate::issues::service::{
@@ -30,15 +29,7 @@ fn blocking(e: tokio::task::JoinError) -> IssueError {
     }
 }
 
-/// A thread an issue is linked to.
-#[derive(Clone, Debug, Serialize)]
-pub struct LinkedThread {
-    pub id: ThreadId,
-    pub project_id: ProjectId,
-    pub title: String,
-    pub archived: bool,
-    pub settled: bool,
-}
+pub use ochre_wire::issues::service::LinkedThread;
 
 impl Ochre {
     pub fn issue_store(&self) -> Store {

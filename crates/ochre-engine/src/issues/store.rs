@@ -10,32 +10,12 @@ use std::sync::Mutex;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+pub use ochre_wire::issues::connections::Binding;
+
 use super::Credential;
 use crate::secrets::SecretStore;
 
 static LOCK: Mutex<()> = Mutex::new(());
-
-/// Which standalone tracker scopes a project's issues come from, beside its git host's own.
-/// `scope` is where agents file new issues; `additional_scopes` are listed and written too.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Binding {
-    pub tracker: String,
-    /// The account the scope is read with; `None` for the tracker's first account.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_id: Option<String>,
-    pub scope: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub additional_scopes: Vec<String>,
-}
-
-impl Binding {
-    /// T3's `issueTrackerBindingScopes`.
-    pub fn scopes(&self) -> Vec<String> {
-        std::iter::once(self.scope.clone())
-            .chain(self.additional_scopes.iter().cloned())
-            .collect()
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {

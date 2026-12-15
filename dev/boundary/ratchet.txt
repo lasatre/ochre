@@ -31,9 +31,8 @@ goal_ui.rs	1	0
 html_capture.rs	1	5
 html_dialog.rs	1	8
 html_row.rs	2	3
-issue_detail.rs	26	5
-issue_page.rs	2	4
-issue_settings.rs	5	2
+issue_detail.rs	2	1
+issue_settings.rs	0	1
 keybindings_ui.rs	1	0
 keys.rs	0	4
 labels.rs	0	1

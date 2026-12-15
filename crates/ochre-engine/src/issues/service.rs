@@ -11,6 +11,11 @@ use ochre_core::ProjectId;
 use ochre_git::vcs;
 use serde::Serialize;
 
+pub use ochre_wire::issues::service::{
+    IssueError, ListEntry, ListInput, ListResult, ProjectError, Ref, Resolved, ScopeRef,
+    TrackerSummary, Unavailable,
+};
+
 use super::connections::{self, Descriptor};
 use super::github::{self, GitHubTracker};
 use super::jira::JiraTracker;
@@ -18,75 +23,13 @@ use super::linear::LinearTracker;
 use super::store::Store;
 use super::{
     Candidates, Capabilities, Comment, CommentsPage, Create, Created, Detail, FORGEJO, GITHUB,
-    GITLAB, Involvement, JIRA, LINEAR, LinkInfo, ListQuery, ListState, Reason, Sort, Summary,
-    Target, Tracker, TrackerError, Update, Whose,
+    GITLAB, Involvement, JIRA, LINEAR, LinkInfo, ListQuery, Reason, Sort, Target, Tracker,
+    TrackerError, Update, Whose,
 };
 use crate::github::Gh;
 
 const DEFAULT_LIST_LIMIT: u64 = 50;
 const SCOPE_CONCURRENCY: usize = 4;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unavailable {
-    ToolMissing,
-    Unauthenticated,
-    TrackerUnsupported,
-}
-
-/// T3's `IssueError`: the tracker cannot be read at all, or one operation failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum IssueError {
-    Unavailable {
-        reason: Unavailable,
-        tracker: Option<String>,
-    },
-    Operation {
-        operation: String,
-        detail: String,
-        /// `not-found`, `read-only` or `rate-limited`.
-        reason: Option<&'static str>,
-        retry_at: Option<i64>,
-    },
-}
-
-impl std::fmt::Display for IssueError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            IssueError::Unavailable { reason, .. } => f.write_str(match reason {
-                Unavailable::ToolMissing => {
-                    "The tool this tracker is read through is not installed or set up."
-                }
-                Unavailable::Unauthenticated => "This tracker has no working credentials.",
-                Unavailable::TrackerUnsupported => "Issues cannot be browsed for this project yet.",
-            }),
-            IssueError::Operation {
-                operation, detail, ..
-            } => write!(f, "Issue operation {operation} failed: {detail}"),
-        }
-    }
-}
-
-impl std::error::Error for IssueError {}
-
-impl IssueError {
-    pub fn is_not_found(&self) -> bool {
-        matches!(
-            self,
-            IssueError::Operation {
-                reason: Some("not-found"),
-                ..
-            }
-        )
-    }
-
-    /// The error as a client words it: the operation's own detail, without the prefix.
-    pub fn detail(&self) -> String {
-        match self {
-            IssueError::Operation { detail, .. } => detail.clone(),
-            other => other.to_string(),
-        }
-    }
-}
 
 fn operation(operation: &str, detail: &str) -> IssueError {
     IssueError::Operation {
@@ -151,82 +94,6 @@ pub struct ProjectInfo {
     pub forge: Option<crate::forge::ForgeKind>,
 }
 
-/// Addresses one issue: `scope` is the tracker's own container (`owner/repo`, a team key) and
-/// `key` the issue's native id in it. `host` is absent for the kind's public host. `project_id`
-/// names the project whose credentials serve the read, which need not own the issue.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Ref {
-    pub project_id: ProjectId,
-    pub tracker: String,
-    pub host: Option<String>,
-    pub scope: String,
-    pub key: String,
-}
-
-/// A scope with no issue in it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ScopeRef {
-    pub project_id: ProjectId,
-    pub tracker: String,
-    pub host: Option<String>,
-    pub scope: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ListInput {
-    pub state: ListState,
-    pub involvement: Involvement,
-    pub project_id: Option<ProjectId>,
-    pub exclude_project_ids: Vec<ProjectId>,
-    pub host: Option<String>,
-    pub limit: Option<u64>,
-    pub cursors: Option<BTreeMap<String, String>>,
-    pub query: Option<String>,
-    pub labels: Vec<String>,
-    pub assignee: Option<String>,
-    pub sort: Sort,
-}
-
-/// One tracker account the workspace has projects on, and whether it can be read right now.
-#[derive(Clone, Debug, Serialize)]
-pub struct TrackerSummary {
-    pub tracker: String,
-    pub host: String,
-    pub project_count: usize,
-    pub capabilities: Option<Capabilities>,
-    /// False when the tracker's tool or credentials are missing, with `detail` saying which.
-    pub configured: bool,
-    pub detail: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ListEntry {
-    #[serde(flatten)]
-    pub summary: Summary,
-    pub project_id: ProjectId,
-    pub project_title: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ProjectError {
-    pub project_id: ProjectId,
-    pub project_title: String,
-    pub message: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-pub struct ListResult {
-    /// The signed-in account per host that involvement compared against.
-    pub viewers: BTreeMap<String, String>,
-    pub trackers: Vec<TrackerSummary>,
-    pub entries: Vec<ListEntry>,
-    pub errors: Vec<ProjectError>,
-    /// Where each scope carries on, sent straight back as `cursors`.
-    pub next_cursors: BTreeMap<String, String>,
-    /// Every scope the listing covers, with one project that reads it.
-    pub scopes: Vec<ScopeRef>,
-}
-
 #[derive(Clone, Debug)]
 pub struct CreateInput {
     pub scope: ScopeRef,
@@ -243,20 +110,6 @@ pub struct ProjectScope {
     pub tracker: String,
     pub host: String,
     pub scope: String,
-}
-
-/// A resolved reference: the reading project, the host the link stores, and whether the issue
-/// is one of the project's own scopes.
-#[derive(Clone, Debug)]
-pub struct Resolved {
-    pub project_id: ProjectId,
-    pub tracker: String,
-    pub host: String,
-    pub scope: String,
-    pub key: String,
-    pub writable: bool,
-    /// Present when resolving the URL already read the issue.
-    pub issue: Option<Box<Detail>>,
 }
 
 #[derive(Clone)]
@@ -486,7 +339,7 @@ impl Ctx {
         let d = connections::descriptor(&r.tracker).ok_or_else(unsupported_project)?;
         if r.host
             .as_deref()
-            .is_some_and(|h| !h.trim().eq_ignore_ascii_case(d.host))
+            .is_some_and(|h| !h.trim().eq_ignore_ascii_case(&d.host))
         {
             return Err(unsupported_project());
         }

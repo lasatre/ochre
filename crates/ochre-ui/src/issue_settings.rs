@@ -5,9 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ochre_engine::issues::connections::{ConnectInput, Connection, ConnectionList};
 use ochre_engine::issues::store::Binding;
 use ochre_i18n::{jsx, t};
+use ochre_wire::issues::connections::{ConnectInput, Connection, ConnectionList};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, MenuItem, TextInput};
 
@@ -43,11 +43,9 @@ impl AppState {
             return;
         }
         self.issues.tracker_ui.loading = true;
-        let ochre = self.ochre.clone();
+        let api = self.issue_api();
         self.spawn_message(async move {
-            Incoming::Issue(Box::new(Reply::Trackers(Box::new(
-                ochre.issue_trackers().await,
-            ))))
+            Incoming::Issue(Box::new(Reply::Trackers(Box::new(api.trackers().await))))
         });
     }
 
@@ -67,7 +65,7 @@ impl AppState {
         let row = ui.busy.take();
         match result {
             Ok(c) => {
-                let key = row_key(c.descriptor.tracker, c.account_id.as_deref());
+                let key = row_key(&c.descriptor.tracker, c.account_id.as_deref());
                 ui.failure = None;
                 // The draft is spent; an added account's form closes.
                 if let Some(row) = &row {
@@ -101,7 +99,7 @@ impl AppState {
 
     /// Saves the draft credential of a row (a new account when `add`).
     fn issue_connect(&mut self, c: &Connection, add: bool) {
-        let tracker = c.descriptor.tracker;
+        let tracker = c.descriptor.tracker.as_str();
         let key = if add {
             format!("{tracker}:new")
         } else {
@@ -118,7 +116,7 @@ impl AppState {
                 .fields
                 .get(&(key.clone(), f.key.to_owned()))
                 .map(|e| e.text.trim().to_owned())
-                .or_else(|| (!add).then(|| c.fields.get(f.key).cloned()).flatten())
+                .or_else(|| (!add).then(|| c.fields.get(&f.key).cloned()).flatten())
                 .unwrap_or_default();
             if value.is_empty() {
                 ui.failure = Some((
@@ -138,19 +136,15 @@ impl AppState {
             token: Some(token),
             fields,
         };
-        let ochre = self.ochre.clone();
+        let api = self.issue_api();
         self.spawn_message(async move {
-            let result = ochre
-                .issue_tracker_connect(input)
-                .await
-                .map(Box::new)
-                .map_err(|e| e.to_string());
+            let result = api.connect(input).await.map(Box::new);
             Incoming::Issue(Box::new(Reply::Connected(result)))
         });
     }
 
     fn issue_disconnect(&mut self, c: &Connection) {
-        let key = row_key(c.descriptor.tracker, c.account_id.as_deref());
+        let key = row_key(&c.descriptor.tracker, c.account_id.as_deref());
         self.issues.tracker_ui.busy = Some(key);
         let input = ConnectInput {
             tracker: c.descriptor.tracker.to_owned(),
@@ -159,20 +153,16 @@ impl AppState {
             token: None,
             fields: BTreeMap::new(),
         };
-        let ochre = self.ochre.clone();
+        let api = self.issue_api();
         self.spawn_message(async move {
-            let result = ochre
-                .issue_tracker_connect(input)
-                .await
-                .map(Box::new)
-                .map_err(|e| e.to_string());
+            let result = api.connect(input).await.map(Box::new);
             Incoming::Issue(Box::new(Reply::Connected(result)))
         });
     }
 
     /// Binds a project to the scopes picked, or unbinds it with none.
     fn issue_bind(&mut self, project: &str, c: &Connection, scopes: Vec<String>) {
-        self.issues.tracker_ui.busy = Some(row_key(c.descriptor.tracker, c.account_id.as_deref()));
+        self.issues.tracker_ui.busy = Some(row_key(&c.descriptor.tracker, c.account_id.as_deref()));
         let binding = scopes.split_first().map(|(first, rest)| Binding {
             tracker: c.descriptor.tracker.to_owned(),
             account_id: c.account_id.clone(),
@@ -180,12 +170,9 @@ impl AppState {
             additional_scopes: rest.to_vec(),
         });
         let (project, account) = (ochre_core::ProjectId::from(project), c.account_id.clone());
-        let ochre = self.ochre.clone();
+        let api = self.issue_api();
         self.spawn_message(async move {
-            let result = ochre
-                .issue_tracker_bind(project, binding, account)
-                .await
-                .map_err(|e| e.to_string());
+            let result = api.bind(project, binding, account).await;
             Incoming::Issue(Box::new(Reply::Bound(result)))
         });
     }
@@ -226,7 +213,7 @@ fn summary(c: &Connection, bindings: &BTreeMap<String, Binding>) -> String {
         .filter(|b| b.tracker == c.descriptor.tracker && b.account_id == c.account_id)
         .count();
     if linked == 0 {
-        return match c.descriptor.tracker {
+        return match c.descriptor.tracker.as_str() {
             "linear" => t!(
                 "Connected as {account} · no projects linked yet. Link one to a Linear team to list its issues.",
                 account = account.as_str()
@@ -296,7 +283,7 @@ fn tracker_row(
     overlays: &mut Vec<El>,
 ) -> El {
     let ui = &state.issues.tracker_ui;
-    let key = row_key(c.descriptor.tracker, c.account_id.as_deref());
+    let key = row_key(&c.descriptor.tracker, c.account_id.as_deref());
     let expanded = ui.expanded.contains(&key);
     let usable = c.connected && c.account.is_some();
     let mut name = row()
@@ -313,7 +300,7 @@ fn tracker_row(
             },
         )));
     name = name.child(
-        text(c.descriptor.display_name)
+        text(c.descriptor.display_name.clone())
             .font(kit.ty.ui_medium)
             .color(kit.c.text_base),
     );
@@ -387,9 +374,9 @@ fn tracker_row(
             state,
             c,
             &key,
-            f.key,
-            f.label,
-            f.placeholder,
+            &f.key,
+            &f.label,
+            f.placeholder.as_deref(),
             kit,
         ));
     }
@@ -412,9 +399,9 @@ fn field_row(
     state: &AppState,
     c: &Connection,
     key: &str,
-    field: &'static str,
-    label: &'static str,
-    placeholder: Option<&'static str>,
+    field: &str,
+    label: &str,
+    placeholder: Option<&str>,
     kit: &Kit,
 ) -> El {
     let slot = (key.to_owned(), field.to_owned());
@@ -463,7 +450,7 @@ fn credential_row(state: &AppState, c: &Connection, key: &str, kit: &Kit) -> El 
             .font(kit.ty.small)
             .color(kit.c.text_muted),
     );
-    if let Some(url) = c.descriptor.help_url {
+    if let Some(url) = c.descriptor.help_url.clone() {
         description = description.child(
             row()
                 .key(format!("issue-help-{key}"))
@@ -473,7 +460,7 @@ fn credential_row(state: &AppState, c: &Connection, key: &str, kit: &Kit) -> El 
                 .gap(4.0)
                 .center_y()
                 .on_press_tx(move |_: &mut AppState, tx: &mut Tx| {
-                    let _ = tx.open_url(url);
+                    let _ = tx.open_url(&url);
                 })
                 .child(
                     text(t!("Create one"))
@@ -572,7 +559,7 @@ fn credential_row(state: &AppState, c: &Connection, key: &str, kit: &Kit) -> El 
                 .min_w(0.0)
                 .gap(2.0)
                 .child(
-                    text(c.descriptor.credential_label)
+                    text(c.descriptor.credential_label.clone())
                         .font(kit.ty.ui_medium)
                         .color(kit.c.text_base),
                 )
@@ -605,7 +592,7 @@ fn bindings_rows(
         )),
         el().size(1.0, 1.0),
     ));
-    let key = row_key(c.descriptor.tracker, c.account_id.as_deref());
+    let key = row_key(&c.descriptor.tracker, c.account_id.as_deref());
     for project in projects {
         if project.archived_at.is_some() {
             continue;
@@ -743,11 +730,11 @@ fn add_account_row(state: &AppState, c: &Connection, kit: &Kit) -> El {
         let s2 = slot.clone();
         out = out.child(plain_row(
             kit,
-            f.label,
+            &f.label,
             None,
             TextInput::new(edit)
-                .label(f.label.to_owned())
-                .placeholder(f.placeholder.unwrap_or_default().to_owned())
+                .label(f.label.clone())
+                .placeholder(f.placeholder.clone().unwrap_or_default())
                 .width(Some(input_width()))
                 .on_edit(move |state: &mut AppState| {
                     state
@@ -800,7 +787,7 @@ fn add_account_row(state: &AppState, c: &Connection, kit: &Kit) -> El {
                     .min_w(0.0)
                     .gap(2.0)
                     .child(
-                        text(c.descriptor.credential_label)
+                        text(c.descriptor.credential_label.clone())
                             .font(kit.ty.ui_medium)
                             .color(kit.c.text_base),
                     )

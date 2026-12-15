@@ -56,6 +56,7 @@ mod html_capture;
 mod html_dialog;
 mod html_row;
 mod icons;
+mod issue_api;
 mod issue_detail;
 mod issue_page;
 mod issue_settings;

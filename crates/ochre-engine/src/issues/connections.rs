@@ -5,62 +5,42 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+pub use ochre_wire::issues::connections::{
+    ConnectError, ConnectInput, Connection, ConnectionList, CredentialField, Descriptor,
+};
 
 use super::store::{Account, Binding, Store};
-use super::{Credential, JIRA, LINEAR, Probe, Scope, TrackerError, jira, linear};
-
-#[derive(Clone, Debug, Serialize)]
-pub struct CredentialField {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub placeholder: Option<&'static str>,
-}
-
-/// Everything a client needs to draw the connect flow for any standalone tracker.
-#[derive(Clone, Debug, Serialize)]
-pub struct Descriptor {
-    pub tracker: &'static str,
-    pub display_name: &'static str,
-    /// Where the tracker is served from; what an issue's `host` carries.
-    pub host: &'static str,
-    /// What the tracker calls its container, in the singular.
-    pub scope_noun: &'static str,
-    /// What the tracker calls the credential.
-    pub credential_label: &'static str,
-    pub help_url: Option<&'static str>,
-    pub fields: Vec<CredentialField>,
-}
+use super::{Credential, JIRA, LINEAR, Probe, TrackerError, jira, linear};
 
 /// The standalone trackers, in registration order.
 pub fn descriptors() -> Vec<Descriptor> {
     vec![
         Descriptor {
-            tracker: LINEAR,
-            display_name: "Linear",
-            host: linear::HOST,
-            scope_noun: "team",
-            credential_label: "Personal API key",
-            help_url: Some("https://linear.app/settings/account/security"),
+            tracker: LINEAR.into(),
+            display_name: "Linear".into(),
+            host: linear::HOST.into(),
+            scope_noun: "team".into(),
+            credential_label: "Personal API key".into(),
+            help_url: Some("https://linear.app/settings/account/security".into()),
             fields: vec![],
         },
         Descriptor {
-            tracker: JIRA,
-            display_name: "Jira",
-            host: jira::HOST,
-            scope_noun: "project",
-            credential_label: "API token",
-            help_url: Some("https://id.atlassian.com/manage-profile/security/api-tokens"),
+            tracker: JIRA.into(),
+            display_name: "Jira".into(),
+            host: jira::HOST.into(),
+            scope_noun: "project".into(),
+            credential_label: "API token".into(),
+            help_url: Some("https://id.atlassian.com/manage-profile/security/api-tokens".into()),
             fields: vec![
                 CredentialField {
-                    key: "site",
-                    label: "Site",
-                    placeholder: Some("yourteam.atlassian.net"),
+                    key: "site".into(),
+                    label: "Site".into(),
+                    placeholder: Some("yourteam.atlassian.net".into()),
                 },
                 CredentialField {
-                    key: "email",
-                    label: "Account email",
-                    placeholder: Some("you@example.com"),
+                    key: "email".into(),
+                    label: "Account email".into(),
+                    placeholder: Some("you@example.com".into()),
                 },
             ],
         },
@@ -69,55 +49,6 @@ pub fn descriptors() -> Vec<Descriptor> {
 
 pub fn descriptor(tracker: &str) -> Option<Descriptor> {
     descriptors().into_iter().find(|d| d.tracker == tracker)
-}
-
-/// One tracker account as the settings page sees it.
-#[derive(Clone, Debug, Serialize)]
-pub struct Connection {
-    #[serde(flatten)]
-    pub descriptor: Descriptor,
-    /// Which of the tracker's accounts this is; absent for its first.
-    pub account_id: Option<String>,
-    /// A credential is stored. It may still be rejected, which `account` being null reports.
-    pub connected: bool,
-    /// Who the credential signs in as, or none when there is none or it was refused.
-    pub account: Option<String>,
-    /// Why a stored credential did not work, when it did not.
-    pub detail: Option<String>,
-    /// The workspace the credential reaches, as its issue URLs name it.
-    pub workspace: Option<String>,
-    pub scopes: Vec<Scope>,
-    /// What was saved for each of the credential's fields.
-    pub fields: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ConnectionList {
-    /// Each tracker's first account.
-    pub trackers: Vec<Connection>,
-    /// The accounts added beside a tracker's first, oldest first.
-    pub accounts: Vec<Connection>,
-    /// Projects bound with a tracker's first account.
-    pub bindings: BTreeMap<String, Binding>,
-    /// Projects bound with an added account.
-    pub account_bindings: BTreeMap<String, Binding>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ConnectError {
-    UnknownTracker,
-    /// The tracker refused the credential.
-    Rejected(String),
-    Failed(String),
-}
-
-impl std::fmt::Display for ConnectError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ConnectError::UnknownTracker => f.write_str("This server has no such issue tracker."),
-            ConnectError::Rejected(d) | ConnectError::Failed(d) => f.write_str(d),
-        }
-    }
 }
 
 /// Asks the tracker who a credential signs in as, which scopes it reaches.
@@ -151,7 +82,7 @@ fn status(d: Descriptor, account_id: Option<&str>, credential: Credential) -> Co
     let mut c = disconnected(d.clone(), account_id);
     c.connected = true;
     c.fields = credential.fields.clone();
-    match probe(d.tracker, &credential) {
+    match probe(&d.tracker, &credential) {
         Ok(p) => {
             c.account = Some(p.account);
             c.workspace = p.workspace;
@@ -163,7 +94,7 @@ fn status(d: Descriptor, account_id: Option<&str>, credential: Credential) -> Co
 }
 
 fn current(store: &Store, d: Descriptor, account_id: Option<&str>) -> Connection {
-    match store.credential(d.tracker, account_id) {
+    match store.credential(&d.tracker, account_id) {
         None => disconnected(d, account_id),
         Some(credential) => status(d, account_id, credential),
     }
@@ -271,15 +202,6 @@ fn held_elsewhere(
     false
 }
 
-pub struct ConnectInput {
-    pub tracker: String,
-    pub account_id: Option<String>,
-    pub add_account: bool,
-    /// `None` disconnects the account and unbinds its projects.
-    pub token: Option<String>,
-    pub fields: BTreeMap<String, String>,
-}
-
 /// Vets the credential with the tracker and stores it only when the tracker accepts it.
 pub fn connect(store: &Store, input: ConnectInput) -> Result<Connection, ConnectError> {
     let d = descriptor(&input.tracker).ok_or(ConnectError::UnknownTracker)?;
@@ -294,11 +216,11 @@ pub fn connect(store: &Store, input: ConnectInput) -> Result<Connection, Connect
                 "A new account needs a credential.".into(),
             ));
         }
-        let existing = require_account(store, d.tracker, input.account_id.as_deref())?;
-        disconnect(store, d.tracker, existing.as_deref())?;
+        let existing = require_account(store, &d.tracker, input.account_id.as_deref())?;
+        disconnect(store, &d.tracker, existing.as_deref())?;
         return Ok(disconnected(d, existing.as_deref()));
     };
-    if let Some(missing) = d.fields.iter().find(|f| !input.fields.contains_key(f.key)) {
+    if let Some(missing) = d.fields.iter().find(|f| !input.fields.contains_key(&f.key)) {
         return Err(ConnectError::Rejected(format!(
             "{} needs its {} too.",
             d.display_name,
@@ -310,10 +232,10 @@ pub fn connect(store: &Store, input: ConnectInput) -> Result<Connection, Connect
         fields: d
             .fields
             .iter()
-            .map(|f| (f.key.to_owned(), input.fields[f.key].trim().to_owned()))
+            .map(|f| (f.key.to_owned(), input.fields[&f.key].trim().to_owned()))
             .collect(),
     };
-    let probed = probe(d.tracker, &credential).map_err(|e| {
+    let probed = probe(&d.tracker, &credential).map_err(|e| {
         if e.reason == super::Reason::Unauthenticated {
             ConnectError::Rejected(e.text())
         } else {
@@ -323,15 +245,15 @@ pub fn connect(store: &Store, input: ConnectInput) -> Result<Connection, Connect
     let account_id = if input.add_account {
         Some(uuid::Uuid::new_v4().to_string())
     } else {
-        require_account(store, d.tracker, input.account_id.as_deref())?
+        require_account(store, &d.tracker, input.account_id.as_deref())?
     };
-    if held_elsewhere(store, d.tracker, account_id.as_deref(), &credential) {
+    if held_elsewhere(store, &d.tracker, account_id.as_deref(), &credential) {
         return Err(ConnectError::Failed(
             "This credential is already connected as another account.".into(),
         ));
     }
     store
-        .set_credential(d.tracker, account_id.as_deref(), &credential)
+        .set_credential(&d.tracker, account_id.as_deref(), &credential)
         .map_err(|_| ConnectError::Failed("The credential could not be stored.".into()))?;
     if input.add_account
         && let Some(id) = &account_id
@@ -344,7 +266,7 @@ pub fn connect(store: &Store, input: ConnectInput) -> Result<Connection, Connect
             });
         });
         if saved.is_err() {
-            let _ = store.remove_credential(d.tracker, Some(id));
+            let _ = store.remove_credential(&d.tracker, Some(id));
             return Err(ConnectError::Failed(
                 "The account could not be saved.".into(),
             ));

@@ -2290,3 +2290,198 @@ async fn pull_request_page_methods_read_and_act_on_the_host() {
         );
     }
 }
+
+#[tokio::test]
+async fn issue_methods_read_and_act_on_the_host() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("readme.txt"), "hi\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "init"]);
+    git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+    let issue = |number: u64, title: &str, state: &str| {
+        json!({
+            "repo": "o/r", "number": number, "title": title, "body": format!("Body of {title}"),
+            "state": state, "created_at": "2026-12-01T10:00:00Z",
+            "updated_at": format!("2026-12-0{number}T10:00:00Z"),
+            "author": "ada", "assignees": [], "labels": [],
+            "comments": [{ "id": "IC_1", "author": "grace", "body": "Looking", "created_at": "2026-12-02T10:30:00Z" }],
+            "events": [], "closing_prs": [],
+        })
+    };
+    std::fs::write(
+        repo.join(".git/ochre-fake-gh.json"),
+        json!({
+            "pulls": [], "issues": [issue(1, "Crash on start", "OPEN"), issue(2, "Old thing", "CLOSED")],
+            "known_users": ["ada", "grace"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let ochre = Ochre::open(Config {
+        home: home.path().join("home"),
+        claude_binary: Some(home.path().join("no-such-claude")),
+        opencode_binary: Some(home.path().join("no-such-opencode")),
+        gh_binary: Some(fake_gh()),
+        glab_binary: None,
+        mcp_port: 0,
+    })
+    .await
+    .unwrap();
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let created = call(
+        &ctx,
+        "project_create",
+        json!({ "name": "repo", "root": repo.to_string_lossy() }),
+    )
+    .await
+    .unwrap();
+    let project = created["project_id"].clone();
+    let target = |key: &str| json!({ "project_id": project, "tracker": "github", "host": null, "scope": "o/r", "key": key });
+
+    let list = call(
+        &ctx,
+        "issues_list",
+        serde_json::to_value(ochre_wire::issues::service::ListInput::default()).unwrap(),
+    )
+    .await
+    .unwrap();
+    let titles: Vec<&str> = list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Crash on start"]);
+    let detail = call(&ctx, "issue_detail", target("1")).await.unwrap();
+    assert_eq!(detail["title"], "Crash on start");
+    let comments = call(
+        &ctx,
+        "issue_comments",
+        json!({ "target": target("1"), "cursor": "" }),
+    )
+    .await
+    .unwrap();
+    assert!(comments["comments"].is_array());
+    call(
+        &ctx,
+        "issue_comment",
+        json!({ "target": target("1"), "body": "On it", "audience": null }),
+    )
+    .await
+    .unwrap();
+    call(
+        &ctx,
+        "issue_update",
+        json!({ "target": target("1"), "update": { "title": "Crash at start" } }),
+    )
+    .await
+    .unwrap();
+    let renamed = call(&ctx, "issue_detail", target("1")).await.unwrap();
+    assert_eq!(renamed["title"], "Crash at start");
+    call(
+        &ctx,
+        "issue_set_state",
+        json!({ "target": target("1"), "state": "Not planned" }),
+    )
+    .await
+    .unwrap();
+    let candidates = call(
+        &ctx,
+        "issue_candidates",
+        json!({
+            "scope": { "project_id": project, "tracker": "github", "host": null, "scope": "o/r" },
+            "query": null,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(candidates["assignees"].is_array());
+
+    // A tracker's failure keeps its shape: code `issue` and the error as data.
+    let missing = call(&ctx, "issue_detail", target("99")).await.unwrap_err();
+    assert_eq!(missing.code, "issue");
+    let error: ochre_wire::issues::service::IssueError =
+        serde_json::from_value(missing.data.unwrap()).unwrap();
+    assert!(error.is_not_found(), "{error:?}");
+
+    // Links between threads and issues.
+    let thread = thread(&ochre, &serde_json::from_value(project.clone()).unwrap()).await;
+    let link = json!({
+        "tracker": "github", "host": "github.com", "scope": "o/r", "key": "1", "project_id": project,
+        "url": "https://github.com/o/r/issues/1", "source": "manual", "linked_at": 0,
+        "display_key": "#1", "title": "Crash at start",
+    });
+    let linked = call(
+        &ctx,
+        "link_thread_issue",
+        json!({ "thread_id": thread, "link": link }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(linked["already"], false);
+    let links = call(&ctx, "thread_issues", json!({ "thread_id": thread }))
+        .await
+        .unwrap();
+    assert_eq!(links["links"].as_array().unwrap().len(), 1);
+    let identity = ochre_core::issue_identity("github", "github.com", "o/r", "1");
+    let threads = call(
+        &ctx,
+        "linked_issue_threads",
+        json!({ "identity": identity }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(threads["threads"][0]["id"], json!(thread));
+    let removed = call(
+        &ctx,
+        "unlink_thread_issue",
+        json!({ "thread_id": thread, "identity": identity }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["removed"], true);
+    let target_link = call(
+        &ctx,
+        "issue_link_target",
+        json!({ "url": "https://github.com/o/r/issues/1", "preferred": null }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(target_link["resolved"]["scope"], "o/r");
+    let trackers = call(&ctx, "issue_trackers", json!({})).await.unwrap();
+    assert!(trackers["trackers"].is_array());
+
+    for (name, scope) in [
+        ("issues_list", Scope::Read),
+        ("issue_detail", Scope::Read),
+        ("issue_update", Scope::Operate),
+        ("link_thread_issue", Scope::Operate),
+        ("issue_trackers", Scope::Admin),
+        ("issue_tracker_connect", Scope::Admin),
+        ("issue_tracker_bind", Scope::Admin),
+    ] {
+        assert_eq!(
+            METHODS.iter().find(|(n, _)| *n == name).map(|(_, s)| *s),
+            Some(scope),
+            "{name}"
+        );
+    }
+}

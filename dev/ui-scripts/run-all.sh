@@ -175,7 +175,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit) continue ;; esac
+  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan|repositories-details|repositories-draft|repositories-settings|actions|branch-toolbar|pr-page|pr-page-edit|issues) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -204,11 +204,12 @@ done
 for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/branch-toolbar.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
   run_script "$here/branch-toolbar.json" "$run/home" "$project" "$thread" "$mark"
 done
-# The pull request page runs against the fifth home; each mark gets a fresh copy of the fake's state.
-for name in pr-page pr-page-edit; do
+# The pull request page and the issues page run against the fifth home; each mark gets a fresh copy of the fake's state.
+for name in pr-page pr-page-edit issues; do
+  state="pr-gh"; [ "$name" = issues ] && state="issue-gh"
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     rm -rf "$run/home5x"; cp -r "$home5" "$run/home5x"
-    cp "$here/seed/pr-gh.json" "$run/gh-state.json"
+    cp "$here/seed/$state.json" "$run/gh-state.json"
     OCHRE_FAKE_GH_STATE="$(winpath "$run/gh-state.json")" run_script "$here/$name.json" "$run/home5x" "$project5" "$thread" "$mark"
   done
 done

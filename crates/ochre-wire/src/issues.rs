@@ -319,4 +319,15 @@ pub enum Sort {
     Created,
 }
 
+pub mod connections;
 pub mod prefs;
+pub mod service;
+
+/// The present fields are written; `labels` and `assignees` are the whole set.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Update {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub labels: Option<Vec<String>>,
+    pub assignees: Option<Vec<String>>,
+}

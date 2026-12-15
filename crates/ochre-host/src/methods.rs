@@ -1155,6 +1155,172 @@ mod handlers {
         })
     }
 
+    fn issue_wire_error(e: ochre_wire::issues::service::IssueError) -> WireError {
+        WireError {
+            code: "issue".to_owned(),
+            message: e.to_string(),
+            data: serde_json::to_value(&e).ok(),
+        }
+    }
+
+    pub async fn issues_list(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::ListInput,
+    ) -> Result<ochre_wire::issues::service::ListResult, WireError> {
+        Ok(ctx.ochre.issues_list(p).await)
+    }
+
+    pub async fn issue_detail(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::Ref,
+    ) -> Result<ochre_wire::issues::Detail, WireError> {
+        ctx.ochre.issue_detail(p).await.map_err(issue_wire_error)
+    }
+
+    pub async fn issue_comments(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::CommentsParams,
+    ) -> Result<ochre_wire::issues::CommentsPage, WireError> {
+        ctx.ochre
+            .issue_comments(p.target, p.cursor)
+            .await
+            .map_err(issue_wire_error)
+    }
+
+    pub async fn issue_comment(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::CommentParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .issue_comment(p.target, p.body, p.audience)
+            .await
+            .map_err(issue_wire_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn issue_update(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::UpdateParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .issue_update(p.target, p.update)
+            .await
+            .map_err(issue_wire_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn issue_react(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::ReactParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .issue_react(p.target, p.subject, p.content, p.reacted)
+            .await
+            .map_err(issue_wire_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn issue_set_state(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::StateParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .issue_set_state(p.target, p.state)
+            .await
+            .map_err(issue_wire_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn issue_candidates(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::CandidatesParams,
+    ) -> Result<ochre_wire::issues::Candidates, WireError> {
+        ctx.ochre
+            .issue_candidates(p.scope, p.query)
+            .await
+            .map_err(issue_wire_error)
+    }
+
+    pub async fn issue_link_target(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::LinkTargetParams,
+    ) -> Result<ochre_wire::issues::service::LinkTarget, WireError> {
+        let resolved = on_facade(ctx, move |o| {
+            o.issue_link_target(&p.url, p.preferred.as_ref())
+        })
+        .await?;
+        Ok(ochre_wire::issues::service::LinkTarget { resolved })
+    }
+
+    pub async fn issue_trackers(
+        ctx: &Ctx,
+        _: Empty,
+    ) -> Result<ochre_wire::issues::connections::ConnectionList, WireError> {
+        Ok(ctx.ochre.issue_trackers().await)
+    }
+
+    pub async fn issue_tracker_connect(
+        ctx: &Ctx,
+        p: ochre_wire::issues::connections::ConnectInput,
+    ) -> Result<ochre_wire::issues::connections::Connection, WireError> {
+        ctx.ochre
+            .issue_tracker_connect(p)
+            .await
+            .map_err(|e| WireError::new("tracker", e.to_string()))
+    }
+
+    pub async fn issue_tracker_bind(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::BindParams,
+    ) -> Result<Empty, WireError> {
+        ctx.ochre
+            .issue_tracker_bind(p.project, p.binding, p.account_id)
+            .await
+            .map_err(|e| WireError::new("tracker", e.to_string()))?;
+        Ok(Empty {})
+    }
+
+    pub async fn link_thread_issue(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::LinkIssueParams,
+    ) -> Result<ochre_wire::issues::service::Linked, WireError> {
+        let already = ctx
+            .ochre
+            .link_thread_issue(&p.thread_id, p.link)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::issues::service::Linked { already })
+    }
+
+    pub async fn unlink_thread_issue(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::UnlinkIssueParams,
+    ) -> Result<ochre_wire::issues::service::Unlinked, WireError> {
+        let removed = ctx
+            .ochre
+            .unlink_thread_issue(&p.thread_id, &p.identity)
+            .await
+            .map_err(error)?;
+        Ok(ochre_wire::issues::service::Unlinked { removed })
+    }
+
+    pub async fn thread_issues(
+        ctx: &Ctx,
+        p: ThreadParams,
+    ) -> Result<ochre_wire::issues::service::ThreadIssues, WireError> {
+        let links = ctx.ochre.thread_issues(&p.thread_id).map_err(error)?;
+        Ok(ochre_wire::issues::service::ThreadIssues { links })
+    }
+
+    pub async fn linked_issue_threads(
+        ctx: &Ctx,
+        p: ochre_wire::issues::service::IdentityParams,
+    ) -> Result<ochre_wire::issues::service::LinkedThreads, WireError> {
+        let identity = p.identity;
+        let threads = on_facade(ctx, move |o| o.linked_issue_threads(&identity)).await?;
+        Ok(ochre_wire::issues::service::LinkedThreads { threads })
+    }
+
     pub async fn git_refs(
         ctx: &Ctx,
         p: ochre_wire::git::RefsParams,
