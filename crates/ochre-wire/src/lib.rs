@@ -20,6 +20,7 @@ pub mod reclaim;
 mod replica;
 mod scope;
 pub mod secret_providers;
+pub mod snapshot;
 mod terminal;
 pub mod text_generators;
 pub mod themes;

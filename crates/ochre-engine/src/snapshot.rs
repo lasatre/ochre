@@ -4,7 +4,8 @@
 //! attachment's `source` is a sidecar file beside it (`<file>.snapshot.json`), which the message
 //! text expands into the agent's prompt exactly as T3's `attachmentPrompt.ts` does.
 
-use ochre_os::{AccessibilityNode, Rect, TreeLimits, chord};
+use ochre_os::{AccessibilityNode, Rect, TreeLimits};
+pub use ochre_wire::snapshot::{Modifier, SnapShotSettings, Sound};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -14,69 +15,6 @@ pub const ACCESSIBILITY_MAX_NODES: usize = 10_000;
 pub const ACCESSIBILITY_MAX_SERIALIZED_CHARS: usize = 32_000;
 /// How long a capture waits on an app's accessibility answers before it goes without them.
 const ACCESSIBILITY_BUDGET: std::time::Duration = std::time::Duration::from_millis(2_500);
-
-/// The modifier pair of the shortcut (T3's `SnapShotModifier`); Shift is T3's default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Modifier {
-    #[default]
-    Shift,
-    Meta,
-    Control,
-    Alt,
-}
-
-impl Modifier {
-    pub const ALL: [Modifier; 4] = [
-        Modifier::Shift,
-        Modifier::Meta,
-        Modifier::Control,
-        Modifier::Alt,
-    ];
-
-    pub fn keys(self) -> (u32, u32) {
-        match self {
-            Modifier::Shift => chord::SHIFT,
-            Modifier::Meta => chord::META,
-            Modifier::Control => chord::CONTROL,
-            Modifier::Alt => chord::ALT,
-        }
-    }
-}
-
-/// T3's `SnapShotSound`: "Whoosh" (soft-pop, the default) or "Click" (camera-shutter).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Sound {
-    #[default]
-    SoftPop,
-    CameraShutter,
-}
-
-/// T3's client settings `snapShot*`, off by default.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SnapShotSettings {
-    pub enabled: bool,
-    pub include_accessibility: bool,
-    pub shortcut: Modifier,
-    pub play_sound: bool,
-    pub sound: Sound,
-    pub flash: bool,
-}
-
-impl Default for SnapShotSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            include_accessibility: true,
-            shortcut: Modifier::Shift,
-            play_sound: true,
-            sound: Sound::SoftPop,
-            flash: true,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageSize {
@@ -793,6 +731,14 @@ mod tests {
         assert_eq!(json["accessibility"]["format"], "element-tree");
         assert!(s.details().unwrap().1);
         assert!(s.includes_accessibility());
+    }
+
+    #[test]
+    fn the_wire_modifier_keys_are_the_os_chords() {
+        assert_eq!(Modifier::Shift.keys(), ochre_os::chord::SHIFT);
+        assert_eq!(Modifier::Meta.keys(), ochre_os::chord::META);
+        assert_eq!(Modifier::Control.keys(), ochre_os::chord::CONTROL);
+        assert_eq!(Modifier::Alt.keys(), ochre_os::chord::ALT);
     }
 
     #[test]
