@@ -74,7 +74,9 @@ impl Client {
         runtime.spawn(async move {
             while let Some(message) = incoming.recv().await {
                 match message {
-                    ServerMessage::Response { id, result, error } => {
+                    ServerMessage::Response {
+                        id, result, error, ..
+                    } => {
                         let waiting = reader.take(id);
                         if let Some(waiting) = waiting {
                             let _ = waiting.send(match error {

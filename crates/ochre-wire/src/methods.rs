@@ -5,9 +5,9 @@
 use crate::scope::Scope;
 use crate::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, FileDiff, FilePathParams,
-    IdParams, ListThreadsParams, RespondParams, SendParams, SendResult, TerminalFrame,
+    IdParams, ListThreadsParams, RespondParams, SendParams, SendResult, Slices, TerminalFrame,
     TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams,
-    ThreadSummary, ThreadView,
+    ThreadSummary, ThreadView, TopicParams,
 };
 use crate::{Entry, ReadFile, Revoked};
 use ochre_core::Request;
@@ -33,6 +33,9 @@ macro_rules! method_table {
     ($callback:ident) => {
         $callback! {
             ping: Ping(Empty) -> Empty, Read;
+            bootstrap: Bootstrap(Empty) -> Slices, Read;
+            topic_subscribe: TopicSubscribe(TopicParams) -> Empty, Read;
+            topic_unsubscribe: TopicUnsubscribe(TopicParams) -> Empty, Read;
             list_threads: ListThreads(ListThreadsParams) -> Vec<ThreadSummary>, Read;
             read_thread: ReadThread(ThreadParams) -> ThreadView, Read;
             pending_requests: PendingRequests(Option<ThreadParams>) -> Vec<Request>, Read;

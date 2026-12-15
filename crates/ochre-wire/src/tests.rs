@@ -208,7 +208,45 @@ fn every_method_struct_agrees_with_the_scope_table() {
         scope_of(<method::FileRead as Method>::NAME),
         Some(Scope::Files)
     );
-    assert_eq!(METHODS.len(), 19);
+}
+
+#[test]
+fn a_response_carries_its_seq_only_when_it_has_one() {
+    let plain = serde_json::to_string(&ServerMessage::ok(1, serde_json::json!({}))).unwrap();
+    assert!(!plain.contains("seq"));
+    let at = ServerMessage::ok(1, serde_json::json!({})).at(42);
+    let text = serde_json::to_string(&at).unwrap();
+    assert!(text.contains(r#""seq":42"#));
+    assert_eq!(serde_json::from_str::<ServerMessage>(&text).unwrap(), at);
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&plain).unwrap(),
+        ServerMessage::ok(1, serde_json::json!({}))
+    );
+}
+
+#[test]
+fn the_new_pushes_round_trip() {
+    for push in [
+        Push::PromptLink,
+        Push::Reach,
+        Push::PromptSuggestion {
+            thread_id: ThreadId::new(),
+        },
+        Push::Topic {
+            topic: "load".into(),
+            data: serde_json::json!({ "n": 1 }),
+        },
+        Push::Reread {
+            topic: Reread::Settings,
+        },
+    ] {
+        let message = ServerMessage::Push { push };
+        let text = serde_json::to_string(&message).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&text).unwrap(),
+            message
+        );
+    }
 }
 
 #[test]

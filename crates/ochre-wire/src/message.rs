@@ -86,6 +86,10 @@ pub enum ServerMessage {
         result: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<WireError>,
+        /// For a method that changes state: the log's head right after it. A client holds the
+        /// answer back until its replica has reached it, so a read that follows sees the change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     Push {
         push: Push,
@@ -98,6 +102,7 @@ impl ServerMessage {
             id,
             result: Some(result),
             error: None,
+            seq: None,
         }
     }
 
@@ -106,7 +111,16 @@ impl ServerMessage {
             id,
             result: None,
             error: Some(error),
+            seq: None,
         }
+    }
+
+    /// A response that names the log head the call left behind.
+    pub fn at(mut self, head: u64) -> Self {
+        if let Self::Response { seq, .. } = &mut self {
+            *seq = Some(head);
+        }
+        self
     }
 }
 
@@ -130,8 +144,23 @@ pub enum Push {
         item_id: ItemId,
         text: String,
     },
+    /// Live output of a running command; the item is recorded in full under the same `item_id`.
+    OutputDelta {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        item_id: ItemId,
+        text: String,
+    },
     /// A terminal the client opened or read changed.
     Terminal { frame: Box<TerminalFrame> },
+    /// A thread got a predicted next message; read it with its own request.
+    PromptSuggestion { thread_id: ThreadId },
+    /// A prompt link arrived for the window to take (the owner's window only).
+    PromptLink,
+    /// Network access, Tailscale or the tunnel changed (the owner's window only).
+    Reach,
+    /// Data of a topic the client subscribed to with `topic_subscribe`.
+    Topic { topic: String, data: Value },
     /// Something outside the event log changed; read it again with its own request.
     Reread { topic: Reread },
 }
@@ -149,6 +178,7 @@ pub enum Reread {
     UsageLimits,
     Themes,
     Keybindings,
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,3 +331,14 @@ pub struct SendResult {
 pub struct Revoked {
     pub revoked: usize,
 }
+
+/// `topic_subscribe` and `topic_unsubscribe`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicParams {
+    pub topic: String,
+}
+
+/// What `bootstrap` returns: the slices a client keeps beside the replica, read once at connect
+/// and refreshed on a [`Reread`]. Empty until a step moves a slice onto the wire.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slices {}

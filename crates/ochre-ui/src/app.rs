@@ -1346,7 +1346,7 @@ impl AppState {
                 Incoming::Update(Update::UsageLimits | Update::Keybindings | Update::Reach) => {
                     changed = true
                 }
-                Incoming::Update(Update::Themes) => {
+                Incoming::Update(Update::Themes | Update::Settings) => {
                     self.settings = self.ochre.settings();
                     crate::theme::set_custom(&self.ochre.custom_themes());
                     changed = true;

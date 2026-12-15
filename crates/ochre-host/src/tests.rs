@@ -363,8 +363,141 @@ async fn text_deltas_and_pings_are_pushed_to_the_right_clients() {
             push: Push::Reread { .. }
         }]
     ));
-    s.update(Update::PromptLink).await;
-    assert!(take(&mut rx).is_empty());
+}
+
+#[tokio::test]
+async fn pushes_reach_the_clients_that_may_have_them() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+    let (mut owner, mut owner_rx) = session(&ochre, Scopes::owner());
+    let (out, mut paired_rx) = mpsc::channel(1024);
+    let mut paired = Session::new(ochre.clone(), Scopes::owner(), Some("s1".into()), out);
+    for s in [&mut owner, &mut paired] {
+        s.client_message(ClientMessage::Subscribe { since: None })
+            .await;
+        s.client_message(ClientMessage::SubscribeThread {
+            thread_id: t.clone(),
+            since: None,
+        })
+        .await;
+    }
+    take(&mut owner_rx);
+    take(&mut paired_rx);
+    let output = || Update::OutputDelta {
+        thread_id: t.clone(),
+        turn_id: TurnId::new(),
+        item_id: ItemId::new(),
+        text: "out".into(),
+    };
+    for (s, rx) in [(&mut owner, &mut owner_rx), (&mut paired, &mut paired_rx)] {
+        s.update(output()).await;
+        s.update(Update::PromptSuggestion(t.clone())).await;
+        s.update(Update::Settings).await;
+        let got = take(rx);
+        assert!(matches!(
+            &got[..],
+            [
+                ServerMessage::Push { push: Push::OutputDelta { text, .. } },
+                ServerMessage::Push { push: Push::PromptSuggestion { .. } },
+                ServerMessage::Push { push: Push::Reread { topic: ochre_wire::Reread::Settings } },
+            ] if text == "out"
+        ));
+    }
+    // A thread nobody watches stays quiet.
+    owner
+        .client_message(ClientMessage::UnsubscribeThread {
+            thread_id: t.clone(),
+        })
+        .await;
+    owner.update(output()).await;
+    assert!(take(&mut owner_rx).is_empty());
+    // The window's own pings go to the owner only.
+    owner.update(Update::PromptLink).await;
+    owner.update(Update::Reach).await;
+    assert!(matches!(
+        &take(&mut owner_rx)[..],
+        [
+            ServerMessage::Push {
+                push: Push::PromptLink
+            },
+            ServerMessage::Push { push: Push::Reach },
+        ]
+    ));
+    paired.update(Update::PromptLink).await;
+    paired.update(Update::Reach).await;
+    assert!(take(&mut paired_rx).is_empty());
+}
+
+#[tokio::test]
+async fn a_state_changing_answer_names_the_log_head_it_left() {
+    let (_home, ochre) = engine().await;
+    let p = project(&ochre, "one").await;
+    let t = thread(&ochre, &p).await;
+    let (mut s, mut rx) = session(&ochre, Scopes::owner());
+    s.client_message(ClientMessage::Request {
+        id: 1,
+        method: "dispatch".into(),
+        params: json!({ "command": Command::DeleteThread { thread_id: t } }),
+    })
+    .await;
+    let ServerMessage::Response { seq, error, .. } = answer(&mut rx).await else {
+        panic!("a response");
+    };
+    assert!(error.is_none());
+    assert_eq!(seq, Some(ochre.head_seq().await.unwrap()));
+    s.client_message(ClientMessage::Request {
+        id: 2,
+        method: "ping".into(),
+        params: Value::Null,
+    })
+    .await;
+    let ServerMessage::Response { seq, .. } = answer(&mut rx).await else {
+        panic!("a response");
+    };
+    assert_eq!(seq, None);
+}
+
+#[tokio::test]
+async fn bootstrap_answers_and_topics_start_and_stop_with_their_watchers() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(ochre.clone(), Scopes::owner(), None);
+    assert_eq!(
+        call(&ctx, "bootstrap", Value::Null).await.unwrap(),
+        json!({})
+    );
+    let live = Arc::new(AtomicUsize::new(0));
+    let (up, down) = (live.clone(), live.clone());
+    ochre.feeds().register(
+        "load",
+        move || {
+            up.fetch_add(1, Ordering::SeqCst);
+        },
+        move || {
+            down.fetch_sub(1, Ordering::SeqCst);
+        },
+    );
+    let other = Ctx::new(ochre.clone(), Scopes::owner(), None);
+    for ctx in [&ctx, &other] {
+        call(ctx, "topic_subscribe", json!({ "topic": "load" }))
+            .await
+            .unwrap();
+    }
+    // The same socket asking twice is one watcher.
+    call(&ctx, "topic_subscribe", json!({ "topic": "load" }))
+        .await
+        .unwrap();
+    assert_eq!(live.load(Ordering::SeqCst), 1);
+    call(&ctx, "topic_unsubscribe", json!({ "topic": "load" }))
+        .await
+        .unwrap();
+    assert_eq!(live.load(Ordering::SeqCst), 1);
+    drop(other);
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+    let missing = call(&ctx, "topic_subscribe", json!({ "topic": "nope" })).await;
+    assert_eq!(missing.unwrap_err().code, "not-found");
 }
 
 async fn answer(rx: &mut mpsc::Receiver<ServerMessage>) -> ServerMessage {
@@ -401,7 +534,10 @@ async fn requests_run_the_facade_and_are_checked_against_the_scope_table() {
             .unwrap(),
         ))
         .await;
-    let ServerMessage::Response { id, result, error } = answer(&mut rx).await else {
+    let ServerMessage::Response {
+        id, result, error, ..
+    } = answer(&mut rx).await
+    else {
         unreachable!()
     };
     assert_eq!((id, error), (1, None));

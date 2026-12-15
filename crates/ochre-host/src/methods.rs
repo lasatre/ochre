@@ -8,21 +8,26 @@ use ochre_engine::{Ochre, OchreError};
 use ochre_wire::{
     AccessList, CreateGrantParams, CreatedGrant, DispatchParams, Empty, Entry, FileDiff,
     FilePathParams, IdParams, ListThreadsParams, ReadFile, RespondParams, Revoked, Scopes,
-    SendParams, SendResult, TerminalFrame, TerminalOpenParams, TerminalParams, TerminalWriteParams,
-    ThreadDiffParams, ThreadParams, ThreadSummary, ThreadView, WireError,
+    SendParams, SendResult, Slices, TerminalFrame, TerminalOpenParams, TerminalParams,
+    TerminalWriteParams, ThreadDiffParams, ThreadParams, ThreadSummary, ThreadView, TopicParams,
+    WireError,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 /// Terminals a socket opened or read, whose output it is pushed.
 pub type Attached = Arc<Mutex<BTreeSet<(ThreadId, String)>>>;
 
+/// The topics a socket watches; dropping a guard stops its share of the work.
+pub type Topics = Arc<Mutex<BTreeMap<String, ochre_engine::feeds::Guard>>>;
+
 #[derive(Clone)]
 pub struct Ctx {
     pub ochre: Ochre,
     pub attached: Attached,
+    pub topics: Topics,
     pub scopes: Scopes,
     /// The paired session behind the socket; `None` for the owner.
     pub session_id: Option<String>,
@@ -33,6 +38,7 @@ impl Ctx {
         Self {
             ochre,
             attached: Attached::default(),
+            topics: Topics::default(),
             scopes,
             session_id,
         }
@@ -93,6 +99,31 @@ mod handlers {
     use super::*;
 
     pub async fn ping(_: &Ctx, _: Empty) -> Result<Empty, WireError> {
+        Ok(Empty {})
+    }
+
+    pub async fn bootstrap(_: &Ctx, _: Empty) -> Result<Slices, WireError> {
+        Ok(Slices {})
+    }
+
+    pub async fn topic_subscribe(ctx: &Ctx, p: TopicParams) -> Result<Empty, WireError> {
+        let mut topics = ctx.topics.lock().unwrap_or_else(|e| e.into_inner());
+        if let std::collections::btree_map::Entry::Vacant(slot) = topics.entry(p.topic) {
+            let guard = ctx
+                .ochre
+                .feeds()
+                .acquire(slot.key())
+                .map_err(|e| WireError::new("not-found", format!("topic {}", e.0)))?;
+            slot.insert(guard);
+        }
+        Ok(Empty {})
+    }
+
+    pub async fn topic_unsubscribe(ctx: &Ctx, p: TopicParams) -> Result<Empty, WireError> {
+        ctx.topics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&p.topic);
         Ok(Empty {})
     }
 

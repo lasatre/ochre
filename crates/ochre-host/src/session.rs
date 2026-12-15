@@ -99,13 +99,23 @@ impl Session {
             )),
             Some(_) => None,
         };
+        let changes_state = matches!(scope_of(&method), Some(Scope::Operate | Scope::Admin));
         let (ctx, out) = (self.ctx.clone(), self.out.clone());
         // Requests run beside the stream, so a slow one blocks nothing.
         tokio::spawn(async move {
             let message = match denied {
                 Some(error) => ServerMessage::err(id, error),
                 None => match call(&ctx, &method, params).await {
-                    Ok(result) => ServerMessage::ok(id, result),
+                    Ok(result) => {
+                        let message = ServerMessage::ok(id, result);
+                        match changes_state {
+                            true => match ctx.ochre.head_seq().await {
+                                Ok(head) => message.at(head),
+                                Err(_) => message,
+                            },
+                            false => message,
+                        }
+                    }
                     Err(error) => ServerMessage::err(id, error),
                 },
             };
@@ -267,8 +277,22 @@ impl Session {
                     self.send(ServerMessage::Push { push }).await;
                 }
             }
-            // Remote clients get a command's output when it ends.
-            Update::OutputDelta { .. } => {}
+            Update::OutputDelta {
+                thread_id,
+                turn_id,
+                item_id,
+                text,
+            } => {
+                if self.threads.contains_key(&thread_id) {
+                    let push = Push::OutputDelta {
+                        thread_id,
+                        turn_id,
+                        item_id,
+                        text,
+                    };
+                    self.send(ServerMessage::Push { push }).await;
+                }
+            }
             Update::Terminal {
                 thread_id,
                 terminal_id,
@@ -293,9 +317,24 @@ impl Session {
             Update::UsageLimits => self.reread(Reread::UsageLimits).await,
             Update::Themes => self.reread(Reread::Themes).await,
             Update::Keybindings => self.reread(Reread::Keybindings).await,
-            // The window's own: links wait for it, not for a remote client.
-            // Reachability is the owner's to see and change, not a remote client's.
-            Update::PromptLink | Update::PromptSuggestion(_) | Update::Reach => {}
+            Update::Settings => self.reread(Reread::Settings).await,
+            Update::PromptSuggestion(thread_id) => {
+                if self.threads.contains_key(&thread_id) {
+                    let push = Push::PromptSuggestion { thread_id };
+                    self.send(ServerMessage::Push { push }).await;
+                }
+            }
+            // The window's own: links wait for it, not for a remote client. Reachability is
+            // the owner's to see and change, not a paired session's.
+            Update::PromptLink => self.owner_push(Push::PromptLink).await,
+            Update::Reach => self.owner_push(Push::Reach).await,
+        }
+    }
+
+    /// A push only the owner (no paired session) is told.
+    async fn owner_push(&self, push: Push) {
+        if self.ctx.session_id.is_none() {
+            self.send(ServerMessage::Push { push }).await;
         }
     }
 

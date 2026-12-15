@@ -227,6 +227,9 @@ pub enum Update {
     /// Network access, Tailscale or the tunnel changed settings or state; read them with
     /// [`Ochre::reach`].
     Reach,
+    /// The settings were written (by this window or another client); read them with
+    /// [`Ochre::settings`].
+    Settings,
 }
 
 struct LaunchSpec {
@@ -481,6 +484,7 @@ struct Inner {
     fork_starts: Mutex<HashMap<TurnId, (ThreadId, String)>>,
     /// Woken when settings are saved, for tasks that follow a setting.
     settings_changed: tokio::sync::Notify,
+    feeds: crate::feeds::Feeds,
     /// Prompt links waiting for the window, and whether a window has asked for them.
     prompt_links: Mutex<Vec<String>>,
     /// The GitHub repository of each project folder, read from git once.
@@ -631,6 +635,7 @@ impl Ochre {
                 deliveries: Mutex::new(HashMap::new()),
                 fork_starts: Mutex::new(HashMap::new()),
                 settings_changed: tokio::sync::Notify::new(),
+                feeds: Default::default(),
                 prompt_links: Mutex::new(Vec::new()),
                 project_repositories: Mutex::new(HashMap::new()),
                 window_attached: std::sync::atomic::AtomicBool::new(false),
@@ -1180,6 +1185,16 @@ impl Ochre {
     pub fn read<R>(&self, f: impl FnOnce(&State) -> R) -> R {
         let guard = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
         f(&guard)
+    }
+
+    /// The seq of the last committed event.
+    pub async fn head_seq(&self) -> Result<u64, OchreError> {
+        Ok(self.inner.store.lock().await.head_seq()?)
+    }
+
+    /// Topics clients can subscribe to; whatever a topic costs runs only while someone watches.
+    pub fn feeds(&self) -> &crate::feeds::Feeds {
+        &self.inner.feeds
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Update> {
@@ -6299,6 +6314,7 @@ impl Ochre {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = settings;
         self.inner.settings_changed.notify_one();
+        let _ = self.inner.updates.send(Update::Settings);
         if sweep {
             self.sweep_soon(vec![]);
         }
