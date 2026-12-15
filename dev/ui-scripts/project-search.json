@@ -1,0 +1,1 @@
+{"events":[{"t":0.3,"type":"tap","key":"THREAD_KEY"},{"t":1.0,"type":"key","cmd":true,"shift":true,"name":"f"},{"t":2.0,"type":"type","text":"main","every":0.05},{"t":6.0,"type":"mark","name":"results"}]}

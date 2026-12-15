@@ -1,0 +1,1 @@
+{"events":[{"t":0.2,"type":"tap","key":"open-settings"},{"t":0.8,"type":"tap","key":"settings-nav-Projects"},{"t":1.5,"type":"tap","key":"settings-project-PROJECT_KEY"},{"t":3.0,"type":"tap","key":"settings-project-choose-file"},{"t":6.0,"type":"mark","name":"picker"},{"t":6.5,"type":"tap","key":"favicon-file-0"},{"t":10.0,"type":"mark","name":"chosen"}]}

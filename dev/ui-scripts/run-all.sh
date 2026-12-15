@@ -82,12 +82,30 @@ import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 print(c.execute('select id from runs order by created_at limit 1').fetchone()[0])" "$(winpath "$home2/workflows.sqlite")")"
 
+# A third home for the image paths: a project that holds a PNG and an SVG, a thread in it and
+# a plan proposed on a second thread (the request stays pending, so the plan card shows).
+home3="$run/home3"; mkdir -p "$home3" "$run/repo-img"
+cp "$here/seed/icon.png" "$here/seed/logo.svg" "$run/repo-img/"
+(cd "$run/repo-img" && git init -q . && printf 'fn main() {}\n' > main.rs && git add . && git -c user.name=t -c user.email=t@t commit -qm init)
+project3="$(OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" project create "$(winpath "$run/repo-img")" 2>/dev/null | field project_id)"
+thread3="$(OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" thread launch --project "$project3" --wait "hello" 2>/dev/null | field thread_id)"
+thread4="$(OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" thread launch --project "$project3" --permission-mode plan "plan" 2>/dev/null | field thread_id)"
+sleep 3
+stop_owner "$home3"
+# The plan card's key holds the id of its item, which is new on every seed: find it once.
+printf '{"events":[{"t":0.3,"type":"tap","key":"thread-%s"},{"t":4.0,"type":"mark","name":"plan"}]}' "$thread4" > "$run/out/plan-find.json"
+OCHRE_HOME="$(winpath "$home3")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/plan-find.json")" --tree "$(winpath "$run/out/plan-find.tree.json")" \
+  --at mark:plan --size 1280x800 >/dev/null 2>&1
+plan_actions="$(grep -oE '"key": *"[0-9a-f-]{36}-actions"' "$run/out/plan-find.tree.json" | head -1 | grep -oE '[0-9a-f-]{36}-actions')"
+
 fail=0
 # run_script <script file> <home> <project> <thread>
 run_script() {
   local script="$1" home="$2" project="$3" thread="$4" mark="${5:-}" name tag
   name="$(basename "$script" .json)"; tag="$name${mark:+@$mark}"
-  sed "s/THREAD_KEY/thread-$thread/g; s/RUN_KEY/workflow-run-$run_key/g" "$script" > "$run/out/$name.json"
+  # OCHRE_ONLY=<regex> runs only the scripts whose name matches (for iterating on one).
+  if [ -n "${OCHRE_ONLY:-}" ] && ! [[ "$name" =~ $OCHRE_ONLY ]]; then return; fi
+  sed "s/THREAD_KEY/thread-$thread/g; s/PROJECT_KEY/$project/g; s/PLAN_KEY/thread-${thread4:-none}/g; s/PLAN_ACTIONS/${plan_actions:-none}/g; s/RUN_KEY/workflow-run-$run_key/g" "$script" > "$run/out/$name.json"
   OCHRE_HOME="$(winpath "$home")" env "${iso[@]}" "$exe" ui --script "$(winpath "$run/out/$name.json")" --tree "$(winpath "$run/out/$tag.tree.json")" \
     ${mark:+--at mark:$mark} --size 1280x800 >/dev/null 2>"$run/out/$tag.err"
   if [ ! -f "$run/out/$tag.tree.json" ]; then
@@ -126,7 +144,7 @@ for script in "$here"/*.json; do
   # Process ids, timings and fresh pairing secrets make these two differ on every run.
   case "$name" in diagnostics-host|sharing-access) continue ;; esac
   # These two run against the second home, below.
-  case "$name" in schedules|workflows) continue ;; esac
+  case "$name" in schedules|workflows|favicon-picker|image-file|save-plan) continue ;; esac
   if grep -qE 'PROJECT_ID|THREAD_ID|\{\{' "$script"; then continue; fi
   run_script "$script" "$run/home" "$project" "$thread"
 done
@@ -134,6 +152,13 @@ done
 for name in schedules workflows; do
   for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
     run_script "$here/$name.json" "$home2" "$project2" "$thread2" "$mark"
+  done
+done
+# The image paths run against the third home, as `thread3` and `project3` say.
+for name in favicon-picker image-file save-plan; do
+  [ -f "$here/$name.json" ] || continue
+  for mark in $(grep -oE '"mark","name":"[a-z-]+"' "$here/$name.json" | grep -oE '[a-z-]+"$' | tr -d '"'); do
+    run_script "$here/$name.json" "$home3" "$project3" "$thread3" "$mark"
   done
 done
 [ -z "${OCHRE_RUN_DIR:-}" ] && rm -rf "$run"
