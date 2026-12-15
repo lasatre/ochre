@@ -12,8 +12,9 @@ use crate::themes::openvsx::Extension;
 use crate::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
 use crate::trace_diagnostics::TraceDiagnostics;
 use crate::{
-    AccessList, CreateGrantParams, CreatedGrant, DispatchParams, FileDiff, FilePathParams,
-    IdParams, ListThreadsParams, RespondParams, SendParams, SendResult, Slices, TerminalFrame,
+    AccessList, CreateGrantParams, CreatedGrant, DispatchParams, EndpointInfo, FileDiff,
+    FilePathParams, IdParams, ListThreadsParams, Present, RespondParams, SecretCopy, SecretName,
+    SecretSet, SendParams, SendResult, SettingsSaved, SettingsUpdate, Slices, TerminalFrame,
     TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams,
     ThreadSummary, ThreadView, TopicParams,
 };
@@ -79,6 +80,12 @@ macro_rules! method_table {
             theme_icon: ThemeIcon(IdParams) -> Icon, Operate;
             keybinding_upsert: KeybindingUpsert(Upsert) -> Keybindings, Admin;
             keybinding_remove: KeybindingRemove(Rule) -> Keybindings, Admin;
+            settings_update: SettingsUpdateMethod(SettingsUpdate) -> SettingsSaved, Admin;
+            secret_has: SecretHas(SecretName) -> Present, Admin;
+            secret_set: SecretSetMethod(SecretSet) -> Empty, Admin;
+            secret_remove: SecretRemove(SecretName) -> Empty, Admin;
+            secret_copy: SecretCopyMethod(SecretCopy) -> Present, Admin;
+            endpoint_info: EndpointInfoMethod(Empty) -> Option<EndpointInfo>, Admin;
             access_list: AccessListMethod(Empty) -> AccessList, Admin;
             access_create_grant: AccessCreateGrant(CreateGrantParams) -> CreatedGrant, Admin;
             access_revoke_session: AccessRevokeSession(IdParams) -> Empty, Admin;

@@ -338,6 +338,72 @@ pub struct TopicParams {
     pub topic: String,
 }
 
+/// The managed policy as the host loaded it; a client rebuilds the same [`ManagedPolicy`] from it
+/// (`ManagedPolicy::from_document`), so its answers cannot differ from the host's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PolicyState {
+    pub path: String,
+    #[serde(default)]
+    pub document: Option<crate::policy::PolicyDocument>,
+}
+
+/// What a client shows of the host it talks to.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInfo {
+    /// The host's data folder, for display and for folders the host makes (`<home>/projects`).
+    pub home: String,
+    /// The port of the host's MCP server; 0 when it listens on none.
+    pub mcp_port: u16,
+}
+
+/// Where another app reaches the host's MCP server, with the token that opens it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointInfo {
+    pub url: String,
+    pub token: String,
+}
+
+/// `settings_update`: the settings a client edited, and the revision it read them at.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SettingsUpdate {
+    pub settings: crate::settings::Settings,
+    /// A write against a revision that has moved on is refused with `conflict`.
+    #[serde(default)]
+    pub revision: Option<u64>,
+}
+
+/// What `settings_update` stored: the effective settings and their new revision.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SettingsSaved {
+    pub settings: crate::settings::Settings,
+    pub revision: u64,
+}
+
+/// A secret by name (`secret_has`, `secret_remove`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretName {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretSet {
+    pub name: String,
+    pub value: String,
+}
+
+/// `secret_copy`: gives `to` the value `from` holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretCopy {
+    pub from: String,
+    pub to: String,
+}
+
+/// An answer that is a yes or a no.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Present {
+    pub present: bool,
+}
+
 /// What `bootstrap` returns: the slices a client keeps beside the replica, read once at connect
 /// and refreshed on a [`Reread`]. Empty until a step moves a slice onto the wire.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -351,4 +417,13 @@ pub struct Slices {
     /// The user's own themes, in the order they were added.
     #[serde(default)]
     pub custom_themes: Vec<crate::themes::Theme>,
+    /// The effective settings; `None` for a session that may not read them (they hold tokens).
+    #[serde(default)]
+    pub settings: Option<crate::settings::Settings>,
+    #[serde(default)]
+    pub settings_revision: u64,
+    #[serde(default)]
+    pub policy: PolicyState,
+    #[serde(default)]
+    pub host: HostInfo,
 }

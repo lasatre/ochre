@@ -14,11 +14,12 @@ use ochre_wire::themes::openvsx::Extension;
 use ochre_wire::themes::{Icon, Installed, Theme, ThemeIds, ThemeSearch};
 use ochre_wire::trace_diagnostics::TraceDiagnostics;
 use ochre_wire::{
-    AccessList, CreateGrantParams, CreatedGrant, DispatchParams, Empty, Entry, FileDiff,
-    FilePathParams, HostPath, IdParams, ListThreadsParams, Push, ReadFile, RespondParams, Revoked,
-    Scopes, SendParams, SendResult, ServerMessage, Slices, TerminalFrame, TerminalOpenParams,
-    TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams, ThreadSummary, ThreadView,
-    TopicParams, WireError,
+    AccessList, CreateGrantParams, CreatedGrant, DispatchParams, Empty, EndpointInfo, Entry,
+    FileDiff, FilePathParams, HostInfo, HostPath, IdParams, ListThreadsParams, PolicyState,
+    Present, Push, ReadFile, RespondParams, Revoked, Scopes, SecretCopy, SecretName, SecretSet,
+    SendParams, SendResult, ServerMessage, SettingsSaved, SettingsUpdate, Slices, TerminalFrame,
+    TerminalOpenParams, TerminalParams, TerminalWriteParams, ThreadDiffParams, ThreadParams,
+    ThreadSummary, ThreadView, TopicParams, WireError,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -100,6 +101,10 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+fn secret_error(e: std::io::Error) -> WireError {
+    WireError::new("invalid", e.to_string())
+}
+
 pub fn access_error(e: ochre_engine::access::AccessError) -> WireError {
     use ochre_engine::access::AccessError;
     match e {
@@ -152,10 +157,25 @@ mod handlers {
     }
 
     pub async fn bootstrap(ctx: &Ctx, _: Empty) -> Result<Slices, WireError> {
+        let policy = ctx.ochre.managed_policy();
         Ok(Slices {
             cleanup_report: ctx.ochre.cleanup_report(),
             keybindings: (*ctx.ochre.keybindings()).clone(),
             custom_themes: (*ctx.ochre.custom_themes()).clone(),
+            // Settings hold webhook tokens: only a session that may change them reads them.
+            settings: ctx
+                .scopes
+                .allows(ochre_wire::Scope::Admin)
+                .then(|| ctx.ochre.settings()),
+            settings_revision: ctx.ochre.settings_revision(),
+            policy: PolicyState {
+                path: policy.path().to_owned(),
+                document: policy.document().cloned(),
+            },
+            host: HostInfo {
+                home: ctx.ochre.config().home.display().to_string(),
+                mcp_port: ctx.ochre.config().mcp_port,
+            },
         })
     }
 
@@ -398,6 +418,71 @@ mod handlers {
     pub async fn keybinding_remove(ctx: &Ctx, rule: Rule) -> Result<Keybindings, WireError> {
         ctx.ochre.remove_keybinding(&rule).map_err(invalid)?;
         Ok((*ctx.ochre.keybindings()).clone())
+    }
+
+    pub async fn settings_update(ctx: &Ctx, p: SettingsUpdate) -> Result<SettingsSaved, WireError> {
+        if p.revision
+            .is_some_and(|r| r != ctx.ochre.settings_revision())
+        {
+            return Err(WireError::new(
+                "conflict",
+                "The settings changed elsewhere. Review them and try again.",
+            ));
+        }
+        ctx.ochre.update_settings(p.settings).map_err(error)?;
+        Ok(SettingsSaved {
+            settings: ctx.ochre.settings(),
+            revision: ctx.ochre.settings_revision(),
+        })
+    }
+
+    pub async fn secret_has(ctx: &Ctx, p: SecretName) -> Result<Present, WireError> {
+        let found = ctx.ochre.secrets().get(&p.name).map_err(secret_error)?;
+        Ok(Present {
+            present: found.is_some_and(|v| !v.is_empty()),
+        })
+    }
+
+    pub async fn secret_set(ctx: &Ctx, p: SecretSet) -> Result<Empty, WireError> {
+        ctx.ochre
+            .secrets()
+            .set(&p.name, &p.value)
+            .map_err(secret_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn secret_remove(ctx: &Ctx, p: SecretName) -> Result<Empty, WireError> {
+        ctx.ochre.secrets().remove(&p.name).map_err(secret_error)?;
+        Ok(Empty {})
+    }
+
+    pub async fn secret_copy(ctx: &Ctx, p: SecretCopy) -> Result<Present, WireError> {
+        let store = ctx.ochre.secrets();
+        let Some(value) = store.get(&p.from).map_err(secret_error)? else {
+            return Ok(Present { present: false });
+        };
+        store.set(&p.to, &value).map_err(secret_error)?;
+        Ok(Present { present: true })
+    }
+
+    /// Where another app reaches the MCP server, read from the owner's `endpoint.json`.
+    pub async fn endpoint_info(ctx: &Ctx, _: Empty) -> Result<Option<EndpointInfo>, WireError> {
+        let Ok(bytes) = std::fs::read(ctx.ochre.config().home.join("endpoint.json")) else {
+            return Ok(None);
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            return Ok(None);
+        };
+        let port = value.get("port").and_then(Value::as_u64).unwrap_or(0);
+        let Some(token) = value.get("token").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        Ok((1..=u64::from(u16::MAX))
+            .contains(&port)
+            .then(|| EndpointInfo {
+                url: format!("http://127.0.0.1:{port}/mcp"),
+                token: token.to_owned(),
+            }))
     }
 
     pub async fn access_list(ctx: &Ctx, _: Empty) -> Result<AccessList, WireError> {

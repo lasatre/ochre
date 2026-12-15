@@ -709,3 +709,30 @@ fn the_group_policy_templates_use_ochres_names() {
     assert!(adml.contains("AllowedDrivers_claudeAgent"));
     assert!(!adml.contains("t3 policy"));
 }
+
+#[test]
+fn a_policy_sent_over_the_wire_builds_the_same_policy() {
+    let doc = with(json!({
+        "settings": { "language": { "value": "de", "locked": true } },
+        "limits": {
+            "maxRuntimeMode": "approval-required",
+            "providers": { "allowedDrivers": ["codex"] },
+            "webhookTasks": false
+        }
+    }));
+    let policy = policy_from(&doc).unwrap();
+    let state = ochre_wire::PolicyState {
+        path: policy.path().to_owned(),
+        document: policy.document().cloned(),
+    };
+    let text = serde_json::to_string(&state).unwrap();
+    let back: ochre_wire::PolicyState = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, state);
+    let rebuilt = ManagedPolicy::from_document(&back.path, back.document).unwrap();
+    assert_eq!(rebuilt.describe(), policy.describe());
+    assert_eq!(rebuilt.locked_settings(), policy.locked_settings());
+    assert_eq!(
+        rebuilt.provider_denial(ProviderKind::ClaudeCode),
+        policy.provider_denial(ProviderKind::ClaudeCode)
+    );
+}

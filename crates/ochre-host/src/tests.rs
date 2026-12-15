@@ -1060,3 +1060,101 @@ async fn themes_and_keybindings_are_edited_through_methods_and_read_back_in_the_
             .any(|r| r["key"] == "mod+shift+y")
     );
 }
+
+#[tokio::test]
+async fn settings_travel_to_admin_sessions_and_a_stale_write_is_refused() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let reader = Ctx::new(
+        ochre.clone(),
+        Scopes::only([ochre_wire::Scope::Read]),
+        Some("s".into()),
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let slices = call(&ctx, "bootstrap", Value::Null).await.unwrap();
+    assert_eq!(slices["settings"]["language"], "en");
+    assert_eq!(slices["policy"]["document"], Value::Null);
+    assert_eq!(
+        slices["host"]["home"],
+        ochre.config().home.display().to_string()
+    );
+    let revision = slices["settings_revision"].as_u64().unwrap();
+    let hidden = call(&reader, "bootstrap", Value::Null).await.unwrap();
+    assert_eq!(hidden["settings"], Value::Null);
+
+    let mut settings = ochre.settings();
+    settings.language = "de".into();
+    let saved = call(
+        &ctx,
+        "settings_update",
+        json!({ "settings": settings, "revision": revision }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["settings"]["language"], "de");
+    assert_eq!(saved["revision"], revision + 1);
+    // The same revision again is stale now.
+    let stale = call(
+        &ctx,
+        "settings_update",
+        json!({ "settings": settings, "revision": revision }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stale.code, "conflict");
+    assert_eq!(ochre.settings().language, "de");
+}
+
+#[tokio::test]
+async fn secrets_are_set_found_copied_and_removed_by_name() {
+    let (_home, ochre) = engine().await;
+    let ctx = Ctx::new(
+        ochre.clone(),
+        Scopes::owner(),
+        None,
+        tokio::sync::mpsc::channel(8).0,
+    );
+    let has = |name: &'static str| {
+        let ctx = ctx.clone();
+        async move {
+            call(&ctx, "secret_has", json!({ "name": name }))
+                .await
+                .unwrap()["present"]
+                .as_bool()
+                .unwrap()
+        }
+    };
+    assert!(!has("a").await);
+    call(&ctx, "secret_set", json!({ "name": "a", "value": "v" }))
+        .await
+        .unwrap();
+    assert!(has("a").await);
+    let copied = call(&ctx, "secret_copy", json!({ "from": "a", "to": "b" }))
+        .await
+        .unwrap();
+    assert_eq!(copied["present"], true);
+    assert_eq!(ochre.secrets().get("b").unwrap().as_deref(), Some("v"));
+    let none = call(&ctx, "secret_copy", json!({ "from": "zz", "to": "c" }))
+        .await
+        .unwrap();
+    assert_eq!(none["present"], false);
+    call(&ctx, "secret_remove", json!({ "name": "a" }))
+        .await
+        .unwrap();
+    assert!(!has("a").await);
+    let refused = call(&ctx, "secret_set", json!({ "name": "../x", "value": "v" }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    assert!(
+        call(&ctx, "endpoint_info", Value::Null)
+            .await
+            .unwrap()
+            .is_null()
+    );
+}

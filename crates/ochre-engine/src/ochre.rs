@@ -438,6 +438,8 @@ struct Inner {
     settings: RwLock<crate::settings::Settings>,
     /// The user's own settings, as stored in `settings.json`.
     stored_settings: RwLock<crate::settings::Settings>,
+    /// Counts the settings writes, so a client can tell its copy went stale.
+    settings_revision: std::sync::atomic::AtomicU64,
     /// Where a `settings.json` that did not parse was moved at start-up.
     settings_recovered: Option<std::path::PathBuf>,
     policy: crate::policy::ManagedPolicy,
@@ -600,6 +602,7 @@ impl Ochre {
                 milestones: Arc::new(crate::milestones::Hub::new(provider::now_ms())),
                 settings: RwLock::new(policy.effective(&settings)),
                 stored_settings: RwLock::new(settings),
+                settings_revision: std::sync::atomic::AtomicU64::new(1),
                 settings_recovered,
                 policy,
                 state: RwLock::new(state),
@@ -6220,6 +6223,13 @@ impl Ochre {
         self.inner.settings_recovered.as_deref()
     }
 
+    /// How many times the settings were written since this run started (starts at 1).
+    pub fn settings_revision(&self) -> u64 {
+        self.inner
+            .settings_revision
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn settings(&self) -> crate::settings::Settings {
         self.inner
             .settings
@@ -6326,6 +6336,9 @@ impl Ochre {
             .stored_settings
             .write()
             .unwrap_or_else(|e| e.into_inner()) = settings;
+        self.inner
+            .settings_revision
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.settings_changed.notify_one();
         let _ = self.inner.updates.send(Update::Settings);
         if sweep {
